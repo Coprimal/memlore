@@ -47,6 +47,11 @@ export function buildLlmsTxt(legal: LlmsLegalDescriptions): string {
       downloadUrl,
       'Current Mac build. The download counter records time, version, platform, and country, then redirects to the GitHub asset.',
     ),
+    link(
+      'Homebrew tap',
+      'https://github.com/Coprimal/homebrew-tap',
+      'Install the Mac app with Homebrew: brew install --cask coprimal/tap/memlore.',
+    ),
     ...(webAppLive
       ? [
           link(

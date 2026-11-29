@@ -50,7 +50,9 @@ pushes, builds and publishes, and finally verifies what it published.
 - **mac:** `release-mac-local.sh` builds the universal app, signs and
   notarizes it, checks the `.dmg`, then publishes it plus the `latest.json` the
   in-app updater reads (as a draft first, made public once all 4 assets are
-  uploaded). The first local build is cold; later ones reuse the cargo cache.
+  uploaded), then writes the Homebrew cask `Casks/memlore.rb` to the tap
+  `Coprimal/homebrew-tap` with `scripts/publish-cask.sh` (`brew install --cask coprimal/tap/memlore`;
+  after a `--cloud` release, run that script by hand). The first local build is cold; later ones reuse the cargo cache.
   `--cloud` takes **25-35 minutes**, almost all of it the cold universal Rust
   build.
 - **web:** `deploy-web-local.sh` builds and deploys to Cloudflare Pages, and

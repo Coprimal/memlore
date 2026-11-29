@@ -253,13 +253,14 @@ bash .coding-friend/skills/cf-ship-custom/scripts/release-mac-local.sh v<version
 bash .coding-friend/skills/cf-ship-custom/scripts/deploy-web-local.sh web-v<version> # web
 ```
 
-- `release-mac-local.sh` runs `pnpm install --frozen-lockfile`, builds the universal app, signs and notarizes it, verifies the DMG (`spctl`, `stapler`, `lipo`, embedded provisioning profile, `keychain-access-groups` entitlement) and the updater signature, uploads the 4 assets to a **draft** release, and only then publishes it (`--draft=false --latest`). The build takes long, the first one on a Mac especially (cold release cache): run it in the background and wait for it to exit, never cut it short.
+- `release-mac-local.sh` runs `pnpm install --frozen-lockfile`, builds the universal app, signs and notarizes it, verifies the DMG (`spctl`, `stapler`, `lipo`, embedded provisioning profile, `keychain-access-groups` entitlement) and the updater signature, uploads the 4 assets to a **draft** release, and only then publishes it (`--draft=false --latest`). Last, it writes the Homebrew cask `Casks/memlore.rb` to the tap `Coprimal/homebrew-tap` with `scripts/publish-cask.sh <version>` (`brew install --cask coprimal/tap/memlore`); its preflight checks push rights on the tap. The build takes long, the first one on a Mac especially (cold release cache): run it in the background and wait for it to exit, never cut it short.
 - `deploy-web-local.sh` runs `pnpm install --frozen-lockfile`, `pnpm web:build`, deploys Cloudflare Pages production (branch `main`), and deploys the auth Worker only when `workers/web-auth/` changed since the previous `web-v*` tag (or on the first web release). It runs no tests — Step B5 was the gate.
 
 Both scripts refuse to start unless all of these hold. Each is a stop condition, reported to the user, not worked around:
 
-- **HEAD is the tag's commit.** For a single platform, `main` already is. With `--all`, the first platform's tag sits behind the second platform's bump commit: run `git checkout --detach <tag>` before each script, and `git checkout main` after. If a script fails while `HEAD` is detached, run `git checkout main` before stopping.
+- **HEAD is the tag's commit.** For a single platform, `main` already is. With `--all`, the first platform's tag sits behind the second platform's bump commit: run `git checkout --detach <tag>` before each script, and `git checkout main` after. If a script fails while `HEAD` is detached, run `git checkout main` before stopping (a mac cask-only failure is not a stop: run `git checkout main`, then go on to the other platform).
 - **The working tree is clean**, untracked files included. A path Step B2.5 left unstaged is someone's work in progress: report the paths, never stash, commit, discard or `git clean` them.
+- **Push rights on the Homebrew tap** (mac): `gh api repos/Coprimal/homebrew-tap --jq .permissions.push` prints `true` (`release-mac-local.sh` checks it before building; on `--cloud`, check it yourself before dispatching, since the cask step runs on this Mac after B8).
 - **The release materials are present.** The scripts read `docs/release-secrets/release.secrets` and `docs/release-secrets/AuthKey.p8` (mac), `.ci/memlore.provisionprofile`, `~/.tauri/memlore.key` and the login-keychain Developer ID identity. A `missing:` line names what is absent: report those names and stop. The web needs Cloudflare auth instead: `pnpm exec wrangler login`, or the optional `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` keys in `release.secrets`; when neither works the script stops with "wrangler is not authenticated", same rule. Never fall back to `--cloud` on your own, never open or read those files, and never print a secret value. Setup is in `.github/release-setup.md`.
 
 **With `--cloud`: dispatch the workflow on the tag.**
@@ -281,7 +282,7 @@ A dispatch runs the workflow file as it was at the tag's commit. The guards (`re
 
 **Do not report a release as done before this step passes.** A pushed tag is not a release, and a script or run that exits 0 is not a verified artifact.
 
-**Local (default):** wait for the script to exit. Its last line is `Published v<version>: …` (mac) or `Deployed web-v<version>.` (web). A non-zero exit is a failure: say so plainly and stop (recovery below).
+**Local (default):** wait for the script to exit. Its last lines are `Published v<version>: …` then `Homebrew: …` (mac), or `Deployed web-v<version>.` (web). A non-zero exit is a failure: say so plainly and stop (recovery below), except the mac cask-only failure in Recovery, where the release is out.
 
 **`--cloud`:** web takes ~10-15 minutes; mac ~25-35 minutes, and it can fail at minute 30 in the notarization step long after the tag looks fine.
 
@@ -295,6 +296,8 @@ If it fails, say so plainly and stop (recovery below).
 
 - **Local failure:** fix the cause, then re-run the same script on the same tag. If `release-mac-local.sh` reports that a draft release already exists (an earlier run died after creating it), re-run it with `--resume`: `bash .coding-friend/skills/cf-ship-custom/scripts/release-mac-local.sh v<version> --resume`. It deletes only that invisible draft, never the tag, and rebuilds and re-uploads.
 - **Cloud failure:** web: fix the cause, then dispatch again: `gh workflow run deploy-web.yml --ref web-v<version>`. Mac: `release.yml` publishes directly (`releaseDraft: false`), so a run that fails after the build can leave a published release with assets missing. Check `gh release view v<version> --json isDraft,assets` first. No release: fix the cause and dispatch again, `gh workflow run release.yml --ref v<version>`. A draft: the workflow refuses it (tauri-action would not reuse it); report it, and dispatch again only after the draft is deleted (`gh release delete v<version> --yes`, never `--cleanup-tag`). Published: the workflow refuses a re-run; report it and ship the next patch, which becomes `/releases/latest`.
+- **Only the Homebrew cask failed** (mac; the script printed `Published v<version>: …` and then `v<version> is published, but the Homebrew cask was not updated`): the release is out and is `/releases/latest`, so do not report it as failed. Run `GH_REPO=Coprimal/memlore scripts/publish-cask.sh <version>` once (safe to rerun, no local file needed), then continue with the checks below and B9; still failing → `Homebrew: not updated: <reason>` in B9.
+- **`--cloud` (mac):** `release.yml` does not touch the tap. After the run succeeds and the checks below pass, run `GH_REPO=Coprimal/memlore scripts/publish-cask.sh <version>` from `main` on this Mac.
 - **A fix that needs a code change ships as the next patch.** The tag never moves; `bump-info.sh` then sees the pushed but unreleased tag as the latest and offers the next patch.
 
 Then, in both modes, verify what was actually published:
@@ -337,6 +340,8 @@ ls "<mounted>/Memlore.app/Contents/embedded.provisionprofile" # must exist, or T
 codesign -d --entitlements - "<mounted>/Memlore.app" | grep -c keychain-access-groups   # expect: 1
 ```
 
+Then the Homebrew cask (mac): `gh api repos/Coprimal/homebrew-tap/contents/Casks/memlore.rb --jq .content | base64 -D | grep -qF 'version "<version>"'` succeeds. If it fails and the cask-only recovery did not already rerun it, run `GH_REPO=Coprimal/memlore scripts/publish-cask.sh <version>` once and check again. A cask that still fails does not fail B8 (the release is out): report it in B9 as `Homebrew: not updated: <reason>`.
+
 ### Step B9: Report
 
 One block per shipped platform (and a line for each platform `--all` skipped, with why):
@@ -345,6 +350,7 @@ One block per shipped platform (and a line for each platform `--all` skipped, wi
 Released:
   mac  Memlore v<version> → tag v<version> pushed → release-mac-local.sh → signed + notarized .dmg
        Release: https://github.com/Coprimal/memlore/releases/tag/v<version>
+       Homebrew: brew install --cask coprimal/tap/memlore   (or: not updated: <reason>)
   web  Memlore Web <version> → tag web-v<version> pushed → deploy-web-local.sh → web.memlore.app
        Worker: redeployed         (or: unchanged, not deployed)
        Release: https://github.com/Coprimal/memlore/releases/tag/web-v<version>   (or: skipped, with the reason)
@@ -354,6 +360,7 @@ With `--cloud`, name the workflow instead of the script (`release.yml` / `deploy
 
 ## Rules
 
+- `scripts/publish-cask.sh` commits only to the tap `Coprimal/homebrew-tap`, never to this repo, and only for desktop `v*` releases (never `web-v*`).
 - **No platform flag → ask** `--mac`, `--web` or `--all`. Never pick one for the user.
 - **A single-platform run never touches the other platform**: not its version file, tag, changelog section or deployment.
 - Published tags on `origin` are the single source of truth. `bump-info.sh` fetches them first. Desktop tags are `v*`, web tags `web-v*`; never mix them.
@@ -375,7 +382,7 @@ With `--cloud`, name the workflow instead of the script (`release.yml` / `deploy
 - **Release secrets live in `docs/release-secrets/`** (`release.secrets`, `AuthKey.p8`), gitignored with the rest of `docs/`. Never give the secrets file a `.env` name, never open or read these files, and never print a secret value. A `missing:` line from a script is a stop condition: report the names, never fall back to `--cloud` silently.
 - **Never delete a published prerelease tag or release.** The historical `v0.1.0-rc.1` was a real release stage users could install, not a throwaway; deleting it could pull a build out from under someone who installed it.
 - If a tag already exists, stop and report. Never force-create, move or delete a tag that has been published — clients may already have fetched its `latest.json`. A failed build is recovered by re-running the script (`--resume` for a leftover draft) or re-dispatching the workflow on the same tag; a published partial release or a fix that needs a code change ships as the next patch (Step B8).
-- **Never claim a release shipped until Step B8 passed.** A pushed tag is not a release; a green run is not a verified artifact.
+- **Never claim a release shipped until Step B8 passed** (a cask that still fails does not fail B8, see its last check). A pushed tag is not a release; a green run is not a verified artifact.
 - Never re-run `pnpm tauri signer generate`. The updater keypair cannot be rotated after a release; regenerating it strands every existing install.
 - `docs/` is gitignored in this repo, so the plan docs are local-only. `.coding-friend/skills/` is NOT — `.gitignore` re-includes it, so this guide and the scripts are version-controlled and do reach a fresh clone.
 
@@ -383,4 +390,4 @@ With `--cloud`, name the workflow instead of the script (`release.yml` / `deploy
 
 **NO CONFIRMATIONS:** Do not ask for confirmation at any step — not for the bump level, not for committing, not for pushing, not for tagging. Analyse, decide, execute.
 
-Two exceptions. The platform question of Step B0, asked only when no `--mac`/`--web`/`--all` was given. And a genuine stop condition: `BROKEN-tag-ahead-of-file`, `HAS APP CHANGES: no`, an already-published tag, missing release materials (`missing:` lines), a dirty working tree before a local build, or a failing verification step. Those are reported to the user, not worked around.
+Two exceptions. The platform question of Step B0, asked only when no `--mac`/`--web`/`--all` was given. And a genuine stop condition: `BROKEN-tag-ahead-of-file`, `HAS APP CHANGES: no`, an already-published tag, missing release materials (`missing:` lines), a dirty working tree before a local build, or a failing verification step (a Homebrew cask that is not updated is reported in B9, not a stop). Those are reported to the user, not worked around.

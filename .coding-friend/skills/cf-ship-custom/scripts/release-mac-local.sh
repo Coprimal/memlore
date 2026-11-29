@@ -13,6 +13,9 @@
 #              draft (never the tag; drafts are invisible to clients) and redo
 #              the build and upload.
 #
+# Last, it writes the Homebrew cask (Casks/memlore.rb in the tap Coprimal/homebrew-tap) with
+# scripts/publish-cask.sh; a failure there leaves the published release alone.
+#
 # This is the default desktop release path. `/cf-ship --cloud` dispatches
 # .github/workflows/release.yml instead. Only stable `vX.Y.Z` tags are accepted;
 # prereleases are discontinued.
@@ -374,6 +377,15 @@ main() {
     || die "gh repo view failed (gh auth status)"
   [[ -n "$repo_slug" ]] || die "gh repo view returned no nameWithOwner"
 
+  # The last step (scripts/publish-cask.sh) commits to the Homebrew tap: check push rights before building.
+  if [[ $dry_run -eq 0 ]]; then
+    TAP_REPO="${TAP_REPO:-${repo_slug%%/*}/homebrew-tap}"   # a fork release never writes to Coprimal's tap
+    export TAP_REPO
+    [[ "$(gh api "repos/$TAP_REPO" --jq .permissions.push 2>/dev/null)" == "true" ]] \
+      || die "gh has no push rights on the Homebrew tap $TAP_REPO (set TAP_REPO, or use an account that can push)"
+    [[ -x "$REPO_ROOT/scripts/publish-cask.sh" ]] || die "scripts/publish-cask.sh is missing or not executable"
+  fi
+
   # ─── Release state ──────────────────────────────────────────────────────────
 
   if [[ $dry_run -eq 0 ]]; then
@@ -515,6 +527,12 @@ for e in plistlib.loads(sys.stdin.buffer.read()).get("system-entities", []):
   PUBLISHED=1
   echo ""
   echo "Published $TAG: https://github.com/$repo_slug/releases/tag/$TAG"
+
+  # The release is public and Latest; a cask failure only needs a rerun of this one step.
+  step "Homebrew cask"
+  GH_REPO="$repo_slug" "$REPO_ROOT/scripts/publish-cask.sh" "${TAG#v}" \
+    || die "$TAG is published, but the Homebrew cask was not updated. Run: GH_REPO=$repo_slug TAP_REPO=$TAP_REPO scripts/publish-cask.sh ${TAG#v}"
+  echo "Homebrew: brew install --cask coprimal/tap/memlore"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

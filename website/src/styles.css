@@ -684,6 +684,20 @@ main {
   font-size: var(--text-md);
   color: var(--color-muted);
 }
+.hero-brew {
+  display: block;
+  margin-top: 0.35rem;
+}
+.hero-brew code {
+  padding: 0.1em 0.4em;
+  border: 1px solid var(--color-rule-strong);
+  border-radius: 0.3rem;
+  background: var(--color-panel);
+  color: var(--color-ink-soft);
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  overflow-wrap: anywhere;
+}
 .button-row {
   display: flex;
   flex-wrap: wrap;

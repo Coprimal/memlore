@@ -16,6 +16,14 @@
 
 <img src="public/memlore-poster.png" width="100%" alt="Memlore: A little life. A lasting story." />
 
+## 📦 Install
+
+[Download for Mac](https://dl.memlore.app/mac) and drag Memlore to `/Applications`, or install it with [Homebrew](https://brew.sh):
+
+```sh
+brew install --cask coprimal/tap/memlore
+```
+
 ## ✨ Features
 
 - **Local-first & private** — works fully offline. Your journal stays on your device. No Memlore server, no account, no telemetry.

@@ -1435,6 +1435,9 @@ export default function LandingPage() {
           <p className="hero-meta">
             {msg().landing.hero.meta} ·{' '}
             {webAppLive ? msg().landing.hero.metaWeb : msg().landing.hero.metaMac}
+            <span className="hero-brew">
+              Homebrew: <code>brew install --cask coprimal/tap/memlore</code>
+            </span>
           </p>
         </section>
         <LedgerRule />
