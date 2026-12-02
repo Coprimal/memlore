@@ -70,8 +70,11 @@
 # TRADE-OFFS
 #   - No Vite hot reload: the bundle ships its own built frontend. Use
 #     `pnpm tauri dev` for normal development; use this only for Touch ID QA.
-#   - Same app data dir as the dev build (app.memlore), so it reuses the
-#     existing vault — no re-onboarding.
+#   - Production identity (app.memlore) on purpose: the Keychain access group
+#     and provisioning profile cover app.memlore only, so this build opens the
+#     real vault. Only the maintainer runs it on the host; agents never do.
+#     `pnpm tauri dev` and `pnpm tauri build --debug` are "Memlore Dev"
+#     (app.memlore.dev) with their own vault.
 
 set -euo pipefail
 
@@ -188,10 +191,18 @@ echo "Building the app bundle (this takes a few minutes)…"
 # TAURI_SIGNING_PRIVATE_KEY. --bundles app still produces one. This script
 # re-codesigns the bundle itself below, so skipping the CLI's signing costs
 # nothing here.
-(cd "$REPO_ROOT" && pnpm tauri build --debug --bundles app --no-sign)
+# MEMLORE_PROD_IDENTITY=1: scripts/tauri.sh otherwise gives every --debug build
+# the dev identity (tauri.dev.conf.json), which has no access group.
+rm -rf "$APP"
+(cd "$REPO_ROOT" && MEMLORE_PROD_IDENTITY=1 pnpm tauri build --debug --bundles app --no-sign)
 
 if [[ ! -d "$APP" ]]; then
   echo "Expected bundle not found at: $APP"
+  exit 1
+fi
+BUILT_ID="$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "${APP}/Contents/Info.plist")"
+if [[ "$BUILT_ID" != "$BUNDLE_ID" ]]; then
+  echo "Built bundle has identifier ${BUILT_ID}, expected ${BUNDLE_ID}"
   exit 1
 fi
 

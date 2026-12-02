@@ -15,10 +15,13 @@ pnpm tauri dev
 
 Optional: copy `.env.example` to `.env` for Google Drive OAuth in development.
 
+`pnpm tauri dev` and `pnpm tauri build --debug` run as **Memlore Dev** (identifier `app.memlore.dev`, from `src-tauri/tauri.dev.conf.json`, which `scripts/tauri.sh` adds). They have their own vault, Keychain item, MCP socket, login item and iCloud folder (`Memlore Dev`), so they never touch an installed Memlore. The first run lands on onboarding. Connect Google Drive in dev only with a throwaway account: Drive app data belongs to the OAuth client, not the app identity, so a dev build on your real account sees your real cloud vault. `scripts/reset-machine.sh` resets the dev build only. `MEMLORE_PROD_IDENTITY=1` (production identity for a debug build) exists only for `scripts/build-signed-app.sh`.
+
 ### Local bundle
 
 ```bash
-pnpm tauri build --no-sign --bundles app
+pnpm tauri build --no-sign --bundles app            # release: Memlore.app
+pnpm tauri build --debug --no-sign --bundles app    # debug: Memlore Dev.app
 ```
 
 Both flags are needed: the release config wants an updater signing key and a provisioning profile, which are not in the repo. Signed bundles come from CI on a `v*` tag, or from `scripts/build-signed-app.sh` for maintainers with the certificate. That script is also the only way to test Touch ID unlock; read its header before touching signing.

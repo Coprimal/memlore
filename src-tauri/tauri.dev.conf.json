@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "identifier": "app.memlore.dev",
+  "productName": "Memlore Dev",
+  "bundle": {
+    "createUpdaterArtifacts": false,
+    "macOS": {
+      "entitlements": null,
+      "files": null
+    }
+  }
+}

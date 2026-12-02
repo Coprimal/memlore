@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 #
-# scripts/reset-machine.sh — full reset to a brand-new install for testing.
+# scripts/reset-machine.sh — reset the DEV build to a brand-new install.
 #
-# Wipes every local bit of Memlore state on this Mac so the next
+# Wipes every local bit of "Memlore Dev" state (identifier app.memlore.dev,
+# used by `pnpm tauri dev` and `pnpm tauri build --debug`) so the next
 # `pnpm tauri dev` lands on onboarding (password / recovery phrase /
 # journals / sync all start from zero).
+#
+# It NEVER touches the installed production app (app.memlore): not its
+# vault, its Keychain item, its WebView data or its LaunchAgent. That is the
+# maintainer's real journal.
 #
 # NOTE: the vault is always encrypted — none-mode (no-password / plaintext
 # SQLite + plaintext sync) was removed. Onboarding has exactly one path:
@@ -15,16 +20,17 @@
 #   ./scripts/reset-machine.sh --force    # skips confirmation
 #
 # WHAT IT DOES (on macOS):
-#   1. Removes ~/Library/Application Support/app.memlore/
+#   1. Removes ~/Library/Application Support/app.memlore.dev/
 #      (SQLite DB + boot sidecar + media/ + fonts/ + Drive refresh token)
-#   2. Deletes the biometric encryption key from the macOS Keychain
-#      (service "com.memlore.encryption-key" — Touch ID unlock; the bundle id
-#      "app.memlore" is purged too, for older builds)
-#   3. Clears the Tauri WebView data store (localStorage / IndexedDB) and
-#      HTTP cache (~/Library/WebKit/memlore, ~/Library/Caches/memlore —
-#      keyed by app name, not the app.memlore bundle id)
-#   4. Stops any leftover Vite/dev process on port 5173
-#   5. Prints manual steps to wipe Google Drive hidden app data
+#   2. Deletes the dev Keychain item (service "com.memlore.encryption-key.dev")
+#   3. Clears the dev WebView data store (localStorage / IndexedDB) and HTTP
+#      cache: ~/Library/WebKit/memlore + ~/Library/Caches/memlore for the
+#      unbundled `pnpm tauri dev` binary (keyed by binary name), and
+#      ~/Library/WebKit/app.memlore.dev + ~/Library/Caches/app.memlore.dev for
+#      a "Memlore Dev.app" debug bundle (keyed by bundle id)
+#   4. Removes the dev login item ~/Library/LaunchAgents/Memlore Dev.plist
+#   5. Stops any leftover Vite/dev process on port 5173
+#   6. Prints manual steps to wipe Google Drive hidden app data
 #      (scripts cannot call Google OAuth / Drive APIs — see below)
 #
 # WHAT IT CANNOT DO AUTOMATICALLY:
@@ -51,29 +57,28 @@ source "${SCRIPT_DIR}/_ui.sh"
 
 # Two different naming conventions live side by side on macOS, and mixing
 # them up is why a "full reset" used to leave stale localStorage behind:
-#   - Application Support + Keychain are keyed by the BUNDLE IDENTIFIER
-#     (`app.memlore`, from tauri.conf.json `identifier`).
+#   - Application Support is keyed by the BUNDLE IDENTIFIER
+#     (`app.memlore.dev`, from src-tauri/tauri.dev.conf.json `identifier`).
 #   - The WKWebView data store (localStorage / IndexedDB) and the HTTP cache
-#     are keyed by the app/binary NAME (`memlore`), NOT the identifier.
+#     of the unbundled `pnpm tauri dev` binary are keyed by the binary NAME
+#     (`memlore`); a bundled "Memlore Dev.app" keys them by its bundle id.
 # Getting WEBKIT_DATA wrong meant the persisted Zustand store (interface
 # language, theme, onboarding flag) survived the wipe, so `pnpm tauri dev`
 # came back up in the previous language instead of the English default.
-APP_ID="app.memlore"
+#
+# Every path below is a DEV path. Never add an `app.memlore` (production)
+# path or the production Keychain service here.
+APP_ID="app.memlore.dev"
 WEBVIEW_NAME="memlore"
 APP_DATA="${HOME}/Library/Application Support/${APP_ID}"
 WEBKIT_DATA="${HOME}/Library/WebKit/${WEBVIEW_NAME}"
 HTTP_CACHE="${HOME}/Library/Caches/${WEBVIEW_NAME}"
-# Legacy identifier-keyed paths from older builds — wiped too if present so
-# no tester is left with stale WebView state.
-WEBKIT_DATA_LEGACY="${HOME}/Library/WebKit/${APP_ID}"
-HTTP_CACHE_LEGACY="${HOME}/Library/Caches/${APP_ID}"
-# Keychain services to purge. The app does NOT key its Keychain item by the
-# bundle id: `src-tauri/src/commands/keychain.rs` writes under
-# `com.memlore.encryption-key`. This script used to delete only "${APP_ID}",
-# so a "full reset" silently left the biometric key behind and still printed
-# "Deleted: 0 Keychain entry/entries" as if it had done its job. Both names are
-# purged now — the real one, plus the bundle id in case an older build used it.
-KEYCHAIN_SERVICES=("com.memlore.encryption-key" "${APP_ID}")
+WEBKIT_DATA_BUNDLE="${HOME}/Library/WebKit/${APP_ID}"
+HTTP_CACHE_BUNDLE="${HOME}/Library/Caches/${APP_ID}"
+LAUNCH_AGENT="${HOME}/Library/LaunchAgents/Memlore Dev.plist"
+# Keychain service of the dev build (`src-tauri/src/app_identity.rs`): the
+# production service name plus ".dev".
+KEYCHAIN_SERVICES=("com.memlore.encryption-key.dev")
 
 FORCE=false
 for arg in "$@"; do
@@ -97,6 +102,9 @@ print_cloud_wipe_guide() {
   ui_red_bold "════════════════════════════════════════════════════════════════"
   echo ""
   echo "Hidden appdata (drive.appdata) is invisible in My Drive."
+  echo "Do this ONLY on the test Google account the dev build signed into:"
+  echo "dev and production share one OAuth client, so on your real account"
+  echo "these steps would wipe or disconnect the real app's cloud vault."
   echo "For a true brand-new test (no connection, no cloud vault):"
   echo ""
   echo "  A) Preferred — while the app is still connected (BEFORE this wipe):"
@@ -110,8 +118,8 @@ print_cloud_wipe_guide() {
   echo "     4. Disconnect Drive on EVERY other machine first, or they"
   echo "        may re-upload the moment they see an empty cloud."
   echo ""
-  echo "  C) iCloud (only if you used it): remove the Memlore sync folder"
-  echo "     from iCloud Drive on this Mac and any other devices."
+  echo "  C) iCloud (only if you used it): remove the \"Memlore Dev\" sync folder"
+  echo "     from iCloud Drive. Never the \"Memlore\" folder: that is the real app's."
   echo ""
   ui_red_bold "════════════════════════════════════════════════════════════════"
   echo ""
@@ -123,8 +131,9 @@ targets=()
 [[ -d "$APP_DATA"          ]] && targets+=("$APP_DATA")
 [[ -d "$WEBKIT_DATA"       ]] && targets+=("$WEBKIT_DATA")
 [[ -d "$HTTP_CACHE"        ]] && targets+=("$HTTP_CACHE")
-[[ -d "$WEBKIT_DATA_LEGACY" ]] && targets+=("$WEBKIT_DATA_LEGACY")
-[[ -d "$HTTP_CACHE_LEGACY"  ]] && targets+=("$HTTP_CACHE_LEGACY")
+[[ -d "$WEBKIT_DATA_BUNDLE" ]] && targets+=("$WEBKIT_DATA_BUNDLE")
+[[ -d "$HTTP_CACHE_BUNDLE"  ]] && targets+=("$HTTP_CACHE_BUNDLE")
+[[ -f "$LAUNCH_AGENT"       ]] && targets+=("$LAUNCH_AGENT")
 
 keychain_present=false
 for svc in "${KEYCHAIN_SERVICES[@]}"; do
@@ -147,7 +156,7 @@ fi
 
 # ─── Confirm ──────────────────────────────────────────────────────────────────
 
-echo "Memlore — full reset (brand-new install)"
+echo "Memlore Dev — full reset (brand-new dev install)"
 echo ""
 echo "This will permanently delete LOCAL data:"
 for t in "${targets[@]}"; do echo "  $t"; done
@@ -163,7 +172,7 @@ if [[ "$FORCE" == true ]]; then
   ui_red "         Proceeding with full local wipe immediately."
   echo ""
 else
-  ui_red_bold "WARNING: This permanently deletes ALL local Memlore data on this Mac."
+  ui_red_bold "WARNING: This permanently deletes ALL local Memlore Dev data on this Mac."
   ui_red "         This cannot be undone."
   ui_red "         Pass --force to skip this confirmation."
   echo ""
