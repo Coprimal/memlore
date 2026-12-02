@@ -1197,16 +1197,6 @@ export const setMediaUploadLimits = (
 /// `listen(MEDIA_CACHE_STATS_EVENT, ...)`.
 export const MEDIA_CACHE_STATS_EVENT = 'media-cache:stats-changed'
 
-// EXIF
-export interface ExifData {
-  latitude: number | null
-  longitude: number | null
-  date: number | null
-  camera: string | null
-}
-export const readImageExif = (path: string): Promise<ExifData> =>
-  invoke('read_image_exif', { path })
-
 // Weather
 export interface WeatherData {
   summary: string

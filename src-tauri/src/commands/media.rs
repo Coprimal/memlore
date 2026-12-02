@@ -1,4 +1,3 @@
-use crate::utils;
 use crate::utils::thumbnail::{
     generate_thumbnail, supports_thumbnail, DEFAULT_JPEG_QUALITY, DEFAULT_MAX_EDGE,
 };
@@ -2030,14 +2029,6 @@ pub(crate) fn list_media_for_entry_impl(
         return Ok(Vec::new());
     }
     crate::db::get_media_for_entry_filtered(conn, entry_id, mode_filter).map_err(|e| e.to_string())
-}
-
-/// Read EXIF metadata from the image file at the given absolute path.
-/// Returns all-None fields when the file has no EXIF data.
-/// Returns an error only for I/O failures (file not found, permission denied).
-#[tauri::command]
-pub fn read_image_exif(path: String) -> Result<utils::exif::ExifData, String> {
-    utils::exif::extract_exif(std::path::Path::new(&path))
 }
 
 /// Pure inner helper: query distinct UTC days of EXIF dates for all media on
