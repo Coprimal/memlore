@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { useSettingsStore } from '../stores/settingsStore'
 import { makeDefaultTab, useTabStore } from '../stores/tabStore'
 import { useUiStore } from '../stores/uiStore'
-import { triggerNewEntry } from './newEntry'
+import { consumeTitleFocus, requestTitleFocus, triggerNewEntry } from './newEntry'
 
 function waitForFrame() {
   return new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
@@ -97,5 +97,15 @@ describe('triggerNewEntry', () => {
       vi.unstubAllEnvs()
       vi.resetModules()
     }
+  })
+})
+
+describe('title focus request', () => {
+  it('is consumed once, and only by the entry id it was made for', () => {
+    requestTitleFocus('new-1')
+
+    expect(consumeTitleFocus('other')).toBe(false)
+    expect(consumeTitleFocus('new-1')).toBe(true)
+    expect(consumeTitleFocus('new-1')).toBe(false)
   })
 })

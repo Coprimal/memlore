@@ -45,6 +45,7 @@ import { bumpSaveGeneration, isLatestSaveGenerationForEntry } from '../../lib/sa
 import type { RestoreEntryVersionDetail } from '../../lib/versionEvents'
 import { setPendingRestore, getPendingRestore } from '../../lib/pendingRestore'
 import { toast } from '../../lib/toast'
+import { consumeTitleFocus } from '../../lib/newEntry'
 import { useTabStore } from '../../stores/tabStore'
 import { Editor } from '../editor/Editor'
 import { EditorFindBar } from '../editor/EditorFindBar'
@@ -1652,7 +1653,14 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
                 footer as an icon-only control (same row as Highlights). */}
             <div className="mb-4 flex items-start gap-2">
               <textarea
-                ref={titleInputRef}
+                ref={(el) => {
+                  titleInputRef.current = el
+                  // Blank New Entry: caret in the title once this entry's title is
+                  // mounted and editable. Consume last so it stays pending until then.
+                  if (el && editable && entry.id === entryId && consumeTitleFocus(entry.id)) {
+                    el.focus()
+                  }
+                }}
                 value={title}
                 readOnly={!editable}
                 onChange={(e) => handleTitleChange(e.target.value)}

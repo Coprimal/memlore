@@ -15,6 +15,7 @@ import { scrollIntoViewNearest } from '../../lib/scrollIntoViewNearest'
 import { useTags } from '../../hooks/useTags'
 import { isHex6 } from '../../lib/tagColors'
 import { toast } from '../../lib/toast'
+import { requestTitleFocus } from '../../lib/newEntry'
 import { AiSummaryTrigger } from '../ai/AiSummaryTrigger'
 import { useChatDraftStore } from '../../stores/chatDraftStore'
 import { useJournalStore } from '../../stores/journalStore'
@@ -346,6 +347,9 @@ export function EntryList({
           enqueuePendingTemplate(newEntry.id, template)
         } else if (seedHtml) {
           useChatDraftStore.getState().enqueuePendingChatDraft(newEntry.id, seedHtml)
+        } else {
+          // Before selecting it, so the editor's first load of the entry sees it.
+          requestTitleFocus(newEntry.id)
         }
         // When listing is scoped to a tag, every new entry created from
         // this surface inherits that tag — the user explicitly entered
