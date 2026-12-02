@@ -15,7 +15,7 @@ pnpm tauri dev
 
 Optional: copy `.env.example` to `.env` for Google Drive OAuth in development.
 
-`pnpm tauri dev` and `pnpm tauri build --debug` run as **Memlore Dev** (identifier `app.memlore.dev`, from `src-tauri/tauri.dev.conf.json`, which `scripts/tauri.sh` adds). They have their own vault, Keychain item, MCP socket, login item and iCloud folder (`Memlore Dev`), so they never touch an installed Memlore. The first run lands on onboarding. Connect Google Drive in dev only with a throwaway account: Drive app data belongs to the OAuth client, not the app identity, so a dev build on your real account sees your real cloud vault. `scripts/reset-machine.sh` resets the dev build only. `MEMLORE_PROD_IDENTITY=1` (production identity for a debug build) exists only for `scripts/build-signed-app.sh`.
+`pnpm tauri dev` and `pnpm tauri build --debug` run as **Memlore Dev** (identifier `app.memlore.dev`, from `src-tauri/tauri.dev.conf.json`, which `scripts/tauri.sh` adds). They have their own vault, Keychain item, MCP socket, login item and iCloud folder (`Memlore Dev`), so they never touch an installed Memlore. Only those two commands do this: `cargo run`, `cargo tauri dev`, `pnpm exec tauri dev` or a flag before the subcommand (`pnpm tauri -v build --debug`) skip `scripts/tauri.sh` and build as `app.memlore`, which opens your real vault. The first run lands on onboarding. Connect Google Drive in dev only with a throwaway account: Drive app data belongs to the OAuth client, not the app identity, so a dev build on your real account sees your real cloud vault. `scripts/reset-machine.sh` resets the dev build only. `MEMLORE_PROD_IDENTITY=1` (production identity for a debug build) exists only for `scripts/build-signed-app.sh`.
 
 ### Local bundle
 
