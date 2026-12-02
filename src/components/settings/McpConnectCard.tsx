@@ -30,9 +30,10 @@ export function McpConnectCard({
   const [copied, setCopied] = useState(false)
 
   const binaryPath = status?.binaryPath ?? ''
+  const serverName = status?.serverName ?? 'memlore'
   const snippet = useMemo(
-    () => (binaryPath === '' ? '' : buildClaudeDesktopMcpConfig(binaryPath)),
-    [binaryPath],
+    () => (binaryPath === '' ? '' : buildClaudeDesktopMcpConfig(binaryPath, serverName)),
+    [binaryPath, serverName],
   )
 
   const journalOptions = useMemo(

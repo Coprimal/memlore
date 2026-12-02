@@ -111,6 +111,7 @@ pub fn mcp_status_snapshot(manager: &McpServerManager) -> McpStatus {
         binary_path: std::env::current_exe()
             .map(|p| p.display().to_string())
             .unwrap_or_default(),
+        server_name: crate::app_identity::MCP_SERVER_NAME.to_string(),
     }
 }
 
@@ -121,6 +122,9 @@ pub struct McpStatus {
     pub running: bool,
     pub socket_path: String,
     pub binary_path: String,
+    /// `mcpServers` key for the client config: `memlore` in production,
+    /// `memlore-dev` in dev builds.
+    pub server_name: String,
 }
 
 #[cfg(test)]

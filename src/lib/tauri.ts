@@ -2673,6 +2673,8 @@ export interface McpStatus {
   running: boolean
   socketPath: string
   binaryPath: string
+  /** `memlore` in production, `memlore-dev` in dev builds. */
+  serverName: string
 }
 
 export const getMcpStatus = (): Promise<McpStatus> => invoke('mcp_status')

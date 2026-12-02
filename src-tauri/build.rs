@@ -1,7 +1,57 @@
 fn main() {
     load_dotenv_for_oauth();
+    emit_app_identifier();
     link_macos_photo_picker();
     tauri_build::build()
+}
+
+// Bake the effective bundle identifier into the binary as
+// `MEMLORE_APP_IDENTIFIER`, for code that has no `AppHandle` (Keychain
+// helpers, MCP bridge).
+//
+// Mirrors tauri-build/tauri-codegen: read `tauri.conf.json`, then overlay
+// `TAURI_CONFIG` (the JSON the Tauri CLI exports for `--config`, merged per
+// RFC 7396). A string `identifier` in the overlay wins.
+fn emit_app_identifier() {
+    const PROD_IDENTIFIER: &str = "app.memlore";
+
+    println!("cargo:rerun-if-changed=tauri.conf.json");
+    println!("cargo:rerun-if-env-changed=TAURI_CONFIG");
+
+    let conf_path =
+        std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("tauri.conf.json");
+    let conf = std::fs::read_to_string(&conf_path)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", conf_path.display()));
+    let conf: serde_json::Value = serde_json::from_str(&conf)
+        .unwrap_or_else(|e| panic!("cannot parse {}: {e}", conf_path.display()));
+
+    let identifier_of = |v: &serde_json::Value| {
+        v.get("identifier")
+            .and_then(|i| i.as_str())
+            .map(str::to_owned)
+    };
+    let identifier = std::env::var("TAURI_CONFIG")
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|overlay| identifier_of(&overlay))
+        .or_else(|| identifier_of(&conf))
+        .unwrap_or_default();
+
+    if identifier.is_empty() {
+        panic!("no non-empty string identifier in tauri.conf.json or TAURI_CONFIG");
+    }
+    // Same guard as the dotenv loader below: a control character would let
+    // the value break out of the `cargo:rustc-env=...` directive.
+    if identifier.chars().any(|c| c.is_control()) {
+        panic!("identifier {identifier:?} contains control characters");
+    }
+    if std::env::var("PROFILE").as_deref() == Ok("release") && identifier != PROD_IDENTIFIER {
+        panic!(
+            "release builds must use identifier {PROD_IDENTIFIER} (got {identifier}): \
+             tauri.dev.conf.json is for dev and --debug builds only"
+        );
+    }
+    println!("cargo:rustc-env=MEMLORE_APP_IDENTIFIER={identifier}");
 }
 
 // Link the macOS PhotoPicker Swift package via swift-rs.

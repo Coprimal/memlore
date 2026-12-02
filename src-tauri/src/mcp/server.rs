@@ -19,11 +19,12 @@ use rmcp::ServiceExt;
 /// with a readable error rather than `EINVAL`.
 const DARWIN_SUN_PATH: usize = 104;
 
-/// Production socket: `~/Library/Application Support/app.memlore/mcp.sock`.
+/// Production socket: `~/Library/Application Support/app.memlore/mcp.sock`;
+/// dev builds use `app.memlore.dev` (see [`crate::app_identity`]).
 /// Tests MUST bind a temp-dir path via [`McpServerManager::with_socket_path`].
 pub fn default_socket_path() -> PathBuf {
     let home = std::env::var_os("HOME").unwrap_or_default();
-    PathBuf::from(home).join("Library/Application Support/app.memlore/mcp.sock")
+    crate::app_identity::mcp_socket_path(Path::new(&home), crate::app_identity::APP_IDENTIFIER)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -16,7 +16,8 @@ use crate::sync::local_provider::LocalSyncProvider;
 use crate::sync::CloudProvider;
 use crate::{AppState, EncryptionKeyState, GDriveSessionState};
 
-/// TCC-safe iCloud Drive probe. `path` is the CloudDocs root (not `Memlore`).
+/// TCC-safe iCloud Drive probe. `path` is the CloudDocs root (not the
+/// `Memlore` sync folder, `Memlore Dev` in dev builds).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct IcloudAvailability {
     pub available: bool,
@@ -61,7 +62,7 @@ fn resolve_folder_root(kind: &str, root_path: Option<String>) -> Result<PathBuf,
         "icloud" => {
             let cloud_docs = icloud_cloud_docs_path()
                 .ok_or_else(|| "iCloud Drive is not available on this platform".to_string())?;
-            Ok(cloud_docs.join("Memlore"))
+            Ok(cloud_docs.join(crate::app_identity::ICLOUD_FOLDER_NAME))
         }
         "local" => {
             let raw = root_path

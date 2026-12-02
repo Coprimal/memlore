@@ -62,7 +62,9 @@ use crate::utils::boot_file::UnlockMethod;
 use crate::AppState;
 use crate::EncryptionKeyState;
 
-pub const KEYCHAIN_SERVICE: &str = "com.memlore.encryption-key";
+/// Keychain service of the OS-protected key. Dev builds get a `.dev` suffix
+/// so they never touch production's item.
+pub const KEYCHAIN_SERVICE: &str = crate::app_identity::KEYCHAIN_SERVICE;
 /// Account for the biometric-protected convenience Keychain item (Touch ID ACL).
 /// Only present in password-locked mode when the user opts in to biometric unlock.
 pub const KEYCHAIN_ACCOUNT: &str = "default";

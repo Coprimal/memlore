@@ -13,11 +13,12 @@ use std::thread;
 /// Printed on stderr (never stdout) when the socket is missing or refuses.
 pub const REFUSED_MESSAGE: &str = "Memlore is not running, has not been unlocked since launch, or the MCP server is off (Settings → AI → Features).";
 
-/// Same formula as [`crate::mcp::server::default_socket_path`]:
-/// `~/Library/Application Support/app.memlore/mcp.sock`.
+/// Same formula as [`crate::mcp::server::default_socket_path`]. Production
+/// socket: `~/Library/Application Support/app.memlore/mcp.sock`; dev builds
+/// use `app.memlore.dev`.
 pub fn socket_path() -> PathBuf {
     let home = std::env::var_os("HOME").unwrap_or_default();
-    PathBuf::from(home).join("Library/Application Support/app.memlore/mcp.sock")
+    crate::app_identity::mcp_socket_path(Path::new(&home), crate::app_identity::APP_IDENTIFIER)
 }
 
 /// Connect / copy failure. Always the refused message + exit code 1 —

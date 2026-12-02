@@ -4,6 +4,7 @@ use tauri::menu::{AboutMetadata, MenuBuilder, MenuItem, PredefinedMenuItem, Subm
 use tauri::{Emitter, Listener, Manager};
 
 pub mod ai;
+mod app_identity;
 pub mod commands;
 #[cfg(target_os = "macos")]
 pub mod macos;
@@ -102,10 +103,26 @@ pub fn run() {
             // Tauri's runtime before anything below can start AI work.
             ai::runtime::set_runtime(tauri::async_runtime::handle().inner().clone());
 
+            // Fail closed on identity drift: the Keychain service, MCP socket
+            // and iCloud folder are compiled in, while the data dir follows
+            // the runtime config. A mismatch would mix dev and production data.
+            let runtime_identifier = &app.config().identifier;
+            if runtime_identifier != app_identity::APP_IDENTIFIER {
+                return Err(format!(
+                    "identity mismatch: Tauri config says {runtime_identifier} but this binary \
+                     was compiled for {}; refusing to start so dev and production data never mix",
+                    app_identity::APP_IDENTIFIER
+                )
+                .into());
+            }
+
+            // productName: "Memlore" in production, "Memlore Dev" in dev builds.
+            let app_name = app.package_info().name.clone();
+
             #[cfg(target_os = "macos")]
             {
                 let about_metadata = AboutMetadata {
-                    name: Some("Memlore".into()),
+                    name: Some(app_name.clone()),
                     // macOS About ignores authors/website/license; they live in credits.
                     credits: Some(
                         [
@@ -155,10 +172,11 @@ pub fn run() {
                     .separator()
                     .item(&sync_now_item)
                     .build()?;
-                let app_submenu = SubmenuBuilder::new(app, "Memlore")
+                let about_label = format!("About {app_name}");
+                let app_submenu = SubmenuBuilder::new(app, &app_name)
                     .item(&PredefinedMenuItem::about(
                         app,
-                        Some("About Memlore"),
+                        Some(&about_label),
                         Some(about_metadata),
                     )?)
                     .item(&check_updates_item)
@@ -484,6 +502,9 @@ pub fn run() {
             ));
             if let Some(main) = app.get_webview_window("main") {
                 let _ = commands::window_chrome::apply(&main.as_ref().window());
+                // Hidden by the overlay title bar, but shown in Mission
+                // Control and the Window menu.
+                let _ = main.set_title(&app_name);
             }
 
             // Phase 6 v2: idle-eviction tasks for the on-device embedder
