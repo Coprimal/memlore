@@ -241,7 +241,7 @@
     },
     "design_system": {
       "title": "Hệ thống thiết kế",
-      "hint": "Signature là giao diện đặc trưng của Memlore. Clean là giao diện tối giản, tương phản cao, có cả chế độ sáng và tối.",
+      "hint": "Signature là giao diện đặc trưng của Memlore. Clean là giao diện tối giản, tương phản cao. Clay là giao diện ấm áp, có chiều sâu, với các nút bấm mềm như đất sét. Mỗi giao diện đều có chế độ sáng và tối.",
       "radiogroup_label": "Hệ thống thiết kế",
       "signature": {
         "label": "Signature",

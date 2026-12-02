@@ -625,7 +625,7 @@
     "new_chat": "New",
     "new_chat_short": "New",
     "loading_sessions": "Loading…",
-    "empty_sessions": "No conversations yet. Click \"New chat\".",
+    "empty_sessions": "No conversations yet. Click \"New\".",
     "gate_no_provider": "Set up an AI provider to chat",
     "gate_privacy": "Accept the AI privacy notice to chat",
     "gate_open_settings": "Go to Providers",

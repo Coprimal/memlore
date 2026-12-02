@@ -625,7 +625,7 @@
     "new_chat": "Mới",
     "new_chat_short": "Mới",
     "loading_sessions": "Đang tải…",
-    "empty_sessions": "Chưa có cuộc trò chuyện nào. Bấm \"Trò chuyện mới\".",
+    "empty_sessions": "Chưa có cuộc trò chuyện nào. Bấm \"Mới\".",
     "gate_no_provider": "Thiết lập nhà cung cấp AI để chat",
     "gate_privacy": "Chấp nhận thông báo riêng tư AI để chat",
     "gate_open_settings": "Đi tới Nhà cung cấp",

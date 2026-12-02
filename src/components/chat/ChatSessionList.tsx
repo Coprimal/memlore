@@ -239,7 +239,7 @@ export function ChatSessionList({
               : readOnly
                 ? t('web_read_only.chat_empty_sessions')
                 : t('daily_chat.empty_sessions', {
-                    defaultValue: 'No conversations yet. Click "New chat".',
+                    defaultValue: 'No conversations yet. Click "New".',
                   })}
           </div>
         )}

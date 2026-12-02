@@ -5,6 +5,7 @@ import { Button } from '../common/Button'
 import { Tooltip } from '../common/Tooltip'
 import { useTranslation } from 'react-i18next'
 import { cn } from '../../lib/cn'
+import { getIntlLocale } from '../../lib/dates'
 import { useUiStore } from '../../stores/uiStore'
 
 /** One slide. `entry` is only present when the carousel is cross-entry (the
@@ -58,7 +59,7 @@ export function MediaGalleryCarousel({
   onClose,
   onOpenInEntries,
 }: MediaGalleryCarouselProps) {
-  const { t } = useTranslation('editor')
+  const { t, i18n } = useTranslation('editor')
   const [currentIndex, setCurrentIndex] = useState(() =>
     Math.min(initialIndex, Math.max(0, media.length - 1)),
   )
@@ -269,7 +270,7 @@ export function MediaGalleryCarousel({
             ) : null}
             <div className="text-2xs mt-2 flex items-center gap-1 text-white/60 tabular-nums">
               <Clock className="size-3" aria-hidden="true" />
-              {new Date(entry.date * 1000).toLocaleDateString()}
+              {new Date(entry.date * 1000).toLocaleDateString(getIntlLocale(i18n.language))}
             </div>
           </div>
         </div>

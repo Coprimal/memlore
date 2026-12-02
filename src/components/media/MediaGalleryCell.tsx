@@ -13,6 +13,7 @@ import type { GalleryMediaRow } from '../../lib/tauri'
 import { MediaAttachment } from './MediaAttachment'
 import { peekCachedMedia } from './mediaCache'
 import { cn } from '../../lib/cn'
+import { getIntlLocale } from '../../lib/dates'
 
 /**
  * Format a positive number of seconds as `m:ss`. Returns an empty string
@@ -128,7 +129,7 @@ export function MediaGalleryCell({
   onSelect,
   onLockedClick,
 }: MediaGalleryCellProps) {
-  const { t } = useTranslation('nav')
+  const { t, i18n } = useTranslation('nav')
   const isLockedPlaceholder = row.fileType === 'locked/placeholder'
   const isVideo = row.fileType.startsWith('video/')
   const isAudio = row.fileType.startsWith('audio/')
@@ -146,7 +147,7 @@ export function MediaGalleryCell({
   // give us "instant on hit, smooth on miss".
   const cacheHit = peekCachedMedia(row.id, true) !== null
 
-  const dateLabel = new Date(row.entryDate * 1000).toLocaleDateString()
+  const dateLabel = new Date(row.entryDate * 1000).toLocaleDateString(getIntlLocale(i18n.language))
   // Empty when the backend has no duration (e.g. audio metadata not yet
   // probed). We render the duration label only when present so audio cells
   // never show a placeholder "--:--".

@@ -1,7 +1,7 @@
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { useEffect, useRef, useState } from 'react'
-import { useTranslation } from 'react-i18next'
+import { Trans, useTranslation } from 'react-i18next'
 import { ArrowRight, ChevronDown, CloudDownload } from 'lucide-react'
 import { FirstTimeSetupWizard } from './FirstTimeSetupWizard'
 import { OnboardNewDeviceScreen } from './OnboardNewDeviceScreen'
@@ -45,6 +45,7 @@ import {
 } from '../../lib/tauri'
 import { AuthPageCard } from '../common/AuthPageCard'
 import { cn } from '../../lib/cn'
+import { DESKTOP_DOWNLOAD_URL } from '../../lib/links'
 
 export type Screen =
   | 'language'
@@ -630,7 +631,20 @@ export function WelcomeScreen({ onSetupSuccess, initialScreen = 'language' }: Pr
         {/* Primary path — set up a brand-new encrypted journal */}
         {isWeb ? (
           <p className="text-fg-secondary text-center text-sm" data-testid="web-create-vault-hint">
-            {t('web.createVaultOnDesktop')}
+            <Trans
+              i18nKey="web.createVaultOnDesktop"
+              ns="auth"
+              components={{
+                desktopLink: (
+                  <a
+                    href={DESKTOP_DOWNLOAD_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-accent underline-offset-2 hover:underline"
+                  />
+                ),
+              }}
+            />
           </p>
         ) : (
           <Button

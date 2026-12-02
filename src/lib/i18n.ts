@@ -70,6 +70,14 @@ const resources = {
   },
 } as const
 
+// Keep `<html lang>` on the active language (screen readers, hyphenation,
+// spell-check). Registered before `init` so its own `languageChanged` (the
+// persisted language) is caught too. Web tests run in node: no document.
+i18next.on('languageChanged', (lng) => {
+  if (typeof document === 'undefined') return
+  document.documentElement.lang = resolveSystemLanguage(lng)
+})
+
 i18next.use(initReactI18next).init({
   resources,
   lng: readPersistedLanguage(),
