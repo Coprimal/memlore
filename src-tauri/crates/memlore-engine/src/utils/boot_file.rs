@@ -912,8 +912,9 @@ mod tests {
     ///
     /// This is the regression guard for a total-data-loss path: `default()`
     /// means `mode=Unset`, which `startup_init` reads as a fresh install and
-    /// which ends in `wipe_db_files`. A single transient read error (EACCES,
-    /// EIO, a failing disk, a held lock) would have destroyed the vault.
+    /// which ends in `quarantine_db_files` (a deletion before that helper set
+    /// the database aside). A single transient read error (EACCES, EIO, a
+    /// failing disk, a held lock) would have destroyed the vault.
     ///
     /// Uses a **directory** at the boot-file path rather than `chmod 000`:
     /// `read_to_string` then fails deterministically with a non-`NotFound`

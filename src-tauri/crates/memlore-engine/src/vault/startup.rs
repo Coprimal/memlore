@@ -4,6 +4,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::db;
 use crate::utils;
@@ -23,7 +24,7 @@ pub enum StartupMode {
     /// Password mode is active — key_state stays empty, LockScreen handles unlock.
     PasswordLocked,
     /// Boot file exists but is invalid/unreadable. Vault on disk is left untouched;
-    /// frontend shows recovery instructions (24-word phrase). Never wipe.
+    /// frontend shows recovery instructions (24-word phrase). Never set aside.
     BootFileCorrupt,
 }
 
@@ -81,7 +82,7 @@ pub fn password_locked_placeholder(
 ///    `convert_to_password` call).
 ///
 /// 2. **Boot file exists but is invalid/unreadable** — return an in-memory
-///    placeholder and `BootFileCorrupt`. Never wipe the on-disk vault.
+///    placeholder and `BootFileCorrupt`. Never touch the on-disk vault.
 ///
 /// 3. **Boot file `mode == Password`** — the DB is SQLCipher-encrypted.
 ///    Return an in-memory placeholder connection and `PasswordLocked`.
@@ -128,11 +129,11 @@ pub fn startup_init(
     // value, or a mode=password file with zero unlock wraps — the exact
     // bricked-vault shape Phase 3's invariant now rejects). Swallowing that
     // Err into `BootFile::default()` would misread a corrupted-but-real vault
-    // as FirstLaunch, which falls through to the wipe-and-recreate path below
+    // as FirstLaunch, which falls through to the set-aside-and-recreate path below
     // — turning a recoverable "boot file needs manual repair" situation into
     // silent data loss. Instead return `BootFileCorrupt` with an in-memory
     // placeholder so the app window can open and the frontend can guide the
-    // user to recover with the 24-word phrase — never wipe.
+    // user to recover with the 24-word phrase — never set the vault aside.
     let boot = match utils::boot_file::load(&boot_path) {
         Ok(b) => b,
         Err(e) => {
@@ -170,25 +171,27 @@ pub fn startup_init(
     // Open (or create) the DB with the bootstrap SQLCipher key. Every file DB
     // is created encrypted from page 1 so that PRAGMA rekey can later rotate
     // it to the real HKDF-derived user key. A plain-SQLite DB from before this
-    // patch is wiped and recreated automatically.
-    let conn = open_bootstrap_or_wipe(db_path, &db_path_str)?;
+    // patch (or a keyed DB whose boot file is gone) is set aside, never
+    // deleted, and a fresh one is created.
+    let conn = open_bootstrap_or_set_aside(db_path, &db_path_str)?;
 
     // Check for a failed encryption setup: encryption_mode=password without a
     // boot file means setup_first_time crashed after writing settings but before
     // writing the boot file. The real PRAGMA rekey never ran — the DB is still
-    // bootstrap-encrypted. Wipe and start fresh.
+    // bootstrap-encrypted. Set it aside and start fresh.
     let early_enc_mode = db::get_encryption_mode(&conn)
         .map_err(|e| format!("Failed to read encryption_mode: {e}"))?;
 
     if early_enc_mode == db::EncryptionMode::Password {
         log::warn!(
             "Detected encryption_mode=password without boot file — setup_first_time likely \
-             crashed mid-flight. Wiping DB and returning FirstLaunch."
+             crashed mid-flight. Setting the DB aside and returning FirstLaunch."
         );
         drop(conn);
-        wipe_db_files(db_path)?;
-        let conn = db::open_with_key(&db_path_str, &db::BOOTSTRAP_SQLCIPHER_KEY)
-            .map_err(|e| format!("Failed to recreate database after failed-setup wipe: {e}"))?;
+        quarantine_db_files(db_path)?;
+        let conn = db::open_with_key(&db_path_str, &db::BOOTSTRAP_SQLCIPHER_KEY).map_err(|e| {
+            format!("Failed to recreate database after setting aside a failed setup: {e}")
+        })?;
         if let Err(e) = hooks.wipe_biometric_keychain() {
             log::warn!("Failed to wipe biometric Keychain on failed-setup wipe: {e}");
         }
@@ -198,7 +201,7 @@ pub fn startup_init(
     // Detect orphaned crypto-material from a crashed setup. If wrapped_key +
     // password_hash + encryption_mode=password are all present but enc_enabled
     // is absent, the DB is still bootstrap-encrypted with no valid user key.
-    // Wipe it so the user can start fresh.
+    // Set it aside so the user can start fresh.
     let has_wrapped = db::get_setting(&conn, db::WRAPPED_ENCRYPTION_KEY_KEY)
         .map_err(|e| format!("Failed to read wrapped_encryption_key: {e}"))?
         .is_some_and(|s| !s.is_empty());
@@ -211,12 +214,13 @@ pub fn startup_init(
         log::warn!(
             "Detected orphaned password-mode crypto material (wrapped_key + password_hash + \
              encryption_mode=password set, no boot file). \
-             setup_first_time likely crashed. Wiping DB and returning FirstLaunch."
+             setup_first_time likely crashed. Setting the DB aside and returning FirstLaunch."
         );
         drop(conn);
-        wipe_db_files(db_path)?;
-        let conn = db::open_with_key(&db_path_str, &db::BOOTSTRAP_SQLCIPHER_KEY)
-            .map_err(|e| format!("Failed to recreate database after orphan-wipe: {e}"))?;
+        quarantine_db_files(db_path)?;
+        let conn = db::open_with_key(&db_path_str, &db::BOOTSTRAP_SQLCIPHER_KEY).map_err(|e| {
+            format!("Failed to recreate database after setting aside orphaned setup: {e}")
+        })?;
         if let Err(e) = hooks.wipe_biometric_keychain() {
             log::warn!("Failed to wipe biometric Keychain on orphan-wipe: {e}");
         }
@@ -231,26 +235,73 @@ pub fn startup_init(
     Ok((conn, StartupMode::FirstLaunch))
 }
 
-/// Wipe the DB file and its WAL/SHM siblings from disk.
-fn wipe_db_files(db_path: &Path) -> Result<(), String> {
-    for suffix in &["", "-wal", "-shm"] {
-        let mut p = db_path.to_owned();
-        p.set_file_name(format!(
-            "{}{}",
-            db_path.file_name().unwrap_or_default().to_string_lossy(),
-            suffix
-        ));
-        if p.exists() {
-            fs::remove_file(&p).map_err(|e| format!("Failed to wipe {}: {e}", p.display()))?;
+/// Set the DB file and its WAL/SHM siblings aside: rename them to
+/// `<db file name>.quarantined-<unix seconds>` (the siblings get `-wal` /
+/// `-shm` appended to that base). Never deletes and never overwrites: the
+/// timestamp is bumped until all three target names are free. Siblings are
+/// renamed first and the main file last, so a crash part-way leaves the main
+/// file in place (it is set aside again on the next launch). A rename error
+/// is returned to the caller.
+///
+/// TODO(later): see `docs/LATER.md` "Wave 2.1": recovery screen for a
+/// set-aside database and user-driven cleanup of set-aside files.
+fn quarantine_db_files(db_path: &Path) -> Result<(), String> {
+    let name = db_path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let sibling = |file_name: String| db_path.with_file_name(file_name);
+    // `Ok` = the name is taken (any kind of entry, even a dangling symlink);
+    // `NotFound` = free; any other error is returned rather than guessed.
+    let is_taken = |path: &Path| match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("Failed to check {}: {e}", path.display())),
+    };
+
+    let mut ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let base = loop {
+        let base = format!("{name}.quarantined-{ts}");
+        let mut free = true;
+        for suffix in ["", "-wal", "-shm"] {
+            if is_taken(&sibling(format!("{base}{suffix}")))? {
+                free = false;
+                break;
+            }
         }
+        if free {
+            break base;
+        }
+        ts += 1;
+    };
+
+    for suffix in ["-wal", "-shm", ""] {
+        let from = sibling(format!("{name}{suffix}"));
+        if !is_taken(&from)? {
+            continue;
+        }
+        let to = sibling(format!("{base}{suffix}"));
+        fs::rename(&from, &to).map_err(|e| {
+            format!(
+                "Failed to set aside {} as {}: {e}",
+                from.display(),
+                to.display()
+            )
+        })?;
+        log::warn!("startup: set aside {} as {}", from.display(), to.display());
     }
     Ok(())
 }
 
 /// Open the file DB with the bootstrap SQLCipher key. If the key is rejected
-/// (legacy plain-SQLite DB created before the bootstrap-key patch), wipe the
-/// file and recreate it as a fresh bootstrap-encrypted DB.
-fn open_bootstrap_or_wipe(
+/// (legacy plain-SQLite DB created before the bootstrap-key patch, or a DB
+/// keyed with a real key whose boot file is gone), set the file aside and
+/// create a fresh bootstrap-encrypted DB.
+fn open_bootstrap_or_set_aside(
     db_path: &Path,
     db_path_str: &str,
 ) -> Result<rusqlite::Connection, String> {
@@ -260,12 +311,13 @@ fn open_bootstrap_or_wipe(
             if db_path.exists() {
                 log::warn!(
                     "Failed to open DB with bootstrap key (legacy plain-SQLite?): {e}. \
-                     Wiping and recreating."
+                     Setting it aside and recreating."
                 );
-                wipe_db_files(db_path)?;
+                quarantine_db_files(db_path)?;
             }
-            db::open_with_key(db_path_str, &db::BOOTSTRAP_SQLCIPHER_KEY)
-                .map_err(|e| format!("Failed to recreate database after legacy wipe: {e}"))
+            db::open_with_key(db_path_str, &db::BOOTSTRAP_SQLCIPHER_KEY).map_err(|e| {
+                format!("Failed to recreate database after setting the old one aside: {e}")
+            })
         }
     }
 }
@@ -377,12 +429,12 @@ mod startup_tests {
         assert_eq!(enc_mode, db::EncryptionMode::Unset);
     }
 
-    // ── Test 2: encryption_mode=password without boot file → wipe + FirstLaunch ─
+    // ── Test 2: encryption_mode=password without boot file → set aside + FirstLaunch
     //
     // If setup_first_time crashed after writing settings but before writing the
     // boot file, encryption_mode=password is in the DB but no boot file exists.
     // The real PRAGMA rekey never ran — DB is still bootstrap-encrypted.
-    // startup_init must wipe and return FirstLaunch.
+    // startup_init must set the DB aside and return FirstLaunch.
 
     #[test]
     fn startup_failed_setup_without_boot_file_returns_first_launch() {
@@ -399,15 +451,16 @@ mod startup_tests {
         assert_eq!(
             mode,
             StartupMode::FirstLaunch,
-            "encryption_mode=password without boot file means failed setup — must wipe and return FirstLaunch"
+            "encryption_mode=password without boot file means failed setup — must set aside and return FirstLaunch"
         );
     }
 
-    // ── Test 3: orphaned crypto markers without boot file → wipe + FirstLaunch ──
+    // ── Test 3: orphaned crypto markers without boot file → set aside + FirstLaunch
     //
     // setup_first_time crashed mid-flight: wrapped_key + password_hash +
     // encryption_mode=password are present but no boot file was written. DB is
-    // still bootstrap-encrypted. startup_init must wipe and return FirstLaunch.
+    // still bootstrap-encrypted. startup_init must set the DB aside and return
+    // FirstLaunch.
     #[test]
     fn startup_wipes_orphaned_password_mode_markers_returns_first_launch() {
         let (_dir, db_path) = temp_db();
@@ -432,22 +485,22 @@ mod startup_tests {
         assert_eq!(
             mode,
             StartupMode::FirstLaunch,
-            "orphaned crypto markers without boot file must wipe and return FirstLaunch"
+            "orphaned crypto markers without boot file must set aside and return FirstLaunch"
         );
-        // After wipe the new DB is clean.
+        // After the set-aside the new DB is clean.
         assert_eq!(
             db::get_encryption_mode(&conn).expect("read mode"),
             db::EncryptionMode::Unset,
-            "wiped DB must have Unset encryption_mode"
+            "recreated DB must have Unset encryption_mode"
         );
     }
 
     #[test]
     fn startup_does_not_self_heal_when_encryption_mode_missing() {
-        // The orphan-wipe requires ALL three password-mode markers
+        // The orphan set-aside requires ALL three password-mode markers
         // (wrapped_key + hash + encryption_mode=password). A DB with
         // wrapped_key + hash but missing mode is ambiguous — fall through to
-        // FirstLaunch rather than silently wiping.
+        // FirstLaunch rather than silently setting the DB aside.
         let (_dir, db_path) = temp_db();
         {
             let conn = db::open_with_key(&db_path.to_string_lossy(), &db::BOOTSTRAP_SQLCIPHER_KEY)
@@ -583,14 +636,14 @@ mod startup_tests {
         );
     }
 
-    // ── Test 7: corrupted (not absent) boot file → BootFileCorrupt, never wipe ──
+    // ── Test 7: corrupted (not absent) boot file → BootFileCorrupt, never set aside
     //
     // Phase 3 regression guard (updated): `utils::boot_file::load()` returns
     // `Err` for a boot file that EXISTS but is invalid — e.g. `mode=password`
     // with neither `wrapped_key` nor `os_kek_wrapped_master` (zero unlock
     // methods, the exact bricked shape `save()` now refuses to write).
     // Swallowing that `Err` into `BootFile::default()` (mode=Unset) used to
-    // route into wipe-and-recreate. Propagating `Err` out of `startup_init`
+    // route into set-aside-and-recreate. Propagating `Err` out of `startup_init`
     // then panicked the process before any window opened. Correct behaviour:
     // return `Ok(BootFileCorrupt)` with an in-memory placeholder and leave
     // the on-disk vault untouched so the frontend can show recovery UI.
@@ -598,7 +651,7 @@ mod startup_tests {
     fn startup_corrupted_boot_file_fails_loudly_without_wiping() {
         let (_dir, db_path) = temp_db();
         // Pre-seed exactly the orphaned password-mode markers from the
-        // sibling wipe test — this is the state that would have been wiped.
+        // sibling set-aside test — this is the state that would have been set aside.
         {
             let conn = db::open_with_key(&db_path.to_string_lossy(), &db::BOOTSTRAP_SQLCIPHER_KEY)
                 .expect("open bootstrap for pre-seed");
@@ -638,18 +691,80 @@ mod startup_tests {
         );
 
         // The database must be untouched — re-open with the bootstrap key and
-        // confirm the pre-seeded markers survived (a wipe would reset
+        // confirm the pre-seeded markers survived (a set-aside would reset
         // encryption_mode to Unset and drop the settings).
         let conn = db::open_with_key(&db_path.to_string_lossy(), &db::BOOTSTRAP_SQLCIPHER_KEY)
             .expect("re-open bootstrap after BootFileCorrupt startup_init");
         assert_eq!(
             db::get_encryption_mode(&conn).expect("read mode"),
             db::EncryptionMode::Password,
-            "database must NOT have been wiped — encryption_mode must survive"
+            "database must NOT have been set aside — encryption_mode must survive"
         );
         assert!(
             db::is_password_hash_set(&conn).expect("read password hash marker"),
             "pre-seeded password hash marker must survive BootFileCorrupt startup"
+        );
+    }
+
+    // ── Test 8: keyed DB without boot file → set aside, never destroyed ──────
+    //
+    // A journal whose boot file is lost (partial restore, cleaner tool, a copy
+    // of only the .db) is keyed with a real key, so the bootstrap key cannot
+    // open it. startup_init still returns FirstLaunch on a fresh database, but
+    // the old file must be set aside as `<db>.quarantined-<unix seconds>` and
+    // still open with its own key — never deleted.
+    #[test]
+    fn startup_never_destroys_a_database_it_cannot_open() {
+        let (dir, db_path) = temp_db();
+        let real_key = [0x5au8; 32];
+        {
+            let conn = db::open_with_key(&db_path.to_string_lossy(), &real_key)
+                .expect("open with real key");
+            db::set_setting(&conn, "v1_probe", "survives").expect("seed row");
+        }
+        assert!(
+            !crate::utils::boot_file::boot_path(&db_path).exists(),
+            "pre-condition: no boot file"
+        );
+
+        let ks = EncryptionKeyState::new();
+        let (conn, mode) = startup_init(&db_path, &ks, &NoopHooks).expect("startup_init failed");
+        drop(conn);
+
+        // (a) Still routed to onboarding.
+        assert_eq!(mode, StartupMode::FirstLaunch);
+
+        // (b) A fresh database opens at db_path with the bootstrap key.
+        db::open_with_key(&db_path.to_string_lossy(), &db::BOOTSTRAP_SQLCIPHER_KEY)
+            .expect("fresh database must open with the bootstrap key");
+
+        // (c) Exactly one set-aside main file, still keyed and still holding
+        // the seeded row. -wal/-shm siblings are ignored.
+        let prefix = format!(
+            "{}.quarantined-",
+            db_path.file_name().unwrap().to_string_lossy()
+        );
+        let quarantined: Vec<std::path::PathBuf> = std::fs::read_dir(dir.path())
+            .expect("read temp dir")
+            .map(|e| e.expect("dir entry").path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(|n| n.strip_prefix(prefix.as_str()))
+                    .is_some_and(|ts| !ts.is_empty() && ts.bytes().all(|b| b.is_ascii_digit()))
+            })
+            .collect();
+        assert_eq!(
+            quarantined.len(),
+            1,
+            "expected exactly one `{prefix}<digits>` file beside the database, found {quarantined:?}"
+        );
+        let old = db::open_with_key(&quarantined[0].to_string_lossy(), &real_key)
+            .expect("set-aside database must still open with its original key");
+        assert_eq!(
+            db::get_setting(&old, "v1_probe").expect("read seeded row"),
+            Some("survives".to_owned()),
+            "set-aside database must still hold the seeded row"
         );
     }
 }

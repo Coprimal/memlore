@@ -258,7 +258,6 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   'geocode_reverse',
   'geocode_search',
   'get_mapkit_token',
-  'read_image_exif',
   'update_entry_weather',
   'update_location_alias',
   // TODO(later): see docs/LATER.md - Basemap

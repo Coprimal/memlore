@@ -9,6 +9,8 @@ type BaseProps = {
   disabled?: boolean
   autoFocus?: boolean
   autoComplete?: string
+  autoCorrect?: string
+  autoCapitalize?: string
   maxLength?: number
   spellCheck?: boolean
   role?: 'combobox' | 'searchbox'
@@ -63,6 +65,8 @@ export const TextInput = forwardRef<HTMLInputElement | HTMLTextAreaElement, Text
       disabled,
       autoFocus,
       autoComplete,
+      autoCorrect,
+      autoCapitalize,
       maxLength,
       spellCheck,
       onBlur,
@@ -92,6 +96,8 @@ export const TextInput = forwardRef<HTMLInputElement | HTMLTextAreaElement, Text
           disabled={disabled}
           autoFocus={autoFocus}
           autoComplete={autoComplete}
+          autoCorrect={autoCorrect}
+          autoCapitalize={autoCapitalize}
           maxLength={maxLength}
           spellCheck={spellCheck}
           aria-label={ariaLabel}
@@ -116,6 +122,8 @@ export const TextInput = forwardRef<HTMLInputElement | HTMLTextAreaElement, Text
         disabled={disabled}
         autoFocus={autoFocus}
         autoComplete={autoComplete}
+        autoCorrect={autoCorrect}
+        autoCapitalize={autoCapitalize}
         maxLength={maxLength}
         spellCheck={spellCheck}
         role={role}

@@ -241,7 +241,7 @@
     },
     "design_system": {
       "title": "Design system",
-      "hint": "Signature is the expressive Memlore look. Clean is a plain, high-contrast interface with light and dark modes.",
+      "hint": "Signature is the expressive Memlore look. Clean is a plain, high-contrast interface. Clay is a warm, tactile look with soft clay controls. Each has light and dark modes.",
       "radiogroup_label": "Design system",
       "signature": {
         "label": "Signature",

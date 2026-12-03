@@ -773,7 +773,6 @@ pub fn run() {
             commands::media::pick_videos_from_library,
             commands::media::ensure_video_thumbnail,
             commands::media::pick_files_to_attach,
-            commands::media::read_image_exif,
             commands::media::collect_entry_exif_dates,
             commands::media::collect_entry_exif_locations,
             commands::media::list_all_media_paged,

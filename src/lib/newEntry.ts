@@ -29,3 +29,19 @@ export function triggerNewEntry() {
     window.dispatchEvent(new CustomEvent('memlore:new-entry'))
   })
 }
+
+// One-shot "put the caret in the title" handoff from EntryList's blank New
+// Entry path to the EditorPanel that opens the new entry. Plain module state:
+// uiStore is persisted and must not carry it.
+let pendingTitleFocusEntryId: string | null = null
+
+export function requestTitleFocus(entryId: string) {
+  pendingTitleFocusEntryId = entryId
+}
+
+/** True once, and only for the id the request was made for; any other id leaves it pending. */
+export function consumeTitleFocus(entryId: string): boolean {
+  if (pendingTitleFocusEntryId !== entryId) return false
+  pendingTitleFocusEntryId = null
+  return true
+}

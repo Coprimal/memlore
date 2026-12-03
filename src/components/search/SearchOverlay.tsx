@@ -203,9 +203,17 @@ function SearchOverlayContent({
               <Search className="size-6" strokeWidth={1.75} />
             )}
           </span>
+          {/* type="text" + autocorrect off: one Escape closes the overlay
+              (WebKit's autocorrect bubble and type=search clearing ate two).
+              TODO(later): docs/LATER.md — search overlay has no clear control now that the field is type="text". */}
           <TextInput
             ref={inputRef as React.Ref<HTMLInputElement>}
-            type="search"
+            type="text"
+            role="searchbox"
+            autoCorrect="off"
+            autoCapitalize="off"
+            autoComplete="off"
+            spellCheck={false}
             aria-label={t('search.input_aria')}
             placeholder={t('search.input_placeholder')}
             value={query}

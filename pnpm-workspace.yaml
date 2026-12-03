@@ -17,3 +17,8 @@ ignoredBuiltDependencies:
   - core-js@3.49.0
 
 managePackageManagerVersions: false
+
+overrides:
+  # TODO(later): remove when jsPDF ships a fixed dompurify, see docs/LATER.md
+  # ("Remove the `dompurify` override when jsPDF ships a fixed version").
+  dompurify: ^3.4.17
