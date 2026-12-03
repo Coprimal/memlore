@@ -4,6 +4,32 @@ Developer-facing release notes for both platforms. `## v…` sections are the de
 
 Versions follow semver, per platform. Desktop bumps count changes under `src/`, `src-tauri/`, `public/`, `index.html`, `vite.config.ts` and `package.json`; web bumps count `web/`, `workers/web-auth/`, `src/`, `public/`, the `memlore-core` and `memlore-wasm` crates and `package.json`. `website/`, `mockup/`, `docs/` and `e2e/` count for neither.
 
+## v0.3.0 (2026-12-03)
+
+### Added
+
+- **Open-source licenses in About.** About shows the copyright, the AGPL notice and links to the source, privacy policy and terms, and opens a searchable list of every bundled component with its license, source and attribution. [#d5679e51](https://github.com/Coprimal/memlore/commit/d5679e51) [#aae88325](https://github.com/Coprimal/memlore/commit/aae88325)
+- **Model licenses before download.** The on-device model pickers show each model's license, and Gemma 4 models ask you to review their Apache 2.0 license first; the acknowledgement is stored locally and not synced. [#d5679e51](https://github.com/Coprimal/memlore/commit/d5679e51)
+
+### Improved
+
+- **New Entry puts the caret in the title.** A blank new entry focuses its title as soon as it opens. [#ba2b28a4](https://github.com/Coprimal/memlore/commit/ba2b28a4)
+- **One Escape closes search.** The search field no longer shows WebKit's autocorrect bubble, which used to swallow the first Escape. [#ba2b28a4](https://github.com/Coprimal/memlore/commit/ba2b28a4)
+- **Dates and language follow the app language.** Media gallery dates use the app's locale, `<html lang>` tracks the chosen language, the design-system hint mentions Clay, and the empty chat list names the "New" button correctly. [#8b247c0e](https://github.com/Coprimal/memlore/commit/8b247c0e)
+- **Links point to Coprimal.** The updater endpoint, About links and the repository URL now use `github.com/Coprimal/memlore` (the old `MemloreApp` URLs still redirect). [#5c297505](https://github.com/Coprimal/memlore/commit/5c297505)
+
+### Fixed
+
+- **A database that cannot be opened is set aside, never deleted.** When startup has to recreate the vault database (a legacy unencrypted file, or a keyed database whose boot file is gone), the old file and its WAL/SHM siblings are renamed to `*.quarantined-<timestamp>` instead of being wiped. [#7869a1a1](https://github.com/Coprimal/memlore/commit/7869a1a1)
+- **Smaller attack surface.** The unused `read_image_exif` command, which read EXIF from any path the webview passed, is removed. [#7869a1a1](https://github.com/Coprimal/memlore/commit/7869a1a1)
+- **Dependency security updates.** `i18next` is updated and `dompurify` is pinned to a fixed version. [#ba2b28a4](https://github.com/Coprimal/memlore/commit/ba2b28a4)
+
+### Internal
+
+- **Shared engine.** Vault lifecycle, sync, locks and onboarding moved into the `memlore-engine` crate, behaviour-preserving, so the upcoming mobile app runs the same code. [#b12f7d95](https://github.com/Coprimal/memlore/commit/b12f7d95) [#a9251c58](https://github.com/Coprimal/memlore/commit/a9251c58) [#5b1271c6](https://github.com/Coprimal/memlore/commit/5b1271c6)
+- **Dev builds use their own vault.** `pnpm tauri dev` and `pnpm tauri build --debug` run as "Memlore Dev" (`app.memlore.dev`), with their own data dir, Keychain item and iCloud folder. [#d656d847](https://github.com/Coprimal/memlore/commit/d656d847) [#0d3d9923](https://github.com/Coprimal/memlore/commit/0d3d9923)
+- **License inventory.** `THIRD_PARTY_NOTICES.md` is generated from the dependency tree, and the release scripts refuse to ship when it is stale. [#83fb66b4](https://github.com/Coprimal/memlore/commit/83fb66b4) [#d5679e51](https://github.com/Coprimal/memlore/commit/d5679e51)
+
 ## web-v0.2.4 (2026-10-16)
 
 ### Improved

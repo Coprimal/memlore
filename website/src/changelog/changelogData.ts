@@ -28,6 +28,32 @@ export type ChangelogRelease = {
 /** Newest release first. */
 export const releases: ChangelogRelease[] = [
   {
+    version: '0.3.0',
+    date: '2026-12-03',
+    items: [
+      {
+        kind: 'new',
+        text: 'About now lists every open-source component Memlore is built with, with its license, and links to the source code, privacy policy and terms.',
+      },
+      {
+        kind: 'new',
+        text: 'On-device AI models show their license before you download them.',
+      },
+      {
+        kind: 'fixed',
+        text: 'Your journal is safer: if Memlore ever has to start a fresh database, it keeps the old file aside instead of deleting it.',
+      },
+      {
+        kind: 'improved',
+        text: 'A new blank entry puts the cursor straight in the title, and a single Escape closes search.',
+      },
+      {
+        kind: 'improved',
+        text: 'Dates in the media gallery follow your app language, plus small wording fixes in English and Vietnamese.',
+      },
+    ],
+  },
+  {
     version: '0.2.4',
     date: '2026-10-16',
     platform: 'web',
