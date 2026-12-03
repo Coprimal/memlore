@@ -47,7 +47,7 @@ concurrency:
 jobs:
   build-and-test:
     name: Build & Test Web Companion
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 45
     outputs:
       worker_changed: ${{ steps.release.outputs.worker_changed }}
