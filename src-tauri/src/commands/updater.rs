@@ -15,7 +15,7 @@ use serde::Serialize;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Manager, Runtime, State};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 /// The plugin's `.check()` has no timeout of its own, and it runs on the
@@ -133,15 +133,61 @@ pub async fn install_update<R: Runtime>(app: AppHandle<R>) -> Result<(), String>
     let download = {
         let on_chunk = progress.clone();
         let on_finish = progress.clone();
+        let chunk_app = app.clone();
+        let finish_app = app.clone();
         let update = &update;
+        let mut downloaded: u64 = 0;
+        let mut last_emitted: Option<u64> = None;
         async move {
             update
-                .download_and_install(move |_, _| on_chunk.touch(), move || on_finish.finish())
+                .download_and_install(
+                    move |chunk_len, total| {
+                        on_chunk.touch();
+                        downloaded += chunk_len as u64;
+                        // Throttled: a chunk is a few KB, so one event each
+                        // would flood the webview with thousands of IPC calls.
+                        if last_emitted
+                            .is_none_or(|prev| downloaded - prev >= PROGRESS_EMIT_STEP_BYTES)
+                        {
+                            last_emitted = Some(downloaded);
+                            emit_progress(&chunk_app, downloaded, total, false);
+                        }
+                    },
+                    move || {
+                        on_finish.finish();
+                        emit_progress(&finish_app, 0, None, true);
+                    },
+                )
                 .await
                 .map_err(|e| e.to_string())
         }
     };
     with_stall_watchdog(&progress, DOWNLOAD_STALL_TIMEOUT, download).await
+}
+
+/// Emit at most once per this many downloaded bytes.
+const PROGRESS_EMIT_STEP_BYTES: u64 = 256 * 1024;
+
+/// `updater:download-progress` payload, read by `installUpdate` in
+/// `src/hooks/useUpdater.ts` for the footer. `total` is `None` when the server
+/// sent no Content-Length; `done` marks the switch to verify-and-install.
+#[derive(Clone, Serialize)]
+struct DownloadProgressPayload {
+    downloaded: u64,
+    total: Option<u64>,
+    done: bool,
+}
+
+fn emit_progress<R: Runtime>(app: &AppHandle<R>, downloaded: u64, total: Option<u64>, done: bool) {
+    // Cosmetic: a failed emit must never fail the install.
+    let _ = app.emit(
+        "updater:download-progress",
+        DownloadProgressPayload {
+            downloaded,
+            total,
+            done,
+        },
+    );
 }
 
 /// When the download last moved, or `None` once it has finished. Written by the

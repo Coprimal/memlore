@@ -1,24 +1,33 @@
 import { useState } from 'react'
 import { MapPin, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { createLocationAlias } from '../../lib/tauri'
-import { buildLocationAliasDraft } from '../../lib/locationCoords'
+import { createLocationAlias, updateLocationAlias } from '../../lib/tauri'
+import { buildLocationAliasDraft, suggestionFromStoredLocation } from '../../lib/locationCoords'
 import type { GeocodeSuggestion } from '../../types/geocoding'
+import type { LocationAlias } from '../../types/location'
 import { LocationAliasCreateForm } from '../common/LocationAliasCreateForm'
 import { Button } from '../common/Button'
 import { cn } from '../../lib/cn'
 
 interface AddLocationPopupProps {
-  onSave: () => void
+  /** Edit this saved location instead of adding a new one. */
+  alias?: LocationAlias
+  onSave: (saved: LocationAlias) => void
   onClose: () => void
 }
 
-export function AddLocationPopup({ onSave, onClose }: AddLocationPopupProps) {
+export function AddLocationPopup({ alias, onSave, onClose }: AddLocationPopupProps) {
   const { t } = useTranslation('settings')
 
-  const [label, setLabel] = useState('')
-  const [query, setQuery] = useState('')
-  const [selectedSuggestion, setSelectedSuggestion] = useState<GeocodeSuggestion | null>(null)
+  const [label, setLabel] = useState(alias?.label ?? '')
+  const [query, setQuery] = useState(alias?.address ?? '')
+  // The stored place counts as picked, so saving a label-only edit keeps its
+  // coordinates.
+  const [selectedSuggestion, setSelectedSuggestion] = useState<GeocodeSuggestion | null>(() =>
+    alias
+      ? suggestionFromStoredLocation(alias.label, alias.address, alias.latitude, alias.longitude)
+      : null,
+  )
   const [isSaving, setIsSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -32,14 +41,28 @@ export function AddLocationPopup({ onSave, onClose }: AddLocationPopupProps) {
     setIsSaving(true)
     setError(null)
     try {
-      await createLocationAlias(draft.label, draft.address, draft.latitude, draft.longitude)
-      onSave()
+      const saved = alias
+        ? await updateLocationAlias(
+            alias.id,
+            draft.label,
+            draft.address,
+            draft.latitude,
+            draft.longitude,
+            // Omitted, the backend resets the radius to its 100 m default.
+            alias.radius_meters,
+          )
+        : await createLocationAlias(draft.label, draft.address, draft.latitude, draft.longitude)
+      onSave(saved)
     } catch {
       setError(t('location.savedLocationsSection.addPopup.saveError'))
     } finally {
       setIsSaving(false)
     }
   }
+
+  const title = alias
+    ? t('location.savedLocationsSection.addPopup.editTitle')
+    : t('location.savedLocationsSection.addPopup.title')
 
   return (
     <div
@@ -48,12 +71,10 @@ export function AddLocationPopup({ onSave, onClose }: AddLocationPopupProps) {
         'flex flex-col gap-3',
       )}
       role="dialog"
-      aria-label={t('location.savedLocationsSection.addPopup.title')}
+      aria-label={title}
     >
       <div className="flex items-center justify-between">
-        <span className="text-fg text-sm font-semibold">
-          {t('location.savedLocationsSection.addPopup.title')}
-        </span>
+        <span className="text-fg text-sm font-semibold">{title}</span>
         <button
           type="button"
           onClick={onClose}
@@ -69,7 +90,7 @@ export function AddLocationPopup({ onSave, onClose }: AddLocationPopupProps) {
       </div>
 
       <LocationAliasCreateForm
-        idPrefix="add-loc"
+        idPrefix={alias ? `edit-loc-${alias.id}` : 'add-loc'}
         label={label}
         query={query}
         selectedSuggestion={selectedSuggestion}

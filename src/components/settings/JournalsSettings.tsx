@@ -1,6 +1,14 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { EyeOff, LockKeyhole, LockKeyholeOpen, Pencil, Plus, Trash2 } from 'lucide-react'
+import {
+  AlertTriangle,
+  EyeOff,
+  LockKeyhole,
+  LockKeyholeOpen,
+  Pencil,
+  Plus,
+  Trash2,
+} from 'lucide-react'
 import { emitJournalsChanged, useJournals } from '../../hooks/useJournals'
 import { emitEntriesChanged } from '../../hooks/useEntries'
 import { useSecondLock } from '../../hooks/useSecondLock'
@@ -9,6 +17,7 @@ import { useCapabilities } from '../../hooks/useCapabilities'
 import { RestoredScroll } from '../common/RestoredScroll'
 import { Button } from '../common/Button'
 import { DeleteConfirmModal } from '../common/DeleteConfirmModal'
+import { Modal } from '../common/Modal'
 import { JournalForm } from '../journals/JournalForm'
 import { JournalColorBadge } from '../journals/JournalColorBadge'
 import { SecondLockIntroModal } from '../common/SecondLockIntroModal'
@@ -42,7 +51,11 @@ export function JournalsSettings() {
 
   const [deleteTarget, setDeleteTarget] = useState<Journal | null>(null)
   const [deleteEntryCount, setDeleteEntryCount] = useState(0)
-  const [deleteError, setDeleteError] = useState<string | null>(null)
+  /** Why the last delete failed, shown in its own dialog after the confirm closes. */
+  const [deleteFailure, setDeleteFailure] = useState<string | null>(null)
+  /** The journal being deleted: the confirm is gone, so its row's button is
+   *  what stops a second delete of the same journal. */
+  const [deletingId, setDeletingId] = useState<string | null>(null)
 
   const closeForm = () => {
     setShowForm(false)
@@ -89,19 +102,24 @@ export function JournalsSettings() {
 
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return
+    const target = deleteTarget
+    // The confirm closes at once; a refusal (e.g. the only journal) gets its
+    // own dialog instead of a line of red text in the confirm.
+    setDeleteTarget(null)
+    setDeletingId(target.id)
     try {
-      setDeleteError(null)
-      await deleteJournal(deleteTarget.id)
-      setDeleteTarget(null)
+      await deleteJournal(target.id)
     } catch (err: unknown) {
       const code = taxonomyErrorCode(err)
-      setDeleteError(
+      setDeleteFailure(
         code
           ? t(`journals_section.errors.${code}`)
           : err instanceof Error
             ? err.message
             : t('journals_section.delete_failed'),
       )
+    } finally {
+      setDeletingId(null)
     }
   }
 
@@ -267,6 +285,7 @@ export function JournalsSettings() {
                           size="md"
                           className="h-8! w-8! shrink-0 justify-center px-0!"
                           aria-label={t('journals_section.delete_aria', { name: journal.name })}
+                          disabled={deletingId === journal.id}
                           onClick={() => void handleDeleteClick(journal)}
                         >
                           <Trash2 className="text-danger size-4" />
@@ -331,13 +350,27 @@ export function JournalsSettings() {
               )}
             </>
           }
-          error={deleteError}
-          onCancel={() => {
-            setDeleteTarget(null)
-            setDeleteError(null)
-          }}
+          onCancel={() => setDeleteTarget(null)}
           onConfirm={handleConfirmDelete}
         />
+      )}
+
+      {deleteFailure != null && (
+        <Modal onClose={() => setDeleteFailure(null)} maxWidth={420}>
+          <Modal.Header description={deleteFailure}>
+            <span className="flex items-center gap-2">
+              <AlertTriangle className="text-danger size-5 shrink-0" aria-hidden />
+              <span className="font-title text-xl font-semibold">
+                {t('journals_section.delete_failed_title')}
+              </span>
+            </span>
+          </Modal.Header>
+          <Modal.Footer>
+            <Button variant="primary" size="sm" onClick={() => setDeleteFailure(null)}>
+              {t('journals_section.ok')}
+            </Button>
+          </Modal.Footer>
+        </Modal>
       )}
 
       <SecondLockIntroModal

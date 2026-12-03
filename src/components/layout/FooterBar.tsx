@@ -12,6 +12,7 @@ import {
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useActiveTab, useActiveView, useSelectedEntryId } from '../../hooks/useActiveTab'
+import { useAppVersion } from '../../hooks/useAppVersion'
 import { useCapabilities } from '../../hooks/useCapabilities'
 import { isEditorDistractionShellActive } from '../../lib/editorDistraction'
 import { useInvisibleLock } from '../../hooks/useInvisibleLock'
@@ -36,6 +37,7 @@ import { InlineOrb } from '../common/ThinkingOrb'
 import { Tooltip } from '../common/Tooltip'
 import { IconButton } from '../common/primitives'
 import { FooterTrashButton } from './FooterTrashButton'
+import { FooterUpdateStatus } from './FooterUpdateStatus'
 
 // Streak tone tiers: < 5 days = neutral (cold), 5–20 = warming up (amber),
 // > 20 = on fire (violet). Light mode needs higher opacity because the footer
@@ -57,11 +59,13 @@ function streakToneClasses(streak: number): string {
  * Left cluster:  compact <SyncStatus/> + <EmbeddingStatus/>
  * Middle:        streak pill (flame icon + current streak number)
  * Right cluster: active-entry metadata — word count, char count,
- *                save-state dot + label (hidden when no entry selected).
+ *                save-state dot + label (hidden when no entry selected),
+ *                then the updater offer and the running version.
  */
 export function FooterBar() {
   const { t } = useTranslation('nav')
   const caps = useCapabilities()
+  const appVersion = useAppVersion()
   const { streakInfo } = useStreaks()
   const { lock, lockBlockedReason } = useLockAction()
   const secondLock = useSecondLock(false)
@@ -312,6 +316,12 @@ export function FooterBar() {
               <span>{streakInfo?.current_streak ?? 0}</span>
             </div>
           </Tooltip>
+        )}
+        {caps.updater && <FooterUpdateStatus />}
+        {appVersion != null && (
+          <span data-testid="footer-version" className="text-fg-muted text-2xs shrink-0 font-mono">
+            v{appVersion}
+          </span>
         )}
         {sidebarRight && sidebarToggle}
       </div>

@@ -394,6 +394,8 @@
     "entry_other": "entries",
     "save_failed": "Failed to save journal",
     "delete_failed": "Failed to delete journal",
+    "delete_failed_title": "Can't delete this journal",
+    "ok": "OK",
     "delete_web_note": "It disappears here now and from Memlore desktop at its next sync. Only an empty journal can be deleted from the web: move or delete its entries first, or delete it in Memlore desktop.",
     "errors": {
       "name_taken": "Another journal already uses this name. Choose another name.",
@@ -707,9 +709,11 @@
       "hint": "Locations you have saved for quick reuse.",
       "noSavedLocations": "No saved locations yet.",
       "deleteAlias": "Delete location",
+      "editAlias": "Edit location",
       "addNew": "Add new location",
       "addPopup": {
         "title": "Add location",
+        "editTitle": "Edit location",
         "close": "Close",
         "labelPlaceholder": "Label (e.g. Home, Office)",
         "addressPlaceholder": "Search address",

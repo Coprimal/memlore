@@ -146,12 +146,27 @@ swift-rs = "1"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
   "std",
   "objc2-core-foundation",
+  "NSApplication",
+  "NSAttributedString",
   "NSButton",
   "NSControl",
   "NSGraphics",
+  "NSImage",
+  "NSParagraphStyle",
   "NSResponder",
+  "NSText",
   "NSView",
   "NSWindow",
+] }
+# The About panel with centred credits (`macos::about_panel`) — the versions
+# objc2-app-kit already pulls in.
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+  "std",
+  "NSAttributedString",
+  "NSData",
+  "NSDictionary",
+  "NSString",
 ] }
 
 # Used by the CLI-provider subprocess runtime: `killpg(pgid, SIGTERM)` so

@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 import { useMemo, useSyncExternalStore } from 'react'
 import { useUiStore } from '../stores/uiStore'
 import { flushTabSession } from './useTabSessionRestore'
@@ -27,8 +28,8 @@ export type UpdaterStatus =
   | 'checking'
   | 'available'
   | 'up-to-date'
-  /** Installing in the background. Deliberately renders nothing: the user
-   *  asked for an update, not for their session to be blocked. */
+  /** Installing in the background. No modal: the user asked for an update,
+   *  not for their session to be blocked. The footer shows `progress`. */
   | 'downloading'
   /** Installed on disk, waiting for the user to relaunch. `UpdateReadyCard`
    *  offers Restart / Later; nothing is forced. */
@@ -40,18 +41,43 @@ export type UpdaterStatus =
    *  cryptographic verification is the wrong advice. */
   | 'install-failed'
 
+/** Mirrors `DownloadProgressPayload` in `src-tauri/src/commands/updater.rs`. */
+export interface UpdateProgress {
+  downloaded: number
+  /** `null` when the server sent no Content-Length. */
+  total: number | null
+  /** The download is complete; the bundle is being verified and swapped. */
+  done: boolean
+}
+
+const PROGRESS_EVENT = 'updater:download-progress'
+
 interface UpdaterState {
   status: UpdaterStatus
   update: UpdateInfo | null
   error: string | null
+  /** The newest update a check found that is not installed yet. Unlike
+   *  `update`, it survives "Later", so the footer can keep offering it. */
+  pendingUpdate: UpdateInfo | null
+  /** The update on disk waiting for a relaunch, also after "Later". */
+  installedUpdate: UpdateInfo | null
+  /** Set while `status` is `downloading`, once the first chunk arrived. */
+  progress: UpdateProgress | null
 }
+
+type CoreState = Pick<UpdaterState, 'status' | 'update' | 'error'>
 
 // ── Module singleton ──────────────────────────────────────────────────
 // State outlives any single component: the startup check can resolve while
 // the shell is still locked, and the modal picks it up when it mounts.
-const IDLE: UpdaterState = { status: 'idle', update: null, error: null }
+const IDLE: CoreState = { status: 'idle', update: null, error: null }
 
-let snapshot: UpdaterState = IDLE
+let snapshot: UpdaterState = {
+  ...IDLE,
+  pendingUpdate: null,
+  installedUpdate: null,
+  progress: null,
+}
 let startupChecked = false
 const listeners = new Set<() => void>()
 
@@ -74,6 +100,15 @@ let installed = false
  *  "Later" would otherwise lose the version the card needs to name. */
 let installedUpdate: UpdateInfo | null = null
 
+/** What a check last found, kept across "Later". Cleared by a check that finds
+ *  nothing and by a successful install. */
+let pendingUpdate: UpdateInfo | null = null
+/** The backend holds a downloadable handle for `pendingUpdate`. Every check
+ *  clears the backend slot first and `install_update` takes it, so after a
+ *  failed install only a fresh check can make the update installable again. */
+let handlePending = false
+let progress: UpdateProgress | null = null
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
   return () => listeners.delete(listener)
@@ -83,8 +118,15 @@ function getSnapshot(): UpdaterState {
   return snapshot
 }
 
-function publish(next: UpdaterState): void {
-  snapshot = next
+function publish(next: CoreState): void {
+  snapshot = {
+    status: next.status,
+    update: next.update,
+    error: next.error,
+    pendingUpdate: installed ? null : pendingUpdate,
+    installedUpdate: installed ? installedUpdate : null,
+    progress: next.status === 'downloading' ? progress : null,
+  }
   for (const listener of listeners) listener()
 }
 
@@ -124,6 +166,8 @@ export async function checkForUpdates(options?: { silent?: boolean }): Promise<v
   if (silent && inFlight) return
 
   if (!silent) publish({ ...IDLE, status: 'checking' })
+  // `check_for_update` clears the backend slot before anything else.
+  handlePending = false
 
   const startedAt = epoch
   const request = (inFlight ??= invoke<UpdateInfo | null>('check_for_update').finally(() => {
@@ -132,10 +176,17 @@ export async function checkForUpdates(options?: { silent?: boolean }): Promise<v
 
   try {
     const info = await request
+    // Latched whatever the user did meanwhile: the backend now holds this
+    // handle, and the footer offer is not something they can have closed.
+    pendingUpdate = info
+    handlePending = info !== null
     // The user dismissed the modal or started an install while we waited (the
     // check can take up to 30s). Their action wins: never re-open a modal they
     // closed, never resurrect "Install" over a running download.
-    if (epoch !== startedAt) return
+    if (epoch !== startedAt) {
+      publish(snapshot)
+      return
+    }
     if (info) {
       publish({ status: 'available', update: info, error: null })
     } else if (!silent) {
@@ -157,34 +208,66 @@ export async function checkForUpdates(options?: { silent?: boolean }): Promise<v
  * Download and install in the background, then ask for a relaunch.
  *
  * Nothing blocks: the caller's modal closes the moment this starts, because
- * `downloading` renders no UI at all. On success the status becomes
+ * no modal renders `downloading`; the footer shows the backend's throttled
+ * `updater:download-progress` events instead. On success the status becomes
  * `ready-to-restart` and `UpdateReadyCard` appears; the app is never restarted
- * from here. There are no progress events (the backend's progress callbacks
- * only feed its stall watchdog), so there is nothing to show anyway. A download
- * that stalls for 60 s rejects, which lands in `install-failed` below.
+ * from here. A download that stalls for 60 s rejects, which lands in
+ * `install-failed` below.
  */
 export async function installUpdate(): Promise<void> {
   if (snapshot.status === 'downloading' || installed) return
   epoch += 1
   const startedAt = epoch
-  publish({ ...snapshot, status: 'downloading', error: null })
+  // "Later" nulls `snapshot.update`; the footer can still start this install.
+  const target = snapshot.update ?? pendingUpdate
+  // `install_update` takes the backend handle whatever the outcome.
+  handlePending = false
+  progress = null
+  publish({ status: 'downloading', update: target, error: null })
   // Kept from when this command restarted the app itself: the install can still
   // be the last thing that happens before the process goes away (the user may
   // quit while it runs), and WKWebView skips the `CloseRequested` disk flush.
   flushTabSession()
+  let unlisten: (() => void) | null = null
+  try {
+    unlisten = await listen<UpdateProgress>(PROGRESS_EVENT, (event) => {
+      if (snapshot.status !== 'downloading') return
+      progress = event.payload
+      publish(snapshot)
+    })
+  } catch (e) {
+    // Progress is cosmetic: the install runs without it.
+    console.error('[updater] progress listener failed', e)
+  }
   try {
     await invoke('install_update')
     // Latched regardless of epoch — the bundle is on disk either way, and
     // checking again after this point would just re-download it.
     installed = true
-    installedUpdate = snapshot.update
+    installedUpdate = target
+    pendingUpdate = null
     if (epoch !== startedAt) return
-    publish({ ...snapshot, status: 'ready-to-restart', error: null })
+    publish({ status: 'ready-to-restart', update: target, error: null })
   } catch (e) {
     console.error('[updater] install_update failed', e)
     // Surfaced as a toast by `UpdateReadyCard`, never as a modal: a background
     // failure must not hijack a session the user did not interrupt.
-    publish({ ...snapshot, status: 'install-failed', error: message(e) })
+    publish({ status: 'install-failed', update: target, error: message(e) })
+  } finally {
+    unlisten?.()
+  }
+}
+
+/**
+ * The footer's "Update to …" button. Installs straight away while the backend
+ * still holds the handle from the last check; after a failed install it has
+ * none, so this runs a fresh check and lets the modal offer "Update now".
+ */
+export async function installPendingUpdate(): Promise<void> {
+  if (handlePending) {
+    await installUpdate()
+  } else {
+    await checkForUpdates()
   }
 }
 
@@ -241,6 +324,7 @@ export function useUpdater() {
       ...state,
       check: checkForUpdates,
       install: installUpdate,
+      installPending: installPendingUpdate,
       restart: restartApp,
       dismiss: dismissUpdate,
     }),
@@ -250,11 +334,14 @@ export function useUpdater() {
 
 /** Test-only: reset module state between cases. */
 export function __resetUpdaterForTests(): void {
-  snapshot = IDLE
   startupChecked = false
   inFlight = null
   epoch = 0
   installed = false
   installedUpdate = null
+  pendingUpdate = null
+  handlePending = false
+  progress = null
   listeners.clear()
+  publish(IDLE)
 }

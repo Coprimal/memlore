@@ -116,11 +116,21 @@ pub fn update_journal(
     .map_err(|e| e.to_string())
 }
 
+/// `last_journal` is a refusal code, not prose: the frontend shows its own
+/// copy for it, as for the same code from the web build. Anything else keeps
+/// its message.
+fn delete_journal_error(e: JournalImplError) -> String {
+    match e {
+        JournalImplError::LastJournal => "last_journal".to_string(),
+        other => other.to_string(),
+    }
+}
+
 /// Delete a journal permanently. Returns an error if this is the last journal.
 #[tauri::command]
 pub fn delete_journal(state: State<'_, AppState>, id: String) -> Result<(), String> {
     let conn = state.lock()?;
-    let media_paths = delete_journal_impl(&conn, &id).map_err(|e| e.to_string())?;
+    let media_paths = delete_journal_impl(&conn, &id).map_err(delete_journal_error)?;
     // Release the global DB lock BEFORE the (potentially large) filesystem
     // cleanup so bulk unlinks don't block every other Tauri command. The DB
     // transaction already committed inside `delete_journal`.
@@ -226,6 +236,12 @@ mod tests {
         assert!(
             matches!(result, Err(super::JournalImplError::LastJournal)),
             "should reject deleting the last journal"
+        );
+        // The frontend shows friendly copy only for this exact code (the same
+        // one the web build throws, `taxonomyErrors.ts`).
+        assert_eq!(
+            super::delete_journal_error(result.unwrap_err()),
+            "last_journal"
         );
     }
 

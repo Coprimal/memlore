@@ -49,13 +49,20 @@ private enum PickerKind {
 
 private final class PhotoPickerDelegate: NSObject, PHPickerViewControllerDelegate {
     let completion: ([PickedPhoto]) -> Void
+    /// Fired once the user pressed Add, before any bytes load.
+    let onPicked: () -> Void
     let kind: PickerKind
     private var hasCompleted = false
     // `lock` guards `hasCompleted` only — distinct from `PhotoPickerSession.serialLock`.
     private let lock = NSLock()
 
-    init(kind: PickerKind, completion: @escaping ([PickedPhoto]) -> Void) {
+    init(
+        kind: PickerKind,
+        onPicked: @escaping () -> Void,
+        completion: @escaping ([PickedPhoto]) -> Void
+    ) {
         self.kind = kind
+        self.onPicked = onPicked
         self.completion = completion
         super.init()
     }
@@ -77,14 +84,20 @@ private final class PhotoPickerDelegate: NSObject, PHPickerViewControllerDelegat
         // host NSWindow's contentView origin — the symptom is a visible
         // shift of the entire WKWebView content upward after the sheet
         // closes (the Tauri title-bar area gets clipped). The sheet is
-        // closed explicitly via `session.endSheetOnFinish` once results
-        // are gathered; path-(A) would close it via the parent VC.
+        // closed explicitly via `session.endSheetOnFinish`; path-(A) would
+        // close it via the parent VC.
         _ = picker
 
         if results.isEmpty {
             finish([])
             return
         }
+
+        // Close the sheet now rather than once every item has loaded: an
+        // iCloud video can take a long while to download, and a sheet that
+        // sits there after Add reads as "nothing happened". The webview shows
+        // its own "Inserting…" overlay until the Rust command returns.
+        onPicked()
 
         // Load each item provider's data on the global queue, gather under a
         // serial lock, and finish once every callback has reported.
@@ -178,6 +191,9 @@ private final class PhotoPickerSession {
     var inFlight: Bool = false
     var sheetWindow: NSWindow?
     var endSheetOnFinish: (() -> Void)?
+    /// Kept alive until loading finishes: the sheet closes on Add, but the
+    /// item providers being read belong to this picker.
+    var activePicker: PHPickerViewController?
 }
 
 /// Shared picker entry-point used by both `xj_pick_photos` (images) and
@@ -215,7 +231,17 @@ private func runPicker(kind: PickerKind, filter: PHPickerFilter, limit: Int) -> 
         }()
         let picker = PHPickerViewController(configuration: config)
 
-        let delegate = PhotoPickerDelegate(kind: kind) { photos in
+        let delegate = PhotoPickerDelegate(
+            kind: kind,
+            onPicked: {
+                // Read here, on the delegate's thread and before any load
+                // starts — the completion clears it from a background queue.
+                let endSheet = session.endSheetOnFinish
+                DispatchQueue.main.async {
+                    endSheet?()
+                }
+            }
+        ) { photos in
             pickedPhotos = photos
             // Path (B) cleanup: end the sheet on the main thread so the host
             // window regains focus before the next picker can present.
@@ -227,11 +253,13 @@ private func runPicker(kind: PickerKind, filter: PHPickerFilter, limit: Int) -> 
             session.inFlight = false
             session.activeDelegate = nil
             session.endSheetOnFinish = nil
+            session.activePicker = nil
             session.serialLock.unlock()
             semaphore.signal()
         }
         picker.delegate = delegate
         session.activeDelegate = delegate
+        session.activePicker = picker
 
         // ── Presentation strategy ────────────────────────────────────────────
         //
@@ -263,6 +291,7 @@ private func runPicker(kind: PickerKind, filter: PHPickerFilter, limit: Int) -> 
             session.serialLock.lock()
             session.inFlight = false
             session.activeDelegate = nil
+            session.activePicker = nil
             session.serialLock.unlock()
             semaphore.signal()
             return
@@ -302,8 +331,12 @@ private func runPicker(kind: PickerKind, filter: PHPickerFilter, limit: Int) -> 
             // (set when constructing PhotoPickerDelegate above) calls
             // `endSheetOnFinish` so the wrapper sheet drops in step with the
             // result delivery.
+            // Runs twice for a non-empty pick (on Add, then on completion);
+            // the `attachedSheet` check makes the second call a no-op.
             session.endSheetOnFinish = { [weak host, weak pickerWindow] in
-                guard let host = host, let pickerWindow = pickerWindow else { return }
+                guard let host = host, let pickerWindow = pickerWindow,
+                    host.attachedSheet === pickerWindow
+                else { return }
                 host.endSheet(pickerWindow)
             }
         }

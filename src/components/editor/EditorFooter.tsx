@@ -246,10 +246,11 @@ export function EditorFooter({
   // already-open parent is a no-op. Do not close on parent-row mouseleave
   // — the nested popover uses offset(8) and the mouse must cross that gap.
   const [submenu, setSubmenu] = useState<null | 'image' | 'video'>(null)
-  // True while a Photo Library pick is being saved + inserted. We surface a
-  // small overlay so the 1-2s lag between PHPicker dismissal and the image
-  // landing in the editor doesn't read as "nothing happened".
-  const [isInsertingPhoto, setIsInsertingPhoto] = useState(false)
+  // Set while a Photo Library pick is being saved + inserted (the value picks
+  // the label). We surface a small overlay so the lag between PHPicker
+  // dismissal and the media landing in the editor doesn't read as "nothing
+  // happened" — for an iCloud video that lag is the whole download.
+  const [insertingMedia, setInsertingMedia] = useState<'photo' | 'video' | null>(null)
   // Error message surfaced when the file-attach picker rejects a selection
   // (media file mixed in, size cap exceeded, batch too large, etc.).
   // Rendered via a single-button Modal so the dialog matches the rest of
@@ -388,7 +389,7 @@ export function EditorFooter({
     if (!entry.id) return
     setShowActions(false)
     setSubmenu(null)
-    setIsInsertingPhoto(true)
+    setInsertingMedia('photo')
     try {
       const { results, error } = await attachFiles(entry.id)
       if (error) {
@@ -415,7 +416,7 @@ export function EditorFooter({
       }
       if (results.length > 0) await onAttachmentAdded?.()
     } finally {
-      setIsInsertingPhoto(false)
+      setInsertingMedia(null)
     }
   }
 
@@ -448,7 +449,7 @@ export function EditorFooter({
     setShowActions(false)
     if (!entry.id || !editor) return
     const isPhotoLibrary = action === 'photo-library-inline' || action === 'photo-library-attached'
-    if (isPhotoLibrary) setIsInsertingPhoto(true)
+    if (isPhotoLibrary) setInsertingMedia('video')
     try {
       let result: Awaited<ReturnType<typeof insertInlineVideoRfd>>
       switch (action) {
@@ -491,7 +492,7 @@ export function EditorFooter({
         }
       }
     } finally {
-      if (isPhotoLibrary) setIsInsertingPhoto(false)
+      if (isPhotoLibrary) setInsertingMedia(null)
     }
   }
 
@@ -500,7 +501,7 @@ export function EditorFooter({
     setShowActions(false)
     if (!entry.id || !editor) return
     const isPhotoLibrary = action === 'photo-library-inline' || action === 'photo-library-attached'
-    if (isPhotoLibrary) setIsInsertingPhoto(true)
+    if (isPhotoLibrary) setInsertingMedia('photo')
     try {
       let result: Awaited<ReturnType<typeof insertInlineRfd>>
       switch (action) {
@@ -535,7 +536,7 @@ export function EditorFooter({
         }
       }
     } finally {
-      if (isPhotoLibrary) setIsInsertingPhoto(false)
+      if (isPhotoLibrary) setInsertingMedia(null)
     }
   }
 
@@ -927,7 +928,7 @@ export function EditorFooter({
             attachAvailable={caps.fileAttachments}
           />
 
-          {isInsertingPhoto && (
+          {insertingMedia !== null && (
             <FloatingPortal>
               <div
                 // `pointer-events-auto` (NOT `none`) so the overlay actually
@@ -944,7 +945,9 @@ export function EditorFooter({
               >
                 <div className="bg-elevated border-border-default text-fg flex items-center gap-3 rounded-xl border px-4 py-3 text-sm shadow-lg">
                   <InlineOrb state="searching" aria-hidden />
-                  <ShimmerText className="text-sm">{t('more.saving_photo')}</ShimmerText>
+                  <ShimmerText className="text-sm">
+                    {insertingMedia === 'video' ? t('more.saving_video') : t('more.saving_photo')}
+                  </ShimmerText>
                 </div>
               </div>
             </FloatingPortal>

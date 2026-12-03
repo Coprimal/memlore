@@ -51,6 +51,13 @@
     "restart": "Khởi động lại",
     "install": "Cập nhật ngay",
     "later": "Để sau",
-    "close": "Đóng"
+    "close": "Đóng",
+    "footer_update": "Cập nhật lên {{version}}",
+    "footer_update_tooltip": "Đã có phiên bản Memlore mới. Nhấn để tải và cài đặt trong nền.",
+    "footer_downloading": "Đang tải bản cập nhật…",
+    "footer_downloading_percent": "Đang tải bản cập nhật… {{percent}}%",
+    "footer_installing": "Đang cài đặt bản cập nhật…",
+    "footer_restart": "Khởi động lại để cập nhật",
+    "footer_restart_tooltip": "Memlore {{version}} đã được cài đặt. Khởi động lại để bắt đầu dùng."
   }
 }

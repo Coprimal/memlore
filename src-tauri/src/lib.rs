@@ -1,6 +1,6 @@
 use std::fs;
 use std::sync::Mutex;
-use tauri::menu::{AboutMetadata, MenuBuilder, MenuItem, PredefinedMenuItem, SubmenuBuilder};
+use tauri::menu::{MenuBuilder, MenuItem, PredefinedMenuItem, SubmenuBuilder};
 use tauri::{Emitter, Listener, Manager};
 
 pub mod ai;
@@ -121,23 +121,6 @@ pub fn run() {
 
             #[cfg(target_os = "macos")]
             {
-                let about_metadata = AboutMetadata {
-                    name: Some(app_name.clone()),
-                    // macOS About ignores authors/website/license; they live in credits.
-                    credits: Some(
-                        [
-                            "Author: Coprimal",
-                            "Website: https://memlore.app",
-                            "Email: contact@memlore.app",
-                            "",
-                            "Open source under the AGPL-3.0 license",
-                            "github.com/Coprimal/memlore",
-                        ]
-                        .join("\n"),
-                    ),
-                    icon: Some(tauri::include_image!("icons/icon.png")),
-                    ..Default::default()
-                };
                 let settings_item =
                     MenuItem::with_id(app, "open-settings", "Settings", true, None::<&str>)?;
                 let new_entry_item =
@@ -172,13 +155,17 @@ pub fn run() {
                     .separator()
                     .item(&sync_now_item)
                     .build()?;
-                let about_label = format!("About {app_name}");
+                // A plain item, not `PredefinedMenuItem::about`: that one
+                // left-aligns the credits (see `macos::about_panel`).
+                let about_item = MenuItem::with_id(
+                    app,
+                    macos::about_panel::MENU_ID,
+                    format!("About {app_name}"),
+                    true,
+                    None::<&str>,
+                )?;
                 let app_submenu = SubmenuBuilder::new(app, &app_name)
-                    .item(&PredefinedMenuItem::about(
-                        app,
-                        Some(&about_label),
-                        Some(about_metadata),
-                    )?)
+                    .item(&about_item)
                     .item(&check_updates_item)
                     .separator()
                     .item(&settings_item)
@@ -515,6 +502,18 @@ pub fn run() {
             Ok(())
         })
         .on_menu_event(|app, event| match event.id().as_ref() {
+            #[cfg(target_os = "macos")]
+            macos::about_panel::MENU_ID => {
+                let app_name = app.package_info().name.clone();
+                let shown = app.run_on_main_thread(move || {
+                    if let Some(mtm) = objc2::MainThreadMarker::new() {
+                        macos::about_panel::show(mtm, &app_name);
+                    }
+                });
+                if let Err(e) = shown {
+                    log::warn!("Failed to show the About panel: {e}");
+                }
+            }
             "open-settings" => {
                 if let Err(e) = app.emit("menu:open-settings", ()) {
                     log::warn!("Failed to emit menu:open-settings: {e}");

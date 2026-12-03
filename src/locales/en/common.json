@@ -51,6 +51,13 @@
     "restart": "Restart",
     "install": "Update now",
     "later": "Later",
-    "close": "Close"
+    "close": "Close",
+    "footer_update": "Update to {{version}}",
+    "footer_update_tooltip": "A new version of Memlore is available. Click to download and install it in the background.",
+    "footer_downloading": "Downloading update…",
+    "footer_downloading_percent": "Downloading update… {{percent}}%",
+    "footer_installing": "Installing update…",
+    "footer_restart": "Restart to update",
+    "footer_restart_tooltip": "Memlore {{version}} is installed. Restart to start using it."
   }
 }

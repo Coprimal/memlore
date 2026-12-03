@@ -1,6 +1,6 @@
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { useFloating, offset, flip, shift, autoUpdate, FloatingPortal } from '@floating-ui/react'
-import { Download, Eye, EyeOff, ExternalLink, Plus, Star, Trash2 } from 'lucide-react'
+import { Download, Eye, EyeOff, ExternalLink, Pencil, Plus, Star, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 
 import { useTranslation } from 'react-i18next'
@@ -32,6 +32,8 @@ import { GeocodeCheckButton } from './GeocodeCheckButton'
 import { SettingsTabList } from './SettingsTabList'
 import { useTabSlideDirection } from './useTabSlideDirection'
 import { MAPTILER_KEYS_URL } from '../../lib/mapLinks'
+import { isWeb } from '../../lib/platform'
+import type { LocationAlias } from '../../types/location'
 
 interface ProviderOption {
   id: GeocodingProvider
@@ -229,18 +231,30 @@ function MapDisplaySection() {
               showPasswordLabel={t('location.show_password')}
               hidePasswordLabel={t('location.hide_password')}
             />
-            <a
-              href={MAPTILER_KEYS_URL}
-              onClick={handleExternalLink(MAPTILER_KEYS_URL)}
-              className={cn(
-                'text-accent inline-flex shrink-0 items-center gap-1.5 text-sm',
-                'underline-offset-2 hover:underline',
-                'outline-none',
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+              <a
+                href={MAPTILER_KEYS_URL}
+                onClick={handleExternalLink(MAPTILER_KEYS_URL)}
+                className={cn(
+                  'text-accent inline-flex shrink-0 items-center gap-1.5 text-sm',
+                  'underline-offset-2 hover:underline',
+                  'outline-none',
+                )}
+              >
+                {t('location.mapDisplay.maptiler_key.helper_link_label')}
+                <ExternalLink className="size-3 opacity-60" strokeWidth={1.75} />
+              </a>
+              {/* Same key as MapTiler geocoding, so the geocoding probe proves
+                  it. The web build answers no `geocode_check`. */}
+              {!isWeb && (
+                <GeocodeCheckButton
+                  provider="maptiler"
+                  apiKey={maptilerKey}
+                  providerLabel={t('location.providers.maptiler.label')}
+                  disabled={isLoading}
+                />
               )}
-            >
-              {t('location.mapDisplay.maptiler_key.helper_link_label')}
-              <ExternalLink className="size-3 opacity-60" strokeWidth={1.75} />
-            </a>
+            </div>
             <p className="text-fg-muted text-xs leading-snug">
               {t('location.mapDisplay.maptiler_key.restriction_hint')}
             </p>
@@ -347,6 +361,16 @@ export function LocationSettings() {
     middleware: [offset(8), flip(), shift({ padding: 8 })],
   })
 
+  // Edit popup: anchored to the clicked row's pencil (set on click, so it needs
+  // no ref per row).
+  const [editingAlias, setEditingAlias] = useState<LocationAlias | null>(null)
+  const { refs: editRefs, floatingStyles: editFloatingStyles } = useFloating({
+    open: editingAlias !== null,
+    placement: 'bottom-end',
+    whileElementsMounted: autoUpdate,
+    middleware: [offset(8), flip(), shift({ padding: 8 })],
+  })
+
   // ── Tabs ────────────────────────────────────────────────────────────────
   const activeTab = useTabStore((s) => {
     const tab = s.tabs.find((t) => t.id === s.activeTabId)
@@ -371,6 +395,21 @@ export function LocationSettings() {
     document.addEventListener('mousedown', onOutside)
     return () => document.removeEventListener('mousedown', onOutside)
   }, [showAddPopup, addRefs.floating])
+
+  // Close the edit popup on outside click. Its own pencil counts as inside, so
+  // a second click on it does not close and immediately reopen it.
+  useEffect(() => {
+    if (!editingAlias) return
+    function onOutside(e: MouseEvent) {
+      const target = e.target as Node
+      const anchor = editRefs.domReference.current
+      if (anchor?.contains(target)) return
+      if (editRefs.floating.current?.contains(target)) return
+      setEditingAlias(null)
+    }
+    document.addEventListener('mousedown', onOutside)
+    return () => document.removeEventListener('mousedown', onOutside)
+  }, [editingAlias, editRefs.domReference, editRefs.floating])
 
   function handleExternalLink(url: string) {
     return (e: React.MouseEvent<HTMLAnchorElement>) => {
@@ -700,6 +739,32 @@ export function LocationSettings() {
                                 </button>
                               </Tooltip>
                               <Tooltip
+                                content={t('location.savedLocationsSection.editAlias')}
+                                placement="left"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    if (editingAlias?.id === alias.id) {
+                                      setEditingAlias(null)
+                                      return
+                                    }
+                                    editRefs.setReference(e.currentTarget)
+                                    setShowAddPopup(false)
+                                    setEditingAlias(alias)
+                                  }}
+                                  aria-label={t('location.savedLocationsSection.editAlias')}
+                                  aria-expanded={editingAlias?.id === alias.id}
+                                  className={cn(
+                                    'text-fg-subtle hover:text-fg',
+                                    'outline-none',
+                                    'transition-colors duration-(--motion-duration-fast)',
+                                  )}
+                                >
+                                  <Pencil className="size-4" strokeWidth={1.75} />
+                                </button>
+                              </Tooltip>
+                              <Tooltip
                                 content={t('location.savedLocationsSection.deleteAlias')}
                                 placement="left"
                               >
@@ -739,6 +804,36 @@ export function LocationSettings() {
                 setShowAddPopup(false)
               }}
               onClose={() => setShowAddPopup(false)}
+            />
+          </div>
+        </FloatingPortal>
+      )}
+
+      {editingAlias && (
+        <FloatingPortal>
+          <div ref={editRefs.setFloating} style={editFloatingStyles} className="z-50">
+            <AddLocationPopup
+              // Remount per alias so the form starts from that alias's values.
+              key={editingAlias.id}
+              alias={editingAlias}
+              onSave={(saved) => {
+                // The default location is a copy matched by coordinates; keep
+                // it in step, or its label goes stale and the star unlinks.
+                const wasDefault =
+                  defaultLoc.lat === editingAlias.latitude &&
+                  defaultLoc.lng === editingAlias.longitude
+                if (wasDefault) {
+                  void defaultLoc.setLocation(
+                    saved.label,
+                    saved.address,
+                    saved.latitude,
+                    saved.longitude,
+                  )
+                }
+                void refreshAliases()
+                setEditingAlias(null)
+              }}
+              onClose={() => setEditingAlias(null)}
             />
           </div>
         </FloatingPortal>

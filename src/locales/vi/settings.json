@@ -394,6 +394,8 @@
     "entry_other": "mục",
     "save_failed": "Lưu nhật ký thất bại",
     "delete_failed": "Xóa nhật ký thất bại",
+    "delete_failed_title": "Không thể xóa nhật ký này",
+    "ok": "OK",
     "delete_web_note": "Nhật ký biến mất ở đây ngay và khỏi Memlore desktop ở lần đồng bộ tiếp theo. Trên web chỉ có thể xóa nhật ký trống: hãy chuyển hoặc xóa các mục bên trong trước, hoặc xóa nhật ký trong Memlore desktop.",
     "errors": {
       "name_taken": "Một nhật ký khác đã dùng tên này. Hãy chọn tên khác.",
@@ -704,9 +706,11 @@
       "hint": "Các vị trí bạn đã lưu để dùng nhanh.",
       "noSavedLocations": "Chưa có vị trí nào được lưu.",
       "deleteAlias": "Xóa vị trí",
+      "editAlias": "Sửa vị trí",
       "addNew": "Thêm vị trí mới",
       "addPopup": {
         "title": "Thêm vị trí",
+        "editTitle": "Sửa vị trí",
         "close": "Đóng",
         "labelPlaceholder": "Tên (vd: Nhà, Văn phòng)",
         "addressPlaceholder": "Tìm kiếm địa chỉ",

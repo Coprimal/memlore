@@ -44,12 +44,15 @@ export function LocationAliasCreateForm({
   const listRef = useRef<HTMLUListElement>(null)
 
   const trimmedQuery = query.trim()
+  // The address field still holds the place already picked (or a saved
+  // location opened for editing): there is nothing to look up.
+  const queryIsPicked = selectedSuggestion !== null && query === selectedSuggestion.address
   const {
     suggestions,
     isLoading,
     error: searchError,
     sessionToken,
-  } = useGeocodeSearch(query, { enabled: !disabled })
+  } = useGeocodeSearch(query, { enabled: !disabled && !queryIsPicked })
 
   const showDropdown = !dropdownClosedManually && suggestions.length > 0
   const labelId = `${idPrefix}-label`
@@ -210,6 +213,7 @@ export function LocationAliasCreateForm({
         )}
         {!isLoading &&
           !showDropdown &&
+          !queryIsPicked &&
           trimmedQuery.length >= 2 &&
           suggestions.length === 0 &&
           !searchError && (

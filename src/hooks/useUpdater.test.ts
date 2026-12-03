@@ -5,17 +5,23 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(),
 }))
 
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: vi.fn(),
+}))
+
 vi.mock('./useTabSessionRestore', () => ({
   flushTabSession: vi.fn(),
 }))
 
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 import { useUiStore } from '../stores/uiStore'
 import { flushTabSession } from './useTabSessionRestore'
 import {
   useUpdater,
   checkForUpdates,
   installUpdate,
+  installPendingUpdate,
   restartApp,
   runStartupUpdateCheck,
   dismissUpdate,
@@ -44,6 +50,7 @@ beforeEach(() => {
   // The automock resolves to `undefined`; the real command returns `null`
   // when there is nothing to install.
   mockedInvoke.mockResolvedValue(null)
+  vi.mocked(listen).mockResolvedValue(() => {})
   globalThis.localStorage.clear()
   useUiStore.setState({ autoCheckUpdates: true })
 })
@@ -389,6 +396,53 @@ describe('useUpdater', () => {
         await result.current.check()
       })
 
+      expect(result.current.status).toBe('available')
+      logged.mockRestore()
+    })
+  })
+
+  describe('the footer offer', () => {
+    it('keeps offering a found update after Later, and installs it from there', async () => {
+      mockedInvoke.mockResolvedValue(AVAILABLE)
+      await checkForUpdates()
+      dismissUpdate()
+
+      const { result } = renderHook(() => useUpdater())
+      expect(result.current.status).toBe('idle')
+      expect(result.current.pendingUpdate).toEqual(AVAILABLE)
+
+      mockedInvoke.mockClear()
+      mockedInvoke.mockResolvedValue(null)
+      await act(async () => {
+        await installPendingUpdate()
+      })
+
+      expect(mockedInvoke).toHaveBeenCalledWith('install_update')
+      expect(result.current.status).toBe('ready-to-restart')
+      // Later dropped `update`; the card must still name the version.
+      expect(result.current.update).toEqual(AVAILABLE)
+      expect(result.current.pendingUpdate).toBeNull()
+    })
+
+    it('re-checks after a failed install — the backend no longer holds a handle', async () => {
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+      mockedInvoke.mockResolvedValue(AVAILABLE)
+      await checkForUpdates()
+      mockedInvoke.mockRejectedValue('signature mismatch')
+      await installUpdate()
+      dismissUpdate()
+
+      const { result } = renderHook(() => useUpdater())
+      expect(result.current.pendingUpdate).toEqual(AVAILABLE)
+
+      mockedInvoke.mockClear()
+      mockedInvoke.mockResolvedValue(AVAILABLE)
+      await act(async () => {
+        await installPendingUpdate()
+      })
+
+      expect(mockedInvoke).toHaveBeenCalledWith('check_for_update')
+      expect(mockedInvoke).not.toHaveBeenCalledWith('install_update')
       expect(result.current.status).toBe('available')
       logged.mockRestore()
     })
