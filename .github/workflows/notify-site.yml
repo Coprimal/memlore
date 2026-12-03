@@ -9,7 +9,7 @@ on:
     types: [released]
   # A release created in Actions with GITHUB_TOKEN starts no "release" workflow, so follow those workflows too.
   workflow_run:
-    workflows: ["Release"]
+    workflows: ['Release']
     types: [completed]
   workflow_dispatch:
 
