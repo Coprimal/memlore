@@ -4,6 +4,23 @@ Developer-facing release notes for both platforms. `## v…` sections are the de
 
 Versions follow semver, per platform. Desktop bumps count changes under `src/`, `src-tauri/`, `public/`, `index.html`, `vite.config.ts` and `package.json`; web bumps count `web/`, `workers/web-auth/`, `src/`, `public/`, the `memlore-core` and `memlore-wasm` crates and `package.json`. `website/`, `mockup/`, `docs/` and `e2e/` count for neither.
 
+## web-v0.3.0 (2026-12-03)
+
+### Added
+
+- **Source code link before unlock.** The welcome, lock, reconnect, re-pair and removed-browser screens link to the web app's source code, as the AGPL requires for a network service. [#d5679e51](https://github.com/Coprimal/memlore/commit/d5679e51) [#5c297505](https://github.com/Coprimal/memlore/commit/5c297505)
+- **Open-source licenses in About.** About shows the copyright, the AGPL notice and links to the source, privacy policy and terms, and opens a searchable list of every bundled component with its license, source and attribution. [#d5679e51](https://github.com/Coprimal/memlore/commit/d5679e51) [#aae88325](https://github.com/Coprimal/memlore/commit/aae88325)
+
+### Improved
+
+- **The welcome screen links to the desktop app** where it asks you to create your vault there. [#8b247c0e](https://github.com/Coprimal/memlore/commit/8b247c0e)
+- **New Entry puts the caret in the title**, and **one Escape closes search** (the autocorrect bubble no longer swallows it). [#ba2b28a4](https://github.com/Coprimal/memlore/commit/ba2b28a4)
+- **Dates and language follow the app language.** Media gallery dates use the app's locale, `<html lang>` tracks the chosen language, the design-system hint mentions Clay, and the empty chat list names the "New" button correctly. [#8b247c0e](https://github.com/Coprimal/memlore/commit/8b247c0e)
+
+### Fixed
+
+- **Dependency security updates.** `i18next` is updated and `dompurify` is pinned to a fixed version. [#ba2b28a4](https://github.com/Coprimal/memlore/commit/ba2b28a4)
+
 ## v0.3.0 (2026-12-03)
 
 ### Added

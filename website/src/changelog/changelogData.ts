@@ -30,6 +30,29 @@ export const releases: ChangelogRelease[] = [
   {
     version: '0.3.0',
     date: '2026-12-03',
+    platform: 'web',
+    items: [
+      {
+        kind: 'new',
+        text: 'About now lists every open-source component Memlore is built with, with its license, and every sign-in and lock screen links to the source code.',
+      },
+      {
+        kind: 'improved',
+        text: 'The welcome screen links straight to the desktop app, where you create your journal.',
+      },
+      {
+        kind: 'improved',
+        text: 'A new blank entry puts the cursor straight in the title, and a single Escape closes search.',
+      },
+      {
+        kind: 'improved',
+        text: 'Dates in the media gallery follow your app language, plus small wording fixes in English and Vietnamese.',
+      },
+    ],
+  },
+  {
+    version: '0.3.0',
+    date: '2026-12-03',
     items: [
       {
         kind: 'new',
