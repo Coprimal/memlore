@@ -17,16 +17,18 @@ import { useTabSlideDirection } from './useTabSlideDirection'
 import { useTabStore } from '../../stores/tabStore'
 import { coerceDataTab, type DataTab } from '../../stores/uiStore'
 
-// DEV-only seed UI. Vite replaces `import.meta.env.DEV` with `false` in
-// production so the dynamic `import('./SeedDemoCard')` branch is dead-code
-// eliminated — production never ships the seed button or `seedDemoData` invoke.
-const SeedDemoCard: ComponentType | null = import.meta.env.DEV
-  ? lazy(() =>
-      import('./SeedDemoCard').then((m) => ({
-        default: m.SeedDemoCard,
-      })),
-    )
-  : null
+// Seed UI for `pnpm tauri dev` and `pnpm tauri build --debug` (Vite mode
+// `debug`, set in tauri.dev.conf.json). Vite replaces both with literals, so a
+// release build folds this to `false` and drops the dynamic
+// `import('./SeedDemoCard')` — it never ships the seed button or invoke.
+const SeedDemoCard: ComponentType | null =
+  import.meta.env.DEV || import.meta.env.MODE === 'debug'
+    ? lazy(() =>
+        import('./SeedDemoCard').then((m) => ({
+          default: m.SeedDemoCard,
+        })),
+      )
+    : null
 
 // ─── Tab IDs ─────────────────────────────────────────────────────────────────
 

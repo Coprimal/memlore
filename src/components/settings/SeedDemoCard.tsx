@@ -1,7 +1,8 @@
 /**
- * DEV-only demo seed card.
+ * Dev/debug-only demo seed card.
  *
- * Imported only behind `import.meta.env.DEV` so production bundles can
+ * Imported only behind `import.meta.env.DEV` or Vite mode `debug`
+ * (`pnpm tauri build --debug`) so release bundles can
  * tree-shake this module (and the `seedDemoData` invoke) entirely.
  * Backend command `seed_demo_data` is also stripped under release
  * (`cfg(debug_assertions)`).

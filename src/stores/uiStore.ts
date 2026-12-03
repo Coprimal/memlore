@@ -128,15 +128,20 @@ export type AppearanceTab = 'theme' | 'display' | 'layout'
  */
 export type StatsTab = 'charts' | 'insights' | 'reviews' | 'usage' | 'audit'
 
-/** Valid Settings → Data tabs. `demo` is DEV-only. */
-export function validDataTabs(isDev: boolean = import.meta.env.DEV): readonly DataTab[] {
+/** Valid Settings → Data tabs. `demo` is dev and debug builds only. */
+export function validDataTabs(
+  isDev: boolean = import.meta.env.DEV || import.meta.env.MODE === 'debug',
+): readonly DataTab[] {
   return isDev
     ? (['import', 'export', 'downloads', 'trash', 'demo'] as const)
     : (['import', 'export', 'downloads', 'trash'] as const)
 }
 
 /** Coerce a persisted/unknown tab id to a valid DataTab for the current build. */
-export function coerceDataTab(tab: unknown, isDev: boolean = import.meta.env.DEV): DataTab {
+export function coerceDataTab(
+  tab: unknown,
+  isDev: boolean = import.meta.env.DEV || import.meta.env.MODE === 'debug',
+): DataTab {
   const valid = validDataTabs(isDev)
   return typeof tab === 'string' && (valid as readonly string[]).includes(tab)
     ? (tab as DataTab)
