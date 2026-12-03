@@ -300,8 +300,10 @@ mod tests {
         let jid = default_journal_id(&conn);
 
         let now = now_unix();
-        let day1_ts = (now - 5 * 86_400) / 86_400 * 86_400;
-        let day2_ts = (now - 4 * 86_400) / 86_400 * 86_400;
+        // UTC noon: the query groups by local day, and noon keeps that the same
+        // calendar day as `ts_to_date_utc` for any offset within ±12h.
+        let day1_ts = (now - 5 * 86_400) / 86_400 * 86_400 + 43_200;
+        let day2_ts = (now - 4 * 86_400) / 86_400 * 86_400 + 43_200;
 
         insert_entry_with_mood(&conn, &jid, day1_ts, "good");
         insert_entry_with_mood(&conn, &jid, day1_ts + 3600, "bad");
@@ -350,9 +352,10 @@ mod tests {
         let jid = default_journal_id(&conn);
 
         let now = now_unix();
-        // Snap to day boundary to avoid UTC midnight edge cases
-        let day1_ts = (now - 5 * 86_400) / 86_400 * 86_400;
-        let day2_ts = (now - 4 * 86_400) / 86_400 * 86_400;
+        // UTC noon: the query groups by local day, and noon keeps that the same
+        // calendar day as `ts_to_date_utc` for any offset within ±12h.
+        let day1_ts = (now - 5 * 86_400) / 86_400 * 86_400 + 43_200;
+        let day2_ts = (now - 4 * 86_400) / 86_400 * 86_400 + 43_200;
 
         insert_entry_with_mood(&conn, &jid, day1_ts, "good");
         insert_entry_with_mood(&conn, &jid, day1_ts + 3600, "good");
