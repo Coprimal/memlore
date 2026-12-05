@@ -82,6 +82,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-updater = "2"
+tauri-plugin-os = "~2.3" # npm @tauri-apps/plugin-os ~2.3.2; 2.4 needs tauri ^2.12
 chrono = "0.4"
 whatlang = "0.18.0"
 # Used by `ai::providers::cli::codex` for the `--output-last-message`

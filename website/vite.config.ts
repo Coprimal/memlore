@@ -21,6 +21,7 @@ const ALIASED_TAURI = new Set([
   '@tauri-apps/plugin-opener',
   '@tauri-apps/plugin-dialog',
   '@tauri-apps/plugin-notification',
+  '@tauri-apps/plugin-os',
 ])
 
 function tauriAliasGuard() {
@@ -264,6 +265,9 @@ export default defineConfig(async () => ({
       ),
       '@tauri-apps/plugin-notification': fileURLToPath(
         new URL('../mockup/mocks/plugin-notification.ts', import.meta.url),
+      ),
+      '@tauri-apps/plugin-os': fileURLToPath(
+        new URL('../mockup/mocks/plugin-os.ts', import.meta.url),
       ),
     },
   },
