@@ -1,9 +1,10 @@
 # Release setup
 
 Everything needed to publish a signed, notarized macOS build: the local
-materials the default release path reads on this Mac, and the GitHub secrets
-`.github/workflows/release.yml` reads for `/cf-ship --cloud`. Maintainer
-reference — you only do this once.
+materials the release path reads on this Mac, and the GitHub secrets
+`.github/workflows/release.yml` still holds (`/cf-ship` no longer dispatches it:
+`--cloud` was removed on 2026-12-05). Maintainer reference — you only do this
+once.
 
 > This lives in `.github/` rather than `docs/` on purpose: `docs/` is gitignored
 > in this repository, so anything written there never reaches a clone.
@@ -14,25 +15,24 @@ reference — you only do this once.
    and the website changelog, bumps the four version files, and pushes a stable
    `v<version>` tag. Pushing a tag starts nothing: both workflows are
    `workflow_dispatch`-only.
-2. By default `/cf-ship` then runs
+2. `/cf-ship` then runs
    `.coding-friend/skills/cf-ship-custom/scripts/release-mac-local.sh <tag>` on
-   this Mac (see [Local release (default)](#local-release-default)). With
-   `--cloud` it runs `gh workflow run release.yml --ref v<version>` instead.
-3. Either path signs with Developer ID, notarizes through App Store Connect,
+   this Mac (see [Local release (default)](#local-release-default)). It never
+   dispatches a GitHub Actions workflow.
+3. The script signs with Developer ID, notarizes through App Store Connect,
    builds a universal binary, and uploads `.dmg`, `.app.tar.gz`,
    `.app.tar.gz.sig` and `latest.json` to a GitHub Release.
 4. Installed apps read `latest.json` and offer the update.
 
 Only stable `vX.Y.Z` tags are released; prereleases (`-beta`, `-rc`) are
-discontinued and a tag containing `-` is refused by both paths. The historical
+discontinued and a tag containing `-` is refused. The historical
 `v0.1.0-rc.1` prerelease stays published. The app has one update channel and
 reads `/releases/latest/download/latest.json`. Builds up to v0.2.5 still offer
 a beta setting, which resolves the newest release through the API instead.
 
 The web companion ships the same way under its own stable `web-v<version>`
-tags: `deploy-web-local.sh <tag>` from the tag commit by default, or
-`gh workflow run deploy-web.yml --ref web-v<version>` with `--cloud`. After the
-deploy, both paths publish a GitHub Release for the web tag (notes from its
+tags: `deploy-web-local.sh <tag>` from the tag commit. After the deploy, it
+publishes a GitHub Release for the web tag (notes from its
 `CHANGELOG.md` section), always with `--latest=false` so `/releases/latest`
 stays on the desktop release. It is skipped while the latest desktop release is
 older than v0.2.6: builds up to v0.2.5 take the single newest release on their
@@ -41,13 +41,12 @@ does not help a user still running v0.2.5 or older with beta selected: they see
 an update only while a `v*` release is the newest one, until they update once
 or switch to stable. Accepted on purpose.
 
-Before any secret is read, `release.yml` refuses a tag that already has a
-release (a published one would have its live assets and `latest.json`
-overwritten; a draft would not be reused but duplicated), and
-both workflows refuse a tag whose commit is not on `main`. A dispatch runs the
-workflow file **as it was at the tag's commit**, so a tag cut before these
-guards existed runs its old workflow without them: never dispatch `--cloud` on
-a pre-guard tag (`v0.2.3`, `web-v0.2.1` and older).
+`release.yml` and `deploy-web.yml` stay in the repository but `/cf-ship` never
+dispatches them. If one is ever dispatched by hand: before any secret is read,
+`release.yml` refuses a tag that already has a release, and both workflows
+refuse a tag whose commit is not on `main`; a dispatch runs the workflow file
+**as it was at the tag's commit**, so never dispatch one on a pre-guard tag
+(`v0.2.3`, `web-v0.2.1` and older).
 
 ## Local release (default)
 
@@ -162,16 +161,15 @@ bash -c 'set -euo pipefail
 ```
 
 Never `cat` the file or `echo` a value to check it. A `missing:` line stops
-`/cf-ship`; it never falls back to `--cloud` on its own. The remaining
+`/cf-ship`; it never falls back to GitHub Actions. The remaining
 materials (`AuthKey.p8`, profile, identity, updater key) are checked at the
 start of `release-mac-local.sh`, before any build or GitHub call.
 
 ## Required secrets
 
-These GitHub secrets are only read by the `/cf-ship --cloud` path
-(`gh workflow run release.yml --ref v<version>`,
-`gh workflow run deploy-web.yml --ref web-v<version>`). They stay configured as
-the fallback; the local materials above mirror them.
+These GitHub secrets are read only by `release.yml` and `deploy-web.yml`, which
+`/cf-ship` no longer dispatches (`--cloud` was removed on 2026-12-05). The local
+materials above mirror them; keep them only if the workflows are kept.
 
 Set at
 <https://github.com/Coprimal/memlore/settings/secrets/actions>.
@@ -283,12 +281,9 @@ works instead.
 
 `release-mac-local.sh` already runs `spctl`, `xcrun stapler validate`, `lipo`
 and the entitlement and embedded-profile checks on the local bundle before it
-publishes. After either path, check the published release:
+publishes. Then check the published release:
 
 ```bash
-# --cloud only: watch the dispatched run.
-gh run list --workflow=release.yml --limit 3
-
 # Four assets, isDraft=false, isPrerelease=false.
 gh release view <tag> --json assets,isDraft,isPrerelease
 
@@ -310,14 +305,8 @@ Then check in the installed app: Drive sync connects, the map view renders, and
 
 Pushing a tag starts nothing. If a local run fails, fix the cause and run
 `release-mac-local.sh <tag>` again, adding `--resume` when it died after
-creating the draft release (the draft is deleted, never the tag). With
-`--cloud`, check `gh release view <tag> --json isDraft,assets` first:
-`release.yml` publishes directly (`releaseDraft: false`), so a run that fails
-after the build can leave a published release with assets missing. No
-release: re-run `gh workflow run release.yml --ref <tag>`. A draft: delete it
-(`gh release delete <tag> --yes`, never `--cleanup-tag`) before dispatching, or
-finish it locally with `release-mac-local.sh <tag> --resume`. Published: the
-guard refuses a re-run, so ship the next patch, which becomes
+creating the draft release (the draft is deleted, never the tag). A release
+that is already published is never rebuilt: ship the next patch, which becomes
 `/releases/latest`. A fix that needs a code change also ships as the next
 patch: the tag never moves, and `bump-info.sh` then sees the pushed but
 unreleased tag as the latest and offers the next patch.

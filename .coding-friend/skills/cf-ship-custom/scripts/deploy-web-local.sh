@@ -11,8 +11,8 @@
 #                          the previous web-v* tag ("changed" / "unchanged").
 #                          Deploys nothing.
 #
-# This is the default web deploy path. `/cf-ship --cloud` dispatches
-# .github/workflows/deploy-web.yml instead.
+# This is the only web deploy path: `/cf-ship` never dispatches a GitHub
+# Actions workflow.
 #
 # This script runs NO tests; its preflight runs only the licence gate
 # (`pnpm licenses:check`, `pnpm notices:check`). `/cf-ship` B5 (`pnpm web:test`,

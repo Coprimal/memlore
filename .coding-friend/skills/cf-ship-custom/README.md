@@ -13,10 +13,10 @@ contract the model follows.
 Memlore ships two platforms. Each has its own version, its own tags and its own
 pipeline, and one never moves the other:
 
-| Platform            | Flag    | Version file                | Tag          | Built and published by (default: this Mac)                                       | With `--cloud`   |
-| ------------------- | ------- | --------------------------- | ------------ | -------------------------------------------------------------------------------- | ---------------- |
-| Desktop app (macOS) | `--mac` | `src-tauri/tauri.conf.json` | `v0.2.1`     | `release-mac-local.sh`: signed + notarized `.dmg`, GitHub Release, in-app update | `release.yml`    |
-| Web companion       | `--web` | `web/version.json`          | `web-v0.1.0` | `deploy-web-local.sh`: Cloudflare Pages, plus the OAuth Worker when it changed   | `deploy-web.yml` |
+| Platform            | Flag    | Version file                | Tag          | Built and published on this Mac by                                               |
+| ------------------- | ------- | --------------------------- | ------------ | -------------------------------------------------------------------------------- |
+| Desktop app (macOS) | `--mac` | `src-tauri/tauri.conf.json` | `v0.2.1`     | `release-mac-local.sh`: signed + notarized `.dmg`, GitHub Release, in-app update |
+| Web companion       | `--web` | `web/version.json`          | `web-v0.1.0` | `deploy-web-local.sh`: Cloudflare Pages, plus the OAuth Worker when it changed   |
 
 | You say          | What happens                                                                        |
 | ---------------- | ----------------------------------------------------------------------------------- |
@@ -25,17 +25,15 @@ pipeline, and one never moves the other:
 | `/cf-ship --web` | Web only: bump, changelog, `web-v*` tag, deploy. The desktop is untouched.          |
 | `/cf-ship --all` | Each platform that has changes, independently: its own level, version, tag, deploy. |
 
-The flags below (`patch|minor|major`, `--cloud`) combine with a platform:
-`/cf-ship --mac minor`, `/cf-ship --web --cloud`.
+A level (`patch|minor|major`) combines with a platform: `/cf-ship --mac minor`.
 
-**Pushing a tag triggers nothing.** By default `/cf-ship` builds and publishes
-on this Mac, from the tag commit, with the scripts in `scripts/`. `--cloud`
-dispatches the GitHub workflow on the tag instead
-(`gh workflow run release.yml --ref v<version>`). Neither workflow runs on a
-tag push.
+**Pushing a tag triggers nothing.** `/cf-ship` always builds and publishes on
+this Mac, from the tag commit, with the scripts in `scripts/`. It never
+dispatches a GitHub Actions workflow: `--cloud` was removed on 2026-12-05
+because those builds were too slow.
 
 The web is **never deployed by hand from a branch**: it deploys only from a
-`web-v*` tag commit, through `deploy-web-local.sh` or `--cloud`. And a web tag
+`web-v*` tag commit, through `deploy-web-local.sh`. And a web tag
 **never gets a GitHub Release** — the desktop updater reads GitHub Releases, so
 one would break desktop updates.
 
@@ -51,20 +49,18 @@ pushes, builds and publishes, and finally verifies what it published.
   notarizes it, checks the `.dmg`, then publishes it plus the `latest.json` the
   in-app updater reads (as a draft first, made public once all 4 assets are
   uploaded), then writes the Homebrew cask `Casks/memlore.rb` to the tap
-  `Coprimal/homebrew-tap` with `scripts/publish-cask.sh` (`brew install --cask coprimal/tap/memlore`;
-  after a `--cloud` release, run that script by hand). The first local build is cold; later ones reuse the cargo cache.
-  `--cloud` takes **25-35 minutes**, almost all of it the cold universal Rust
-  build.
+  `Coprimal/homebrew-tap` with `scripts/publish-cask.sh` (`brew install --cask coprimal/tap/memlore`).
+  The first local build is cold; later ones reuse the cargo cache.
 - **web:** `deploy-web-local.sh` builds and deploys to Cloudflare Pages, and
   redeploys the Worker only when `workers/web-auth/` changed since the previous
   web tag. It runs **no tests**; the `/cf-ship` test step before it is the
-  gate. `--cloud` tests again and takes **10-15 minutes**.
+  gate.
 
 The local scripts need a clean working tree, HEAD at the tag's commit, and the
 release materials in `docs/release-secrets/` (`release.secrets`, `AuthKey.p8`;
 setup in `.github/release-setup.md`). When one is missing, the script prints
 `missing: <name>` and `/cf-ship` stops and tells you. It never falls back to
-`--cloud` on its own.
+GitHub Actions.
 
 ## Say it in one line
 
@@ -72,12 +68,11 @@ Shown with `--mac`; every row works the same with `--web` (and `--all`).
 
 **Releases are stable only.** Prereleases are discontinued; `--rc` / `--beta` are rejected.
 
-| You want                                      | You say                  | Version goes                           |
-| --------------------------------------------- | ------------------------ | -------------------------------------- |
-| A normal release                              | `/cf-ship --mac`         | `0.1.0` → `0.1.1`                      |
-| Let the model pick the level from the commits | `/cf-ship --mac`         | patch, unless the bar below is cleared |
-| Force the level                               | `/cf-ship --mac minor`   | `0.1.0` → `0.2.0`                      |
-| Build on GitHub Actions instead of this Mac   | `/cf-ship --mac --cloud` | `0.1.0` → `0.1.1`                      |
+| You want                                      | You say                | Version goes                           |
+| --------------------------------------------- | ---------------------- | -------------------------------------- |
+| A normal release                              | `/cf-ship --mac`       | `0.1.0` → `0.1.1`                      |
+| Let the model pick the level from the commits | `/cf-ship --mac`       | patch, unless the bar below is cleared |
+| Force the level                               | `/cf-ship --mac minor` | `0.1.0` → `0.2.0`                      |
 
 ### When the model picks the level
 
@@ -180,7 +175,7 @@ Prerelease:            no — STABLE only (prereleases are discontinued)
 
 ## When it goes wrong
 
-**The build fails.** Never move or delete the tag. Locally: fix the problem and
+**The build fails.** Never move or delete the tag. Fix the problem and
 re-run the same script on the same tag. If `release-mac-local.sh` says a draft
 release already exists (an earlier run died after creating it), add
 `--resume`: it deletes only that draft, which no client can see, and rebuilds:
@@ -188,17 +183,6 @@ release already exists (an earlier run died after creating it), add
 ```bash
 bash .coding-friend/skills/cf-ship-custom/scripts/release-mac-local.sh v<version> --resume
 ```
-
-With `--cloud`: fix the problem and dispatch again,
-`gh workflow run release.yml --ref v<version>` (or `deploy-web.yml --ref web-v<version>`).
-A failed mac run is not always release-free: `release.yml` publishes directly
-(`releaseDraft: false`), so a failure after the build can leave a published
-release with assets missing. Check `gh release view v<version> --json isDraft,assets`
-first; the workflow refuses a tag that already has a release, and a tag whose
-commit is not on `main`. A draft must be
-deleted first (`gh release delete v<version> --yes`, never `--cleanup-tag`); a
-published one ships as the next patch. Never dispatch `--cloud` on a tag cut before these guards
-(`v0.2.3`, `web-v0.2.1` and older): a dispatch runs the tag's own, older workflow.
 
 A fix that needs a code change ships as the next patch: the tag never moves,
 and `bump-info.sh` then sees the pushed but unreleased tag as the latest and
@@ -208,9 +192,9 @@ offers the next patch.
 `docs/release-secrets/` (or `.ci/`, `~/.tauri/`). Add it as described in
 `.github/release-setup.md`, then run `/cf-ship` again. The model reports the
 names and stops; it never prints a secret value and never switches to
-`--cloud` by itself.
+GitHub Actions.
 
-**The run is green but the app will not update.** Check `latest.json`: every
+**The release looks fine but the app will not update.** Check `latest.json`: every
 platform key needs a non-empty `signature`. An empty one is the silent failure
 mode — the release looks perfect and every client refuses the update. Step B8
 checks this, but check it yourself if you are suspicious:
@@ -235,7 +219,7 @@ embedded. `Contents/embedded.provisionprofile` must exist inside the shipped
 ## What it does not do
 
 - **Renew the provisioning profile.** It expires in 2044, and
-  `release-mac-local.sh` and `release.yml` refuse to build under 30 days
+  `release-mac-local.sh` refuses to build under 30 days
   remaining. Nothing to do for years.
 - **Rotate the updater signing key.** It _cannot_ be rotated — the public half
   is compiled into every shipped build. Never re-run `tauri signer generate`.
@@ -268,14 +252,12 @@ BUMP_INFO_TAG= bash $B --web
 
 ## Files
 
-| Path                               | Role                                                                                                                            |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `SKILL.md`                         | The contract the model follows. Loaded by `load-custom-guide.sh`.                                                               |
-| `scripts/bump-info.sh`             | Per platform (`--mac`/`--web`): reads commits and tags, names the state, computes the next version. Writes nothing.             |
-| `scripts/bump.sh`                  | Per platform: writes the version file(s) — four for mac, `web/version.json` for web — and verifies them.                        |
-| `scripts/release-mac-local.sh`     | mac, default: builds universal, signs, notarizes, verifies, publishes the release (draft first; `--resume`, `--dry-run`).       |
-| `scripts/deploy-web-local.sh`      | web, default: builds, deploys Pages production and the Worker when changed. Runs no tests.                                      |
-| `scripts/_release-materials.sh`    | Sourced helper: loads only the named keys from `docs/release-secrets/release.secrets`, prints `ok:` / `missing:`, never values. |
-| `.github/workflows/release.yml`    | mac, `--cloud` only (`workflow_dispatch`): signs, notarizes, builds universal, publishes.                                       |
-| `.github/workflows/deploy-web.yml` | web, `--cloud` only (`workflow_dispatch`): tests, builds, deploys Pages production and the Worker when changed.                 |
-| `.github/release-setup.md`         | Every secret and local release material, and where it comes from.                                                               |
+| Path                            | Role                                                                                                                            |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `SKILL.md`                      | The contract the model follows. Loaded by `load-custom-guide.sh`.                                                               |
+| `scripts/bump-info.sh`          | Per platform (`--mac`/`--web`): reads commits and tags, names the state, computes the next version. Writes nothing.             |
+| `scripts/bump.sh`               | Per platform: writes the version file(s) — four for mac, `web/version.json` for web — and verifies them.                        |
+| `scripts/release-mac-local.sh`  | mac, default: builds universal, signs, notarizes, verifies, publishes the release (draft first; `--resume`, `--dry-run`).       |
+| `scripts/deploy-web-local.sh`   | web, default: builds, deploys Pages production and the Worker when changed. Runs no tests.                                      |
+| `scripts/_release-materials.sh` | Sourced helper: loads only the named keys from `docs/release-secrets/release.secrets`, prints `ok:` / `missing:`, never values. |
+| `.github/release-setup.md`      | Every secret and local release material, and where it comes from.                                                               |

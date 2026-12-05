@@ -16,9 +16,9 @@
 # Last, it writes the Homebrew cask (Casks/memlore.rb in the tap Coprimal/homebrew-tap) with
 # scripts/publish-cask.sh; a failure there leaves the published release alone.
 #
-# This is the default desktop release path. `/cf-ship --cloud` dispatches
-# .github/workflows/release.yml instead. Only stable `vX.Y.Z` tags are accepted;
-# prereleases are discontinued.
+# This is the only desktop release path: `/cf-ship` never dispatches a GitHub
+# Actions workflow. Only stable `vX.Y.Z` tags are accepted; prereleases are
+# discontinued.
 #
 # Dependencies: `pnpm install --frozen-lockfile` runs in preflight, so the
 # frontend built by `pnpm tauri build` uses the tag's pnpm-lock.yaml.
