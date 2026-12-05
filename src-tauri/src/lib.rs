@@ -1,5 +1,6 @@
 use std::fs;
 use std::sync::Mutex;
+#[cfg(target_os = "macos")]
 use tauri::menu::{MenuBuilder, MenuItem, PredefinedMenuItem, SubmenuBuilder};
 use tauri::{Emitter, Listener, Manager};
 

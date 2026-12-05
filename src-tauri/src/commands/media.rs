@@ -386,6 +386,7 @@ pub(crate) fn save_picked_photos_pure(
 /// called per file, so the production `AppState` mutex is released between
 /// writes and a 20-image batch never blocks other commands (sync, search) for
 /// its whole duration; tests pass a bare connection.
+#[cfg(any(test, target_os = "macos"))]
 fn save_photo_batch<G: std::ops::Deref<Target = Connection>>(
     lock: impl Fn() -> Result<G, String>,
     media_dir: &Path,
@@ -522,6 +523,7 @@ pub(crate) fn save_picked_videos_pure(
 
 /// Tauri-runtime path of `save_photo_batch`: resolves the media dir from
 /// `AppHandle` and acquires the AppState lock per file.
+#[cfg(target_os = "macos")]
 pub(crate) async fn save_picked_photos_inner(
     app: &tauri::AppHandle,
     state: &State<'_, AppState>,
