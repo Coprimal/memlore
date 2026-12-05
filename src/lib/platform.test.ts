@@ -28,9 +28,19 @@ const WINDOWS_UA =
 /** jsdom's own user agent on a Mac: "darwin" contains "win" and must never mean Windows. */
 const JSDOM_DARWIN_UA = 'Mozilla/5.0 (darwin) AppleWebKit/537.36 (KHTML, like Gecko) jsdom/26.1.0'
 
-/** Replace the suite-wide Mac pin for the next `load()`; `platform.ts` reads it at import. */
+// This file's own plugin-os mock replaces the suite-wide Mac pin (src/test/setup.ts).
+// Its factory reads a hoisted holder, so the module re-imported by `load()` (after
+// `vi.resetModules()`) always sees the current case's answer. `vi.doMock` per case
+// raced and made the file flaky.
+const osPlugin = vi.hoisted(() => ({ platform: (): string => 'macos' }))
+vi.mock('@tauri-apps/plugin-os', () => ({
+  platform: () => osPlugin.platform(),
+  arch: () => 'x86_64',
+}))
+
+/** Answer for plugin-os `platform()` at the next `load()`; `platform.ts` reads it at import. */
 function mockOsPlugin(platform: () => string) {
-  vi.doMock('@tauri-apps/plugin-os', () => ({ platform, arch: () => 'x86_64' }))
+  osPlugin.platform = platform
 }
 
 const pluginThrows = () => {
@@ -44,15 +54,11 @@ async function load() {
 
 describe('platform', () => {
   afterEach(() => {
-    vi.doUnmock('@tauri-apps/plugin-os')
     vi.unstubAllGlobals()
     vi.unstubAllEnvs()
     vi.resetModules()
-    // Re-apply the suite-wide pin from src/test/setup.ts for the other cases.
-    vi.doMock('@tauri-apps/plugin-os', () => ({
-      platform: vi.fn(() => 'macos'),
-      arch: vi.fn(() => 'aarch64'),
-    }))
+    // Back to the suite's Mac pin for the other cases.
+    osPlugin.platform = () => 'macos'
   })
 
   it('desktop: isWeb false and every capability true', async () => {

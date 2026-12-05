@@ -26,6 +26,7 @@ import { useTheme } from '../../hooks/useTheme'
 import { useCapabilities } from '../../hooks/useCapabilities'
 import { cn } from '../../lib/cn'
 import { isWeb } from '../../lib/platform'
+import { formatShortcut } from '../../lib/shortcutLabel'
 import { titlebarRowHeight } from '../../lib/windowChrome'
 import { SIDEBAR_VIEW_ICONS } from '../../lib/viewIcons'
 import { useEntryStore } from '../../stores/entryStore'
@@ -377,13 +378,13 @@ export function TitleBar() {
         />
         <TitleBarAction
           ariaLabel={t('titlebar.new_tab')}
-          tooltip={t('titlebar.new_tab_tooltip')}
+          tooltip={t('titlebar.new_tab_tooltip', { shortcut: formatShortcut('mod+T') })}
           onClick={() => newTab()}
           icon={<Plus className="size-3.5" strokeWidth={1.75} />}
         />
         <TitleBarAction
           ariaLabel={t('titlebar.search')}
-          tooltip={t('titlebar.search_tooltip')}
+          tooltip={t('titlebar.search_tooltip', { shortcut: formatShortcut('mod+F') })}
           onClick={toggleSearchOverlay}
           icon={<Search className="size-3.5" strokeWidth={1.75} />}
         />
@@ -415,7 +416,9 @@ export function TitleBar() {
         )}
         <TitleBarAction
           ariaLabel={t('titlebar.command_palette')}
-          tooltip={t('titlebar.command_palette_tooltip')}
+          tooltip={t('titlebar.command_palette_tooltip', {
+            shortcut: formatShortcut('mod+shift+P'),
+          })}
           onClick={() => useUiStore.getState().setCommandPaletteOpen(true)}
           icon={<Command className="size-3.5" strokeWidth={1.75} />}
         />

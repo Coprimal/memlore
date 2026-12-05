@@ -295,6 +295,8 @@
   },
   "action": {
     "new_entry": "Mục mới",
+    "new_entry_from_template": "Mục mới từ mẫu",
+    "check_updates": "Kiểm tra bản cập nhật",
     "new_journal": "Nhật ký mới",
     "toggle_theme_dark": "Chuyển sang chủ đề tối",
     "toggle_theme_light": "Chuyển sang chủ đề sáng",

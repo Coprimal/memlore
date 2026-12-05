@@ -4,6 +4,14 @@ import { makeDefaultTab, useTabStore } from '../stores/tabStore'
 import type { Tab } from '../stores/tabStore'
 import { useTabShortcuts } from './useTabShortcuts'
 
+// Same answer as the suite-wide Mac pin (src/test/setup.ts) unless a case changes
+// it; the factory reads a hoisted holder so a re-imported hook sees the change.
+const osPlugin = vi.hoisted(() => ({ platform: (): string => 'macos' }))
+vi.mock('@tauri-apps/plugin-os', () => ({
+  platform: () => osPlugin.platform(),
+  arch: () => 'aarch64',
+}))
+
 function seedStore(tabs: Tab[], activeTabId: string) {
   useTabStore.setState({ tabs, activeTabId })
 }
@@ -143,5 +151,42 @@ describe('useTabShortcuts', () => {
       fireKey('ArrowRight', { metaKey: true, shiftKey: true })
       expect(useTabStore.getState().activeTabId).toBe('tab-1')
     })
+  })
+})
+
+// Seam contract ("Shortcut labels"): on the desktop app off macOS, tabs move with
+// Ctrl+PageUp/PageDown and Ctrl+Shift+←/→ stays word selection in the editor.
+describe.each(['linux', 'windows'])('desktop app on %s (Ctrl keys)', (os) => {
+  async function loadOn() {
+    vi.resetModules()
+    osPlugin.platform = () => os
+    const store = await import('../stores/tabStore')
+    const hook = await import('./useTabShortcuts')
+    store.useTabStore.setState({
+      tabs: ['tab-1', 'tab-2', 'tab-3'].map((id) => makeTab({ id })),
+      activeTabId: 'tab-1',
+    })
+    renderHook(() => hook.useTabShortcuts())
+    return store.useTabStore
+  }
+
+  afterEach(() => {
+    vi.resetModules()
+    osPlugin.platform = () => 'macos'
+  })
+
+  it('Ctrl+PageUp/PageDown step through tabs with wrap-around', async () => {
+    const tabStore = await loadOn()
+    fireKey('PageUp', { ctrlKey: true })
+    expect(tabStore.getState().activeTabId).toBe('tab-3')
+    fireKey('PageDown', { ctrlKey: true })
+    expect(tabStore.getState().activeTabId).toBe('tab-1')
+  })
+
+  it('Ctrl+Shift+Arrow is left to the editor', async () => {
+    const tabStore = await loadOn()
+    const event = fireKey('ArrowRight', { ctrlKey: true, shiftKey: true })
+    expect(event.defaultPrevented).toBe(false)
+    expect(tabStore.getState().activeTabId).toBe('tab-1')
   })
 })

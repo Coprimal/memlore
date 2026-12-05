@@ -295,6 +295,8 @@
   },
   "action": {
     "new_entry": "New entry",
+    "new_entry_from_template": "New entry from template",
+    "check_updates": "Check for updates",
     "new_journal": "New journal",
     "toggle_theme_dark": "Switch to dark theme",
     "toggle_theme_light": "Switch to light theme",

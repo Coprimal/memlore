@@ -41,6 +41,7 @@ import { AiIcon } from '../../components/common/AiIcon'
 import { canLock, lockApp } from '../lock'
 import { capabilities } from '../platform'
 import { currentCapabilities } from '../../hooks/useCapabilities'
+import { checkForUpdates } from '../../hooks/useUpdater'
 import { triggerNewEntry } from '../newEntry'
 import {
   coerceDesignSystem,
@@ -116,6 +117,7 @@ import { getSurfaceStyle, setSurfaceStyleImperative } from '../../hooks/useTheme
 import { getPreset } from '../../types/ai'
 import { useAiSettingsStore } from '../../stores/aiSettingsStore'
 import type { Command, CommandGroup } from './types'
+import { formatShortcut } from '../shortcutLabel'
 import type { ComponentType } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import type { EditorLineHeightPreset, EditorParagraphSpacingPreset } from '../editorTypography'
@@ -860,6 +862,29 @@ const ACTION_COMMANDS: Command[] = [
     keywords: ['create', 'write', 'add'],
     run: () => triggerNewEntry(),
   },
+  // In-app path for the macOS menu's "New Entry from Template…" (no menubar off macOS).
+  {
+    id: 'action.new_entry_from_template',
+    group: 'actions',
+    labelKey: 'action.new_entry_from_template',
+    icon: LayoutTemplate,
+    keywords: ['create', 'write', 'template'],
+    available: () => currentCapabilities().writes,
+    run: () => useUiStore.getState().setTemplatePickerOpen(true),
+  },
+  // In-app path for the macOS menu's "Check For Updates…": the explicit check,
+  // which also reports "you're up to date".
+  {
+    id: 'action.check_updates',
+    group: 'actions',
+    labelKey: 'action.check_updates',
+    icon: Download,
+    keywords: ['update', 'upgrade', 'version', 'release'],
+    available: () => capabilities.updater,
+    run: () => {
+      void checkForUpdates()
+    },
+  },
   {
     id: 'action.new_journal',
     group: 'actions',
@@ -906,7 +931,7 @@ const ACTION_COMMANDS: Command[] = [
     group: 'actions',
     labelKey: 'action.open_search',
     icon: Search,
-    shortcut: '⌘K',
+    shortcut: formatShortcut('mod+K'),
     keywords: ['find', 'search', 'entries', 'full-text'],
     run: () => useUiStore.getState().setSearchOverlayOpen(true),
   },
