@@ -386,7 +386,6 @@ pub(crate) fn save_picked_photos_pure(
 /// called per file, so the production `AppState` mutex is released between
 /// writes and a 20-image batch never blocks other commands (sync, search) for
 /// its whole duration; tests pass a bare connection.
-#[cfg(any(test, target_os = "macos"))]
 fn save_photo_batch<G: std::ops::Deref<Target = Connection>>(
     lock: impl Fn() -> Result<G, String>,
     media_dir: &Path,
@@ -442,7 +441,6 @@ fn finish_media_attach(
 /// Split a PHPicker video batch by the upload cap. Oversized clips are
 /// logged and returned as `rejected` filenames; fitting clips keep their
 /// bytes so the caller can insert them.
-#[cfg(any(test, target_os = "macos"))]
 pub(crate) fn partition_videos_by_size(
     videos: Vec<(String, Vec<u8>)>,
     video_limit: i64,
@@ -467,7 +465,6 @@ pub(crate) fn partition_videos_by_size(
 /// Empty-fitting fork after `partition_videos_by_size`.
 /// Cancel → `Ok({ saved: [], rejected: [] })`. All oversized →
 /// `VIDEO_TOO_LARGE` for the first rejected name.
-#[cfg(any(test, target_os = "macos"))]
 fn pick_videos_empty_fitting(
     rejected: Vec<String>,
     video_limit: i64,
@@ -523,7 +520,6 @@ pub(crate) fn save_picked_videos_pure(
 
 /// Tauri-runtime path of `save_photo_batch`: resolves the media dir from
 /// `AppHandle` and acquires the AppState lock per file.
-#[cfg(target_os = "macos")]
 pub(crate) async fn save_picked_photos_inner(
     app: &tauri::AppHandle,
     state: &State<'_, AppState>,
@@ -546,14 +542,82 @@ pub(crate) async fn save_picked_photos_inner(
     save_photo_batch(|| state.lock(), &media_dir, entry_id, &photos, mode)
 }
 
-/// Open the macOS Photo Library picker (PHPicker) and save the chosen photos
-/// into the media directory, returning one `PickImageResult` per saved photo.
+/// Image extensions offered by the Pictures-folder picker off macOS: what the
+/// PHPicker image filter hands back (HEIC → JPEG → other images), limited to
+/// the extensions `mime_from_ext` maps to `image/*`. No SVG: a photo library
+/// never holds one.
+#[cfg(not(target_os = "macos"))]
+const LIBRARY_PHOTO_EXTENSIONS: &[&str] =
+    &["jpg", "jpeg", "heic", "heif", "png", "gif", "webp", "bmp"];
+
+/// Video extensions offered by the Pictures-folder picker off macOS: the
+/// PHPicker video precedence (MP4 → MOV → WebM → movie), the same list as
+/// `pick_video`.
+#[cfg(not(target_os = "macos"))]
+const LIBRARY_VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov", "webm", "m4v"];
+
+/// Memory ceiling for one photo read by the Pictures-folder picker off macOS.
+/// Not an upload cap: like PHPicker, a photo over the configured photo limit
+/// is still read so `save_media_to_media_dir` can compress it to fit.
+#[cfg(not(target_os = "macos"))]
+const MAX_LIBRARY_PHOTO_READ_BYTES: u64 = 256 * 1024 * 1024;
+
+/// The non-macOS stand-in for PHPicker: an rfd multi-select opened in the
+/// Pictures folder (home as fallback). Returns `(filename, path)` pairs, empty
+/// on cancel. rfd cannot cap a selection, so only the first `max` are kept.
+#[cfg(not(target_os = "macos"))]
+async fn pick_from_pictures_folder(
+    app: &tauri::AppHandle,
+    title: &str,
+    filter_name: &str,
+    extensions: &[&str],
+    max: usize,
+) -> Vec<(String, PathBuf)> {
+    let mut dialog = rfd::AsyncFileDialog::new()
+        .set_title(title)
+        .add_filter(filter_name, extensions);
+    if let Ok(dir) = app.path().picture_dir().or_else(|_| app.path().home_dir()) {
+        dialog = dialog.set_directory(dir);
+    }
+    let mut picked: Vec<(String, PathBuf)> = dialog
+        .pick_files()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|h| (h.file_name(), h.path().to_path_buf()))
+        .collect();
+    if picked.len() > max {
+        log::warn!(
+            "Pictures picker: kept the first {max} of {} selected files",
+            picked.len()
+        );
+        picked.truncate(max);
+    }
+    picked
+}
+
+/// Read one file picked off macOS, or `None` when it is larger than `cap`.
+/// The size is checked from metadata before any byte is read, and the read
+/// stops one byte past `cap`, so a file that grew since is caught too.
+#[cfg(not(target_os = "macos"))]
+fn read_picked_file(path: &Path, cap: u64) -> Result<Option<Vec<u8>>, String> {
+    if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > cap {
+        return Ok(None);
+    }
+    let bytes = read_attachment_with_cap(path, cap).map_err(|e| e.to_string())?;
+    Ok((bytes.len() as u64 <= cap).then_some(bytes))
+}
+
+/// Open the photo-library picker and save the chosen photos into the media
+/// directory, returning one `PickImageResult` per saved photo. macOS opens
+/// PHPicker; other OSes open an rfd multi-select in the Pictures folder.
 ///
 /// Semantics:
 ///   * `Ok(vec![])` → user cancelled the picker. Frontend MUST NOT fall
 ///     back to rfd; do nothing.
-///   * `Err(_)`     → the Swift bridge is unavailable (non-macOS or runtime
-///     error). Frontend should log a console warning and present no toast.
+///   * `Err(_)`     → the picker failed (Swift bridge runtime error, or an
+///     unreadable file off macOS). Frontend should log a console warning and
+///     present no toast.
 #[tauri::command]
 pub async fn pick_images_from_library(
     app: tauri::AppHandle,
@@ -571,8 +635,24 @@ pub async fn pick_images_from_library(
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (app, state, entry_id, mode);
-        Err("photo-library picker not supported on this platform".to_string())
+        let picked = pick_from_pictures_folder(
+            &app,
+            "Insert Photos",
+            "Images",
+            LIBRARY_PHOTO_EXTENSIONS,
+            MAX_PHOTO_SELECTION,
+        )
+        .await;
+        let mut photos = Vec::with_capacity(picked.len());
+        for (filename, path) in picked {
+            match read_picked_file(&path, MAX_LIBRARY_PHOTO_READ_BYTES)? {
+                Some(bytes) => photos.push((filename, bytes)),
+                None => log::warn!(
+                    "skipped oversized photo {filename}: over the {MAX_LIBRARY_PHOTO_READ_BYTES} byte read ceiling"
+                ),
+            }
+        }
+        save_picked_photos_inner(&app, &state, &entry_id, photos, mode).await
     }
 }
 
@@ -593,34 +673,26 @@ async fn generate_video_thumbnail_best_effort(
     media_dir: &Path,
     result: &PickImageResult,
 ) {
-    #[cfg(target_os = "macos")]
-    {
-        let video_path = result.local_path.clone();
-        let media_id = result.media_id.clone();
-        let max_edge = crate::utils::thumbnail::DEFAULT_MAX_EDGE as usize;
-        let jpeg_bytes =
-            crate::macos::photo_picker::extract_video_thumbnail(video_path, max_edge).await;
-        let Some(jpeg_bytes) = jpeg_bytes else {
-            log::debug!("video thumbnail extraction returned no bytes for {media_id}");
-            return;
-        };
-        let thumb_path = media_dir.join(format!("{media_id}.thumb.jpg"));
-        if let Err(e) = std::fs::write(&thumb_path, &jpeg_bytes) {
-            log::warn!("write video thumbnail for {media_id}: {e}");
-            return;
-        }
-        let thumb_str = thumb_path.to_string_lossy().into_owned();
-        let Ok(conn) = state.lock() else {
-            log::warn!("lock state to store video thumbnail_path for {media_id}");
-            return;
-        };
-        if let Err(e) = crate::db::update_media_thumbnail_path(&conn, &media_id, Some(&thumb_str)) {
-            log::warn!("store video thumbnail_path for {media_id}: {e}");
-        }
+    let video_path = std::path::PathBuf::from(&result.local_path);
+    let media_id = result.media_id.clone();
+    let max_edge = crate::utils::thumbnail::DEFAULT_MAX_EDGE as usize;
+    let jpeg_bytes = crate::video_backend::extract_poster_jpeg(video_path, max_edge).await;
+    let Some(jpeg_bytes) = jpeg_bytes else {
+        log::debug!("video thumbnail extraction returned no bytes for {media_id}");
+        return;
+    };
+    let thumb_path = media_dir.join(format!("{media_id}.thumb.jpg"));
+    if let Err(e) = std::fs::write(&thumb_path, &jpeg_bytes) {
+        log::warn!("write video thumbnail for {media_id}: {e}");
+        return;
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (state, media_dir, result);
+    let thumb_str = thumb_path.to_string_lossy().into_owned();
+    let Ok(conn) = state.lock() else {
+        log::warn!("lock state to store video thumbnail_path for {media_id}");
+        return;
+    };
+    if let Err(e) = crate::db::update_media_thumbnail_path(&conn, &media_id, Some(&thumb_str)) {
+        log::warn!("store video thumbnail_path for {media_id}: {e}");
     }
 }
 
@@ -654,37 +726,20 @@ pub(crate) async fn transcode_video_to_temp(
 ) -> Option<std::path::PathBuf> {
     // `Off` (or any mode without a preset) → skip before touching the FS.
     let preset = mode.preset_name()?;
-    #[cfg(target_os = "macos")]
-    {
-        let src_size = std::fs::metadata(src).ok()?.len();
-        let out_path =
-            std::env::temp_dir().join(format!("xj-transcode-{}.mp4", uuid::Uuid::new_v4()));
-        let ok = crate::macos::photo_picker::transcode_video(
-            src.to_string_lossy().into_owned(),
-            out_path.to_string_lossy().into_owned(),
-            preset.to_string(),
-        )
-        .await;
-        if !ok {
-            let _ = std::fs::remove_file(&out_path);
-            return None;
-        }
-        match std::fs::metadata(&out_path) {
-            Ok(m) if m.len() < src_size => Some(out_path),
-            _ => {
-                // Not smaller (or unreadable) — discard the transcode.
-                let _ = std::fs::remove_file(&out_path);
-                None
-            }
-        }
+    let src_size = std::fs::metadata(src).ok()?.len();
+    let out_path = std::env::temp_dir().join(format!("xj-transcode-{}.mp4", uuid::Uuid::new_v4()));
+    let ok = crate::video_backend::transcode(src.to_path_buf(), out_path.clone(), preset).await;
+    if !ok {
+        let _ = std::fs::remove_file(&out_path);
+        return None;
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        // TODO(later): no cross-platform transcode yet — Windows/Linux store
-        // videos unchanged. See docs/LATER.md → "Cross-platform (Windows/Linux)
-        // video transcode".
-        let _ = (src, preset);
-        None
+    match std::fs::metadata(&out_path) {
+        Ok(m) if m.len() < src_size => Some(out_path),
+        _ => {
+            // Not smaller (or unreadable) — discard the transcode.
+            let _ = std::fs::remove_file(&out_path);
+            None
+        }
     }
 }
 
@@ -776,7 +831,9 @@ pub async fn pick_video(
     // cloud upload (`awaiting_compression`) and enqueue a compression job — the
     // worker swaps in the smaller .mp4 and clears the hold. Off / non-macOS keep
     // the original as-is and upload normally (unchanged behavior).
-    let should_compress = cfg!(target_os = "macos") && video_mode.preset_name().is_some();
+    let should_compress = crate::video_backend::transcode_availability()
+        == crate::video_backend::TranscodeAvailability::Available
+        && video_mode.preset_name().is_some();
     let result = {
         let conn = state.lock().map_err(|e| e.to_string())?;
         let r = save_media_to_media_dir(&conn, &media_dir, &entry_id, &bytes, &ext, mode)?;
@@ -803,8 +860,97 @@ pub async fn pick_video(
     Ok(Some(result))
 }
 
-/// Open the macOS Photo Library picker (PHPicker) restricted to videos and
-/// save each chosen clip into the media directory.
+/// Tauri-runtime path for a picked video batch, shared by every OS: cap
+/// check, save each fitting ORIGINAL, flag + enqueue background compression
+/// when this machine can transcode and the mode compresses, then best-effort
+/// thumbnails. The twin of `save_picked_photos_inner`.
+pub(crate) async fn save_picked_videos_inner(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    entry_id: String,
+    videos: Vec<(String, Vec<u8>)>,
+    mode: &str,
+) -> Result<PickVideosResult, String> {
+    // Read the configurable limit once. The getter returns i64 and uses
+    // i64::MAX for the `-1` "unlimited" sentinel — comparing byte
+    // lengths (i64) against it directly accepts everything when
+    // unlimited, with no special case needed here.
+    let (video_limit, video_mode) = {
+        let conn = state.lock().map_err(|e| e.to_string())?;
+        let limit = crate::db::queries::get_media_max_video_upload_bytes(&conn)
+            .unwrap_or(crate::db::queries::DEFAULT_MEDIA_MAX_VIDEO_UPLOAD_BYTES);
+        (limit, resolve_video_compression_mode(&conn))
+    };
+
+    // Cap check on the ORIGINAL — insert-first means compression runs
+    // in the background AFTER insert, so we can't shrink before the cap.
+    let (fitting, rejected) = partition_videos_by_size(videos, video_limit);
+
+    if fitting.is_empty() {
+        return pick_videos_empty_fitting(rejected, video_limit);
+    }
+
+    let should_compress = crate::video_backend::transcode_availability()
+        == crate::video_backend::TranscodeAvailability::Available
+        && video_mode.preset_name().is_some();
+    let media_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("media");
+
+    // Save each ORIGINAL and, on a compressing mode, hold it from upload +
+    // enqueue a background compression job. The hold flag is set in the SAME
+    // lock as the insert so no sync tick can push the original first.
+    let mut saved = Vec::with_capacity(fitting.len());
+    let mut landed = 0;
+    let outcome = fitting.into_iter().try_for_each(|(filename, bytes)| {
+        let ext = std::path::Path::new(&filename)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("mp4")
+            .to_string();
+        let conn = state.lock()?;
+        let r = save_media_to_media_dir(&conn, &media_dir, &entry_id, &bytes, &ext, mode)?;
+        landed += 1;
+        if should_compress {
+            crate::db::queries::set_media_awaiting_compression(&conn, &r.media_id, true)
+                .map_err(|e| e.to_string())?;
+        }
+        drop(conn);
+        saved.push(r);
+        Ok(())
+    });
+    // One stamp for the batch, also covering rows saved before an error.
+    finish_media_attach(&*state.lock()?, &entry_id, landed, outcome)?;
+
+    if should_compress {
+        if let Some(queue) =
+            app.try_state::<std::sync::Arc<crate::commands::compression::CompressionQueue>>()
+        {
+            for r in &saved {
+                queue.enqueue(crate::commands::compression::CompressionJob {
+                    media_id: r.media_id.clone(),
+                    src_path: std::path::PathBuf::from(&r.local_path),
+                    mode: video_mode,
+                });
+            }
+        }
+    }
+
+    // Best-effort thumbnail extraction for each freshly-saved clip.
+    // Sequential: AVAssetImageGenerator is CPU-bound; parallelising would
+    // peg every core without speeding things up.
+    for result in &saved {
+        generate_video_thumbnail_best_effort(&state, &media_dir, result).await;
+    }
+    Ok(PickVideosResult { saved, rejected })
+}
+
+/// Open the photo-library picker restricted to videos and save each chosen
+/// clip into the media directory. macOS opens PHPicker; other OSes open an rfd
+/// multi-select in the Pictures folder, check each file's size from metadata
+/// before reading it, and list oversized clips in `rejected` the same way.
 ///
 /// Mirrors `pick_images_from_library` for video: PHPicker enforces a "Select
 /// up to N items" cap (we reuse `MAX_PHOTO_SELECTION`), the bridge returns
@@ -825,8 +971,9 @@ pub async fn pick_video(
 ///     NOT fall back to rfd.
 ///   * `Ok({ saved, rejected })` → at least one clip was saved. `rejected`
 ///     holds oversized filenames for the frontend to explain.
-///   * `Err(_)` → Swift bridge unavailable (non-macOS / runtime error) OR
-///     every clip in the batch exceeded the limit (first offender reported).
+///   * `Err(_)` → the picker failed (Swift bridge runtime error, or an
+///     unreadable file off macOS) OR every clip in the batch exceeded the
+///     limit (first offender reported).
 #[tauri::command]
 pub async fn pick_videos_from_library(
     app: tauri::AppHandle,
@@ -840,83 +987,46 @@ pub async fn pick_videos_from_library(
     #[cfg(target_os = "macos")]
     {
         let videos = crate::macos::photo_picker::pick_videos(MAX_VIDEO_SELECTION).await?;
-        // Read the configurable limit once. The getter returns i64 and uses
-        // i64::MAX for the `-1` "unlimited" sentinel — comparing byte
-        // lengths (i64) against it directly accepts everything when
-        // unlimited, with no special case needed here.
-        let (video_limit, video_mode) = {
-            let conn = state.lock().map_err(|e| e.to_string())?;
-            let limit = crate::db::queries::get_media_max_video_upload_bytes(&conn)
-                .unwrap_or(crate::db::queries::DEFAULT_MEDIA_MAX_VIDEO_UPLOAD_BYTES);
-            (limit, resolve_video_compression_mode(&conn))
-        };
-
-        // Cap check on the ORIGINAL — insert-first means compression runs
-        // in the background AFTER insert, so we can't shrink before the cap.
-        let (fitting, rejected) = partition_videos_by_size(videos, video_limit);
-
-        if fitting.is_empty() {
-            return pick_videos_empty_fitting(rejected, video_limit);
-        }
-
-        let should_compress = video_mode.preset_name().is_some();
-        let media_dir = app
-            .path()
-            .app_data_dir()
-            .map_err(|e| e.to_string())?
-            .join("media");
-
-        // Save each ORIGINAL and, on a compressing mode, hold it from upload +
-        // enqueue a background compression job. The hold flag is set in the SAME
-        // lock as the insert so no sync tick can push the original first.
-        let mut saved = Vec::with_capacity(fitting.len());
-        let mut landed = 0;
-        let outcome = fitting.into_iter().try_for_each(|(filename, bytes)| {
-            let ext = std::path::Path::new(&filename)
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("mp4")
-                .to_string();
-            let conn = state.lock()?;
-            let r = save_media_to_media_dir(&conn, &media_dir, &entry_id, &bytes, &ext, mode)?;
-            landed += 1;
-            if should_compress {
-                crate::db::queries::set_media_awaiting_compression(&conn, &r.media_id, true)
-                    .map_err(|e| e.to_string())?;
-            }
-            drop(conn);
-            saved.push(r);
-            Ok(())
-        });
-        // One stamp for the batch, also covering rows saved before an error.
-        finish_media_attach(&*state.lock()?, &entry_id, landed, outcome)?;
-
-        if should_compress {
-            if let Some(queue) =
-                app.try_state::<std::sync::Arc<crate::commands::compression::CompressionQueue>>()
-            {
-                for r in &saved {
-                    queue.enqueue(crate::commands::compression::CompressionJob {
-                        media_id: r.media_id.clone(),
-                        src_path: std::path::PathBuf::from(&r.local_path),
-                        mode: video_mode,
-                    });
-                }
-            }
-        }
-
-        // Best-effort thumbnail extraction for each freshly-saved clip.
-        // Sequential: AVAssetImageGenerator is CPU-bound; parallelising would
-        // peg every core without speeding things up.
-        for result in &saved {
-            generate_video_thumbnail_best_effort(&state, &media_dir, result).await;
-        }
-        Ok(PickVideosResult { saved, rejected })
+        save_picked_videos_inner(app, state, entry_id, videos, mode).await
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (app, state, entry_id, mode);
-        Err("photo-library picker not supported on this platform".to_string())
+        let picked = pick_from_pictures_folder(
+            &app,
+            "Insert Videos",
+            "Videos",
+            LIBRARY_VIDEO_EXTENSIONS,
+            MAX_VIDEO_SELECTION,
+        )
+        .await;
+        let video_limit = {
+            let conn = state.lock().map_err(|e| e.to_string())?;
+            crate::db::queries::get_media_max_video_upload_bytes(&conn)
+                .unwrap_or(crate::db::queries::DEFAULT_MEDIA_MAX_VIDEO_UPLOAD_BYTES)
+        };
+        // `i64::MAX` (unlimited) converts as-is; the limit is never negative.
+        let cap = u64::try_from(video_limit).unwrap_or(0);
+        let mut videos = Vec::with_capacity(picked.len());
+        let mut rejected = Vec::new();
+        for (filename, path) in picked {
+            match read_picked_file(&path, cap)? {
+                Some(bytes) => videos.push((filename, bytes)),
+                None => {
+                    log::warn!(
+                        "skipped oversized video {filename}: over the {video_limit} byte limit"
+                    );
+                    rejected.push(filename);
+                }
+            }
+        }
+        // Cancel → `Ok` empty; every clip oversized → `VIDEO_TOO_LARGE`, as on macOS.
+        if videos.is_empty() {
+            return pick_videos_empty_fitting(rejected, video_limit);
+        }
+        let mut result = save_picked_videos_inner(app, state, entry_id, videos, mode).await?;
+        rejected.append(&mut result.rejected);
+        result.rejected = rejected;
+        Ok(result)
     }
 }
 

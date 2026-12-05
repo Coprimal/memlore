@@ -18,13 +18,15 @@
 //! disable, restore after a key rotation, and the os_kek unlock itself) lives
 //! in `memlore_engine::vault::biometric`, shared with the mobile FFI. This
 //! module keeps the Tauri commands, which resolve the DB path and call the
-//! engine with [`DesktopVaultHooks`], and the macOS Keychain backend those
-//! hooks forward to (`mod platform`, `generate_os_kek` / `get_os_kek` /
-//! `remove_os_kek`).
+//! engine with [`DesktopVaultHooks`], and the os_kek glue those hooks forward
+//! to (`generate_os_kek` / `get_os_kek` / `remove_os_kek`). The OS key store
+//! itself (the macOS Keychain, `MacKeychain`) lives behind the seam in
+//! `crate::os_key_store`.
 //!
 //! ## Platform gating
 //!
-//! The full flow is macOS-only. On other targets:
+//! Every function checks `os_key_store::backend()` plus `is_available()`;
+//! only macOS has a backend today. Without one:
 //! * `is_biometric_available` / `is_os_kek_available` return `false` cleanly.
 //! * `is_biometric_unlock_enabled` reads the setting and the boot file but is
 //!   meaningful only when combined with a real Keychain.
@@ -58,6 +60,7 @@
 use tauri::State;
 use zeroize::Zeroizing;
 
+use crate::os_key_store::{self, OsKeyStore};
 use crate::utils::boot_file::UnlockMethod;
 use crate::AppState;
 use crate::EncryptionKeyState;
@@ -78,22 +81,39 @@ pub(crate) use memlore_engine::vault::biometric::{
     clear_biometric_setting, sync_biometric_setting_for_unlock_method,
 };
 
+/// Serializes the biometric enable / disable / unlock / post-rotation restore
+/// flows. As sync commands they ran on the main thread, one at a time; as
+/// `async` commands they run on tokio worker threads and could overlap (a double
+/// click on enable, an unlock racing a disable), interleaving the boot-file
+/// and Keychain writes. Lock order is always this mutex, then `AppState`:
+/// never take it while holding the `AppState` lock.
+static BIOMETRIC_OP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn biometric_op_guard() -> std::sync::MutexGuard<'static, ()> {
+    BIOMETRIC_OP.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The OS key store when this platform has one and it is usable.
+fn available_store() -> Option<&'static dyn OsKeyStore> {
+    os_key_store::backend().filter(|store| store.is_available())
+}
+
 /// Returns whether biometric unlock is available on this platform at all.
 ///
 /// This is a coarse check: `true` on macOS (actual Touch ID hardware /
 /// enrollment is verified lazily by the OS when the Keychain item is accessed),
 /// `false` everywhere else. The call must never panic — callers include
 /// settings screens that render on every platform.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn is_biometric_available() -> Result<bool, String> {
-    Ok(cfg!(target_os = "macos"))
+    Ok(is_os_kek_available())
 }
 
 /// Whether this platform can provide an os_kek backend at all. Coarse check
 /// like `is_biometric_available` — real hardware/enrollment is verified
 /// lazily by the OS when the item is actually accessed.
 pub(crate) fn is_os_kek_available() -> bool {
-    cfg!(target_os = "macos")
+    available_store().is_some()
 }
 
 /// Generate a fresh random 32-byte os_kek and store it in the OS keystore
@@ -102,58 +122,41 @@ pub(crate) fn is_os_kek_available() -> bool {
 /// it — persisting that wrap (`os_kek_wrapped_master`) into the boot file is
 /// the caller's responsibility, not this function's.
 ///
-/// Overwrites any existing os_kek item (see `platform::store`).
+/// Overwrites any existing os_kek item (see `OsKeyStore::store`).
 pub(crate) fn generate_os_kek() -> Result<Zeroizing<[u8; 32]>, OsKekError> {
-    #[cfg(target_os = "macos")]
-    {
-        use rand::RngCore;
-        let mut bytes = Zeroizing::new([0u8; 32]);
-        rand::rngs::OsRng.fill_bytes(bytes.as_mut());
-        platform::store(&bytes).map_err(OsKekError::Other)?;
-        Ok(bytes)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Err(OsKekError::Unavailable)
-    }
+    let Some(store) = available_store() else {
+        return Err(OsKekError::Unavailable);
+    };
+    use rand::RngCore;
+    let mut bytes = Zeroizing::new([0u8; 32]);
+    rand::rngs::OsRng.fill_bytes(bytes.as_mut());
+    store.store(&bytes).map_err(OsKekError::Other)?;
+    Ok(bytes)
 }
 
 /// Retrieve the existing os_kek from the OS keystore. Triggers the OS
 /// biometric prompt (Touch ID on macOS).
 pub(crate) fn get_os_kek() -> Result<Zeroizing<[u8; 32]>, OsKekError> {
-    #[cfg(target_os = "macos")]
-    {
-        match platform::retrieve() {
-            Ok(bytes) => {
-                if bytes.len() != 32 {
-                    return Err(OsKekError::Other(
-                        "os_kek item has unexpected size".to_string(),
-                    ));
-                }
-                let mut arr = Zeroizing::new([0u8; 32]);
-                arr.copy_from_slice(&bytes);
-                Ok(arr)
-            }
-            Err(platform::RetrieveError::NotFound) => Err(OsKekError::NotFound),
-            Err(platform::RetrieveError::Other(msg)) => Err(OsKekError::Other(msg)),
-        }
+    let Some(store) = available_store() else {
+        return Err(OsKekError::Unavailable);
+    };
+    let bytes = store.retrieve()?;
+    if bytes.len() != 32 {
+        return Err(OsKekError::Other(
+            "os_kek item has unexpected size".to_string(),
+        ));
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Err(OsKekError::Unavailable)
-    }
+    let mut arr = Zeroizing::new([0u8; 32]);
+    arr.copy_from_slice(&bytes);
+    Ok(arr)
 }
 
 /// Remove the os_kek from the OS keystore. Idempotent — a missing item is
-/// not an error. No-op on non-macOS.
+/// not an error. No-op without an OS key store.
 pub(crate) fn remove_os_kek() -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        platform::remove()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Ok(())
+    match available_store() {
+        Some(store) => store.remove(),
+        None => Ok(()),
     }
 }
 
@@ -184,32 +187,28 @@ pub fn is_biometric_unlock_enabled(
 /// os_kek itself in a Touch-ID-protected Keychain item, and flip the setting.
 /// The orchestration, its requirements and its rollback contract live in
 /// `memlore_engine::vault::biometric::enable_biometric_unlock`.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn enable_biometric_unlock(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     key_state: State<'_, EncryptionKeyState>,
 ) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        use tauri::Manager;
+    let _op = biometric_op_guard();
+    if !is_os_kek_available() {
+        return Err("Biometric unlock is only supported on macOS".to_string());
+    }
+    use tauri::Manager;
 
-        let data_dir = app
-            .path()
-            .app_data_dir()
-            .map_err(|e| format!("enable_biometric_unlock: failed to resolve app data dir: {e}"))?;
-        memlore_engine::vault::biometric::enable_biometric_unlock(
-            &data_dir.join("memlore.db"),
-            &state,
-            &key_state,
-            &DesktopVaultHooks,
-        )
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (app, state, key_state);
-        Err("Biometric unlock is only supported on macOS".to_string())
-    }
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("enable_biometric_unlock: failed to resolve app data dir: {e}"))?;
+    memlore_engine::vault::biometric::enable_biometric_unlock(
+        &data_dir.join("memlore.db"),
+        &state,
+        &key_state,
+        &DesktopVaultHooks,
+    )
 }
 
 /// Disable biometric unlock: clear `os_kek_wrapped_master` from the boot file
@@ -218,30 +217,27 @@ pub fn enable_biometric_unlock(
 /// setting. Idempotent — a missing Keychain item or boot file field is not an
 /// error. The orchestration (and why the boot file goes first) lives in
 /// `memlore_engine::vault::biometric::disable_biometric_unlock`.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn disable_biometric_unlock(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        use tauri::Manager;
-
-        let data_dir = app.path().app_data_dir().map_err(|e| {
-            format!("disable_biometric_unlock: failed to resolve app data dir: {e}")
-        })?;
-        memlore_engine::vault::biometric::disable_biometric_unlock(
-            &data_dir.join("memlore.db"),
-            &state,
-            &DesktopVaultHooks,
-        )
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = app;
+    let _op = biometric_op_guard();
+    if !is_os_kek_available() {
         let conn = state.lock()?;
-        memlore_engine::vault::biometric::write_biometric_enabled(&conn, false)
+        return memlore_engine::vault::biometric::write_biometric_enabled(&conn, false);
     }
+    use tauri::Manager;
+
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("disable_biometric_unlock: failed to resolve app data dir: {e}"))?;
+    memlore_engine::vault::biometric::disable_biometric_unlock(
+        &data_dir.join("memlore.db"),
+        &state,
+        &DesktopVaultHooks,
+    )
 }
 
 /// Re-wrap the NEW master key under the existing os_kek after a key rotation,
@@ -250,40 +246,37 @@ pub fn disable_biometric_unlock(
 /// clears the setting, so the UI falls back to password unlock (never a
 /// lockout). See `memlore_engine::vault::biometric::restore_biometric_after_rotation`.
 ///
-/// No-op on non-macOS or when biometric is not enabled.
+/// No-op without an OS key store or when biometric is not enabled.
 pub(crate) fn restore_biometric_keychain_after_rotation<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &crate::AppState,
     key_state: &crate::EncryptionKeyState,
 ) {
-    #[cfg(target_os = "macos")]
-    {
-        use tauri::Manager;
+    let _op = biometric_op_guard();
+    if !is_os_kek_available() {
+        return;
+    }
+    use tauri::Manager;
 
-        let data_dir = match app.path().app_data_dir() {
-            Ok(dir) => dir,
-            Err(e) => {
-                log::warn!(
-                    "restore_biometric_keychain_after_rotation: failed to resolve app data dir: {e}"
-                );
-                return;
-            }
-        };
-        memlore_engine::vault::biometric::restore_biometric_after_rotation(
-            &data_dir.join("memlore.db"),
-            state,
-            key_state,
-            &DesktopVaultHooks,
-        );
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (app, state, key_state);
-    }
+    let data_dir = match app.path().app_data_dir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            log::warn!(
+                "restore_biometric_keychain_after_rotation: failed to resolve app data dir: {e}"
+            );
+            return;
+        }
+    };
+    memlore_engine::vault::biometric::restore_biometric_after_rotation(
+        &data_dir.join("memlore.db"),
+        state,
+        key_state,
+        &DesktopVaultHooks,
+    );
 }
 
 /// Wipe the os_kek Keychain item — no DB access, safe to call without
-/// holding the app mutex. On non-macOS this is a no-op. Idempotent: a
+/// holding the app mutex. Without an OS key store this is a no-op. Idempotent: a
 /// missing item is not an error. Thin alias over `remove_os_kek` kept under
 /// its historical name because `commands::crypto` (change_password,
 /// recover_with_passphrase) already calls it paired with
@@ -358,123 +351,49 @@ impl memlore_engine::vault::VaultPlatformHooks for DesktopVaultHooks {
 ///
 /// Errors surface as user-friendly strings so the frontend can fall back to
 /// password entry without leaking low-level OSStatus codes.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn unlock_with_biometric(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     key_state: State<'_, EncryptionKeyState>,
 ) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        use tauri::Emitter;
-        use tauri::Manager;
-
-        let data_dir = app
-            .path()
-            .app_data_dir()
-            .map_err(|e| format!("biometric: failed to resolve app data dir: {e}"))?;
-        memlore_engine::vault::biometric::unlock_with_os_kek(
-            &data_dir.join("memlore.db"),
-            &state,
-            &key_state,
-            &DesktopVaultHooks,
-        )
-        .map_err(|e| e.to_string())?;
-
-        // TODO(crash-window): biometric unlock does not trigger
-        // `startup_keyring_reconcile_if_needed` because the plaintext password
-        // is not available on this path (the Keychain holds `os_kek`, a wrapping
-        // key — never the password, and since Phase 3 never the raw master
-        // either). A crash-window mismatch will persist until the user
-        // unlocks with their password. Full recovery here would require either
-        // storing the password separately — which is a worse security trade-off
-        // than the gap itself — or a password re-prompt after biometric unlock,
-        // which would destroy the UX benefit of biometrics. Acceptable risk.
-
-        // Emit `app:unlocked` so the AI lock-grace listener cancels its
-        // pending swap-to-stub timer (Phase 6 A3b-1a). Best-effort.
-        if let Err(e) = app.emit("app:unlocked", ()) {
-            log::warn!("emit app:unlocked failed (non-fatal): {e}");
-        }
-
-        crate::mcp::lifecycle::spawn_maybe_start_mcp_on_unlock(&app);
-        Ok(())
+    let _op = biometric_op_guard();
+    if !is_os_kek_available() {
+        return Err("Biometric unlock is only supported on macOS".to_string());
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (app, state, key_state);
-        Err("Biometric unlock is only supported on macOS".to_string())
-    }
-}
+    use tauri::Emitter;
+    use tauri::Manager;
 
-#[cfg(target_os = "macos")]
-mod platform {
-    use security_framework::access_control::{ProtectionMode, SecAccessControl};
-    use security_framework::passwords::{
-        delete_generic_password_options, generic_password, set_generic_password_options,
-        AccessControlOptions, PasswordOptions,
-    };
-    use zeroize::Zeroizing;
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("biometric: failed to resolve app data dir: {e}"))?;
+    memlore_engine::vault::biometric::unlock_with_os_kek(
+        &data_dir.join("memlore.db"),
+        &state,
+        &key_state,
+        &DesktopVaultHooks,
+    )
+    .map_err(|e| e.to_string())?;
 
-    // OSStatus for "item not found" — documented constant from
-    // `security_framework_sys::base::errSecItemNotFound`. We avoid adding the
-    // sys crate as a direct dependency by hard-coding the stable value.
-    const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
+    // TODO(crash-window): biometric unlock does not trigger
+    // `startup_keyring_reconcile_if_needed` because the plaintext password
+    // is not available on this path (the Keychain holds `os_kek`, a wrapping
+    // key — never the password, and since Phase 3 never the raw master
+    // either). A crash-window mismatch will persist until the user
+    // unlocks with their password. Full recovery here would require either
+    // storing the password separately — which is a worse security trade-off
+    // than the gap itself — or a password re-prompt after biometric unlock,
+    // which would destroy the UX benefit of biometrics. Acceptable risk.
 
-    /// Structured retrieve error so callers can distinguish "not found"
-    /// (recoverable, self-heal) from everything else (show to user).
-    pub enum RetrieveError {
-        NotFound,
-        Other(String),
+    // Emit `app:unlocked` so the AI lock-grace listener cancels its
+    // pending swap-to-stub timer (Phase 6 A3b-1a). Best-effort.
+    if let Err(e) = app.emit("app:unlocked", ()) {
+        log::warn!("emit app:unlocked failed (non-fatal): {e}");
     }
 
-    fn access_control() -> Result<SecAccessControl, String> {
-        SecAccessControl::create_with_protection(
-            Some(ProtectionMode::AccessibleWhenUnlockedThisDeviceOnly),
-            AccessControlOptions::BIOMETRY_CURRENT_SET.bits(),
-        )
-        .map_err(|e| format!("Failed to create access control: {e}"))
-    }
-
-    pub fn store(key: &[u8; 32]) -> Result<(), String> {
-        // Drop any existing item first: set_generic_password_options falls
-        // back to SecItemUpdate on duplicate, which strips custom attributes
-        // like access control. Delete-then-add preserves the biometric
-        // binding on re-enable after a password change.
-        let _ = remove();
-
-        let mut options =
-            PasswordOptions::new_generic_password(super::KEYCHAIN_SERVICE, super::KEYCHAIN_ACCOUNT);
-        options.set_access_control(access_control()?);
-        options.set_label("Memlore encryption key");
-        set_generic_password_options(key, options)
-            .map_err(|e| format!("Failed to store key in Keychain: {e}"))
-    }
-
-    /// Retrieve the Keychain item. Returns a `Zeroizing<Vec<u8>>` so the
-    /// intermediate plaintext buffer is wiped on drop — leaving only the
-    /// caller's copy in the final `EncryptionKeyState`.
-    pub fn retrieve() -> Result<Zeroizing<Vec<u8>>, RetrieveError> {
-        let options =
-            PasswordOptions::new_generic_password(super::KEYCHAIN_SERVICE, super::KEYCHAIN_ACCOUNT);
-        match generic_password(options) {
-            Ok(bytes) => Ok(Zeroizing::new(bytes)),
-            Err(e) if e.code() == ERR_SEC_ITEM_NOT_FOUND => Err(RetrieveError::NotFound),
-            Err(e) => Err(RetrieveError::Other(format!(
-                "Biometric unlock failed: {e}"
-            ))),
-        }
-    }
-
-    pub fn remove() -> Result<(), String> {
-        let options =
-            PasswordOptions::new_generic_password(super::KEYCHAIN_SERVICE, super::KEYCHAIN_ACCOUNT);
-        match delete_generic_password_options(options) {
-            Ok(()) => Ok(()),
-            Err(e) if e.code() == ERR_SEC_ITEM_NOT_FOUND => Ok(()),
-            Err(e) => Err(format!("Failed to remove key from Keychain: {e}")),
-        }
-    }
+    crate::mcp::lifecycle::spawn_maybe_start_mcp_on_unlock(&app);
+    Ok(())
 }
 
 #[cfg(test)]
