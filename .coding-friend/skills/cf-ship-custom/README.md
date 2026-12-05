@@ -51,6 +51,9 @@ pushes, builds and publishes, and finally verifies what it published.
   uploaded), then writes the Homebrew cask `Casks/memlore.rb` to the tap
   `Coprimal/homebrew-tap` with `scripts/publish-cask.sh` (`brew install --cask coprimal/tap/memlore`).
   The first local build is cold; later ones reuse the cargo cache.
+  Last, `release-mac-local.sh v<version> --clean-local` (only once the release
+  is published and latest) deletes leftover work folders in `$TMPDIR` and
+  sweeps this Mac's Cargo builds unused for 7 days.
 - **web:** `deploy-web-local.sh` builds and deploys to Cloudflare Pages, and
   redeploys the Worker only when `workers/web-auth/` changed since the previous
   web tag. It runs **no tests**; the `/cf-ship` test step before it is the

@@ -318,6 +318,14 @@ codesign -d --entitlements - "<mounted>/Memlore.app" | grep -c keychain-access-g
 
 Then the Homebrew cask (mac): `gh api repos/Coprimal/homebrew-tap/contents/Casks/memlore.rb --jq .content | base64 -D | grep -qF 'version "<version>"'` succeeds. If it fails and the cask-only recovery did not already rerun it, run `GH_REPO=Coprimal/memlore scripts/publish-cask.sh <version>` once and check again. A cask that still fails does not fail B8 (the release is out): report it in B9 as `Homebrew: not updated: <reason>`.
 
+### Step B8.5: Sweep this Mac's stale builds (mac)
+
+Only when mac shipped (`--mac`, or `--all` with mac among the shipped platforms), once, after B8 passed for every shipped platform. The script refuses unless `v<version>` is published and GitHub's latest release; it never looks at a `web-v*` release. It deletes leftover `$TMPDIR/memlore-release.*` work folders (from dry runs or failed runs; a successful publish already deletes its own) and runs `cargo sweep --time 7` on the SSD target dir (Cargo builds unused for 7 days), printing "skipped" when the SSD is not mounted. The bundles in the target dir, `web/dist` and the installed app stay. Report the before → after it printed.
+
+```bash
+bash .coding-friend/skills/cf-ship-custom/scripts/release-mac-local.sh v<version> --clean-local
+```
+
 ### Step B9: Report
 
 One block per shipped platform (and a line for each platform `--all` skipped, with why):
@@ -330,6 +338,7 @@ Released:
   web  Memlore Web <version> → tag web-v<version> pushed → deploy-web-local.sh → web.memlore.app
        Worker: redeployed         (or: unchanged, not deployed)
        Release: https://github.com/Coprimal/memlore/releases/tag/web-v<version>   (or: skipped, with the reason)
+  This Mac  Cargo target dir <before> → <after> (cargo sweep --time 7)   (or: SSD not mounted, skipped; mac only)
 ```
 
 ## Rules

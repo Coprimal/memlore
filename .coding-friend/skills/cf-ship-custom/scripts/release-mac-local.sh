@@ -3,7 +3,7 @@
 # from this Mac, instead of the GitHub Actions runner.
 #
 # Usage (from the repo root, HEAD detached at the tag, clean tree):
-#   bash .coding-friend/skills/cf-ship-custom/scripts/release-mac-local.sh <tag> [--dry-run] [--resume]
+#   bash .coding-friend/skills/cf-ship-custom/scripts/release-mac-local.sh <tag> [--dry-run] [--resume] [--clean-local]
 #   e.g. ... release-mac-local.sh v0.2.4
 #
 #   --dry-run  Build, sign, notarize and verify, write the 4 release assets to a
@@ -12,6 +12,9 @@
 #   --resume   A previous run died after creating the draft release: delete that
 #              draft (never the tag; drafts are invisible to clients) and redo
 #              the build and upload.
+#   --clean-local  After the release: once <tag> is published and GitHub's latest
+#              release, delete leftover $TMPDIR/memlore-release.* work folders and
+#              sweep this Mac's Cargo builds unused for 7 days. Builds nothing.
 #
 # Last, it writes the Homebrew cask (Casks/memlore.rb in the tap Coprimal/homebrew-tap) with
 # scripts/publish-cask.sh; a failure there leaves the published release alone.
@@ -63,7 +66,7 @@ step() {
 }
 
 usage() {
-  echo "Usage: bash $SCRIPT_PATH <vX.Y.Z> [--dry-run] [--resume]" >&2
+  echo "Usage: bash $SCRIPT_PATH <vX.Y.Z> [--dry-run] [--resume] [--clean-local]" >&2
   exit 2
 }
 
@@ -201,7 +204,7 @@ cleanup() {
 }
 
 main() {
-  local arg dry_run=0 resume=0
+  local arg dry_run=0 resume=0 clean_local=0
 
   # ─── Arguments ──────────────────────────────────────────────────────────────
 
@@ -209,6 +212,7 @@ main() {
     case "$arg" in
       --dry-run) dry_run=1 ;;
       --resume) resume=1 ;;
+      --clean-local) clean_local=1 ;;
       -*) usage ;;
       *)
         [[ -z "$TAG" ]] || usage
@@ -238,6 +242,38 @@ main() {
   fi
   local bundle_dir="$target_dir/universal-apple-darwin/release/bundle"
   local version="${TAG#v}"
+
+  # ─── Clean local (after the release) ────────────────────────────────────────
+  #
+  # Once $TAG is published and Latest, its build is no longer needed (--resume
+  # rebuilds, the cask step needs no local file). Gated on the v* release only:
+  # a web-v* release is never Latest and may legitimately be skipped. cargo sweep
+  # leaves the bundles alone.
+
+  if [[ $clean_local -eq 1 ]]; then
+    [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "tag must be vX.Y.Z (got '$TAG')"
+    [[ "$(gh release view "$TAG" --json isDraft,isPrerelease --jq '"\(.isDraft) \(.isPrerelease)"' 2>/dev/null)" == "false false" ]] \
+      || die "release $TAG is not published yet: publish it first (its build may still be needed)"
+    local latest
+    latest="$(gh release view --json tagName --jq .tagName 2>/dev/null || true)"
+    [[ "$latest" == "$TAG" ]] || die "GitHub's latest release is ${latest:-unknown}, not $TAG"
+    local work tmp_root="${TMPDIR:-/tmp}"
+    shopt -s nullglob
+    for work in "${tmp_root%/}"/memlore-release.*; do
+      echo "delete $work"
+      rm -rf "$work"
+    done
+    shopt -u nullglob
+    if [[ -d "$target_dir" ]]; then
+      local before
+      before="$(du -sh "$target_dir" | cut -f1)"
+      cargo sweep --time 7 "$REPO_ROOT/src-tauri"
+      echo "Cargo target dir $target_dir: $before → $(du -sh "$target_dir" | cut -f1)"
+    else
+      echo "Cargo target dir $target_dir is not mounted: skipped"
+    fi
+    return 0
+  fi
 
   # shellcheck source=_release-materials.sh
   source "$SCRIPT_DIR/_release-materials.sh"
@@ -527,6 +563,7 @@ for e in plistlib.loads(sys.stdin.buffer.read()).get("system-entities", []):
   PUBLISHED=1
   echo ""
   echo "Published $TAG: https://github.com/$repo_slug/releases/tag/$TAG"
+  rm -rf "$work_dir"
 
   # The release is public and Latest; a cask failure only needs a rerun of this one step.
   step "Homebrew cask"

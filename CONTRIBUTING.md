@@ -69,7 +69,7 @@ Unplug and replug: macOS mounts the volume at `/Volumes/Thi2TB` again. The path 
 - **The SSD mounts as `Thi2TB 1`:** another volume with the same name is mounted. Eject that one (`diskutil list`, `diskutil unmount`), then remount the SSD so it gets `/Volumes/Thi2TB` back.
 - **The volume was renamed:** update `target-dir` in `.cargo/config.toml`.
 - **Builds still go to the internal disk:** `CARGO_TARGET_DIR` is set in the environment (`echo $CARGO_TARGET_DIR`), or the config is not at the checkout root.
-- **Free space:** run `cargo sweep` in `src-tauri/`. It follows the same config. You can also delete the checkout's folder under `/Volumes/Thi2TB/cargo-target/`. `cargo clean` / `pnpm cargo:clean` only clears the checkout's own target folder.
+- **Free space:** run `cargo sweep` in `src-tauri/`. It follows the same config. After a desktop release, `/cf-ship` runs `release-mac-local.sh vX.Y.Z --clean-local`, which runs `cargo sweep --time 7` once vX.Y.Z is published and latest (skipped when the SSD is not mounted). You can also delete the checkout's folder under `/Volumes/Thi2TB/cargo-target/`. `cargo clean` / `pnpm cargo:clean` only clears the checkout's own target folder.
 - **Spotlight** indexes the SSD. If the SSD holds only caches, `sudo mdutil -i off /Volumes/Thi2TB` stops that (optional).
 
 `node_modules` stays on the internal disk. pnpm hardlinks it from its store, so a copy on another volume would take more space, not less. `~/.tauri` holds updater signing keys, not a cache.
