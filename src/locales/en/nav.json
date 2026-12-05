@@ -96,6 +96,10 @@
     "tab": "tab {{id}}",
     "scroll_tabs_left": "Scroll tabs left",
     "scroll_tabs_right": "Scroll tabs right",
+    "window_minimize": "Minimize",
+    "window_maximize": "Maximize",
+    "window_restore": "Restore",
+    "window_close": "Close",
     "tab_context": {
       "menu_aria": "Tab actions",
       "duplicate": "Duplicate",

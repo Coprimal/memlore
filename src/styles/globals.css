@@ -279,6 +279,22 @@
   /* Compact controls (toggle off, pills, segmented track). */
   --shadow-control: none;
   --shadow-toggle-on: none;
+
+  /* Custom window controls (WindowControls.tsx, Linux/Windows chrome).
+     Every surface redefines all four. Opaque fills only: the controls sit
+     over the title bar and over the pre-unlock screens, so a translucent
+     hover would make the ratio depend on the backdrop. The close hover is
+     a solid red darkened toward black so its white glyph clears AA
+     (plain --color-danger with white fails on every dark surface).
+     Measured: fg on bg-hover / close-fg on close-bg —
+     Signature light 4.73 / 7.74, Deep 6.90 / 6.28, Soft 6.01 / 6.28,
+     Lumen 5.12 / 6.28, Clean light 6.05 / 6.32, Clean dark 4.89 / 8.49,
+     Clay light 9.38 / 5.96, Clay dark 7.75 / 5.91. */
+  --window-control-fg: var(--color-fg-secondary);
+  --window-control-bg-hover: var(--color-surface-control);
+  --window-control-close-bg-hover: color-mix(in oklab, var(--color-danger) 80%, black);
+  --window-control-close-fg-hover: var(--color-fg-inverse);
+
   /* Top-lit wash for clay surfaces. `none` outside Clay so background-image
      does not paint. */
   --grad-surface: none;
@@ -417,6 +433,10 @@
   /* Secondary chips must read on surface-hi and on surface-row-hover */
   --color-surface-control: #363636;
   --color-surface-control-hover: #575757;
+  --window-control-fg: var(--color-fg-secondary);
+  --window-control-bg-hover: var(--color-surface-control);
+  --window-control-close-bg-hover: color-mix(in oklab, var(--color-danger) 80%, black);
+  --window-control-close-fg-hover: var(--color-fg-inverse);
   /* Providers group-card header strip (#3c3c3c @ ~72%) */
   --color-surface-group-header: #3c3c3cb8;
 
@@ -569,6 +589,10 @@
   /* Same explicit chips as Deep — Soft elevates card bodies, not these. */
   --color-surface-control: #3f3f3f;
   --color-surface-control-hover: #575757;
+  --window-control-fg: var(--color-fg-secondary);
+  --window-control-bg-hover: var(--color-surface-control);
+  --window-control-close-bg-hover: color-mix(in oklab, var(--color-danger) 80%, black);
+  --window-control-close-fg-hover: var(--color-fg-inverse);
   --color-surface-group-header: #3c3c3cb8;
 
   --content-grad-from: var(--color-panel-1);
@@ -607,6 +631,10 @@
   --color-surface-row-hover: oklch(30% 0.02 263);
   --color-surface-control: oklch(32% 0.02 263);
   --color-surface-control-hover: oklch(38% 0.02 263);
+  --window-control-fg: var(--color-fg-secondary);
+  --window-control-bg-hover: var(--color-surface-control);
+  --window-control-close-bg-hover: color-mix(in oklab, var(--color-danger) 80%, black);
+  --window-control-close-fg-hover: var(--color-fg-inverse);
   --color-surface-subtle: oklch(24% 0.016 265);
   --nav-active-bg: var(--color-elevated);
   --color-surface-group-header: oklch(96% 0.006 262 / 6%);
@@ -756,6 +784,12 @@
   --color-surface-row-hover: oklch(0.965 0 0);
   --color-surface-control: oklch(0.955 0 0);
   --color-surface-control-hover: oklch(0.93 0 0);
+  /* Window controls: Clean's control hover; close darkens the danger
+     fill like the destructive button hover (see :root). */
+  --window-control-fg: var(--color-fg-secondary);
+  --window-control-bg-hover: var(--color-surface-control-hover);
+  --window-control-close-bg-hover: color-mix(in oklab, var(--color-danger-fill) 88%, black);
+  --window-control-close-fg-hover: var(--color-fg-inverse);
   --color-surface-subtle: oklch(0.97 0 0);
   /* Selected nav sits a rung under its hover fill so the selection reads on
      white without the shadcn hover == active flattening. */
@@ -856,6 +890,10 @@
   --color-surface-row-hover: oklch(0.269 0 0);
   --color-surface-control: oklch(0.269 0 0);
   --color-surface-control-hover: oklch(0.32 0 0);
+  --window-control-fg: var(--color-fg-secondary);
+  --window-control-bg-hover: var(--color-surface-control-hover);
+  --window-control-close-bg-hover: color-mix(in oklab, var(--color-danger-fill) 88%, black);
+  --window-control-close-fg-hover: var(--color-fg-inverse);
   --color-surface-subtle: oklch(0.269 0 0);
   --nav-active-bg: oklch(0.269 0 0);
   /* Dark keeps shadcn's hover == active sidebar-accent. */
@@ -957,6 +995,12 @@
   /* Neutral clay (`--neu`) — secondary slabs and the switch-off track. */
   --color-surface-control: #efe6d8;
   --color-surface-control-hover: #f7f1e6;
+  /* Window controls: close uses the destructive slab pair (--danger-face
+     + white --cta-ink); --color-fg-inverse is not white in Clay. */
+  --window-control-fg: var(--color-fg-secondary);
+  --window-control-bg-hover: var(--color-surface-control-hover);
+  --window-control-close-bg-hover: var(--danger-face);
+  --window-control-close-fg-hover: var(--cta-ink);
   /* Button face: one step above `--neu` so the 4px `--neu-deep` lip
      reads on neu-colored cards (dashboard shells use surface-control). */
   --color-button-slab: #f7f1e6;
@@ -1075,6 +1119,10 @@
   --color-surface-row-hover: #252220;
   --color-surface-control: #2c2926;
   --color-surface-control-hover: #36322d;
+  --window-control-fg: var(--color-fg-secondary);
+  --window-control-bg-hover: var(--color-surface-control-hover);
+  --window-control-close-bg-hover: var(--danger-face);
+  --window-control-close-fg-hover: var(--cta-ink);
   /* Secondary slab face. Lifted to a mid-gray so its `--slab-deep` lip stays
      above canvas/panel and the 4px under-bar reads as button body — the old
      #3a3530 + near-black lip made secondary look shorter than primary. */

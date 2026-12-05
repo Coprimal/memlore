@@ -14,6 +14,7 @@ class MockWindow {
   isMaximized = () => Promise.resolve(false)
   isFullscreen = () => Promise.resolve(false)
   startDragging = noop
+  startResizeDragging = (_direction: string) => Promise.resolve()
   listen = (_event: string, _handler: unknown) => Promise.resolve(() => {})
   onResized = (_handler: unknown) => Promise.resolve(() => {})
   onMoved = (_handler: unknown) => Promise.resolve(() => {})

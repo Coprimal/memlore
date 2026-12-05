@@ -96,6 +96,10 @@
     "tab": "tab {{id}}",
     "scroll_tabs_left": "Cuộn tab sang trái",
     "scroll_tabs_right": "Cuộn tab sang phải",
+    "window_minimize": "Thu nhỏ",
+    "window_maximize": "Phóng to",
+    "window_restore": "Khôi phục kích thước",
+    "window_close": "Đóng",
     "tab_context": {
       "menu_aria": "Tuỳ chọn tab",
       "duplicate": "Nhân bản",
