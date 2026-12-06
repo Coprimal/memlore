@@ -58,10 +58,50 @@ pub const fn icloud_folder_name(id: &str) -> &'static str {
 }
 
 /// MCP Unix socket: `<home>/Library/Application Support/<id>/mcp.sock`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn mcp_socket_path(home: &Path, id: &str) -> PathBuf {
     home.join("Library/Application Support")
         .join(id)
         .join("mcp.sock")
+}
+
+/// Linux MCP socket: `$XDG_DATA_HOME/<id>/mcp.sock`, or
+/// `<home>/.local/share/<id>/mcp.sock` when `XDG_DATA_HOME` is unset, empty
+/// or relative (the XDG spec says to ignore a relative value). Same folder as
+/// Tauri's app data dir on Linux. Pure, so it is tested on every OS.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn linux_mcp_socket_path(home: &Path, xdg_data_home: Option<&Path>, id: &str) -> PathBuf {
+    let data_home = match xdg_data_home {
+        Some(dir) if dir.is_absolute() => dir.to_path_buf(),
+        _ => home.join(".local/share"),
+    };
+    data_home.join(id).join("mcp.sock")
+}
+
+/// The MCP socket of this OS for identifier `id`. The server and the
+/// `--mcp-stdio` bridge both call this, so they always agree. `None` on an
+/// OS without a socket transport yet (Windows: its plan adds a named pipe).
+pub fn default_mcp_socket_path(id: &str) -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME").unwrap_or_default();
+        Some(mcp_socket_path(Path::new(&home), id))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let home = std::env::var_os("HOME").unwrap_or_default();
+        let xdg = std::env::var_os("XDG_DATA_HOME");
+        Some(linux_mcp_socket_path(
+            Path::new(&home),
+            xdg.as_deref().map(Path::new),
+            id,
+        ))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = id;
+        None
+    }
 }
 
 /// Key of the server entry in the Claude Desktop `mcpServers` config.
@@ -103,5 +143,33 @@ mod tests {
         assert_ne!(dev.1, prod.1);
         assert_ne!(dev.2, prod.2);
         assert_ne!(dev.3, prod.3);
+    }
+
+    /// Guards that the bridge finds the server's socket on Linux: both go
+    /// through `default_mcp_socket_path`, which uses this formula.
+    #[test]
+    fn linux_mcp_socket_path_follows_xdg_data_home() {
+        let home = Path::new("/home/someone");
+        let cases: [(Option<&str>, &str); 4] = [
+            (None, "/home/someone/.local/share/app.memlore/mcp.sock"),
+            (Some("/data/xdg"), "/data/xdg/app.memlore/mcp.sock"),
+            (Some(""), "/home/someone/.local/share/app.memlore/mcp.sock"),
+            (
+                Some("relative/xdg"),
+                "/home/someone/.local/share/app.memlore/mcp.sock",
+            ),
+        ];
+        for (xdg, expected) in cases {
+            assert_eq!(
+                linux_mcp_socket_path(home, xdg.map(Path::new), "app.memlore"),
+                PathBuf::from(expected),
+                "XDG_DATA_HOME = {xdg:?}"
+            );
+        }
+        assert_ne!(
+            linux_mcp_socket_path(home, None, "app.memlore.dev"),
+            linux_mcp_socket_path(home, None, "app.memlore"),
+            "dev and production must never share a socket"
+        );
     }
 }

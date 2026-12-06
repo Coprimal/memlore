@@ -19,13 +19,17 @@ use rmcp::ServiceExt;
 /// with a readable error rather than `EINVAL`.
 const DARWIN_SUN_PATH: usize = 104;
 
-/// Production socket: `~/Library/Application Support/app.memlore/mcp.sock`;
-/// dev builds use `app.memlore.dev` (see [`crate::app_identity`]).
+/// Production socket: `~/Library/Application Support/app.memlore/mcp.sock`
+/// on macOS, `$XDG_DATA_HOME/app.memlore/mcp.sock` on Linux; dev builds use
+/// `app.memlore.dev` (see [`crate::app_identity::default_mcp_socket_path`]).
+/// `None` where this OS has no socket transport yet.
 /// Tests MUST bind a temp-dir path via [`McpServerManager::with_socket_path`].
-pub fn default_socket_path() -> PathBuf {
-    let home = std::env::var_os("HOME").unwrap_or_default();
-    crate::app_identity::mcp_socket_path(Path::new(&home), crate::app_identity::APP_IDENTIFIER)
+pub fn default_socket_path() -> Option<PathBuf> {
+    crate::app_identity::default_mcp_socket_path(crate::app_identity::APP_IDENTIFIER)
 }
+
+/// `ensure_running` error on an OS without a socket path.
+const UNSUPPORTED_MESSAGE: &str = "The MCP server is not supported on this platform yet";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServerState {
@@ -50,7 +54,9 @@ pub struct McpServerManager {
     /// `handler.serve((read_half, write_half))` — never `()`. `()` is the
     /// rmcp client idiom and would serve an empty tool list.
     handler: McpTools,
-    socket_path: PathBuf,
+    /// `None` on an OS without a socket transport: the server never starts
+    /// and `ensure_running` reports it as unsupported.
+    socket_path: Option<PathBuf>,
     inner: StdMutex<Inner>,
 }
 
@@ -67,10 +73,10 @@ impl McpServerManager {
         app: tauri::AppHandle<tauri::test::MockRuntime>,
         socket_path: PathBuf,
     ) -> Self {
-        Self::with_handler(McpTools::new_mock(app), socket_path)
+        Self::with_handler(McpTools::new_mock(app), Some(socket_path))
     }
 
-    fn with_handler(handler: McpTools, socket_path: PathBuf) -> Self {
+    fn with_handler(handler: McpTools, socket_path: Option<PathBuf>) -> Self {
         Self {
             handler,
             socket_path,
@@ -86,8 +92,9 @@ impl McpServerManager {
         self.inner.lock().unwrap().state.clone()
     }
 
+    /// The socket path, or an empty path where this OS has none.
     pub fn socket_path(&self) -> &Path {
-        &self.socket_path
+        self.socket_path.as_deref().unwrap_or(Path::new(""))
     }
 
     pub async fn ensure_running(&self) -> Result<(), String> {
@@ -127,7 +134,7 @@ impl McpServerManager {
         if let Some(accept_task) = accept_task {
             accept_task.abort();
         }
-        let _ = std::fs::remove_file(&self.socket_path);
+        self.remove_socket_file();
     }
 
     pub async fn stop(&self) -> Result<(), String> {
@@ -139,8 +146,14 @@ impl McpServerManager {
             accept_task.abort();
             let _ = accept_task.await;
         }
-        let _ = std::fs::remove_file(&self.socket_path);
+        self.remove_socket_file();
         Ok(())
+    }
+
+    fn remove_socket_file(&self) {
+        if let Some(path) = &self.socket_path {
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     fn take_for_stop(
@@ -157,11 +170,15 @@ impl McpServerManager {
     }
 
     fn bind_and_spawn(&self) -> Result<(CancellationToken, tokio::task::JoinHandle<()>), String> {
-        check_socket_path_len(&self.socket_path)?;
-        prepare_parent_dir(&self.socket_path)?;
-        reclaim_stale_socket(&self.socket_path)?;
+        let socket_path = self
+            .socket_path
+            .as_deref()
+            .ok_or_else(|| UNSUPPORTED_MESSAGE.to_string())?;
+        check_socket_path_len(socket_path)?;
+        prepare_parent_dir(socket_path)?;
+        reclaim_stale_socket(socket_path)?;
 
-        let std_listener = bind_with_umask(&self.socket_path)?;
+        let std_listener = bind_with_umask(socket_path)?;
         std_listener
             .set_nonblocking(true)
             .map_err(|e| format!("MCP socket set_nonblocking failed: {e}"))?;
@@ -553,9 +570,10 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn default_socket_path_is_app_support_mcp_sock() {
-        let path = default_socket_path();
+        let path = default_socket_path().expect("macOS has a socket path");
         let home = std::env::var_os("HOME").unwrap_or_default();
         let expected = PathBuf::from(home).join("Library/Application Support/app.memlore/mcp.sock");
         assert_eq!(path, expected);

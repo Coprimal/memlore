@@ -13,12 +13,11 @@ use std::thread;
 /// Printed on stderr (never stdout) when the socket is missing or refuses.
 pub const REFUSED_MESSAGE: &str = "Memlore is not running, has not been unlocked since launch, or the MCP server is off (Settings → AI → Features).";
 
-/// Same formula as [`crate::mcp::server::default_socket_path`]. Production
-/// socket: `~/Library/Application Support/app.memlore/mcp.sock`; dev builds
-/// use `app.memlore.dev`.
-pub fn socket_path() -> PathBuf {
-    let home = std::env::var_os("HOME").unwrap_or_default();
-    crate::app_identity::mcp_socket_path(Path::new(&home), crate::app_identity::APP_IDENTIFIER)
+/// Same seam as [`crate::mcp::server::default_socket_path`]
+/// ([`crate::app_identity::default_mcp_socket_path`]), so the bridge always
+/// finds the server's socket. `None` where this OS has no socket transport.
+pub fn socket_path() -> Option<PathBuf> {
+    crate::app_identity::default_mcp_socket_path(crate::app_identity::APP_IDENTIFIER)
 }
 
 /// Connect / copy failure. Always the refused message + exit code 1 —
@@ -63,7 +62,11 @@ pub(crate) fn copy_bidirectional(
 /// Thin wrapper: copy on success; refuse on stderr + `exit(1)`.
 /// Tests call [`connect`] / [`BridgeError`] so they never kill the harness.
 pub fn run() {
-    match connect(&socket_path()) {
+    let Some(path) = socket_path() else {
+        eprintln!("{}", BridgeError.message());
+        std::process::exit(1);
+    };
+    match connect(&path) {
         Ok(stream) => copy_bidirectional(stream, io::stdin(), io::stdout()),
         Err(err) => {
             eprintln!("{}", err.message());
@@ -75,20 +78,20 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp::server::default_socket_path;
     use std::io::{Read, Write};
     use std::os::unix::net::UnixListener;
-    use std::path::PathBuf;
     use std::process::ExitCode;
     use std::thread;
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn socket_path_matches_default_socket_path_under_home() {
+        use crate::mcp::server::default_socket_path;
         let home = std::env::var_os("HOME").unwrap_or_default();
         let expected = PathBuf::from(home).join("Library/Application Support/app.memlore/mcp.sock");
         assert_eq!(
             socket_path(),
-            expected,
+            Some(expected),
             "bridge socket must resolve from $HOME the same way production does"
         );
         assert_eq!(

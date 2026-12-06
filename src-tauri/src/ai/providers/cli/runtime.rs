@@ -72,7 +72,13 @@ fn well_known_prefixes() -> Vec<PathBuf> {
         if let Some(latest_nvm) = latest_nvm_bin(&home) {
             out.push(latest_nvm);
         }
+        // npm's documented user prefix for global installs without sudo.
+        #[cfg(target_os = "linux")]
+        out.push(home.join(".npm-global/bin"));
     }
+    // Snap packages (e.g. `snap install node`) link their commands here.
+    #[cfg(target_os = "linux")]
+    out.push(PathBuf::from("/snap/bin"));
     out
 }
 
@@ -128,16 +134,21 @@ fn is_executable(path: &std::path::Path) -> bool {
 /// inherited PATH. Use as the `PATH` env var when spawning a CLI so it
 /// can find its own dependencies (e.g. `claude` may shell out to
 /// `node`).
+///
+/// Joined with the OS separator (`std::env::join_paths`). The inherited PATH
+/// is split into its entries first, since `join_paths` rejects an element
+/// that contains the separator; empty entries (which would mean the current
+/// directory) are dropped. If joining still fails (an entry holding the
+/// separator or a quote), the inherited PATH is returned unchanged.
 pub fn augmented_path() -> String {
     let inherited = std::env::var("PATH").unwrap_or_default();
-    let mut parts: Vec<String> = well_known_prefixes()
+    let entries = well_known_prefixes()
         .into_iter()
-        .map(|p| p.display().to_string())
-        .collect();
-    if !inherited.is_empty() {
-        parts.push(inherited);
-    }
-    parts.join(":")
+        .chain(std::env::split_paths(&inherited).filter(|p| !p.as_os_str().is_empty()));
+    std::env::join_paths(entries)
+        .ok()
+        .and_then(|joined| joined.into_string().ok())
+        .unwrap_or(inherited)
 }
 
 /// Send `signal` to the entire process group led by `pid`. No-op on
@@ -742,7 +753,8 @@ mod tests {
     #[test]
     fn augmented_path_prepends_well_known_prefixes() {
         let p = augmented_path();
-        assert!(p.contains("/opt/homebrew/bin"));
-        assert!(p.contains("/usr/local/bin"));
+        let entries: Vec<PathBuf> = std::env::split_paths(&p).collect();
+        assert!(entries.contains(&PathBuf::from("/opt/homebrew/bin")));
+        assert!(entries.contains(&PathBuf::from("/usr/local/bin")));
     }
 }

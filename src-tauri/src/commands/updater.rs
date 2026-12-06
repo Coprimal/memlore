@@ -33,9 +33,44 @@ const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// GitHub's `/releases/latest` redirect never serves a prerelease, and never a
 /// `web-v*` release: those are always created with `make_latest: false`, so it
-/// stays on the desktop release.
+/// stays on the desktop release. macOS only: Linux and Windows read their own
+/// feed (see [`update_endpoint`]).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // seam: macOS feed only
 const UPDATE_ENDPOINT: &str =
     "https://github.com/Coprimal/memlore/releases/latest/download/latest.json";
+
+/// The update feed of this OS. macOS keeps the GitHub `/releases/latest` feed
+/// every installed build already reads; Linux and Windows read
+/// `https://memlore.app/updates/<os>/latest.json`.
+///
+/// Off macOS, a non-empty `MEMLORE_UPDATE_ENDPOINT_TEST` baked in at compile
+/// time wins, for an OS plan's update test. **Never set it for a build that a
+/// release script signs or publishes**: each OS release script refuses to
+/// build when it is set. It only matters in a release-profile build:
+/// `check_for_update` returns `Ok(None)` under `debug_assertions` before any
+/// network call.
+fn update_endpoint() -> &'static str {
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Some(url) = option_env!("MEMLORE_UPDATE_ENDPOINT_TEST") {
+            if !url.is_empty() {
+                return url;
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        UPDATE_ENDPOINT
+    }
+    #[cfg(target_os = "linux")]
+    {
+        "https://memlore.app/updates/linux/latest.json"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "https://memlore.app/updates/windows/latest.json"
+    }
+}
 
 /// What the frontend gets back. A plain serde struct so `src/` never imports
 /// the updater plugin's JS API (the Vite `tauriAliasGuard` would reject it).
@@ -85,7 +120,7 @@ pub async fn check_for_update<R: Runtime>(app: AppHandle<R>) -> Result<Option<Up
         return Ok(None);
     }
 
-    let url = url::Url::parse(UPDATE_ENDPOINT).map_err(|e| e.to_string())?;
+    let url = url::Url::parse(update_endpoint()).map_err(|e| e.to_string())?;
 
     let update = app
         .updater_builder()
