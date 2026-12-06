@@ -1,4 +1,4 @@
-// Pure helpers for resolving the current macOS download URL. No I/O, so the
+// Pure helpers for resolving the current download URLs. No I/O, so the
 // version-string guard below is unit-testable — see releases.test.ts.
 
 export const REPO = 'Coprimal/memlore'
@@ -25,6 +25,23 @@ export function dmgUrl(version: string): string {
 }
 
 export function versionFromLatestJson(json: unknown): string | null {
+  return versionFromFeed(json)
+}
+
+/** The desktop OSes whose update feed is served from memlore.app, not GitHub. */
+export type FeedOs = 'linux' | 'windows'
+
+/**
+ * Linux and Windows read their update feed from the website
+ * (`website/updates/<os>-latest.json`, emitted by the site build). The OS plans
+ * add the routes that read it.
+ */
+export function feedUrl(os: FeedOs): string {
+  return `https://memlore.app/updates/${os}/latest.json`
+}
+
+/** The version of any Tauri update feed, or null when it is not safe to put in a URL. */
+export function versionFromFeed(json: unknown): string | null {
   const version = (json as { version?: unknown } | null)?.version
   return isValidVersion(version) ? version : null
 }

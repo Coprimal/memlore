@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { dmgUrl, isValidVersion, versionFromLatestJson } from './releases'
+import { dmgUrl, isValidVersion, versionFromFeed, versionFromLatestJson } from './releases'
 
 describe('dmgUrl', () => {
   it('composes the published .dmg asset URL', () => {
@@ -42,5 +42,12 @@ describe('versionFromLatestJson', () => {
 
   it.each([[{}], [{ version: 'nope' }], [null], ['string']])('returns null for %j', (json) => {
     expect(versionFromLatestJson(json)).toBeNull()
+  })
+})
+
+describe('versionFromFeed', () => {
+  it('never lets a malformed feed version reach a URL', () => {
+    const hostile = { version: '1.0.0/../../evil?x=' }
+    expect(versionFromFeed(hostile)).toBeNull()
   })
 })

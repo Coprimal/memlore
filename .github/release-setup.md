@@ -48,6 +48,33 @@ refuse a tag whose commit is not on `main`; a dispatch runs the workflow file
 **as it was at the tag's commit**, so never dispatch one on a pre-guard tag
 (`v0.2.3`, `web-v0.2.1` and older).
 
+## OS-append (Linux, Windows)
+
+One `v*` release carries every desktop OS. macOS goes first and the other OSes
+are appended to it:
+
+- macOS publishes `vX` first, unchanged (`release-mac-local.sh`). Its
+  `latest.json` keeps exactly the `darwin-*` keys and is never rewritten:
+  installed macOS builds read `/releases/latest/download/latest.json`.
+- Each other OS then uploads its bundles into the same published `vX` with
+  `gh release upload` (never `--clobber` on a live asset, no tauri-action, no
+  per-OS tags).
+- Only once its assets are on the release does it commit and push to `main`
+  `website/updates/<os>-latest.json`, written and validated by
+  `scripts/update-feed.ts`. The website build serves it at
+  `https://memlore.app/updates/<os>/latest.json`, which that OS's installed
+  builds read. A failed append leaves that OS on its previous feed and never
+  touches macOS.
+- Every OS append runs locally on this Mac: Linux through `release-linux.sh`
+  (added by the Linux plan), which builds in the OrbStack machines
+  `memlore-arm64` / `memlore-amd64` through `scripts/linux/linux.sh`; Windows
+  per the Windows plan. An OS append never has a GitHub Actions variant, and
+  `/cf-ship` has no `--cloud` (removed on 2026-12-05).
+- The minisign key never leaves the Mac: build machines and VMs build
+  unsigned, the Mac signs.
+- `MEMLORE_UPDATE_ENDPOINT_TEST` is never set for a build that a release script
+  signs or publishes.
+
 ## Local release (default)
 
 `release-mac-local.sh` and `deploy-web-local.sh` (in

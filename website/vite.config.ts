@@ -12,6 +12,7 @@ import { en, type Messages } from './src/i18n/messages/en'
 import { checkSync } from './src/i18n/sync'
 import { renderLandingStaticHtml } from './src/prerender'
 import { buildRobots, buildSitemap, renderSocialMeta } from './src/seo'
+import { readUpdaterPubkey, validateFeed, type FeedOs } from '../scripts/update-feed.ts'
 
 const ALIASED_TAURI = new Set([
   '@tauri-apps/api/core',
@@ -130,6 +131,39 @@ function emitSeoFiles(): Plugin {
   }
 }
 
+// Serves the Linux/Windows update feeds at `updates/<os>/latest.json`
+// (`https://memlore.app/updates/<os>/latest.json`, what those installed builds
+// read). Each committed `website/updates/<os>-latest.json` is validated first,
+// so a broken or foreign feed fails the build instead of reaching users. No
+// `website/updates/` yet is fine. Emitted from the bundle, never repo-root
+// `public/` (see `emitSeoFiles`).
+const UPDATE_FEED_OSES: readonly FeedOs[] = ['linux', 'windows']
+
+function emitUpdateFeeds(): Plugin {
+  return {
+    name: 'emit-update-feeds',
+    generateBundle() {
+      const pubkey = readUpdaterPubkey()
+      for (const os of UPDATE_FEED_OSES) {
+        const path = fileURLToPath(new URL(`./updates/${os}-latest.json`, import.meta.url))
+        if (!existsSync(path)) continue
+        const source = readFileSync(path, 'utf8')
+        let feed: unknown
+        try {
+          feed = JSON.parse(source)
+        } catch (error) {
+          throw new Error(`website/updates/${os}-latest.json is not JSON: ${String(error)}`)
+        }
+        const errors = validateFeed(feed, os, pubkey)
+        if (errors.length > 0) {
+          throw new Error(`website/updates/${os}-latest.json is invalid:\n${errors.join('\n')}`)
+        }
+        this.emitFile({ type: 'asset', fileName: `updates/${os}/latest.json`, source })
+      }
+    },
+  }
+}
+
 // Fails the build (warns in dev) when a translation lags behind its English source.
 function i18nSyncCheck(): Plugin {
   let isBuild = false
@@ -231,6 +265,7 @@ export default defineConfig(async () => ({
     prerenderStaticShells(),
     injectSocialMeta(),
     emitSeoFiles(),
+    emitUpdateFeeds(),
     i18nSyncCheck(),
   ],
   optimizeDeps: {

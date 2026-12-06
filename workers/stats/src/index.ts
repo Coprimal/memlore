@@ -56,13 +56,19 @@ async function resolveVersion(): Promise<string | null> {
  * `ctx.waitUntil(...)`'s argument is being evaluated) would escape `handleMac`
  * and turn the redirect into a 500.
  */
-export async function logDownload(env: Env, version: string, country: string): Promise<void> {
+export async function logDownload(
+  env: Env,
+  version: string,
+  country: string,
+  // The OS plans pass their own platform from their routes; /mac stays 'mac'.
+  platform = 'mac',
+): Promise<void> {
   try {
     const ts = new Date().toISOString()
     await env.DB.prepare(
       'INSERT INTO downloads (ts, day, version, country, platform) VALUES (?, ?, ?, ?, ?)',
     )
-      .bind(`${ts.slice(0, 16)}:00Z`, ts.slice(0, 10), version, country, 'mac')
+      .bind(`${ts.slice(0, 16)}:00Z`, ts.slice(0, 10), version, country, platform)
       .run()
   } catch (err) {
     console.error('downloads insert failed', err)

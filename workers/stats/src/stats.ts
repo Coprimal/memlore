@@ -14,11 +14,19 @@ FROM downloads
 GROUP BY country, version
 ORDER BY downloads DESC, country, version;`
 
-const TOTALS_BY_VERSION = `SELECT s.tag, s.asset, s.count AS total, s.day AS as_of
+const TOTALS_BY_VERSION = `SELECT s.tag,
+       CASE
+         WHEN s.asset LIKE '%.dmg' THEN 'mac'
+         WHEN s.asset LIKE '%.AppImage' THEN 'linux-appimage'
+         WHEN s.asset LIKE '%.deb' THEN 'linux-deb'
+         ELSE 'windows'
+       END AS platform,
+       s.asset, s.count AS total, s.day AS as_of
 FROM snapshots s
-WHERE s.asset LIKE '%.dmg'
+WHERE (s.asset LIKE '%.dmg' OR s.asset LIKE '%.AppImage' OR s.asset LIKE '%.deb'
+       OR s.asset LIKE '%-setup.exe')
   AND s.day = (SELECT MAX(day) FROM snapshots n WHERE n.tag = s.tag AND n.asset = s.asset)
-ORDER BY s.tag DESC, s.asset;`
+ORDER BY s.tag DESC, platform, s.asset;`
 
 // snapshots.count is GitHub's CUMULATIVE counter, so the daily figure is a LAG
 // delta. Reading `count` straight would report the running total instead.
@@ -74,7 +82,7 @@ const SECTIONS: Section[] = [
   {
     title: 'Total by version (all sources, incl. direct GitHub)',
     caption:
-      "Source: the newest daily snapshot of GitHub's cumulative download_count per .dmg asset. Blind spot: no country, and nothing before the first cron run.",
+      "Source: the newest daily snapshot of GitHub's cumulative download_count per installer asset (.dmg, .AppImage, .deb, -setup.exe), with its platform. Blind spots: no country, nothing before the first cron run, and the Linux/Windows totals also count auto-updates (their updater downloads these same assets; macOS updates through .app.tar.gz, so .dmg is installs only).",
     sql: TOTALS_BY_VERSION,
   },
   {

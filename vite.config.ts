@@ -52,7 +52,12 @@ export default defineConfig(({ command }) => ({
     globals: true,
     environment: 'jsdom',
     setupFiles: './src/test/setup.ts',
-    include: ['src/**/*.test.{ts,tsx}', 'mockup/**/*.test.ts', 'workers/**/*.test.ts'],
+    include: [
+      'src/**/*.test.{ts,tsx}',
+      'mockup/**/*.test.ts',
+      'workers/**/*.test.ts',
+      'scripts/**/*.test.ts',
+    ],
     // Web tests run via `pnpm web:test` (web/vitest.config.ts), never in the desktop suite.
     exclude: ['**/node_modules/**', '**/dist/**', 'workers/web-auth/**'],
   },
