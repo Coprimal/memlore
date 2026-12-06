@@ -204,9 +204,11 @@ mod tests {
         let jid = default_journal_id(&conn);
 
         let now = now_unix();
-        let day_a = (now - 75 * 86_400) / 86_400 * 86_400;
-        let day_b = (now - 40 * 86_400) / 86_400 * 86_400;
-        let day_c = (now - 5 * 86_400) / 86_400 * 86_400;
+        // UTC noon: the query groups by local month, and noon keeps that the
+        // same calendar day as `ts_to_date_utc` for any offset within ±12h.
+        let day_a = (now - 75 * 86_400) / 86_400 * 86_400 + 43_200;
+        let day_b = (now - 40 * 86_400) / 86_400 * 86_400 + 43_200;
+        let day_c = (now - 5 * 86_400) / 86_400 * 86_400 + 43_200;
 
         let month_a = &ts_to_date_utc(day_a)[..7];
         let month_b = &ts_to_date_utc(day_b)[..7];
