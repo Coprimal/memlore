@@ -12,7 +12,10 @@ import {
 } from '@floating-ui/react'
 import { Film, Images, Paperclip } from 'lucide-react'
 import { cn } from '../../lib/cn'
+import { osTraits, photoLibraryLabelKeys } from '../../lib/platform'
 import type { InsertVideoActionId } from '../../hooks/useVideoInsertPicker'
+
+const LIBRARY_LABELS = photoLibraryLabelKeys(osTraits.photoLibrary)
 
 interface InsertVideoPopoverProps {
   /** Element the popover anchors to. */
@@ -114,13 +117,13 @@ export function InsertVideoPopover({
           <>
             <PopoverRow
               icon={<Images className="size-4" />}
-              label={t('more.photo_library_video_inline')}
+              label={t(LIBRARY_LABELS.videoInline)}
               onClick={() => onSelect('photo-library-inline')}
             />
             {attachAvailable && (
               <PopoverRow
                 icon={<Images className="size-4" />}
-                label={t('more.photo_library_video_attached')}
+                label={t(LIBRARY_LABELS.videoAttached)}
                 onClick={() => onSelect('photo-library-attached')}
               />
             )}

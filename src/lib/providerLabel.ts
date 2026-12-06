@@ -33,23 +33,27 @@ export function providerLabel(
 
 /** First enabled picker card — used as the disconnected default selection. */
 export function defaultSelectedProvider(
-  isMac: boolean,
+  icloudPossible: boolean,
   icloudAvailable: boolean,
 ): CloudProviderKind {
-  return providerOrder(isMac, icloudAvailable).find((entry) => !entry.disabled)?.kind ?? 'gdrive'
+  return (
+    providerOrder(icloudPossible, icloudAvailable).find((entry) => !entry.disabled)?.kind ??
+    'gdrive'
+  )
 }
 
 /**
  * iCloud availability to feed the picker while the probe may still be in
- * flight. On macOS, treat iCloud as available until the probe settles so the
- * card is the default and is not shown as disabled.
+ * flight. Where iCloud is possible (`capabilities.icloud`), treat it as
+ * available until the probe settles so the card is the default and is not
+ * shown as disabled.
  */
 export function pickerIcloudAvailable(
-  isMac: boolean,
+  icloudPossible: boolean,
   available: boolean,
   loading: boolean,
 ): boolean {
-  return isMac && loading ? true : available
+  return icloudPossible && loading ? true : available
 }
 
 /**
@@ -59,19 +63,24 @@ export function pickerIcloudAvailable(
 export function settlePickerSelection(
   current: CloudProviderKind,
   userTouched: boolean,
-  isMac: boolean,
+  icloudPossible: boolean,
   icloudAvailable: boolean,
 ): CloudProviderKind {
   if (userTouched) return current
-  return defaultSelectedProvider(isMac, icloudAvailable)
+  return defaultSelectedProvider(icloudPossible, icloudAvailable)
 }
 
 /**
- * Picker card order. iCloud is macOS-only and stays visible (but disabled)
- * when Drive is unavailable so the hint can explain why.
+ * Picker card order. iCloud shows only where it is possible
+ * (`capabilities.icloud`: macOS, and Windows once its plan wires the backend)
+ * and stays visible (but disabled) when iCloud Drive is unavailable so the
+ * hint can explain why.
  */
-export function providerOrder(isMac: boolean, icloudAvailable: boolean): ProviderOrderEntry[] {
-  if (isMac) {
+export function providerOrder(
+  icloudPossible: boolean,
+  icloudAvailable: boolean,
+): ProviderOrderEntry[] {
+  if (icloudPossible) {
     return [
       { kind: 'icloud', disabled: !icloudAvailable },
       { kind: 'gdrive', disabled: false },

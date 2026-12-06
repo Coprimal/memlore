@@ -26,7 +26,7 @@ import {
   planExistingCloudConnect,
   shouldShowExistingCloudCancel,
 } from '../../lib/existingCloudConnect'
-import { isMacOS, isWeb } from '../../lib/platform'
+import { capabilities, isWeb } from '../../lib/platform'
 import {
   defaultSelectedProvider,
   pickerIcloudAvailable,
@@ -136,11 +136,14 @@ export function WelcomeScreen({ onSetupSuccess, initialScreen = 'language' }: Pr
   const { available: icloudAvailable, loading: icloudLoading } = useIcloudAvailability()
   const pickFolder = usePickFolder()
   const [selected, setSelected] = useState<CloudProviderKind>(() =>
-    defaultSelectedProvider(isMacOS(), pickerIcloudAvailable(isMacOS(), false, true)),
+    defaultSelectedProvider(
+      capabilities.icloud,
+      pickerIcloudAvailable(capabilities.icloud, false, true),
+    ),
   )
   const userTouchedProvider = useRef(false)
   const [localPath, setLocalPath] = useState<string | null>(null)
-  const pickerIcloud = pickerIcloudAvailable(isMacOS(), icloudAvailable, icloudLoading)
+  const pickerIcloud = pickerIcloudAvailable(capabilities.icloud, icloudAvailable, icloudLoading)
   const i18nProvider = { provider: providerLabel(selected, tSettings) }
 
   // Maps a backend typed-error string to a user-facing message. Returns null if
@@ -159,7 +162,12 @@ export function WelcomeScreen({ onSetupSuccess, initialScreen = 'language' }: Pr
   useEffect(() => {
     if (icloudLoading) return
     setSelected((current) =>
-      settlePickerSelection(current, userTouchedProvider.current, isMacOS(), icloudAvailable),
+      settlePickerSelection(
+        current,
+        userTouchedProvider.current,
+        capabilities.icloud,
+        icloudAvailable,
+      ),
     )
   }, [icloudLoading, icloudAvailable])
 

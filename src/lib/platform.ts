@@ -102,6 +102,31 @@ function traitsFor(os: DesktopOs | 'other'): OsTraits {
   }
 }
 
+/** i18n keys (namespace `editor`) of the "From Photo Library" / "From Pictures" picker rows. */
+export interface PhotoLibraryLabelKeys {
+  inline: string
+  attached: string
+  videoInline: string
+  videoAttached: string
+}
+
+/** Picker row labels for this OS's photo source: the Photos app on macOS, the Pictures folder elsewhere. */
+export function photoLibraryLabelKeys(kind: OsTraits['photoLibrary']): PhotoLibraryLabelKeys {
+  return kind === 'photos-app'
+    ? {
+        inline: 'more.photo_library_inline',
+        attached: 'more.photo_library_attached',
+        videoInline: 'more.photo_library_video_inline',
+        videoAttached: 'more.photo_library_video_attached',
+      }
+    : {
+        inline: 'more.pictures_folder_inline',
+        attached: 'more.pictures_folder_attached',
+        videoInline: 'more.pictures_folder_video_inline',
+        videoAttached: 'more.pictures_folder_video_attached',
+      }
+}
+
 /** What differs between the desktop OSes. The web build is always `'other'`. */
 export const osTraits: OsTraits = traitsFor(isWeb ? 'other' : detectPlatform())
 
