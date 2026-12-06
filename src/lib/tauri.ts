@@ -1263,6 +1263,12 @@ export interface IcloudAvailability {
 
 export const icloudAvailability = (): Promise<IcloudAvailability> => invoke('icloud_availability')
 
+/** Whether this OS can transcode video (`video_backend::transcode_availability`). */
+export type VideoTranscodeAvailability = 'available' | 'needs_codec_download' | 'unavailable'
+
+export const getVideoTranscodeAvailability = (): Promise<VideoTranscodeAvailability> =>
+  invoke('get_video_transcode_availability')
+
 // Google Drive (Chunk 4)
 export interface GDriveStatus {
   connected: boolean

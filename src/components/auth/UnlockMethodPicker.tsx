@@ -2,6 +2,9 @@ import { useTranslation } from 'react-i18next'
 import { Fingerprint, KeyRound } from 'lucide-react'
 import { RadioOptionPillGroup } from '../common/RadioOptionPill'
 import type { UnlockMethod } from '../../lib/tauri'
+import { osTraits, unlockLabelKeys } from '../../lib/platform'
+
+const UNLOCK_LABELS = unlockLabelKeys(osTraits.unlockKind)
 
 /**
  * The two values this picker can produce. `both` is what "unlock with Touch ID"
@@ -67,7 +70,7 @@ export function UnlockMethodPicker({
             label: (
               <span className="flex items-center gap-1.5">
                 <Fingerprint className="size-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-                {t('unlock_method.option_os')}
+                {t(UNLOCK_LABELS.option)}
               </span>
             ),
             testId: 'unlock-method-os',
@@ -96,12 +99,12 @@ export function UnlockMethodPicker({
         className="text-fg-muted text-center text-sm leading-relaxed"
         data-testid="unlock-method-note"
       >
-        {value === 'both' ? t('unlock_method.os_note') : t('unlock_method.password_note')}
+        {value === 'both' ? t(UNLOCK_LABELS.note) : t('unlock_method.password_note')}
       </p>
 
       {!loading && !available && (
         <p className="text-fg-muted text-center text-xs leading-relaxed">
-          {t('unlock_method.unavailable_note')}
+          {t(UNLOCK_LABELS.unavailableNote)}
         </p>
       )}
     </div>

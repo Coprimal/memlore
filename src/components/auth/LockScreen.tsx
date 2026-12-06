@@ -16,6 +16,9 @@ import {
   WEB_STORAGE_UNAVAILABLE,
   parseUnlockBlocked,
 } from '../../lib/webUnlockErrors'
+import { osTraits, unlockLabelKeys } from '../../lib/platform'
+
+const UNLOCK_LABELS = unlockLabelKeys(osTraits.unlockKind)
 
 /// LockScreen renders ONLY in password-locked mode. Device mode never
 /// shows this screen — the key is loaded from the OS keychain at startup.
@@ -145,7 +148,7 @@ export function LockScreen() {
             icon={<IconCustom name="Biometric" size={16} />}
             className="mx-auto w-fit justify-center px-6"
           >
-            {isBiometricLoading ? t('lock.biometric_waiting') : t('lock.biometric_unlock')}
+            {isBiometricLoading ? t(UNLOCK_LABELS.waiting) : t(UNLOCK_LABELS.button)}
           </Button>
         )}
       </form>
