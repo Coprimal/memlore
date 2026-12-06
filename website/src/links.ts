@@ -32,3 +32,15 @@ export const webAppUrl = 'https://web.memlore.app'
 // and the read-only smoke test passes (setup-guide.md §5). While false, the marketing site
 // displays "Coming soon" without active links to web.memlore.app.
 export const webAppLive = true
+
+// Launch flags for the Linux and Windows desktop downloads, like `webAppLive`.
+// Each OS plan flips its own flag at its soft launch. While false, the download
+// matrix shows that OS as "Planned" with no link, and no page, docs page or
+// llms.txt line may claim a download.
+export const linuxDownloadsLive = false
+export const windowsDownloadsLive = false
+
+// Placeholder download routes on the stats Worker (like `downloadUrl` for macOS).
+// The OS plans add the Worker routes and fill these in before flipping a flag.
+export const linuxDownloadUrl = 'https://dl.memlore.app/linux'
+export const windowsDownloadUrl = 'https://dl.memlore.app/windows'

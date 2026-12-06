@@ -74,6 +74,36 @@ Unplug and replug: macOS mounts the volume at `/Volumes/Thi2TB` again. The path 
 
 `node_modules` stays on the internal disk. pnpm hardlinks it from its store, so a copy on another volume would take more space, not less. `~/.tauri` holds updater signing keys, not a cache.
 
+## Cross-platform development
+
+macOS is the shipping desktop OS. Linux and Windows plug into the same code through a small set of seams, so an OS port fills in a seam instead of adding `cfg!(target_os = "macos")` checks:
+
+| Seam                             | Where                                                                                        | What each OS plugs in                                                                      |
+| -------------------------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Platform detection and OS traits | `src/lib/platform.ts` (`detectPlatform`, `osTraits`, `capabilities`)                         | Window chrome, unlock kind, photo source, modifier key                                     |
+| Shortcut labels                  | `src/lib/shortcutLabel.ts`                                                                   | `⌘` on macOS, `Ctrl+` elsewhere                                                            |
+| Per-OS UI copy                   | `unlockLabelKeys`, `photoLibraryLabelKeys` in `src/lib/platform.ts`                          | Unlock and picker labels per OS                                                            |
+| Window chrome                    | `src-tauri/tauri.{linux,windows}.conf.json`, `WindowControls.tsx`, `WindowResizeHandles.tsx` | Custom title-bar controls and resize strips off macOS                                      |
+| OS key store                     | `src-tauri/src/os_key_store/` (`OsKeyStore`, `backend()`)                                    | Touch ID Keychain on macOS; Secret Service (Linux) and Windows Hello (Windows) to come     |
+| Video backend                    | `src-tauri/src/video_backend/` (`transcode_availability`, `transcode`)                       | AVFoundation on macOS; a system or downloaded H.264 encoder elsewhere                      |
+| Photo picker                     | `pick_images_from_library` / `pick_videos_from_library` in `src-tauri/src/commands/media.rs` | PHPicker on macOS, a Pictures-folder dialog elsewhere                                      |
+| MCP socket                       | `default_mcp_socket_path` in `src-tauri/src/app_identity.rs`                                 | Application Support on macOS, `$XDG_DATA_HOME` on Linux, a named pipe on Windows (to come) |
+| Update feed                      | `update_endpoint()` in `src-tauri/src/commands/updater.rs`, `scripts/update-feed.ts`         | GitHub `latest.json` on macOS, `https://memlore.app/updates/<os>/latest.json` elsewhere    |
+| CLI `PATH`                       | `src-tauri/src/ai/providers/cli/runtime.rs`                                                  | Per-OS install prefixes                                                                    |
+
+### Linux builds and tests
+
+Linux builds and tests (arm64 and x64) run locally on the maintainer's Mac through `scripts/linux/linux.sh`, in two isolated OrbStack machines, `memlore-arm64` and `memlore-amd64` (Ubuntu 22.04). Their toolchains and Cargo target folders live on the external SSD under `/Volumes/Thi2TB/orbstack/memlore/<arch>/`, next to the macOS build cache above:
+
+```sh
+bash scripts/linux/linux.sh aarch64 test    # build + tests, zero warnings
+bash scripts/linux/linux.sh x86_64 test     # x64, slower (Rosetta)
+```
+
+GUI smoke tests of those builds run in a separate, test-only Linux VM through `scripts/linux/smoke-vm.sh`; nothing is ever built there.
+
+There is no CI for Linux, x64 or Windows checks: every check runs on the maintainer's Mac (Windows builds per its own port plan). Maintainers keep a feature × OS parity table locally and update it with every desktop change.
+
 ## UI playground (`mockup/`)
 
 The real app UI over a mocked Tauri backend and fake-data scenarios, without compiling Rust:
