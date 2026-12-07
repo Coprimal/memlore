@@ -66,12 +66,13 @@ fn item_present() -> bool {
         static kSecUseAuthenticationUIFail: CFStringRef;
     }
 
-    // The same class, service and account as the `generic_password` read.
+    // The same class, service, account and keychain as the `retrieve` read.
     // Attributes only: never add `kSecReturnData`, which is what Touch ID
     // protects and could prompt if the UIFail key were ever ignored.
+    let mut options = PasswordOptions::new_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT);
+    options.use_protected_keychain();
     #[allow(deprecated)]
-    let mut pairs: Vec<(CFString, CFType)> =
-        PasswordOptions::new_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).query;
+    let mut pairs: Vec<(CFString, CFType)> = options.query;
     // SAFETY: Security framework constants, valid for the process lifetime.
     unsafe {
         pairs.push((
@@ -137,7 +138,11 @@ impl OsKeyStore for MacKeychain {
     /// intermediate plaintext buffer is wiped on drop — leaving only the
     /// caller's copy in the final `EncryptionKeyState`.
     fn retrieve(&self) -> Result<Zeroizing<Vec<u8>>, OsKekError> {
-        let options = PasswordOptions::new_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT);
+        let mut options = PasswordOptions::new_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT);
+        // Data-protection keychain only, where the access-controlled item
+        // lives: without it macOS also searches the file keychain, whose "not
+        // found" hides the real status (a Cancel logged -25300, MACQA 6.1).
+        options.use_protected_keychain();
         match generic_password(options) {
             Ok(bytes) => Ok(Zeroizing::new(bytes)),
             Err(e) => {

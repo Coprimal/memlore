@@ -53,7 +53,8 @@ pub(crate) enum OsKeyStoreKind {
 /// * `MacKeychain` maps a dismissed Touch ID prompt to `Cancelled`, and
 ///   `errSecItemNotFound` to `NotFound` only when a lookup that shows no
 ///   prompt also finds no item: a Cancel can come back as
-///   `errSecItemNotFound` (MACQA 2026-12-07). Everything else → `Other`.
+///   `errSecItemNotFound` (MACQA 2026-12-07). Both queries are pinned to the
+///   data-protection keychain. Everything else → `Other`.
 /// * **Allowed Windows rule.** The Hello implementation keeps a blob
 ///   encrypted with a key derived from a Hello signature. `NotFound` is also
 ///   correct in three cases where the os_kek is permanently unrecoverable:

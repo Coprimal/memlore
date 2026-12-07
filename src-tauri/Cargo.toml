@@ -140,7 +140,9 @@ rmcp = { version = "3.4", default-features = false, features = [
 tauri-plugin-autostart = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-security-framework = "3"
+# OSX_10_15: `use_protected_keychain` (kSecUseDataProtectionKeychain) for the
+# Touch ID reads in `os_key_store::macos`; the app needs macOS 13 anyway.
+security-framework = { version = "3", features = ["OSX_10_15"] }
 # Same versions security-framework already pulls in: the no-prompt Keychain
 # lookup in `os_key_store::macos` calls SecItemCopyMatching directly.
 security-framework-sys = "2"
