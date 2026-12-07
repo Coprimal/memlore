@@ -8,6 +8,7 @@ pub use memlore_core::encryption::*;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_helpers {
     use super::*;
+    #[cfg(test)]
     use aes_gcm::aead::OsRng;
     use argon2::{Algorithm, Argon2, Params, Version};
     use zeroize::Zeroizing;

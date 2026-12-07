@@ -14,6 +14,7 @@ const TAURI_SHIMS: Record<string, string> = {
   '@tauri-apps/plugin-dialog': './src/tauri/plugin-dialog.ts',
   '@tauri-apps/plugin-notification': './src/tauri/plugin-notification.ts',
   '@tauri-apps/plugin-autostart': './src/tauri/plugin-autostart.ts',
+  '@tauri-apps/plugin-os': './src/tauri/plugin-os.ts',
 }
 
 function tauriAliasGuard() {

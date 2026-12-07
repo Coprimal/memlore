@@ -247,13 +247,13 @@ pub fn invalidate_surface_push_state(conn: &Connection) -> rusqlite::Result<()> 
 }
 
 /// Test alias for [`reset_session_own_cloud_reconciled`].
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(crate) fn reset_session_own_cloud_reconciled_for_test() {
     reset_session_own_cloud_reconciled();
 }
 
 /// Serialises tests that read/write the process-level session reconcile flag.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(crate) static SESSION_RECONCILE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Sync progress phase — serialises as kebab-case (e.g. `"pushing-entries"`)
@@ -5602,7 +5602,7 @@ impl SyncEngine {
     ///
     /// Production repair uses [`Self::collect_peer_owned_ids`]. This wrapper
     /// stays so entry-only callers (and the existing engine tests) keep working.
-    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) async fn collect_peer_entry_ids(&self) -> HashSet<String> {
         self.collect_peer_owned_ids().await.entries
     }
@@ -5698,7 +5698,7 @@ impl SyncEngine {
     }
 
     /// `ingest_entry_in_pull` outside a pull: nothing taken from a peer yet.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     fn ingest_entry(
         &self,
         conn: &Connection,

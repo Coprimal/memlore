@@ -114,6 +114,12 @@ Each checkout builds on an external SSD: copy `.cargo/config.toml.example` to `.
 
 Optional `.env` (copy `.env.example`): [Google Drive OAuth](docs/gdrive-oauth-setup.md) and [MapKit JS](docs/mapkit-js-setup.md).
 
+### Cross-platform development
+
+macOS is the shipping desktop OS. Linux and Windows plug into the same code through a few seams: platform detection and OS traits (`src/lib/platform.ts`), shortcut labels, window chrome, the OS key store (`src-tauri/src/os_key_store/`), the video backend (`src-tauri/src/video_backend/`), the photo picker, the MCP socket path, the per-OS update feed and the CLI `PATH`. The full table is in [CONTRIBUTING.md](CONTRIBUTING.md#cross-platform-development).
+
+Linux builds and tests (arm64 and x64) run locally through `scripts/linux/linux.sh`, in two isolated OrbStack machines (`memlore-arm64`, `memlore-amd64`; Ubuntu 22.04) whose toolchains and target folders live on the external SSD under `/Volumes/Thi2TB/orbstack/memlore/<arch>/`. GUI smoke tests run in a separate test-only Linux VM through `scripts/linux/smoke-vm.sh`, which never builds. There is no CI for Linux, x64 or Windows checks: everything runs on the maintainer's Mac. Maintainers keep a feature × OS parity table locally.
+
 ### 📦 Releasing
 
 Releases are cut with `/cf-ship`, a custom guide for

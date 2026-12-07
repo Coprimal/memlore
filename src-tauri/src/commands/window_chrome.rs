@@ -53,6 +53,7 @@ fn validate_row_height(height: f64) -> Result<f64, String> {
 /// `height / 2` (36 → inset 20 → centre 18; 44 → inset 24 → centre 22). The
 /// former config `y = 18` sat 2px high. `x = 16` pairs with the `pl-22.5`
 /// tab-strip clearance in `TitleBar.tsx`.
+#[cfg(target_os = "macos")]
 fn inset_for_row_height(height: f64) -> (f64, f64) {
     (16.0, height / 2.0 + 2.0)
 }

@@ -264,6 +264,16 @@ Both scripts refuse to start unless all of these hold. Each is a stop condition,
 
 **The web GitHub Release is created by the deploy, never by hand.** After a successful deploy, `deploy-web-local.sh` publishes a release for `web-v<version>`, titled `Memlore Web <version>`, with the `## web-v<version>` section of `CHANGELOG.md` as notes (`scripts/release-notes.sh web-v<version>`). It is always `--latest=false`: the stable updater, the website download and the stats worker all read `/releases/latest`, which must stay on the desktop release. It is **skipped** (with a message) while the latest desktop release is older than `v0.2.6`: builds up to v0.2.5 resolve their beta setting from the single newest release and reject a `web-v*` tag there; v0.2.6 removed the beta setting. A skip is not a failure; the message prints the command to publish it once a newer desktop release is out. The floor does not protect a user still **on** v0.2.5 or older with beta selected: their check fails whenever a `web-v*` release is the newest one, so they only see an update while a `v*` release is on top. They recover by updating once (any desktop release, or by hand) or by switching to stable. Accepted on purpose.
 
+### Step B7b: OS append
+
+Only for a mac release, and only after Step B7's macOS publish passed. Run each OS's append script, which the OS plans add (Linux: `release-linux.sh`). None exists yet: skip this step until one does.
+
+- Every OS append runs locally on this Mac. Linux: `release-linux.sh`, which builds in the OrbStack machines `memlore-arm64` / `memlore-amd64` through `scripts/linux/linux.sh`. Windows: per the Windows plan.
+- An OS append never has a GitHub Actions variant, and this skill never dispatches a workflow. `/cf-ship` has no `--cloud` since 2026-12-05; never reintroduce it for an OS append.
+- The append uploads that OS's bundles into the published `v<version>` with `gh release upload` (never `--clobber` on a live asset, never a per-OS tag), then commits and pushes to `main` `website/updates/<os>-latest.json` written and validated by `scripts/update-feed.ts` (the website deploy only rebuilds on a push, so an unpushed feed never reaches users).
+- Step B8 still verifies only the macOS assets (`.dmg`, `.app.tar.gz`, its `.sig`, `latest.json`); an appended OS's bundles on the same release are not a B8 failure.
+- A failure here never touches macOS: its `latest.json` keeps exactly the `darwin-*` keys and is never rewritten. Report the failed OS; it stays on its previous feed.
+
 ### Step B8: Wait for the release, then verify the artifacts
 
 **Do not report a release as done before this step passes.** A pushed tag is not a release, and a script or run that exits 0 is not a verified artifact.

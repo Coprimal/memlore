@@ -393,6 +393,8 @@ const SAFE_DEFAULTS: Record<string, unknown | ((args: Record<string, unknown>) =
   get_pending_rotation_recovery: null,
   get_pending_first_time_setup: null,
   get_device_id: 'web-preview-device',
+  // The demo shows the macOS compression row, not the "unavailable" note.
+  get_video_transcode_availability: 'available',
   get_streak: { current_streak: 0, longest_streak: 0, last_entry_date: null },
 
   list_location_aliases: [],

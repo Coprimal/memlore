@@ -2,7 +2,7 @@ import { Cloud, HardDrive } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '../../lib/cn'
 import { useCapabilities } from '../../hooks/useCapabilities'
-import { isMacOS, isWeb } from '../../lib/platform'
+import { capabilities, isWeb } from '../../lib/platform'
 import { providerLabel, providerOrder } from '../../lib/providerLabel'
 import type { CloudProviderKind } from '../../lib/tauri'
 import { Button } from '../common/Button'
@@ -40,7 +40,7 @@ export function CloudProviderPicker({
 }: CloudProviderPickerProps) {
   const { t } = useTranslation('settings')
   const { icloud } = useCapabilities()
-  const entries = providerOrder(isMacOS(), icloudAvailable).filter(
+  const entries = providerOrder(capabilities.icloud, icloudAvailable).filter(
     (entry) => (icloud || entry.kind !== 'icloud') && (!isWeb || entry.kind !== 'local'),
   )
 

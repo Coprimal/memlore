@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useIcloudAvailability } from '../../../hooks/useIcloudAvailability'
 import { usePickFolder } from '../../../hooks/usePickFolder'
-import { isMacOS } from '../../../lib/platform'
+import { capabilities } from '../../../lib/platform'
 import {
   asCloudProviderKind,
   defaultSelectedProvider,
@@ -58,7 +58,10 @@ export function DriveStep({ onConnectedChange, onBusyChange }: DriveStepProps = 
   const [probeStatus, setProbeStatus] = useState<GDriveStatus | null>(null)
   const [isCheckingStatus, setIsCheckingStatus] = useState(true)
   const [selected, setSelected] = useState<CloudProviderKind>(() =>
-    defaultSelectedProvider(isMacOS(), pickerIcloudAvailable(isMacOS(), false, true)),
+    defaultSelectedProvider(
+      capabilities.icloud,
+      pickerIcloudAvailable(capabilities.icloud, false, true),
+    ),
   )
   const userTouchedProvider = useRef(false)
   const [localPath, setLocalPath] = useState<string | null>(null)
@@ -75,7 +78,7 @@ export function DriveStep({ onConnectedChange, onBusyChange }: DriveStepProps = 
     provider: providerLabel(isConnected ? badgeKind : selected, tSettings),
   }
   const errorProvider = { provider: providerLabel(attemptKind, tSettings) }
-  const pickerIcloud = pickerIcloudAvailable(isMacOS(), icloudAvailable, icloudLoading)
+  const pickerIcloud = pickerIcloudAvailable(capabilities.icloud, icloudAvailable, icloudLoading)
   const displayError = folderError
     ? tSettings('cloud.errors.folder_required')
     : errorKey
@@ -85,7 +88,12 @@ export function DriveStep({ onConnectedChange, onBusyChange }: DriveStepProps = 
   useEffect(() => {
     if (icloudLoading) return
     setSelected((current) =>
-      settlePickerSelection(current, userTouchedProvider.current, isMacOS(), icloudAvailable),
+      settlePickerSelection(
+        current,
+        userTouchedProvider.current,
+        capabilities.icloud,
+        icloudAvailable,
+      ),
     )
   }, [icloudLoading, icloudAvailable])
 

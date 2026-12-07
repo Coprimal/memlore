@@ -231,6 +231,14 @@ pub(crate) fn commit_compression_swap(
     }
 }
 
+/// Whether this machine can transcode videos: `"available"`,
+/// `"needs_codec_download"` or `"unavailable"`. Global (no per-source check)
+/// and returns at once: the backend's answer is a constant or cached.
+#[tauri::command]
+pub fn get_video_transcode_availability() -> crate::video_backend::TranscodeAvailability {
+    crate::video_backend::transcode_availability()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

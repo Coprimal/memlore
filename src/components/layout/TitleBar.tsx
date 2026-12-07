@@ -1,5 +1,6 @@
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useLogoDirection, logoSrc, ALL_LOGO_DIRECTIONS } from '../../hooks/useLogoDirection'
 import { useTranslation } from 'react-i18next'
 import {
@@ -25,7 +26,8 @@ import { useDesignSystem } from '../../hooks/useDesignSystem'
 import { useTheme } from '../../hooks/useTheme'
 import { useCapabilities } from '../../hooks/useCapabilities'
 import { cn } from '../../lib/cn'
-import { isWeb } from '../../lib/platform'
+import { isWeb, osTraits } from '../../lib/platform'
+import { formatShortcut } from '../../lib/shortcutLabel'
 import { titlebarRowHeight } from '../../lib/windowChrome'
 import { SIDEBAR_VIEW_ICONS } from '../../lib/viewIcons'
 import { useEntryStore } from '../../stores/entryStore'
@@ -49,6 +51,7 @@ import { IconCustom } from '../common/IconCustom'
 import { Tooltip } from '../common/Tooltip'
 import { JournalAllIcon } from '../journals/JournalAllIcon'
 import { TabContextMenu } from './TabContextMenu'
+import { WINDOW_CONTROLS_WIDTH, WindowControls } from './WindowControls'
 import { emitEntriesChanged } from '../../hooks/useEntries'
 import { emitJournalsChanged } from '../../hooks/useJournals'
 import { emitTagsChanged } from '../../hooks/useTags'
@@ -61,6 +64,10 @@ const restrictToHorizontalAxis: Modifier = ({ transform }) => ({ ...transform, y
 
 // True when running in a plain browser (web mock) — no native traffic lights.
 const isWebMock = typeof window !== 'undefined' && !('__TAURI_INTERNALS__' in window)
+
+// Linux/Windows draw their own minimize / maximize / close (no native decorations).
+const hasCustomControls = osTraits.windowChrome === 'custom-controls'
+const windowControlsVariant = osTraits.os === 'windows' ? 'windows' : 'adwaita'
 
 // Module-scope i18n key map per ActiveView. Using a map (not inline lookups)
 // keeps the TypeScript exhaustiveness check — adding a new ActiveView variant
@@ -90,6 +97,11 @@ const VIEW_LABEL_KEYS: Record<ActiveView, string> = {
  *
  * Requires the `core:window:allow-start-dragging` permission in
  * `src-tauri/capabilities/default.json`.
+ *
+ * With custom window controls (Linux/Windows) a double-click toggles maximize.
+ * It is detected here (`e.detail === 2`), never with `onDoubleClick`: the first
+ * press already called `startDragging()`, and GTK/Wayland and Windows often
+ * swallow the `dblclick` once the compositor has the pointer.
  */
 function handleTitleBarMouseDown(e: React.MouseEvent) {
   const target = e.target as HTMLElement
@@ -101,13 +113,13 @@ function handleTitleBarMouseDown(e: React.MouseEvent) {
   // the capability permission is misconfigured. In dev we warn once so a
   // broken `core:window:allow-start-dragging` grant isn't invisible to
   // whoever is adding the feature.
-  void getCurrentWindow()
-    .startDragging()
-    .catch((err: unknown) => {
-      if (import.meta.env.DEV) {
-        console.warn('[TitleBar] startDragging() rejected:', err)
-      }
-    })
+  const win = getCurrentWindow()
+  const maximize = hasCustomControls && e.detail === 2
+  void (maximize ? win.toggleMaximize() : win.startDragging()).catch((err: unknown) => {
+    if (import.meta.env.DEV) {
+      console.warn(`[TitleBar] ${maximize ? 'toggleMaximize' : 'startDragging'}() rejected:`, err)
+    }
+  })
 }
 
 // ── Hook: track tab strip overflow to show/hide scroll arrows ──
@@ -267,18 +279,20 @@ export function TitleBar() {
     reorderTab(active.id, toIndex)
   }
 
+  const rowHeight = titlebarRowHeight(designSystem)
+
   return (
     <div
       onMouseDown={windowChrome ? handleTitleBarMouseDown : undefined}
       className={cn(
         'bg-chrome relative z-40 flex shrink-0 items-center gap-3 pr-2.5',
-        isWebMock || !windowChrome ? 'pl-4' : 'pl-22.5',
+        isWebMock || osTraits.windowChrome !== 'overlay-traffic-lights' ? 'pl-4' : 'pl-22.5',
         isClean && 'border-border-default border-b',
       )}
       style={{
         // Row height per skin; the Rust side re-centres the macOS traffic
         // lights on it (see `useTitlebarRowHeightSync` → `set_titlebar_row_height`).
-        height: titlebarRowHeight(designSystem),
+        height: rowHeight,
       }}
     >
       {/* Mock macOS traffic-light dots — web preview only, not shown in real Tauri app */}
@@ -377,13 +391,13 @@ export function TitleBar() {
         />
         <TitleBarAction
           ariaLabel={t('titlebar.new_tab')}
-          tooltip={t('titlebar.new_tab_tooltip')}
+          tooltip={t('titlebar.new_tab_tooltip', { shortcut: formatShortcut('mod+T') })}
           onClick={() => newTab()}
           icon={<Plus className="size-3.5" strokeWidth={1.75} />}
         />
         <TitleBarAction
           ariaLabel={t('titlebar.search')}
-          tooltip={t('titlebar.search_tooltip')}
+          tooltip={t('titlebar.search_tooltip', { shortcut: formatShortcut('mod+F') })}
           onClick={toggleSearchOverlay}
           icon={<Search className="size-3.5" strokeWidth={1.75} />}
         />
@@ -415,11 +429,22 @@ export function TitleBar() {
         )}
         <TitleBarAction
           ariaLabel={t('titlebar.command_palette')}
-          tooltip={t('titlebar.command_palette_tooltip')}
+          tooltip={t('titlebar.command_palette_tooltip', {
+            shortcut: formatShortcut('mod+shift+P'),
+          })}
           onClick={() => useUiStore.getState().setCommandPaletteOpen(true)}
           icon={<Command className="size-3.5" strokeWidth={1.75} />}
         />
       </div>
+
+      {/* Keeps the bar's content clear of the portalled window controls. */}
+      {hasCustomControls && (
+        <div
+          aria-hidden
+          className="shrink-0 self-stretch"
+          style={{ width: WINDOW_CONTROLS_WIDTH[windowControlsVariant] }}
+        />
+      )}
 
       {contextMenu &&
         (() => {
@@ -457,6 +482,23 @@ export function TitleBar() {
             />
           )
         })()}
+
+      {/* Window controls render at the document root, never inside the bar:
+          its `relative z-40` is a stacking context that would rank them below
+          the `z-1001` top resize strip. The container ignores the pointer, so
+          gaps between the buttons fall through to the resize strips and the
+          bar; a press on a button bubbles here through the portal and is
+          skipped by the handler's `closest('button')` guard. */}
+      {hasCustomControls &&
+        createPortal(
+          <div
+            className="pointer-events-none fixed top-0 right-0 z-1002"
+            style={{ height: rowHeight }}
+          >
+            <WindowControls variant={windowControlsVariant} />
+          </div>,
+          document.body,
+        )}
     </div>
   )
 }

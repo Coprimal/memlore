@@ -2,7 +2,7 @@ import { useCallback, useMemo } from 'react'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import type { Editor } from '@tiptap/react'
 import { pickVideosFromLibrary } from '../lib/tauri'
-import { isMacOS } from '../lib/platform'
+import { isWeb } from '../lib/platform'
 import { useVideoPicker } from './useVideoPicker'
 
 // Identifies which option the user chose in the InsertVideoPopover.
@@ -39,8 +39,8 @@ export function parseVideoError(raw: string): VideoPickError {
  * Composite hook for the new "Insert video" popover in the editor's Aa menu.
  *
  * Mirrors {@link useImageInsertPicker}: exposes four insert/attach actions plus
- * a `photoLibraryAvailable` flag the popover uses to hide the PHPicker-backed
- * options on non-macOS hosts.
+ * a `photoLibraryAvailable` flag the popover uses to hide the library options
+ * on the web (PHPicker on macOS, a Pictures-folder dialog elsewhere).
  *
  * The rfd-backed flows delegate to `useVideoPicker` so the existing pipeline
  * is preserved; the PHPicker-backed flows call the new
@@ -63,7 +63,7 @@ export interface VideoActionResult {
 export function useVideoInsertPicker() {
   const { pickInlineVideo, pickAttachedVideo } = useVideoPicker()
 
-  const photoLibraryAvailable = useMemo(() => isMacOS(), [])
+  const photoLibraryAvailable = useMemo(() => !isWeb, [])
 
   const insertInlineRfd = useCallback(
     async (editor: Editor, entryId: string): Promise<VideoActionResult> => {

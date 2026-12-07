@@ -13,6 +13,7 @@ import { TwoPanelLayout } from './components/layout/TwoPanelLayout'
 import { TitleBar } from './components/layout/TitleBar'
 import { FooterBar } from './components/layout/FooterBar'
 import { WindowDragRegion } from './components/layout/WindowDragRegion'
+import { WindowResizeHandles } from './components/layout/WindowResizeHandles'
 import { BootLoading } from './components/common/BootLoading'
 import { QuitConfirmDialog } from './components/layout/QuitConfirmDialog'
 import { SearchOverlay } from './components/search/SearchOverlay'
@@ -85,6 +86,7 @@ function withQuitConfirm(node: ReactNode) {
     <>
       <QuitConfirmDialog />
       <LiveAnnouncer />
+      <WindowResizeHandles />
       {node}
     </>
   )

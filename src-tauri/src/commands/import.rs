@@ -4107,7 +4107,9 @@ pub(crate) fn persist_apple_journal_import(
     video_jobs: &mut Vec<crate::commands::compression::CompressionJob>,
 ) -> Result<ImportSummary, String> {
     let video_mode = crate::commands::media::resolve_video_compression_mode(conn);
-    let compress_videos = cfg!(target_os = "macos") && video_mode.preset_name().is_some();
+    let compress_videos = crate::video_backend::transcode_availability()
+        == crate::video_backend::TranscodeAvailability::Available
+        && video_mode.preset_name().is_some();
     let tx = conn
         .unchecked_transaction()
         .map_err(|e| format!("begin apple import transaction: {e}"))?;

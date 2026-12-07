@@ -24,6 +24,9 @@ import {
   ChangePasswordFields,
   type ChangePasswordValues,
 } from './secureWizard/fields/ChangePasswordFields'
+import { osTraits, unlockLabelKeys } from '../../lib/platform'
+
+const UNLOCK_LABELS = unlockLabelKeys(osTraits.unlockKind)
 
 const SECURITY_TABS: { id: SecurityTab; labelKey: string; defaultLabel: string }[] = [
   {
@@ -240,7 +243,7 @@ export function EncryptionSettings() {
               id="settings-anchor-biometric"
               divider={false}
               title={t('security.biometric.title')}
-              hint={t('security.biometric.hint')}
+              hint={t(UNLOCK_LABELS.settingsHint)}
             >
               <Toggle
                 checked={isBiometricEnabled}

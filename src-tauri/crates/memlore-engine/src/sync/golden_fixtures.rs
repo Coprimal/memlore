@@ -5,34 +5,49 @@
 //! layout a web device must read and write. An unfenced provider would use the
 //! flat root and hide a wrong path.
 
+#[cfg(test)]
 use super::engine::{SyncEngine, SyncTrigger};
+#[cfg(test)]
 use super::keyring_v2::io::KeyringV2Io;
 use super::local_provider::LocalSyncProvider;
+#[cfg(test)]
 use super::media_sync::{fetch_media, fetch_media_thumbnail};
+#[cfg(test)]
 use super::metadata::{DeviceMetadata, EntryMetadata, SyncMediaItem, SyncedEntrySummary};
+#[cfg(test)]
 use super::outbox_import::{
     collect_known_ids_from_manifests, run_outbox_import_cycle, NoopOutboxSink, PendingPlan,
 };
 use super::provider::{FileKind, SyncError, SyncProvider};
 use crate::db;
+#[cfg(test)]
 use crate::utils::encryption::derive_sync_key;
+#[cfg(test)]
 use async_trait::async_trait;
+#[cfg(test)]
 use memlore_core::envelope::{open_entry, open_media, seal_entry, seal_media, seal_thumb};
 use memlore_core::key_state::{ContentKeyList, EncryptionKeyState};
+#[cfg(test)]
 use memlore_core::outbox::{open_outbox_acks, OutboxFieldDecision};
 use rusqlite::Connection;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tempfile::TempDir;
+#[cfg(test)]
 use yrs::updates::decoder::Decode;
-use yrs::{Doc, GetString, ReadTxn, StateVector, Text, Transact, Update};
+use yrs::{Doc, ReadTxn, StateVector, Text, Transact};
+#[cfg(test)]
+use yrs::{GetString, Update};
 use zeroize::Zeroizing;
 
+#[cfg(test)]
 use self::test_support::*;
 
+#[cfg(test)]
 const GEN: u64 = 3;
 /// Test-only content key (epoch 1). Not a secret.
+#[cfg(test)]
 const CONTENT_KEY: [u8; 32] = [7u8; 32];
 
 /// Provider built exactly like production: fenced at generation `gen`.
@@ -123,8 +138,11 @@ pub mod test_support {
         pub provider: Arc<LocalSyncProvider>,
         #[allow(dead_code)]
         master: Zeroizing<[u8; 32]>,
+        #[cfg_attr(not(test), allow(dead_code))]
         pub(crate) list: ContentKeyList,
+        #[cfg_attr(not(test), allow(dead_code))]
         pub(crate) key_state: EncryptionKeyState,
+        #[cfg_attr(not(test), allow(dead_code))]
         pub(crate) engine_key: Zeroizing<[u8; 32]>,
         #[allow(dead_code)]
         desktop_device_id: String,
@@ -134,6 +152,7 @@ pub mod test_support {
         gen: u64,
         #[allow(dead_code)]
         desktop_fixture: serde_json::Value,
+        #[cfg_attr(not(test), allow(dead_code))]
         pub(crate) web_fixture: serde_json::Value,
         #[doc(hidden)]
         pub master_fingerprint: String,
@@ -227,22 +246,27 @@ pub mod test_support {
         pub async fn list_outbox_files(&self, device_id: &str) -> Result<Vec<String>, SyncError> {
             SyncProvider::list_files(&*self.provider, device_id, FileKind::Outbox).await
         }
+        #[cfg(test)]
         pub(crate) async fn read_file(&self, path: &str) -> Result<Vec<u8>, SyncError> {
             SyncProvider::read_file(&*self.provider, path).await
         }
+        #[cfg(test)]
         pub(crate) async fn write_file(&self, path: &str, data: &[u8]) -> Result<(), SyncError> {
             SyncProvider::write_file(&*self.provider, path, data).await
         }
+        #[cfg(test)]
         pub(crate) async fn delete_file(&self, path: &str) -> Result<(), SyncError> {
             SyncProvider::delete_file(&*self.provider, path).await
         }
     }
 }
 
+#[cfg(test)]
 fn gen_dir(dir: &TempDir) -> PathBuf {
     dir.path().join("generations").join(format!("g-{GEN}"))
 }
 
+#[cfg(test)]
 fn engine(dir: &TempDir, device_id: &str) -> SyncEngine {
     SyncEngine::new(
         Arc::new(fenced_provider(dir.path(), GEN)),
@@ -250,6 +274,7 @@ fn engine(dir: &TempDir, device_id: &str) -> SyncEngine {
     )
 }
 
+#[cfg(test)]
 /// Single-epoch content-key list, as the web builds it.
 fn core_list() -> ContentKeyList {
     ContentKeyList {
@@ -260,11 +285,13 @@ fn core_list() -> ContentKeyList {
     }
 }
 
+#[cfg(test)]
 /// What `run_sync_now` hands the engine: `K1[latest]` (one HKDF step).
 fn engine_key() -> Zeroizing<[u8; 32]> {
     derive_sync_key(&CONTENT_KEY)
 }
 
+#[cfg(test)]
 /// The ingest-side snapshot (`snapshot_for_engine`, keys pre-derived once).
 fn engine_state() -> EncryptionKeyState {
     let ks = EncryptionKeyState::new();
@@ -278,6 +305,7 @@ fn engine_state() -> EncryptionKeyState {
     ks.snapshot_for_engine().unwrap()
 }
 
+#[cfg(test)]
 fn yjs_text(update: &[u8]) -> String {
     let doc = Doc::new();
     let t = doc.get_or_insert_text("content");
@@ -293,6 +321,7 @@ fn default_journal(conn: &Connection) -> String {
         .unwrap()
 }
 
+#[cfg(test)]
 fn peer_meta(
     conn: &Connection,
     entry_id: &str,
@@ -336,12 +365,14 @@ fn peer_meta(
     }
 }
 
+#[cfg(test)]
 fn write_peer(dir: &TempDir, rel: &str, bytes: &[u8]) {
     let path = gen_dir(dir).join("dev-w").join(rel);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, bytes).unwrap();
 }
 
+#[cfg(test)]
 /// The plaintext `metadata.json` the engine's manifest diff needs to see the
 /// peer's entry (scaffolding for the pull side; not a sealed format).
 fn write_peer_manifest(dir: &TempDir, meta: &EntryMetadata) {
@@ -713,6 +744,7 @@ fn web_outbox_fixture_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(WEB_OUTBOX_FIXTURE_REL_PATH)
 }
 
+#[cfg(test)]
 async fn run_desktop_sync_and_import(
     provider: &Arc<LocalSyncProvider>,
     device_id: &str,
@@ -762,11 +794,13 @@ async fn run_desktop_sync_and_import(
     (summary, import_summary)
 }
 
+#[cfg(test)]
 struct CountingOutboxProvider {
     inner: Arc<LocalSyncProvider>,
     outbox_calls: std::sync::atomic::AtomicUsize,
 }
 
+#[cfg(test)]
 #[async_trait]
 impl SyncProvider for CountingOutboxProvider {
     async fn list_devices(&self) -> Result<Vec<String>, SyncError> {
@@ -802,6 +836,7 @@ impl SyncProvider for CountingOutboxProvider {
     }
 }
 
+#[cfg(test)]
 #[async_trait]
 impl KeyringV2Io for CountingOutboxProvider {
     async fn read_file(&self, path: &str) -> Result<Vec<u8>, SyncError> {
@@ -1513,8 +1548,10 @@ async fn golden_outbox_cross_desktop_create_and_discovery() {
 // Web outbox frame v3 golden fixture: `web-outbox.v3.json`
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
 const WEB_OUTBOX_V3_FIXTURE_REL_PATH: &str = "../memlore-core/fixtures/web-outbox.v3.json";
 
+#[cfg(test)]
 /// The v3 fixture and the content keys of `desktop-vault.v1.json` it was sealed under.
 fn golden_outbox_v3() -> (serde_json::Value, ContentKeyList) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(WEB_OUTBOX_V3_FIXTURE_REL_PATH);
@@ -1522,6 +1559,7 @@ fn golden_outbox_v3() -> (serde_json::Value, ContentKeyList) {
     (fixture, setup_golden_outbox_cloud().list)
 }
 
+#[cfg(test)]
 fn v3_file<'a>(fixture: &serde_json::Value, path: &'a str) -> (&'a str, Vec<u8>) {
     let bytes = unb64(fixture["files"][path].as_str().unwrap());
     // Frame header: magic, then the little-endian u16 frame version.

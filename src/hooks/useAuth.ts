@@ -217,6 +217,8 @@ export function useAuth() {
 
   // Biometric unlock — triggers the macOS Touch ID prompt. On failure we stay
   // locked so the user can fall back to password entry.
+  // TODO(later): invoke rejects with a string, so the reason is dropped; see
+  // docs/LATER.md ("Touch ID lock screen hides the backend reason").
   const unlockWithBiometric = useCallback(async () => {
     try {
       await tauri.unlockWithBiometric()

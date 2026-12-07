@@ -1,5 +1,6 @@
 use std::fs;
 use std::sync::Mutex;
+#[cfg(target_os = "macos")]
 use tauri::menu::{MenuBuilder, MenuItem, PredefinedMenuItem, SubmenuBuilder};
 use tauri::{Emitter, Listener, Manager};
 
@@ -9,6 +10,7 @@ pub mod commands;
 #[cfg(target_os = "macos")]
 pub mod macos;
 mod mcp;
+mod os_key_store;
 pub mod reminders;
 // Demo seed (Wikipedia/catalog/Picsum) — never linked into release binaries.
 // Available in debug builds and unit tests only.
@@ -17,6 +19,7 @@ pub mod seed;
 pub mod sync;
 #[cfg(test)]
 mod test_support;
+mod video_backend;
 
 // The engine cluster lives in `memlore-engine` (mobile-app plan, phase 10); these
 // re-exports keep every `crate::db`, `crate::utils`, … path in the glue compiling.
@@ -89,6 +92,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
@@ -792,6 +796,8 @@ pub fn run() {
             commands::media::set_media_upload_limits,
             commands::media::debug_list_media_status,
             commands::media::debug_retry_failed_uploads,
+            // Video compression
+            commands::compression::get_video_transcode_availability,
             // Streaks
             commands::streaks::get_streak,
             commands::streaks::recalculate_streak,

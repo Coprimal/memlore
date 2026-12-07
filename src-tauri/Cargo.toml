@@ -82,6 +82,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-updater = "2"
+tauri-plugin-os = "~2.3" # npm @tauri-apps/plugin-os ~2.3.2; 2.4 needs tauri ^2.12
 chrono = "0.4"
 whatlang = "0.18.0"
 # Used by `ai::providers::cli::codex` for the `--output-last-message`
@@ -139,7 +140,13 @@ rmcp = { version = "3.4", default-features = false, features = [
 tauri-plugin-autostart = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-security-framework = "3"
+# OSX_10_15: `use_protected_keychain` (kSecUseDataProtectionKeychain) for the
+# Touch ID reads in `os_key_store::macos`; the app needs macOS 13 anyway.
+security-framework = { version = "3", features = ["OSX_10_15"] }
+# Same versions security-framework already pulls in: the no-prompt Keychain
+# lookup in `os_key_store::macos` calls SecItemCopyMatching directly.
+security-framework-sys = "2"
+core-foundation = "0.10"
 swift-rs = "1"
 # Runtime traffic-light placement (`commands::window_chrome`) — same version
 # tao already pulls in, so this adds no new native code to the tree.

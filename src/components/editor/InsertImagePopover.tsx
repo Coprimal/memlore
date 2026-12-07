@@ -12,7 +12,10 @@ import {
 } from '@floating-ui/react'
 import { Image as ImageIcon, Images, Paperclip } from 'lucide-react'
 import { cn } from '../../lib/cn'
+import { osTraits, photoLibraryLabelKeys } from '../../lib/platform'
 import type { InsertImageActionId } from '../../hooks/useImageInsertPicker'
+
+const LIBRARY_LABELS = photoLibraryLabelKeys(osTraits.photoLibrary)
 
 interface InsertImagePopoverProps {
   /** Element the popover anchors to. */
@@ -104,13 +107,13 @@ export function InsertImagePopover({
           <>
             <PopoverRow
               icon={<Images className="size-4" />}
-              label={t('more.photo_library_inline')}
+              label={t(LIBRARY_LABELS.inline)}
               onClick={() => onSelect('photo-library-inline')}
             />
             {attachAvailable && (
               <PopoverRow
                 icon={<Images className="size-4" />}
-                label={t('more.photo_library_attached')}
+                label={t(LIBRARY_LABELS.attached)}
                 onClick={() => onSelect('photo-library-attached')}
               />
             )}

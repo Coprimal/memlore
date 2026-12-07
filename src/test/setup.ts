@@ -7,6 +7,14 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(),
 }))
 
+// Pin the whole suite to macOS: in jsdom the real plugin-os throws, and the
+// user agent would otherwise decide the OS (and with it `capabilities`).
+// A test that needs another OS overrides this mock and reloads `platform.ts`.
+vi.mock('@tauri-apps/plugin-os', () => ({
+  platform: vi.fn(() => 'macos'),
+  arch: vi.fn(() => 'aarch64'),
+}))
+
 // jsdom does not implement window.matchMedia — provide a stub so components
 // that read prefers-reduced-motion don't throw during tests.
 Object.defineProperty(window, 'matchMedia', {

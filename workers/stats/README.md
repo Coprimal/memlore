@@ -113,7 +113,16 @@ Never add them together.
 "App launches (approx.)" is the daily delta of `latest.json`'s counter, because
 the updater fetches that file once per launch. It is a trend line, not a user
 count: CDN caching, repeat launches on one device, and non-updater fetches all
-distort it.
+distort it. It counts only the GitHub `latest.json` (macOS): Linux and Windows
+read their feed from `https://memlore.app/updates/<os>/latest.json` on GitHub
+Pages, and those fetches are not counted anywhere.
+
+"Total by version" covers every installer asset by suffix (`.dmg`, `.AppImage`,
+`.deb`, `-setup.exe`) and names its platform. Unlike `.dmg` (macOS updates
+through `.app.tar.gz`), the Linux and Windows totals also count auto-updates:
+their updater downloads these same installer assets. The `/mac` route is unchanged;
+the Linux and Windows plans add their own routes and pass their platform to
+`logDownload`.
 
 ## Protecting /stats
 

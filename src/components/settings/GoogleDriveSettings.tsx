@@ -18,7 +18,7 @@ import {
 } from '../../lib/tauri'
 import { cn } from '../../lib/cn'
 import { displayCloudRootPath } from '../../lib/displayCloudRootPath'
-import { isMacOS, isWeb } from '../../lib/platform'
+import { capabilities, isWeb } from '../../lib/platform'
 import {
   asCloudProviderKind,
   defaultSelectedProvider,
@@ -157,7 +157,10 @@ export function GoogleDriveSettings() {
   const [connectSuccess, setConnectSuccess] = useState(false)
   const [password, setPassword] = useState('')
   const [selected, setSelected] = useState<CloudProviderKind>(() =>
-    defaultSelectedProvider(isMacOS(), pickerIcloudAvailable(isMacOS(), false, true)),
+    defaultSelectedProvider(
+      capabilities.icloud,
+      pickerIcloudAvailable(capabilities.icloud, false, true),
+    ),
   )
   const userTouchedProvider = useRef(false)
   const [localPath, setLocalPath] = useState<string | null>(null)
@@ -212,7 +215,12 @@ export function GoogleDriveSettings() {
   useEffect(() => {
     if (icloudLoading) return
     setSelected((current) =>
-      settlePickerSelection(current, userTouchedProvider.current, isMacOS(), icloudAvailable),
+      settlePickerSelection(
+        current,
+        userTouchedProvider.current,
+        capabilities.icloud,
+        icloudAvailable,
+      ),
     )
   }, [icloudLoading, icloudAvailable])
 
@@ -508,7 +516,7 @@ export function GoogleDriveSettings() {
     })
 
   const connectDisabled = isBusy || isInitialLoading
-  const pickerIcloud = pickerIcloudAvailable(isMacOS(), icloudAvailable, icloudLoading)
+  const pickerIcloud = pickerIcloudAvailable(capabilities.icloud, icloudAvailable, icloudLoading)
   const actionsDisabled = isBusy || recoveryBlocksActions
 
   const showOpenSyncHelp =

@@ -12,6 +12,7 @@ import { EMPTY_TAGS, useEntryTags } from '../../hooks/useEntryTags'
 import { formatGroupDateLabel, groupEntriesByDate, toISODate } from '../../lib/dates'
 import { resolveFirstDayOfWeek } from '../../lib/firstDayOfWeek'
 import { scrollIntoViewNearest } from '../../lib/scrollIntoViewNearest'
+import { formatShortcut } from '../../lib/shortcutLabel'
 import { useTags } from '../../hooks/useTags'
 import { isHex6 } from '../../lib/tagColors'
 import { toast } from '../../lib/toast'
@@ -509,7 +510,7 @@ export function EntryList({
                   </span>
                   {!hasFilter && (
                     <span className="text-fg-muted text-xs">
-                      {t('entry_list.empty.press_cmd_n')}
+                      {t('entry_list.empty.press_cmd_n', { shortcut: formatShortcut('mod+N') })}
                     </span>
                   )}
                 </div>

@@ -21,6 +21,7 @@ import { useLockAction } from '../../hooks/useLockAction'
 import { useSecondLock } from '../../hooks/useSecondLock'
 import { useStreaks } from '../../hooks/useStreaks'
 import { cn } from '../../lib/cn'
+import { formatShortcut } from '../../lib/shortcutLabel'
 import { useEditorMetricsStore } from '../../stores/editorMetricsStore'
 import { useEditorDistractionStore } from '../../stores/editorDistractionStore'
 import { useGdriveConnectStore } from '../../stores/gdriveConnectStore'
@@ -130,7 +131,7 @@ export function FooterBar() {
       ? t('sidebar.lock_app_disabled')
       : lockBlockedReason === 'saving'
         ? t('sidebar.lock_app_saving')
-        : t('sidebar.lock_app_with_shortcut')
+        : t('sidebar.lock_app_with_shortcut', { shortcut: formatShortcut('mod+shift+L') })
 
   const SidebarToggleIcon = sidebarRight
     ? sidebarCollapsed

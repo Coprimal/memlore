@@ -26,7 +26,6 @@ import {
   Columns3,
   Code2,
   Cpu,
-  Download,
   EyeOff,
   FileText,
   Globe,
@@ -46,7 +45,6 @@ import {
   Mic,
   Minus,
   MessageSquareQuote,
-  Monitor,
   MoreHorizontal,
   Palette,
   PenLine,
@@ -63,10 +61,9 @@ import {
   Users,
   X,
 } from 'lucide-react'
-import { latestStableRelease, latestStableWebVersion } from './changelog/changelogData'
+import { latestStableRelease } from './changelog/changelogData'
 import {
   aiFeatureRequestUrl,
-  downloadUrl,
   editorFeatureRequestUrl,
   githubUrl,
   introVideoEmbedUrl,
@@ -87,6 +84,7 @@ import { logoSrc } from './logoDirection'
 import { NATURAL_EARTH_LAND_D } from './naturalEarthLand'
 import demoPoster from './demoPoster.webp'
 import { currentLocale, msg } from './i18n/messages'
+import { DownloadMatrix } from './DownloadMatrix'
 import type { Messages } from './i18n/messages/en'
 
 const aiIcons = {
@@ -110,13 +108,6 @@ const lockIcons = {
   app: Lock,
   second: KeyRound,
   invisible: EyeOff,
-} as const
-const platformIcons = {
-  macOS: Laptop,
-  Web: Globe,
-  'Windows & Linux': Monitor,
-  Android: Smartphone,
-  iOS: Smartphone,
 } as const
 type ComparisonProductName = 'Memlore' | 'Day One' | 'Journey' | 'Apple Journal'
 type ComparisonLevel = 1 | 2 | 3 | 4
@@ -1241,22 +1232,6 @@ const comparisonRows = [
   },
 ] satisfies ComparisonRow[]
 
-type PlatformName = 'macOS' | 'Web' | 'Windows & Linux' | 'Android' | 'iOS'
-
-type PlatformStatus = 'download' | 'open' | 'planned' | 'comingSoon'
-
-const platformItems = [
-  { name: 'macOS' as const, status: 'download' as const, href: downloadUrl },
-  {
-    name: 'Web' as const,
-    status: webAppLive ? ('open' as const) : ('comingSoon' as const),
-    href: webAppLive ? webAppUrl : undefined,
-  },
-  { name: 'Windows & Linux' as const, status: 'planned' as const },
-  { name: 'Android' as const, status: 'planned' as const },
-  { name: 'iOS' as const, status: 'comingSoon' as const },
-] satisfies { name: PlatformName; status: PlatformStatus; href?: string }[]
-
 function PageActions({
   className,
   demoArrow = false,
@@ -1807,46 +1782,7 @@ export default function LandingPage() {
             <h2>{msg().landing.platforms.title}</h2>
             <p>{webAppLive ? msg().landing.platforms.textWeb : msg().landing.platforms.textMac}</p>
           </div>
-          <div className="platform-list">
-            {platformItems.map((item) => {
-              const Icon = platformIcons[item.name]
-              return (
-                <div key={item.name}>
-                  <Icon className="size-5.5" />
-                  <span>{item.name === 'Web' ? msg().landing.platforms.web : item.name}</span>
-                  {item.href ? (
-                    <strong>
-                      <a
-                        href={item.href}
-                        {...(item.name === 'macOS'
-                          ? {
-                              target: '_blank',
-                              rel: 'noreferrer',
-                              'aria-label': msg().landing.platforms.downloadAria,
-                            }
-                          : {
-                              'aria-label': msg().landing.platforms.openAria,
-                            })}
-                      >
-                        {item.name === 'macOS' ? (
-                          <>
-                            <Download className="size-3.5" /> {msg().landing.platforms[item.status]}
-                          </>
-                        ) : (
-                          <>
-                            <Globe className="size-3.5" /> v{latestStableWebVersion}{' '}
-                            <ArrowUpRight className="size-3" />
-                          </>
-                        )}
-                      </a>
-                    </strong>
-                  ) : (
-                    <small>{item.status !== 'open' && msg().landing.platforms[item.status]}</small>
-                  )}
-                </div>
-              )
-            })}
-          </div>
+          <DownloadMatrix />
         </section>
       </main>
       <footer>

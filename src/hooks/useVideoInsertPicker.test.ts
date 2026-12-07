@@ -3,7 +3,6 @@ import { renderHook, act } from '@testing-library/react'
 import { parseVideoError, useVideoInsertPicker } from './useVideoInsertPicker'
 import type { VideoActionResult } from './useVideoInsertPicker'
 import * as tauri from '../lib/tauri'
-import * as platform from '../lib/platform'
 
 vi.mock('../lib/tauri', async () => {
   const actual = await vi.importActual<typeof import('../lib/tauri')>('../lib/tauri')
@@ -15,7 +14,7 @@ vi.mock('../lib/tauri', async () => {
 })
 
 vi.mock('../lib/platform', () => ({
-  isMacOS: vi.fn(() => true),
+  isWeb: false,
   detectPlatform: vi.fn(() => 'macos' as const),
 }))
 
@@ -25,7 +24,6 @@ vi.mock('@tauri-apps/api/core', () => ({
 }))
 
 const mockPickVideosFromLibrary = vi.mocked(tauri.pickVideosFromLibrary)
-const mockIsMacOS = vi.mocked(platform.isMacOS)
 
 type EditorStub = {
   chain: () => {
@@ -70,7 +68,6 @@ describe('parseVideoError', () => {
 describe('useVideoInsertPicker', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mockIsMacOS.mockReturnValue(true)
   })
 
   it('insertInlineFromPhotoLibrary forwards rejected and leaves error null on a partial batch', async () => {

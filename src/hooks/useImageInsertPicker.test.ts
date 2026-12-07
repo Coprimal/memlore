@@ -11,7 +11,7 @@ vi.mock('../lib/tauri', async () => {
 })
 
 vi.mock('../lib/platform', () => ({
-  isMacOS: vi.fn(() => true),
+  isWeb: false,
   detectPlatform: vi.fn(() => 'macos' as const),
 }))
 
@@ -23,11 +23,9 @@ vi.mock('@tauri-apps/api/core', () => ({
 import { useImageInsertPicker, parseImageError } from './useImageInsertPicker'
 import type { ImageActionResult } from './useImageInsertPicker'
 import * as tauri from '../lib/tauri'
-import * as platform from '../lib/platform'
 
 const mockPickImagesFromLibrary = vi.mocked(tauri.pickImagesFromLibrary)
 const mockPickImage = vi.mocked(tauri.pickImage)
-const mockIsMacOS = vi.mocked(platform.isMacOS)
 
 type EditorStub = {
   chain: () => {
@@ -81,7 +79,6 @@ describe('parseImageError', () => {
 describe('useImageInsertPicker', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mockIsMacOS.mockReturnValue(true)
   })
 
   it('insertInlineFromPhotoLibrary inserts and returns saved=1 on a one-photo result', async () => {

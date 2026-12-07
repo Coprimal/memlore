@@ -1276,6 +1276,9 @@
     "biometric": {
       "title": "Mở khóa sinh trắc học",
       "hint": "Mở khóa bằng Touch ID thay vì nhập mật khẩu.",
+      "hint_keyring": "Mở khóa bằng keyring hệ thống thay vì nhập mật khẩu.",
+      "hint_hello": "Mở khóa bằng Windows Hello thay vì nhập mật khẩu.",
+      "hint_system": "Mở khóa bằng hệ điều hành thay vì nhập mật khẩu.",
       "aria": "Mở khóa sinh trắc học",
       "failed": "Cập nhật mở khóa sinh trắc học thất bại",
       "unavailable": "Mở khóa sinh trắc học không có sẵn trên thiết bị này."
@@ -1473,14 +1476,15 @@
     "quality_hint": "40 = nhỏ và mờ rõ rệt. 100 = gần như không mất chất lượng, tệp hầu như không nhỏ đi.",
     "quality_label": "Chất lượng JPEG",
     "video_desc": {
-      "aggressive": "Giảm xuống 640 × 480 H.264 .mp4. Tệp nhỏ nhất, nén thấy rõ hơn — phù hợp khi băng thông đồng bộ hạn chế. Chỉ trên macOS.",
-      "custom": "Tự đặt cạnh tối đa bên dưới; giá trị sẽ được quy về preset H.264 gần nhất. Chỉ trên macOS.",
+      "aggressive": "Giảm xuống 640 × 480 H.264 .mp4. Tệp nhỏ nhất, nén thấy rõ hơn — phù hợp khi băng thông đồng bộ hạn chế.",
+      "custom": "Tự đặt cạnh tối đa bên dưới; giá trị sẽ được quy về preset H.264 gần nhất.",
       "off": "Lưu mọi video ở kích thước và chất lượng gốc. Phù hợp khi bạn có nhiều dung lượng đĩa.",
-      "standard": "Giảm xuống 960 × 540 và mã hóa lại thành H.264 .mp4. Tiết kiệm nhiều cho video quay bằng điện thoại với hao hụt không đáng kể. Chỉ trên macOS."
+      "standard": "Giảm xuống 960 × 540 và mã hóa lại thành H.264 .mp4. Tiết kiệm nhiều cho video quay bằng điện thoại với hao hụt không đáng kể."
     },
-    "video_help": "Chuyển mã sang H.264 .mp4 bằng bộ xử lý video của hệ điều hành. Chỉ trên macOS — trên nền tảng khác video được lưu nguyên vẹn. Đoạn phim không nhỏ đi được sẽ giữ tệp gốc.",
+    "video_help": "Chuyển mã sang H.264 .mp4 bằng bộ xử lý video của hệ điều hành. Nếu máy tính không có bộ xử lý video, video được lưu nguyên vẹn. Đoạn phim không nhỏ đi được sẽ giữ tệp gốc.",
     "video_hint": "Thu nhỏ video được chèn vào để tiết kiệm dung lượng đĩa và đồng bộ.",
     "video_max_edge_hint": "Được quy về preset H.264 gần nhất (480p, 540p, 720p, 1080p).",
+    "video_unavailable_note": "Máy tính này không hỗ trợ nén video. Video được giữ nguyên.",
     "video_title": "Nén video"
   },
   "tab_sections": {

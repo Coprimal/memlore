@@ -2,7 +2,7 @@ import { useCallback, useMemo } from 'react'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import type { Editor } from '@tiptap/react'
 import { pickImagesFromLibrary } from '../lib/tauri'
-import { isMacOS } from '../lib/platform'
+import { isWeb } from '../lib/platform'
 import { useImagePicker } from './useImagePicker'
 
 // Identifies which option the user chose in the InsertImagePopover.
@@ -62,7 +62,8 @@ export interface ImageActionResult {
  * Composite hook for the new "Insert image" popover in the editor's Aa menu.
  *
  * Exposes four insert/attach actions plus a `photoLibraryAvailable` flag the
- * popover uses to hide the PHPicker-backed options on non-macOS hosts.
+ * popover uses to hide the library options on the web. Every desktop OS has
+ * them: PHPicker on macOS, a Pictures-folder dialog elsewhere.
  *
  * The rfd-backed flows delegate to `useImagePicker` so the existing pipeline
  * is preserved bit-for-bit; the PHPicker-backed flows call the new
@@ -82,7 +83,7 @@ export function useImageInsertPicker() {
   const { pickInlineImage: pickInlineImageRfd, pickAttachedImage: pickAttachedImageRfd } =
     useImagePicker()
 
-  const photoLibraryAvailable = useMemo(() => isMacOS(), [])
+  const photoLibraryAvailable = useMemo(() => !isWeb, [])
 
   const insertInlineRfd = useCallback(
     async (editor: Editor, entryId: string): Promise<ImageActionResult> =>

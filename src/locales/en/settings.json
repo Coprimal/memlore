@@ -1279,6 +1279,9 @@
     "biometric": {
       "title": "Biometric unlock",
       "hint": "Unlock with Touch ID instead of typing your password.",
+      "hint_keyring": "Unlock with the system keyring instead of typing your password.",
+      "hint_hello": "Unlock with Windows Hello instead of typing your password.",
+      "hint_system": "Unlock with your OS instead of typing your password.",
       "aria": "Biometric unlock",
       "failed": "Failed to update biometric unlock",
       "unavailable": "Biometric unlock is not available on this device."
@@ -1475,13 +1478,14 @@
     "quality_hint": "40 = small + noticeably soft. 100 = near-lossless, files barely shrink.",
     "video_title": "Video compression",
     "video_hint": "Shrink inserted videos to save disk and sync space.",
-    "video_help": "Transcodes to H.264 .mp4 using the OS video engine. macOS only — on other platforms videos are stored unchanged. A clip that would not get smaller keeps its original file.",
+    "video_help": "Transcodes to H.264 .mp4 using the OS video engine. Where this computer has no video engine, videos are stored unchanged. A clip that would not get smaller keeps its original file.",
     "video_desc": {
       "off": "Store every video at its original size and quality. Best when you have plenty of disk space.",
-      "standard": "Downscale to 960 × 540 and re-encode as H.264 .mp4. Big savings for phone clips with little visible loss. macOS only.",
-      "aggressive": "Downscale to 640 × 480 H.264 .mp4. Smallest files, more visible compression — good for sync-bandwidth-constrained setups. macOS only.",
-      "custom": "Set your own maximum edge below; it maps to the nearest H.264 preset. macOS only."
+      "standard": "Downscale to 960 × 540 and re-encode as H.264 .mp4. Big savings for phone clips with little visible loss.",
+      "aggressive": "Downscale to 640 × 480 H.264 .mp4. Smallest files, more visible compression — good for sync-bandwidth-constrained setups.",
+      "custom": "Set your own maximum edge below; it maps to the nearest H.264 preset."
     },
+    "video_unavailable_note": "Video compression isn't available on this computer. Videos are kept as they are.",
     "custom_video_title": "Custom video size",
     "custom_video_hint": "Lower max edge gives smaller files but lower resolution.",
     "video_max_edge_hint": "Mapped to the nearest H.264 preset (480p, 540p, 720p, 1080p)."

@@ -1,22 +1,44 @@
-// Lightweight synchronous platform detection.
+// Synchronous platform detection.
 //
-// Tauri 2's official `@tauri-apps/plugin-os` would give us `platform()`,
-// but the plugin is not installed in this project. The webview process
-// uses macOS WebKit on macOS and reports a Mac userAgent — that's enough
-// to gate the macOS-only "Photo Library" affordances at render time.
-//
-// The result is cached because `navigator` is stable for the session.
+// `@tauri-apps/plugin-os` `platform()` reads an init-script global set by the
+// Rust plugin, so it needs no IPC. Outside the desktop app (jsdom, the web
+// build's shim, a plain browser) it throws or answers something else, and the
+// navigator sniff decides. The result is cached because neither changes during
+// the session.
 
-let cached: 'macos' | 'other' | null = null
+import { platform as osPluginPlatform } from '@tauri-apps/plugin-os'
 
-export function detectPlatform(): 'macos' | 'other' {
-  if (cached !== null) return cached
-  if (typeof navigator === 'undefined') {
-    cached = 'other'
-    return cached
+export type DesktopOs = 'macos' | 'windows' | 'linux'
+
+let cached: DesktopOs | 'other' | null = null
+
+/** Test-only: forget the cached detection so the next call reads again. */
+export function resetPlatformCacheForTests(): void {
+  cached = null
+}
+
+function fromOsPlugin(): DesktopOs | null {
+  try {
+    const os = osPluginPlatform()
+    return os === 'macos' || os === 'windows' || os === 'linux' ? os : null
+  } catch {
+    return null
   }
+}
+
+function sniffNavigator(): DesktopOs | 'other' {
+  if (typeof navigator === 'undefined') return 'other'
   const haystack = `${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`.toLowerCase()
-  cached = haystack.includes('mac') ? 'macos' : 'other'
+  if (haystack.includes('mac')) return 'macos'
+  // Whole token only: "darwin" (jsdom's user agent on a Mac) contains "win".
+  if (/\bwindows\b|win32|win64/.test(haystack)) return 'windows'
+  if (haystack.includes('linux')) return 'linux'
+  return 'other'
+}
+
+export function detectPlatform(): DesktopOs | 'other' {
+  if (cached !== null) return cached
+  cached = fromOsPlugin() ?? sniffNavigator()
   return cached
 }
 
@@ -28,6 +50,144 @@ export function isMacOS(): boolean {
   if (isWeb) return false
   return detectPlatform() === 'macos'
 }
+
+export function isLinux(): boolean {
+  if (isWeb) return false
+  return detectPlatform() === 'linux'
+}
+
+export function isWindows(): boolean {
+  if (isWeb) return false
+  return detectPlatform() === 'windows'
+}
+
+export interface OsTraits {
+  os: DesktopOs | 'other'
+  windowChrome: 'overlay-traffic-lights' | 'custom-controls' | 'none'
+  unlockKind: 'touch_id' | 'system_keyring' | 'windows_hello' | null
+  photoLibrary: 'photos-app' | 'pictures-folder'
+  modKey: 'meta' | 'ctrl'
+}
+
+function traitsFor(os: DesktopOs | 'other'): OsTraits {
+  switch (os) {
+    case 'macos':
+      return {
+        os,
+        windowChrome: 'overlay-traffic-lights',
+        unlockKind: 'touch_id',
+        photoLibrary: 'photos-app',
+        modKey: 'meta',
+      }
+    // Linux leaves unlockKind null until the Linux plan sets 'system_keyring';
+    // Windows until its Hello phase sets 'windows_hello'.
+    case 'linux':
+    case 'windows':
+      return {
+        os,
+        windowChrome: 'custom-controls',
+        unlockKind: null,
+        photoLibrary: 'pictures-folder',
+        modKey: 'ctrl',
+      }
+    case 'other':
+      // Web on a Mac keeps its ⌘ labels.
+      return {
+        os,
+        windowChrome: 'none',
+        unlockKind: null,
+        photoLibrary: 'pictures-folder',
+        modKey: sniffNavigator() === 'macos' ? 'meta' : 'ctrl',
+      }
+  }
+}
+
+/** i18n keys (namespace `editor`) of the "From Photo Library" / "From Pictures" picker rows. */
+export interface PhotoLibraryLabelKeys {
+  inline: string
+  attached: string
+  videoInline: string
+  videoAttached: string
+}
+
+/** Picker row labels for this OS's photo source: the Photos app on macOS, the Pictures folder elsewhere. */
+export function photoLibraryLabelKeys(kind: OsTraits['photoLibrary']): PhotoLibraryLabelKeys {
+  return kind === 'photos-app'
+    ? {
+        inline: 'more.photo_library_inline',
+        attached: 'more.photo_library_attached',
+        videoInline: 'more.photo_library_video_inline',
+        videoAttached: 'more.photo_library_video_attached',
+      }
+    : {
+        inline: 'more.pictures_folder_inline',
+        attached: 'more.pictures_folder_attached',
+        videoInline: 'more.pictures_folder_video_inline',
+        videoAttached: 'more.pictures_folder_video_attached',
+      }
+}
+
+/**
+ * i18n keys of the OS-unlock copy. `settingsHint` is in the `settings`
+ * namespace; every other key is in `auth`.
+ */
+export interface UnlockLabelKeys {
+  button: string
+  waiting: string
+  option: string
+  note: string
+  unavailableNote: string
+  settingsHint: string
+}
+
+/**
+ * OS-unlock copy for `osTraits.unlockKind`. `touch_id` keeps the macOS keys
+ * as they were; `null` (no OS unlock yet, and web) never names an OS. The OS
+ * plans refine the `system_keyring` and `windows_hello` copy.
+ */
+export function unlockLabelKeys(kind: OsTraits['unlockKind']): UnlockLabelKeys {
+  switch (kind) {
+    case 'touch_id':
+      return {
+        button: 'lock.biometric_unlock',
+        waiting: 'lock.biometric_waiting',
+        option: 'unlock_method.option_os',
+        note: 'unlock_method.os_note',
+        unavailableNote: 'unlock_method.unavailable_note',
+        settingsHint: 'security.biometric.hint',
+      }
+    case 'system_keyring':
+      return {
+        button: 'lock.keyring_unlock',
+        waiting: 'lock.keyring_waiting',
+        option: 'unlock_method.option_keyring',
+        note: 'unlock_method.keyring_note',
+        unavailableNote: 'unlock_method.unavailable_note_system',
+        settingsHint: 'security.biometric.hint_keyring',
+      }
+    case 'windows_hello':
+      return {
+        button: 'lock.hello_unlock',
+        waiting: 'lock.hello_waiting',
+        option: 'unlock_method.option_hello',
+        note: 'unlock_method.hello_note',
+        unavailableNote: 'unlock_method.unavailable_note_system',
+        settingsHint: 'security.biometric.hint_hello',
+      }
+    case null:
+      return {
+        button: 'lock.system_unlock',
+        waiting: 'lock.system_waiting',
+        option: 'unlock_method.option_system',
+        note: 'unlock_method.system_note',
+        unavailableNote: 'unlock_method.unavailable_note_system',
+        settingsHint: 'security.biometric.hint_system',
+      }
+  }
+}
+
+/** What differs between the desktop OSes. The web build is always `'other'`. */
+export const osTraits: OsTraits = traitsFor(isWeb ? 'other' : detectPlatform())
 
 export interface Capabilities {
   windowChrome: boolean
@@ -98,13 +258,14 @@ export interface Capabilities {
   entryMarkdownExport: boolean
 }
 
-/** Static capabilities: every feature on desktop; on web only the read-only flags
+/** Static capabilities: every feature on desktop (`biometric` and `icloud` follow the
+ * OS); on web only the read-only flags
  * at the end. On web, `writes` and the flags derived from the runtime desktop
  * capabilities are overridden by `capabilitiesStore` (see `useCapabilities`). */
 export const capabilities: Capabilities = {
   windowChrome: !isWeb,
-  biometric: !isWeb,
-  icloud: !isWeb,
+  biometric: !isWeb && osTraits.unlockKind !== null,
+  icloud: !isWeb && (osTraits.os === 'macos' || osTraits.os === 'windows'),
   ai: !isWeb,
   dashboard: !isWeb,
   stats: !isWeb,

@@ -914,6 +914,10 @@ mod tests {
     // ─── 4. ensure_server_binary: install, exec perms, idempotent ─────────
 
     #[tokio::test]
+    #[cfg_attr(
+        all(target_os = "linux", target_arch = "aarch64"),
+        ignore = "no llama-server catalog asset for linux/aarch64 yet (Linux plan); see docs/LATER.md"
+    )]
     async fn ensure_server_binary_extracts_and_is_idempotent() {
         let tmp = tempfile::tempdir().unwrap();
         let mgr = manager(&tmp);
@@ -989,6 +993,10 @@ mod tests {
     // ─── 5. ensure_server_binary fetcher error → Error, no binary ─────────
 
     #[tokio::test]
+    #[cfg_attr(
+        all(target_os = "linux", target_arch = "aarch64"),
+        ignore = "no llama-server catalog asset for linux/aarch64 yet (Linux plan); see docs/LATER.md"
+    )]
     async fn ensure_server_binary_error_state_and_no_binary() {
         let tmp = tempfile::tempdir().unwrap();
         let mgr = manager(&tmp);

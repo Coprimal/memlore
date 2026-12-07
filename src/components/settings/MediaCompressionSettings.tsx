@@ -11,6 +11,7 @@ import {
 import { Button } from '../common/Button'
 import { Modal } from '../common/Modal'
 import { SegmentedControl } from '../common/SegmentedControl'
+import { useVideoTranscodeAvailability } from '../../hooks/useVideoTranscodeAvailability'
 import { SettingsRow } from './SettingsRow'
 import { SettingsGroup } from './SettingsSurfaceCard'
 
@@ -71,6 +72,10 @@ export function MediaCompressionSettings() {
   const [customEdge, setCustomEdge] = useState<number>(2000)
   const [customQuality, setCustomQuality] = useState<number>(80)
   const [videoMode, setVideoMode] = useState<CompressionMode>('standard')
+  const videoTranscode = useVideoTranscodeAvailability()
+  // No codec on this computer: the mode cannot apply, videos are kept as they are.
+  const videoPickerDisabled =
+    videoTranscode === 'unavailable' || videoTranscode === 'needs_codec_download'
   const [videoCustomEdge, setVideoCustomEdge] = useState<number>(VIDEO_EDGE_DEFAULT)
   const [limits, setLimits] = useState<MediaUploadLimits>({
     photoBytes: -1,
@@ -308,6 +313,7 @@ export function MediaCompressionSettings() {
             <SegmentedControl<CompressionMode>
               ariaLabel={t('media_compression.video_title')}
               value={videoMode}
+              disabled={videoPickerDisabled}
               onChange={(v) => void persistVideoMode(v)}
               commitOnArrow={false}
               options={MODE_VALUES.map((value) => ({
@@ -317,12 +323,18 @@ export function MediaCompressionSettings() {
               }))}
             />
           </SettingsRow>
-          <p className="text-fg-muted pb-3.5 text-xs leading-relaxed">
-            {t(`media_compression.video_desc.${videoMode}`)}
-          </p>
+          {/* TODO(later): docs/LATER.md (OpenH264 consent row) — the Linux plan
+              fills the 'needs_codec_download' slot with the codec download consent. */}
+          {videoTranscode !== 'needs_codec_download' && (
+            <p className="text-fg-muted pb-3.5 text-xs leading-relaxed">
+              {videoTranscode === 'unavailable'
+                ? t('media_compression.video_unavailable_note')
+                : t(`media_compression.video_desc.${videoMode}`)}
+            </p>
+          )}
         </div>
 
-        {videoMode === 'custom' && (
+        {videoMode === 'custom' && !videoPickerDisabled && (
           <div className={ROW}>
             <SettingsRow
               divider={false}
