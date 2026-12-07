@@ -71,8 +71,8 @@ pub const KEYCHAIN_SERVICE: &str = crate::app_identity::KEYCHAIN_SERVICE;
 /// Account for the biometric-protected convenience Keychain item (Touch ID ACL).
 /// Only present in password-locked mode when the user opts in to biometric unlock.
 pub const KEYCHAIN_ACCOUNT: &str = "default";
-/// Why an os_kek operation failed. Desktop never constructs `Cancelled`:
-/// macOS reports a dismissed Touch ID prompt as `Other`.
+/// Why an os_kek operation failed. macOS maps a dismissed Touch ID prompt to
+/// `Cancelled` (see the error mapping in `os_key_store`).
 pub(crate) use memlore_engine::vault::OsKekError;
 pub use memlore_engine::vault::BIOMETRIC_ENABLED_SETTING;
 // The settings helpers live in the engine; these re-exports keep the

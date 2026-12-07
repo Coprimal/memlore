@@ -50,9 +50,10 @@ pub(crate) enum OsKeyStoreKind {
 ///   * `Cancelled`: the store is locked, or its prompt was dismissed;
 ///   * `Unavailable`: the store cannot be reached, or is not set up;
 ///   * `Other(msg)`: anything else.
-/// * `MacKeychain` keeps its legacy mapping (`errSecItemNotFound` →
-///   `NotFound`, everything else, a dismissed Touch ID prompt included →
-///   `Other`). It satisfies the hard rule.
+/// * `MacKeychain` maps a dismissed Touch ID prompt to `Cancelled`, and
+///   `errSecItemNotFound` to `NotFound` only when a lookup that shows no
+///   prompt also finds no item: a Cancel can come back as
+///   `errSecItemNotFound` (MACQA 2026-12-07). Everything else → `Other`.
 /// * **Allowed Windows rule.** The Hello implementation keeps a blob
 ///   encrypted with a key derived from a Hello signature. `NotFound` is also
 ///   correct in three cases where the os_kek is permanently unrecoverable:

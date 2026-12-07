@@ -141,6 +141,10 @@ tauri-plugin-autostart = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"
+# Same versions security-framework already pulls in: the no-prompt Keychain
+# lookup in `os_key_store::macos` calls SecItemCopyMatching directly.
+security-framework-sys = "2"
+core-foundation = "0.10"
 swift-rs = "1"
 # Runtime traffic-light placement (`commands::window_chrome`) — same version
 # tao already pulls in, so this adds no new native code to the tree.
