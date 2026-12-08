@@ -182,6 +182,18 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# The MCP named pipe (`mcp::pipe_windows`): the owner-only DACL, the current
+# user's SID and the bridge's check of the pipe server's identity. Same
+# version tokio already pulls in.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_System_Pipes",
+  "Win32_System_Threading",
+] }
+
 [dev-dependencies]
 # Exposes the engine's `cfg(any(test, feature = "test-support"))` helpers to glue
 # tests. Dev-only: never reaches a normal (release) build.

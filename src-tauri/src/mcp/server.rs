@@ -1,12 +1,16 @@
-//! Unix-socket MCP server lifecycle (`McpServerManager`).
+//! MCP server lifecycle (`McpServerManager`).
 //!
-//! Binds `mcp.sock`, accepts connections, serves `McpTools` per client.
+//! Binds `mcp.sock` (Unix) or the per-user named pipe (Windows,
+//! `mcp::pipe_windows`), accepts connections, serves `McpTools` per client.
 //! Started/stopped by `mcp::lifecycle` (toggle + unlock + app exit).
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::os::unix::net::UnixListener as StdUnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex as StdMutex;
 
+#[cfg(unix)]
 use tokio::net::UnixListener;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
@@ -17,15 +21,27 @@ use rmcp::ServiceExt;
 /// macOS `sockaddr_un.sun_path` is 104 bytes (including the trailing NUL
 /// that `bind(2)` writes). A very long `$HOME` overflows this and must fail
 /// with a readable error rather than `EINVAL`.
+#[cfg(unix)]
 const DARWIN_SUN_PATH: usize = 104;
 
 /// Production socket: `~/Library/Application Support/app.memlore/mcp.sock`
 /// on macOS, `$XDG_DATA_HOME/app.memlore/mcp.sock` on Linux; dev builds use
 /// `app.memlore.dev` (see [`crate::app_identity::default_mcp_socket_path`]).
-/// `None` where this OS has no socket transport yet.
-/// Tests MUST bind a temp-dir path via [`McpServerManager::with_socket_path`].
+/// On Windows: the pipe `\\.\pipe\<id>.mcp.<user SID>`
+/// ([`crate::app_identity::mcp_pipe_name`]), held as a path.
+/// `None` where this OS has no transport yet.
+/// Tests MUST bind a temp-dir path (Windows: a test pipe name) via
+/// [`McpServerManager::with_socket_path`].
 pub fn default_socket_path() -> Option<PathBuf> {
-    crate::app_identity::default_mcp_socket_path(crate::app_identity::APP_IDENTIFIER)
+    let socket = crate::app_identity::default_mcp_socket_path(crate::app_identity::APP_IDENTIFIER);
+    #[cfg(windows)]
+    {
+        socket.or_else(super::pipe_windows::default_pipe_name)
+    }
+    #[cfg(not(windows))]
+    {
+        socket
+    }
 }
 
 /// `ensure_running` error on an OS without a socket path.
@@ -49,6 +65,8 @@ struct Inner {
 ///
 /// Held in Tauri managed state as `Arc<McpServerManager>`. All methods
 /// are concurrency-safe; the `std` mutex is never held across `.await`.
+/// `ensure_running` and `stop` run one at a time under `lifecycle`, held
+/// across the bind and the teardown.
 pub struct McpServerManager {
     /// Cloned into each accepted connection so the accept loop can call
     /// `handler.serve((read_half, write_half))` — never `()`. `()` is the
@@ -57,6 +75,11 @@ pub struct McpServerManager {
     /// `None` on an OS without a socket transport: the server never starts
     /// and `ensure_running` reports it as unsupported.
     socket_path: Option<PathBuf>,
+    /// Serializes `ensure_running` and `stop`: the toggle and unlock hooks
+    /// call them unordered, and a start racing a teardown would otherwise
+    /// leave a server running after a stop, or overwrite a live server's
+    /// handles with `Failed`.
+    lifecycle: tokio::sync::Mutex<()>,
     inner: StdMutex<Inner>,
 }
 
@@ -80,6 +103,7 @@ impl McpServerManager {
         Self {
             handler,
             socket_path,
+            lifecycle: tokio::sync::Mutex::new(()),
             inner: StdMutex::new(Inner {
                 state: ServerState::Stopped,
                 cancel: None,
@@ -98,6 +122,7 @@ impl McpServerManager {
     }
 
     pub async fn ensure_running(&self) -> Result<(), String> {
+        let _lifecycle = self.lifecycle.lock().await;
         {
             let inner = self.inner.lock().unwrap();
             if matches!(inner.state, ServerState::Running) {
@@ -105,7 +130,11 @@ impl McpServerManager {
             }
         }
 
-        match self.bind_and_spawn() {
+        #[cfg(unix)]
+        let bound = self.bind_and_spawn();
+        #[cfg(windows)]
+        let bound = self.bind_and_spawn().await;
+        match bound {
             Ok((cancel, accept_task)) => {
                 let mut inner = self.inner.lock().unwrap();
                 inner.state = ServerState::Running;
@@ -126,7 +155,10 @@ impl McpServerManager {
     /// Sync teardown for app-exit (`RunEvent::ExitRequested`). Cancels,
     /// aborts connection tasks, and unlinks the socket without awaiting
     /// — same guarantee as [`stop`], safe on the main-thread exit hook.
+    /// Never waits for the lifecycle lock: when a start or stop holds it,
+    /// it still cancels whatever is stored.
     pub fn stop_sync(&self) {
+        let _lifecycle = self.lifecycle.try_lock();
         let (cancel, accept_task) = self.take_for_stop();
         if let Some(cancel) = cancel {
             cancel.cancel();
@@ -138,6 +170,7 @@ impl McpServerManager {
     }
 
     pub async fn stop(&self) -> Result<(), String> {
+        let _lifecycle = self.lifecycle.lock().await;
         let (cancel, accept_task) = self.take_for_stop();
         if let Some(cancel) = cancel {
             cancel.cancel();
@@ -150,7 +183,11 @@ impl McpServerManager {
         Ok(())
     }
 
+    /// Unix only. A Windows pipe goes when its last instance closes; never
+    /// call `remove_file` (or `exists`) on a pipe name: opening it takes a
+    /// server instance.
     fn remove_socket_file(&self) {
+        #[cfg(unix)]
         if let Some(path) = &self.socket_path {
             let _ = std::fs::remove_file(path);
         }
@@ -169,6 +206,7 @@ impl McpServerManager {
         (cancel, accept_task)
     }
 
+    #[cfg(unix)]
     fn bind_and_spawn(&self) -> Result<(CancellationToken, tokio::task::JoinHandle<()>), String> {
         let socket_path = self
             .socket_path
@@ -191,8 +229,41 @@ impl McpServerManager {
         let handle = tokio::spawn(accept_loop(listener, handler, child));
         Ok((cancel, handle))
     }
+
+    /// Creates the first pipe instance with `first_pipe_instance`: an
+    /// existing pipe of this name (another Memlore, or a squatter) makes the
+    /// server refuse to start, and `mcp_status` reports the error.
+    #[cfg(windows)]
+    async fn bind_and_spawn(
+        &self,
+    ) -> Result<(CancellationToken, tokio::task::JoinHandle<()>), String> {
+        use super::pipe_windows;
+        let name = self
+            .socket_path
+            .clone()
+            .ok_or_else(|| UNSUPPORTED_MESSAGE.to_string())?;
+        let server = pipe_windows::create_first_instance(&name)
+            .await
+            .map_err(|e| {
+                if pipe_windows::is_name_taken(&e) {
+                    format!(
+                        "MCP pipe already in use by another instance or program: {}",
+                        name.display()
+                    )
+                } else {
+                    format!("cannot create MCP pipe {}: {e}", name.display())
+                }
+            })?;
+
+        let cancel = CancellationToken::new();
+        let child = cancel.clone();
+        let handler = self.handler.clone();
+        let handle = tokio::spawn(accept_pipe_loop(server, name, handler, child));
+        Ok((cancel, handle))
+    }
 }
 
+#[cfg(unix)]
 fn check_socket_path_len(path: &Path) -> Result<(), String> {
     let bytes = path.as_os_str().as_encoded_bytes();
     // Need room for the trailing NUL inside `sun_path[104]`.
@@ -206,6 +277,7 @@ fn check_socket_path_len(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn prepare_parent_dir(path: &Path) -> Result<(), String> {
     let parent = path.parent().ok_or_else(|| {
         format!(
@@ -235,6 +307,7 @@ fn prepare_parent_dir(path: &Path) -> Result<(), String> {
 /// Same-user socket squatting between this unlink and the subsequent
 /// `bind` is out of the threat model (README Risk 6): any process running
 /// as the user can already read the journal through the socket.
+#[cfg(unix)]
 fn reclaim_stale_socket(path: &Path) -> Result<(), String> {
     if !path.exists() {
         return Ok(());
@@ -256,6 +329,7 @@ fn reclaim_stale_socket(path: &Path) -> Result<(), String> {
 /// Serializes the process-global `umask` dance. Two concurrent binds
 /// that each save+restore would otherwise leave the process mask stuck
 /// at 0177 (the second save captures 0177 as "previous").
+#[cfg(unix)]
 static BIND_UMASK_LOCK: StdMutex<()> = StdMutex::new(());
 
 /// Bind with `umask(0177)` so the socket inode is created at `0600`.
@@ -263,6 +337,7 @@ static BIND_UMASK_LOCK: StdMutex<()> = StdMutex::new(());
 /// file), so `umask(077)` would land on `0700`. Do **not** chmod after
 /// bind — that leaves a window at the umask-derived mode (typically
 /// `srwxr-xr-x`).
+#[cfg(unix)]
 fn bind_with_umask(path: &Path) -> Result<StdUnixListener, String> {
     let _guard = BIND_UMASK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: `umask` is process-global. The mutex makes save+bind+
@@ -276,6 +351,7 @@ fn bind_with_umask(path: &Path) -> Result<StdUnixListener, String> {
     result.map_err(|e| format!("cannot bind MCP socket {}: {e}", path.display()))
 }
 
+#[cfg(unix)]
 async fn accept_loop(listener: UnixListener, handler: McpTools, cancel: CancellationToken) {
     let mut connections = JoinSet::new();
     loop {
@@ -285,26 +361,12 @@ async fn accept_loop(listener: UnixListener, handler: McpTools, cancel: Cancella
                 match accepted {
                     Ok((stream, _)) => {
                         let (read_half, write_half) = stream.into_split();
-                        let handler = handler.clone();
-                        let child = cancel.child_token();
-                        connections.spawn(async move {
-                            tokio::select! {
-                                _ = child.cancelled() => {}
-                                _result = async {
-                                    // Per-connection handler. Do not pass `()` —
-                                    // that is the rmcp *client* idiom and serves
-                                    // zero tools.
-                                    match handler.serve((read_half, write_half)).await {
-                                        Ok(running) => {
-                                            let _ = running.waiting().await;
-                                        }
-                                        Err(e) => {
-                                            log::warn!("mcp connection ended: {e}");
-                                        }
-                                    }
-                                } => {}
-                            }
-                        });
+                        connections.spawn(serve_connection(
+                            handler.clone(),
+                            read_half,
+                            write_half,
+                            cancel.child_token(),
+                        ));
                     }
                     Err(e) => {
                         if cancel.is_cancelled() {
@@ -319,13 +381,78 @@ async fn accept_loop(listener: UnixListener, handler: McpTools, cancel: Cancella
     connections.abort_all();
 }
 
+/// Windows accept loop. The next instance is created before the connected
+/// one is handed off, so the name always has an instance of ours and is
+/// never free for a squatter while the server runs.
+#[cfg(windows)]
+async fn accept_pipe_loop(
+    mut server: tokio::net::windows::named_pipe::NamedPipeServer,
+    name: PathBuf,
+    handler: McpTools,
+    cancel: CancellationToken,
+) {
+    let mut connections = JoinSet::new();
+    loop {
+        let connected = tokio::select! {
+            _ = cancel.cancelled() => break,
+            connected = server.connect() => connected,
+        };
+        let next = match super::pipe_windows::create_instance(&name, false) {
+            Ok(next) => next,
+            Err(e) => {
+                log::warn!("mcp: cannot create the next pipe instance: {e}");
+                break;
+            }
+        };
+        let current = std::mem::replace(&mut server, next);
+        match connected {
+            Ok(()) => {
+                let (read_half, write_half) = tokio::io::split(current);
+                connections.spawn(serve_connection(
+                    handler.clone(),
+                    read_half,
+                    write_half,
+                    cancel.child_token(),
+                ));
+            }
+            // The client left before the connect completed; `current` is
+            // dropped and the fresh instance listens.
+            Err(e) => log::warn!("mcp accept error: {e}"),
+        }
+    }
+    connections.abort_all();
+}
+
+/// Serves one client until it disconnects or `cancel` fires.
+async fn serve_connection<R, W>(handler: McpTools, read: R, write: W, cancel: CancellationToken)
+where
+    R: tokio::io::AsyncRead + Send + Unpin + 'static,
+    W: tokio::io::AsyncWrite + Send + Unpin + 'static,
+{
+    tokio::select! {
+        _ = cancel.cancelled() => {}
+        _result = async {
+            // Per-connection handler. Do not pass `()` — that is the rmcp
+            // *client* idiom and serves zero tools.
+            match handler.serve((read, write)).await {
+                Ok(running) => {
+                    let _ = running.waiting().await;
+                }
+                Err(e) => {
+                    log::warn!("mcp connection ended: {e}");
+                }
+            }
+        } => {}
+    }
+}
+
 impl Drop for McpServerManager {
     fn drop(&mut self) {
         self.stop_sync();
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::test_support::mock_app::mock_app;
@@ -570,6 +697,43 @@ mod tests {
         );
     }
 
+    /// The toggle and unlock hooks call `ensure_running` and `stop` without
+    /// any ordering between them. `biased` polls the calls in order, so each
+    /// must run to the end before the next starts and the last call wins:
+    /// no `Failed` from a start racing a teardown, no running server left
+    /// behind a stop.
+    #[tokio::test]
+    async fn concurrent_start_and_stop_end_in_the_last_calls_state() {
+        let app = mock_app();
+        let (_dir, path) = temp_socket();
+        let manager = start_manager(&app, path.clone()).await;
+
+        let results = tokio::join!(
+            biased;
+            manager.stop(),
+            manager.ensure_running(),
+            manager.ensure_running(),
+            manager.stop(),
+        );
+        assert_eq!(results, (Ok(()), Ok(()), Ok(()), Ok(())));
+        assert_eq!(manager.state(), ServerState::Stopped);
+        assert!(!path.exists(), "the last stop() must unlink the socket");
+
+        let results = tokio::join!(
+            biased;
+            manager.ensure_running(),
+            manager.stop(),
+            manager.ensure_running(),
+        );
+        assert_eq!(results, (Ok(()), Ok(()), Ok(())));
+        assert_eq!(manager.state(), ServerState::Running);
+        tokio::net::UnixStream::connect(&path)
+            .await
+            .expect("the last ensure_running() must leave a live socket");
+
+        manager.stop().await.unwrap();
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn default_socket_path_is_app_support_mcp_sock() {
@@ -587,5 +751,135 @@ mod tests {
             err.contains("too long"),
             "error must be readable, got {err}"
         );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use crate::mcp::lifecycle::mcp_status_snapshot;
+    use crate::mcp::pipe_windows::{self, test_pipe_name};
+    use crate::test_support::mock_app::mock_app;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    async fn start_manager(
+        app: &tauri::App<tauri::test::MockRuntime>,
+        name: PathBuf,
+    ) -> McpServerManager {
+        let manager = McpServerManager::with_socket_path(app.handle().clone(), name);
+        manager
+            .ensure_running()
+            .await
+            .expect("ensure_running should create the test pipe");
+        assert_eq!(manager.state(), ServerState::Running);
+        manager
+    }
+
+    fn assert_refused(manager: &McpServerManager, err: &str) {
+        assert!(
+            err.contains("already in use"),
+            "refusal should name the conflict, got {err}"
+        );
+        let status = mcp_status_snapshot(manager);
+        assert!(!status.running, "a refused server is not running");
+        assert_eq!(
+            status.error.as_deref(),
+            Some(err),
+            "mcp_status must report the refusal"
+        );
+    }
+
+    #[tokio::test]
+    async fn second_server_on_the_same_pipe_is_refused() {
+        let app = mock_app();
+        let name = test_pipe_name();
+        let first = start_manager(&app, name.clone()).await;
+
+        let second = McpServerManager::with_socket_path(app.handle().clone(), name);
+        let err = second
+            .ensure_running()
+            .await
+            .expect_err("must refuse a pipe that already exists");
+        assert_refused(&second, &err);
+
+        first.stop().await.unwrap();
+    }
+
+    /// A pipe created before Memlore started (a squatter, default security)
+    /// keeps the server from starting: `first_pipe_instance` refuses it.
+    #[tokio::test]
+    async fn squatted_pipe_name_is_refused() {
+        let app = mock_app();
+        let name = test_pipe_name();
+        let _squatter = tokio::net::windows::named_pipe::ServerOptions::new()
+            .create(&name)
+            .expect("squatter pipe");
+
+        let manager = McpServerManager::with_socket_path(app.handle().clone(), name);
+        let err = manager
+            .ensure_running()
+            .await
+            .expect_err("must refuse a squatted pipe");
+        assert_refused(&manager, &err);
+    }
+
+    #[tokio::test]
+    async fn initialize_round_trip_over_the_pipe() {
+        let app = mock_app();
+        let name = test_pipe_name();
+        let manager = start_manager(&app, name.clone()).await;
+
+        let client = pipe_windows::connect_verified(&name)
+            .await
+            .expect("the bridge must trust this user's pipe");
+        let (reader, mut writer) = tokio::io::split(client);
+        let mut line = serde_json::to_string(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": { "name": "memlore-test", "version": "0.0.1" }
+            }
+        }))
+        .unwrap();
+        line.push('\n');
+        writer.write_all(line.as_bytes()).await.expect("write rpc");
+
+        let mut reader = BufReader::new(reader);
+        let mut response = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            reader.read_line(&mut response),
+        )
+        .await
+        .expect("initialize timed out")
+        .expect("read rpc line");
+        let init: serde_json::Value =
+            serde_json::from_str(response.trim()).expect("response is JSON");
+        assert!(
+            init["result"]["serverInfo"].is_object(),
+            "initialize must return serverInfo, got {init}"
+        );
+
+        manager.stop().await.unwrap();
+    }
+
+    /// Toggle OFF then ON: stop() must free the name so the next start does
+    /// not see its own old pipe as a squatter.
+    #[tokio::test]
+    async fn restart_after_stop_reclaims_the_pipe() {
+        let app = mock_app();
+        let name = test_pipe_name();
+        let manager = start_manager(&app, name).await;
+        manager.stop().await.unwrap();
+        assert_eq!(manager.state(), ServerState::Stopped);
+
+        manager
+            .ensure_running()
+            .await
+            .expect("restart after stop must create the pipe again");
+        manager.stop().await.unwrap();
     }
 }

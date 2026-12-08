@@ -3949,6 +3949,7 @@ dependencies = [
  "uuid",
  "whatlang",
  "which",
+ "windows-sys 0.61.2",
  "wiremock",
  "yrs",
  "zeroize",

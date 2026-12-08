@@ -105,8 +105,13 @@ pub fn spawn_maybe_start_mcp_on_unlock<R: tauri::Runtime>(app: &tauri::AppHandle
 /// Snapshot for the `mcp_status` command. `binary_path` is always
 /// `std::env::current_exe()` — never a hardcoded `/Applications/…` path.
 pub fn mcp_status_snapshot(manager: &McpServerManager) -> McpStatus {
+    let state = manager.state();
     McpStatus {
-        running: matches!(manager.state(), crate::mcp::server::ServerState::Running),
+        running: matches!(state, crate::mcp::server::ServerState::Running),
+        error: match state {
+            crate::mcp::server::ServerState::Failed { message } => Some(message),
+            _ => None,
+        },
         socket_path: manager.socket_path().display().to_string(),
         binary_path: std::env::current_exe()
             .map(|p| p.display().to_string())
@@ -120,6 +125,11 @@ pub fn mcp_status_snapshot(manager: &McpServerManager) -> McpStatus {
 #[serde(rename_all = "camelCase")]
 pub struct McpStatus {
     pub running: bool,
+    /// Why the last start failed (e.g. the endpoint is already in use by
+    /// another instance or, on Windows, a squatted pipe). Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The socket path, or on Windows the pipe name (`\\.\pipe\…`).
     pub socket_path: String,
     pub binary_path: String,
     /// `mcpServers` key for the client config: `memlore` in production,
@@ -145,8 +155,43 @@ mod tests {
 
     fn temp_socket() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().expect("tempdir");
+        #[cfg(unix)]
         let path = dir.path().join("mcp.sock");
+        #[cfg(windows)]
+        let path = crate::mcp::pipe_windows::test_pipe_name();
         (dir, path)
+    }
+
+    /// The socket file, or the Windows pipe name (never `Path::exists` on a
+    /// pipe: opening it takes a server instance).
+    fn endpoint_exists(path: &std::path::Path) -> bool {
+        #[cfg(unix)]
+        {
+            path.exists()
+        }
+        #[cfg(windows)]
+        {
+            crate::mcp::pipe_windows::pipe_exists(path)
+        }
+    }
+
+    /// After `stop`: the socket file is unlinked at once; a pipe name goes
+    /// once the reactor has closed its last instance, so poll for it.
+    async fn endpoint_gone(path: &std::path::Path) -> bool {
+        #[cfg(unix)]
+        {
+            !path.exists()
+        }
+        #[cfg(windows)]
+        {
+            for _ in 0..100 {
+                if !endpoint_exists(path) {
+                    return true;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            false
+        }
     }
 
     fn manager_at(app: &tauri::App<tauri::test::MockRuntime>, path: PathBuf) -> McpServerManager {
@@ -166,7 +211,7 @@ mod tests {
 
         assert_eq!(manager.state(), ServerState::Running);
         assert!(
-            path.exists(),
+            endpoint_exists(&path),
             "toggle ON must bind the socket at {}",
             path.display()
         );
@@ -187,7 +232,7 @@ mod tests {
 
         assert_eq!(manager.state(), ServerState::Stopped);
         assert!(
-            !path.exists(),
+            endpoint_gone(&path).await,
             "toggle OFF must unlink the socket, {} still exists",
             path.display()
         );
@@ -251,7 +296,7 @@ mod tests {
             "lock (clear_key) must leave the MCP socket up"
         );
         assert!(
-            path.exists(),
+            endpoint_exists(&path),
             "lock must not unlink the socket, {} missing",
             path.display()
         );

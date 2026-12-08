@@ -104,6 +104,16 @@ pub fn default_mcp_socket_path(id: &str) -> Option<PathBuf> {
     }
 }
 
+/// Windows MCP named pipe: `\\.\pipe\<id>.mcp.<user_sid>`. Per user (the SID
+/// is the user's string SID, e.g. `S-1-5-21-…`) and per identity, so two
+/// users or a dev and a production build never share a pipe. The server and
+/// the `--mcp-stdio` bridge both build the name here. Pure, so it is tested on
+/// every OS. Frozen by the first Windows release.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn mcp_pipe_name(id: &str, user_sid: &str) -> String {
+    format!(r"\\.\pipe\{id}.mcp.{user_sid}")
+}
+
 /// Key of the server entry in the Claude Desktop `mcpServers` config.
 pub const fn mcp_server_name(id: &str) -> &'static str {
     if is_prod(id) {
@@ -143,6 +153,25 @@ mod tests {
         assert_ne!(dev.1, prod.1);
         assert_ne!(dev.2, prod.2);
         assert_ne!(dev.3, prod.3);
+    }
+
+    /// Two users, or a dev and a production build, must never share the
+    /// Windows MCP pipe: the name carries both the identifier and the SID.
+    #[test]
+    fn mcp_pipe_name_is_per_user_and_per_identity() {
+        let sid = "S-1-5-21-1-2-3-1001";
+        assert_eq!(
+            mcp_pipe_name("app.memlore", sid),
+            r"\\.\pipe\app.memlore.mcp.S-1-5-21-1-2-3-1001"
+        );
+        assert_ne!(
+            mcp_pipe_name("app.memlore.dev", sid),
+            mcp_pipe_name("app.memlore", sid)
+        );
+        assert_ne!(
+            mcp_pipe_name("app.memlore", "S-1-5-21-1-2-3-1002"),
+            mcp_pipe_name("app.memlore", sid)
+        );
     }
 
     /// Guards that the bridge finds the server's socket on Linux: both go

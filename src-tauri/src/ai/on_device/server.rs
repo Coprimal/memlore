@@ -1027,11 +1027,10 @@ impl ServerRuntime for RealServerRuntime {
             kill_process_group(pid, libc::SIGKILL);
         }
         #[cfg(not(unix))]
-        {
-            if let Some(mut c) = child {
-                let _ = c.start_kill();
-            }
-        }
+        let child = child.map(|mut c| {
+            let _ = c.start_kill();
+            c
+        });
         // `child` (if any) is dropped here, closing the handle.
         drop(child);
     }
@@ -1066,6 +1065,8 @@ async fn kill_one(
             }
             #[cfg(not(unix))]
             {
+                // The pid hint is for the unix process-group kill only.
+                let _ = pid_hint;
                 if let Some(c) = child.as_mut() {
                     let _ = c.start_kill();
                     let _ = tokio::time::timeout(STOP_GRACE, c.wait()).await;
