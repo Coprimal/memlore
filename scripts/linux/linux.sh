@@ -29,8 +29,18 @@ RUST_TOOLCHAIN="1.99.0"
 CARGO_SWEEP_VERSION="0.8.0"
 SSD_VOLUME="/Volumes/Thi2TB"
 SSD_BASE="$SSD_VOLUME/orbstack/memlore"
-# The single apt list; the Linux plan extends it.
-APT_PACKAGES="build-essential pkg-config curl file git strace xdg-utils perl patchelf libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev libssl-dev libxdo-dev libasound2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev"
+# The single apt list; the Linux plan extends it. Bundle-time packages
+# (Linux plan 1.3): gstreamer1.0-plugins-good/-bad (h264parse), libfuse2, and
+# binutils (strings/objdump for bundle-guards.sh); `file` and `xdg-utils` are
+# already listed. xvfb (Linux plan 1.4): the x86_64 dev bundle's headless launch.
+APT_PACKAGES="build-essential pkg-config curl file git strace xdg-utils perl patchelf libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev libssl-dev libxdo-dev libasound2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libfuse2 binutils xvfb"
+# The subset of APT_PACKAGES installed for tests only (keyring, extra codecs,
+# libheif). Every `setup` writes the libraries of their closure to
+# listings/test-only-libs.txt, which `bundle` keeps out of the AppImage.
+TEST_ONLY_PACKAGES=""
+# The fixed update-test endpoint, exported inside the machine in
+# `bundle --mode update-test` only; never taken from the caller.
+UPDATE_TEST_ENDPOINT="http://127.0.0.1:8765/latest.json"
 # The only variables a machine ever receives (check/test/bundle), and only the
 # ones set in the caller's environment.
 SECRET_NAMES=(GDRIVE_CLIENT_ID GDRIVE_CLIENT_SECRET GOOGLE_FONTS_API_KEY MEMLORE_MAPKIT_TOKEN)
@@ -41,8 +51,10 @@ usage:
   bash scripts/linux/linux.sh <aarch64|x86_64> setup            # create the machine if missing, apt deps, rustup, tauri-cli, cargo-sweep (idempotent)
   bash scripts/linux/linux.sh <aarch64|x86_64> check            # cargo check --locked --all-targets, then clippy (report-only)
   bash scripts/linux/linux.sh <aarch64|x86_64> test [filter]    # cargo test --locked --workspace
-  bash scripts/linux/linux.sh <aarch64|x86_64> bundle --mode dev [--out <mac dir>]
-  bash scripts/linux/linux.sh <aarch64|x86_64> sweep            # cargo sweep --time 7 on the arch's target dir
+  bash scripts/linux/linux.sh <aarch64|x86_64> bundle --mode dev|rc [--out <mac dir>]
+  bash scripts/linux/linux.sh <aarch64|x86_64> bundle --mode update-test [--app-version <x.y.z>] [--out <mac dir>]
+      (MEMLORE_WRITE_APPDIR_ALLOWLIST=1 with --mode dev rewrites scripts/linux/appdir-usrlib-<arch>.txt)
+  bash scripts/linux/linux.sh <aarch64|x86_64> sweep           # cargo sweep --time 7 on the arch's target dir
 EOF
   exit 1
 }
@@ -64,6 +76,7 @@ esac
 filter=""
 mode=""
 out=""
+app_version=""
 case "$sub" in
   setup | check | sweep) [ $# -eq 0 ] || usage ;;
   test)
@@ -75,11 +88,19 @@ case "$sub" in
       case "$1" in
         --mode) [ $# -ge 2 ] || usage; mode="$2"; shift 2 ;;
         --out) [ $# -ge 2 ] && [ -n "$2" ] || usage; out="$2"; shift 2 ;;
+        --app-version) [ $# -ge 2 ] || usage; app_version="$2"; shift 2 ;;
         *) usage ;;
       esac
     done
-    # The Linux plan adds `--mode rc`; the foundation builds dev bundles only.
-    [ "$mode" = dev ] || die "bundle needs --mode dev (the only mode this script builds)"
+    case "$mode" in
+      dev | rc) [ -z "$app_version" ] || die "--app-version is for --mode update-test only" ;;
+      update-test)
+        app_version="${app_version:-0.0.1}"
+        [[ "$app_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+          die "--app-version '$app_version' is not <major>.<minor>.<patch>"
+        ;;
+      *) die "bundle needs --mode dev, rc or update-test" ;;
+    esac
     # Relative to the caller's directory, before the cd to the checkout below.
     case "$out" in "" | /*) ;; *) out="$PWD/$out" ;; esac
     ;;
@@ -182,9 +203,9 @@ setup_steps() {
   [[ "$cli_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
     die "unexpected @tauri-apps/cli version '$cli_version' in $cli_pkg"
 
-  echo "==> 1/8 SSD folders: $B/{rustup,cargo,target,cache} ready"
+  echo "==> 1/9 SSD folders: $B/{rustup,cargo,target,cache} ready"
 
-  echo "==> 2/8 machine $machine"
+  echo "==> 2/9 machine $machine"
   if machine_exists; then
     echo "machine $machine already exists (mounts left unchanged)"
   else
@@ -197,7 +218,7 @@ setup_steps() {
   fi
   check_visible
 
-  echo "==> 3/8 apt packages"
+  echo "==> 3/9 apt packages"
   # shellcheck disable=SC2016 # expanded inside the machine
   as_root '
     # $1 is the space-separated package list (word splitting intended).
@@ -209,7 +230,7 @@ setup_steps() {
     fi
   ' "$APT_PACKAGES"
 
-  echo "==> 4/8 Rust $RUST_TOOLCHAIN"
+  echo "==> 4/9 Rust $RUST_TOOLCHAIN"
   # shellcheck disable=SC2016 # expanded inside the machine
   in_machine '
     toolchain="$1"
@@ -238,7 +259,7 @@ setup_steps() {
     case "$(rustc -V)" in "rustc $toolchain "*) ;; *) echo "error: rustc is $(rustc -V), expected $toolchain" >&2; exit 1 ;; esac
   ' "$RUST_TOOLCHAIN"
 
-  echo "==> 5/8 tauri-cli $cli_version"
+  echo "==> 5/9 tauri-cli $cli_version"
   # shellcheck disable=SC2016 # expanded inside the machine
   in_machine '
     cli_version="$1"
@@ -255,7 +276,7 @@ setup_steps() {
     fi
   ' "$cli_version"
 
-  echo "==> 6/8 cargo-sweep $CARGO_SWEEP_VERSION"
+  echo "==> 6/9 cargo-sweep $CARGO_SWEEP_VERSION"
   # shellcheck disable=SC2016 # expanded inside the machine
   in_machine '
     sweep_version="$1"
@@ -272,7 +293,7 @@ setup_steps() {
     fi
   ' "$CARGO_SWEEP_VERSION"
 
-  echo "==> 7/8 [profile.dev] in src-tauri/Cargo.toml"
+  echo "==> 7/9 [profile.dev] in src-tauri/Cargo.toml"
   # A machine has no ~/.cargo/config.toml, so the manifest's block is the only one.
   if grep -qx '\[profile\.dev\]' src-tauri/Cargo.toml &&
     grep -qxF '[profile.dev.package."*"]' src-tauri/Cargo.toml; then
@@ -281,7 +302,7 @@ setup_steps() {
     die "src-tauri/Cargo.toml has no [profile.dev] / [profile.dev.package.\"*\"] block (keep it identical to ~/.cargo/config.toml)"
   fi
 
-  echo "==> 8/8 versions"
+  echo "==> 8/9 versions"
   # shellcheck disable=SC2016 # expanded inside the machine
   in_machine '
     rustc -V
@@ -291,11 +312,45 @@ setup_steps() {
     echo "glibc: $(ldd --version 2>&1 | sed -n 1p)"
     echo "webkit2gtk-4.1 / gstreamer-1.0: $(pkg-config --modversion webkit2gtk-4.1 gstreamer-1.0 | tr "\n" " ")"
   '
+
+  echo "==> 9/9 test-only closure -> $B/listings/test-only-libs.txt"
+  local p others=""
+  for p in $APT_PACKAGES libwebkit2gtk-4.1-0 libgtk-3-0; do
+    case " $TEST_ONLY_PACKAGES " in *" $p "*) ;; *) others="$others $p" ;; esac
+  done
+  # shellcheck disable=SC2016 # expanded inside the machine
+  in_machine '
+    tests="$1"; others="$2"
+    out="$B/listings/test-only-libs.txt"
+    mkdir -p "$B/listings"
+    # Installed packages of the Depends/Pre-Depends closure of $@ (no recommends).
+    closure() {
+      [ $# -gt 0 ] || return 0
+      apt-cache depends --recurse --important --no-recommends --no-suggests "$@" >"$tmp/deps"
+      grep -v "^[[:space:]<]" "$tmp/deps" | sed "s/:.*//" | LC_ALL=C sort -u >"$tmp/names" || true
+      LC_ALL=C comm -12 "$tmp/names" "$tmp/installed"
+    }
+    tmp="$(mktemp -d)"
+    trap '\''rm -rf "$tmp"'\'' EXIT
+    dpkg-query -W -f="\${db:Status-Abbrev} \${Package}\n" | sed -n "s/^ii *//p" | sed "s/:.*//" | LC_ALL=C sort -u >"$tmp/installed"
+    # Word splitting of the two package lists is intended.
+    # shellcheck disable=SC2086
+    closure $tests >"$tmp/test"
+    # shellcheck disable=SC2086
+    closure $others >"$tmp/other"
+    LC_ALL=C comm -23 "$tmp/test" "$tmp/other" >"$tmp/only"
+    : >"$tmp/libs"
+    while IFS= read -r pkg; do
+      dpkg -L "$pkg" | sed "s|.*/||" | grep -E "\.so(\.|$)" >>"$tmp/libs" || true
+    done <"$tmp/only"
+    LC_ALL=C sort -u "$tmp/libs" >"$out"
+    echo "test-only packages: $(wc -l <"$tmp/only"), libraries: $(wc -l <"$out") -> $out"
+  ' "$TEST_ONLY_PACKAGES" "$others"
   echo "LINUX OK setup $arch"
 }
 
 do_setup() {
-  mkdir -p "$B/rustup" "$B/cargo" "$B/target" "$B/cache"
+  mkdir -p "$B/rustup" "$B/cargo" "$B/target" "$B/cache" "$B/listings"
   local log="$B/cache/setup-$arch.log"
   echo "==> $machine setup (full log: $log)"
   # pipefail: a failed step makes the pipeline, and so the script, fail.
@@ -413,16 +468,52 @@ do_sweep() {
 }
 
 # --- bundle ------------------------------------------------------------------
-# In-machine part of `bundle --mode dev`: $1 target triple, $2 arch, $3 the
-# tauri.conf.json version, $4 the dev overlay's productName.
+# In-machine part of `bundle`: $1 target triple, $2 arch, $3 the expected
+# version, $4 productName, $5 deb package name, $6 mode (dev|rc|update-test),
+# $7 tauri.linux.conf.json's deb depends (", "-joined, for the guards), $8 the
+# fixed update-test endpoint, $9 1 to write the usr/lib allow-list (dev only).
+# The modes differ only in data: profile dir, cargo args, identity, version.
 # shellcheck disable=SC2016 # expanded inside the machine
-BUNDLE_DEV_SCRIPT='
-triple="$1"; arch="$2"; version="$3"; product="$4"
-profile="$CARGO_TARGET_DIR/$triple/debug"
+BUNDLE_SCRIPT='
+triple="$1"; arch="$2"; version="$3"; product="$4"; package="$5"; mode="$6"
+deb_depends="$7"; endpoint="$8"; write_allowlist="$9"
+case "$mode" in dev) profile_name=debug ;; *) profile_name=release ;; esac
+profile="$CARGO_TARGET_DIR/$triple/$profile_name"
 bundle_dir="$profile/bundle"
+listings="$B/listings"
+codecs="$root/scripts/linux/excluded-codecs.txt"
+test_only="$listings/test-only-libs.txt"
 tmp="$(mktemp -d)"
 trap '\''rm -rf "$tmp"'\'' EXIT
 fail() { echo "error: $*" >&2; exit 1; }
+
+[ -f "$codecs" ] || fail "no $codecs"
+[ -f "$test_only" ] || fail "no $test_only; run: bash scripts/linux/linux.sh $arch setup"
+mapfile -t globs < <(grep -v "^$" "$codecs" || true)
+[ "${#globs[@]}" -gt 0 ] || fail "$codecs is empty"
+
+# Is file name $1 never shipped: an excluded codec or a test-only library?
+never_shipped() {
+  local g
+  for g in "${globs[@]}"; do
+    [[ "$1" == $g ]] && return 0
+  done
+  grep -qxF -- "$1" "$test_only"
+}
+
+# Listing of an AppDir ($1) for bundle-guards.sh: every *.so / *.so.* file or symlink
+# as "<path relative to the AppDir><TAB><DT_SONAME, empty if none>", sorted.
+provides() {
+  local p so
+  (cd "$1" && find . \( -type f -o -type l \) \( -name "*.so" -o -name "*.so.*" \) | sed "s|^\./||" | LC_ALL=C sort) |
+    while IFS= read -r p; do
+      so=""
+      if [ -f "$1/$p" ] && [ ! -L "$1/$p" ]; then
+        so="$(objdump -p "$1/$p" 2>/dev/null | sed -n "s/^[[:space:]]*SONAME[[:space:]]*//p")" || so=""
+      fi
+      printf "%s\t%s\n" "$p" "$so"
+    done
+}
 
 # Prints the single file matching $2 in directory $1, or fails.
 one() {
@@ -458,11 +549,45 @@ rm -f "$profile/memlore" "$profile"/deps/memlore-*
 # GOTCHA 2: packages from an older version would pass the checks below.
 rm -rf "$bundle_dir/appimage" "$bundle_dir/deb"
 
-echo "==> cargo tauri build --debug --target $triple (dev overlay)"
+# Plugin filter (first layer): linuxdeploy copies every plugin of
+# GSTREAMER_PLUGINS_DIR and deploys its closure, so stage only the plugins the
+# bundle may ship; a left-out plugin never drags its libraries in.
+stage="$tmp/gstreamer-1.0"
+mkdir "$stage"
+left_out=""
+for p in "/usr/lib/$arch-linux-gnu/gstreamer-1.0"/*; do
+  [ -f "$p" ] || continue
+  if never_shipped "${p##*/}"; then
+    left_out="$left_out ${p##*/}"
+  else
+    ln -s "$p" "$stage/${p##*/}"
+  fi
+done
+echo "==> GStreamer plugins: $(find "$stage" -mindepth 1 | wc -l) staged; left out:${left_out:- none}"
+echo "staged plugins: $(cd "$stage" && find . -mindepth 1 | sed "s|^\./||" | LC_ALL=C sort | tr "\n" " ")"
+
+set -- --target "$triple" --bundles appimage,deb
+release_config="{\"build\":{\"beforeBuildCommand\":\"\"},\"bundle\":{\"createUpdaterArtifacts\":false}}"
+case "$mode" in
+  dev) set -- --debug "$@" --config tauri.dev.conf.json --config "{\"build\":{\"beforeBuildCommand\":\"\"}}" ;;
+  rc) set -- "$@" --config "$release_config" ;;
+  update-test)
+    set -- "$@" --config "$release_config" \
+      --config "{\"version\":\"$version\",\"plugins\":{\"updater\":{\"dangerousInsecureTransportProtocol\":true}}}"
+    ;;
+  *) fail "unknown mode $mode" ;;
+esac
+# Only update-test carries the fixed loopback endpoint, set here, never by the caller.
+if [ "$mode" = update-test ]; then
+  export MEMLORE_UPDATE_ENDPOINT_TEST="$endpoint"
+else
+  unset MEMLORE_UPDATE_ENDPOINT_TEST
+fi
+
+echo "==> cargo tauri build $profile_name --target $triple ($mode)"
 (
   cd src-tauri
-  cargo tauri build --debug --target "$triple" --bundles appimage,deb \
-    --config tauri.dev.conf.json --config "{\"build\":{\"beforeBuildCommand\":\"\"}}" -- --locked
+  GSTREAMER_PLUGINS_DIR="$stage" cargo tauri build "$@" -- --locked
 ) 2>&1 | tee "$tmp/build.out"
 if grep -q "Failed to add bundler type" "$tmp/build.out"; then
   fail "the bundler could not stamp the binary (\"Failed to add bundler type\")"
@@ -473,18 +598,28 @@ deb="$(one "$bundle_dir/deb" "*.deb")"
 for f in "$appimage" "$deb"; do
   case "$(basename "$f")" in
     *"_${version}_"*) ;;
-    *) fail "$f does not carry the tauri.conf.json version $version" ;;
+    *) fail "$f does not carry the expected version $version" ;;
   esac
 done
 
 # GOTCHA 3: drop the bundled jammy libwayland-* (they clash with a newer
 # host mesa: blank webview, EGL_BAD_PARAMETER) and repack over the same name.
+# The same repack prunes every excluded codec and test-only library (second layer).
 plugin="$XDG_CACHE_HOME/tauri/linuxdeploy-plugin-appimage.AppImage"
 [ -x "$plugin" ] || fail "no $plugin (the AppImage bundler downloads it)"
-echo "==> repacking $appimage without libwayland-*"
+echo "==> repacking $appimage without libwayland-*, excluded codecs and test-only libraries"
 mkdir "$tmp/repack"
 (cd "$tmp/repack" && "$appimage" --appimage-extract >/dev/null)
+provides "$tmp/repack/squashfs-root" >"$listings/appdir-before-$mode-$arch.txt"
 rm -f "$tmp"/repack/squashfs-root/usr/lib/libwayland-*
+pruned=""
+while IFS= read -r -d "" f; do
+  if never_shipped "${f##*/}"; then
+    rm -f "$f"
+    pruned="$pruned ${f#"$tmp/repack/squashfs-root/"}"
+  fi
+done < <(find "$tmp/repack/squashfs-root" ! -type d -print0)
+echo "==> repack prune (codecs, test-only):${pruned:- nothing to prune}"
 chmod -R a+rX "$tmp/repack/squashfs-root"
 rm -f "$appimage"
 (
@@ -497,6 +632,10 @@ rm -f "$appimage"
 echo "==> checking the packages"
 mkdir "$tmp/check-appimage" "$tmp/check-deb"
 (cd "$tmp/check-appimage" && "$appimage" --appimage-extract >/dev/null)
+provides "$tmp/check-appimage/squashfs-root" >"$listings/appdir-after-$mode-$arch.txt"
+(cd "$tmp/check-appimage/squashfs-root" && find usr/lib ! -type d | LC_ALL=C sort) \
+  >"$listings/appdir-usrlib-$mode-$arch.txt"
+echo "==> listings: $listings/appdir-{before,after,usrlib}-$mode-$arch.txt"
 wayland="$(find "$tmp/check-appimage/squashfs-root" -name "libwayland-client*.so*" ! -type d)"
 [ -z "$wayland" ] || fail "the AppImage still bundles: $wayland"
 app_bin="$(tauri_bin "$tmp/check-appimage/squashfs-root/usr/bin" APP)"
@@ -504,7 +643,9 @@ app_bin="$(tauri_bin "$tmp/check-appimage/squashfs-root/usr/bin" APP)"
 dpkg-deb -x "$deb" "$tmp/check-deb"
 deb_bin="$(tauri_bin "$tmp/check-deb/usr/bin" DEB)"
 
-# Identity: the dev overlay applied (dev productName, dev binary).
+# Identity: the mode productName, package and binary (dev: the dev overlay).
+[ "$(dpkg-deb -f "$deb" Package)" = "$package" ] ||
+  fail "the .deb package is $(dpkg-deb -f "$deb" Package), expected $package ($mode)"
 desktop="$(one "$tmp/check-deb/usr/share/applications" "*.desktop")"
 grep -qxF "Name=$product" "$desktop" ||
   fail "the .deb desktop entry does not name $product: $(grep -m1 "^Name=" "$desktop" || true)"
@@ -516,6 +657,56 @@ case "$exec_line" in
 esac
 echo "==> stamps: AppImage $(basename "$app_bin") _APP, deb $bin_name _DEB; no libwayland-client"
 echo "==> identity: package $(dpkg-deb -f "$deb" Package) $(dpkg-deb -f "$deb" Version), Name=$product, Exec runs $bin_name"
+
+set -- "$bundle_dir"
+[ "$mode" != update-test ] || set -- "$@" --update-test
+[ "$write_allowlist" != 1 ] || set -- "$@" --write-allowlist
+echo "==> bundle-guards.sh $*"
+MEMLORE_GUARD_VERSION="$version" MEMLORE_GUARD_DEB_DEPENDS="$deb_depends" MEMLORE_GUARD_LISTINGS="$listings" \
+  bash "$root/scripts/linux/bundle-guards.sh" "$@"
+'
+
+# Headless launch smoke of a guarded dev AppImage ($1), x86_64 only (Linux plan
+# 1.4): only the dev identity is ever launched in a machine. Up at 10 s with no
+# "panicked at" passes; anything else fails and prints the output tail.
+# shellcheck disable=SC2016 # expanded inside the machine
+HEADLESS_SCRIPT='
+appimage="$1"
+smoke="$(mktemp -d)"
+trap '\''rm -rf "$smoke"'\'' EXIT
+(cd "$smoke" && "$appimage" --appimage-extract >/dev/null)
+mkdir "$smoke/config" "$smoke/data" "$smoke/cache"
+# Its own session, so the kill reaches xvfb-run, Xvfb, the app and its WebKit
+# children; no inherited stdio, so no survivor can hold the orb pipe open.
+(
+  cd "$smoke" &&
+    exec setsid xvfb-run -a env HOME="$smoke" XDG_CONFIG_HOME="$smoke/config" XDG_DATA_HOME="$smoke/data" \
+      XDG_CACHE_HOME="$smoke/cache" DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/memlore-test-bus \
+      squashfs-root/AppRun
+) </dev/null >"$smoke/out.log" 2>&1 &
+pid=$!
+sleep 10
+# A process that exited is a zombie until reaped: kill -0 would still succeed.
+case "$(ps -o stat= -p "$pid" || true)" in "" | Z*) up=0 ;; *) up=1 ;; esac
+for sig in TERM KILL; do
+  pkill "-$sig" -s "$pid" || true
+  pkill "-$sig" -f "$smoke/squashfs-root" || true
+  sleep 2
+done
+wait "$pid" 2>/dev/null || true
+left="$(ps -o pid=,args= -s "$pid" || true; pgrep -af "$smoke/squashfs-root" || true)"
+# No `exit 0` on success: in this login shell, `exit` runs ~/.bash_logout,
+# whose clear_console turns the status into 1.
+if [ "$up" = 1 ] && [ -z "$left" ] && ! grep -q "panicked at" "$smoke/out.log"; then
+  echo "headless launch: up after 10 s, no panic"
+else
+  [ "$up" = 1 ] || echo "headless launch: FAILED, the app was not running at 10 s"
+  ! grep -q "panicked at" "$smoke/out.log" || echo "headless launch: FAILED, its output has \"panicked at\""
+  [ -z "$left" ] || echo "headless launch: FAILED, processes left after the kill: $left"
+  echo "headless launch: output tail:"
+  tail -n 40 "$smoke/out.log" | sed "s/^/headless launch: | /"
+  exit 1
+fi
 '
 
 # Prints the single file matching $2 in directory $1 (on the Mac), or dies.
@@ -533,33 +724,97 @@ json_field() {
 }
 
 do_bundle() {
+  # Every mode: the update-test endpoint never comes from the caller.
   [ -z "${MEMLORE_UPDATE_ENDPOINT_TEST+x}" ] ||
-    die "MEMLORE_UPDATE_ENDPOINT_TEST is set; a dev bundle never carries the update-test endpoint (unset it)"
+    die "MEMLORE_UPDATE_ENDPOINT_TEST is set in this environment; bundle never takes it from the caller, in any mode (update-test sets its fixed loopback endpoint inside the machine): unset it"
+  # rc/update-test: all four compile-time secrets set and non-empty, else
+  # build.rs would bake in the repo-root dotenv's dev values. Names only.
+  local name missing=0 any=0
+  for name in "${SECRET_NAMES[@]}"; do
+    if [ -n "${!name:-}" ]; then any=1; fi
+    if [ "$mode" != dev ]; then
+      if [ -n "${!name:-}" ]; then
+        echo "==> secret $name: set"
+      else
+        echo "==> secret $name: unset"
+        missing=1
+      fi
+    fi
+  done
+  [ "$missing" = 0 ] ||
+    die "bundle --mode $mode needs all four compile-time secrets (${SECRET_NAMES[*]}) set and non-empty in the caller's environment; nothing was built"
+  local write_allowlist=0
+  if [ "${MEMLORE_WRITE_APPDIR_ALLOWLIST:-}" = 1 ]; then
+    [ "$mode" = dev ] || die "MEMLORE_WRITE_APPDIR_ALLOWLIST=1 is for --mode dev only; $mode bundles only compare"
+    write_allowlist=1
+  fi
+
   require_setup cargo-tauri
-  local triple="$arch-unknown-linux-gnu" version product
+  [ -f "$B/listings/test-only-libs.txt" ] ||
+    die "no \"$B/listings/test-only-libs.txt\"; run: bash scripts/linux/linux.sh $arch setup"
+  local triple="$arch-unknown-linux-gnu" version product package profile_name deb_depends pnpm_script
   version="$(json_field src-tauri/tauri.conf.json version)"
   [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
     die "unexpected version '$version' in src-tauri/tauri.conf.json"
-  product="$(json_field src-tauri/tauri.dev.conf.json productName)"
-  [ -n "$product" ] || die "no productName in src-tauri/tauri.dev.conf.json"
+  if [ "$mode" = dev ]; then
+    product="$(json_field src-tauri/tauri.dev.conf.json productName)"
+    profile_name=debug
+    pnpm_script=build:debug
+  else
+    product="$(json_field src-tauri/tauri.conf.json productName)"
+    profile_name=release
+    pnpm_script=build
+  fi
+  [ "$mode" != update-test ] || version="$app_version"
+  [ -n "$product" ] || die "no productName for --mode $mode"
+  package="$(printf '%s' "$product" | tr '[:upper:]' '[:lower:]' | tr ' ' '-')"
+  deb_depends="$(python3 -I -c 'import json, sys; print(", ".join(json.load(open(sys.argv[1]))["bundle"]["linux"]["deb"]["depends"]))' src-tauri/tauri.linux.conf.json)" ||
+    die "no bundle.linux.deb.depends in src-tauri/tauri.linux.conf.json"
   [ -z "$out" ] || [ ! -e "$out" ] || [ -d "$out" ] || die "--out \"$out\" is not a directory"
 
   start_log bundle
-  forward_secrets
   # pnpm never runs in a machine; the bundle uses this Mac-built dist/.
-  say "==> pnpm build:debug (on the Mac)"
-  if ! pnpm build:debug >>"$log" 2>&1; then
+  say "==> pnpm $pnpm_script (on the Mac)"
+  if ! pnpm "$pnpm_script" >>"$log" 2>&1; then
     tail -n 40 "$log" >&2
-    die "pnpm build:debug failed; full log: \"$log\""
+    die "pnpm $pnpm_script failed; full log: \"$log\""
   fi
-  [ -f dist/index.html ] || die "no \"$root/dist/index.html\" after pnpm build:debug"
+  [ -f dist/index.html ] || die "no \"$root/dist/index.html\" after pnpm $pnpm_script"
 
-  run_logged in_machine "$BUNDLE_DEV_SCRIPT" "$triple" "$arch" "$version" "$product" ||
-    die "bundle failed in $machine; full log: \"$log\""
+  local args=("$triple" "$arch" "$version" "$product" "$package" "$mode" "$deb_depends" "$UPDATE_TEST_ENDPOINT" "$write_allowlist")
+  if [ "$mode" = dev ] && [ "$any" = 0 ]; then
+    # Dev convenience: none of the four is set here, so load just those names
+    # from the Mac's repo-root dotenv (parsed, never sourced; names only).
+    say "==> dev: no compile-time secret set; loading them by name from the repo-root dotenv"
+    (
+      local secrets_out rc=0
+      secrets_out="$(mktemp)" || exit 1
+      # shellcheck disable=SC1091 # a tracked helper; not followed here
+      source "$root/.coding-friend/skills/cf-ship-custom/scripts/_release-materials.sh" || exit 1
+      REPO_ROOT="$(git rev-parse --show-toplevel)" || exit 1
+      MEMLORE_RELEASE_SECRETS="$REPO_ROOT/.env" load_release_secrets --optional "${SECRET_NAMES[@]}" \
+        >"$secrets_out" 2>&1 || rc=$?
+      tee -a "$log" <"$secrets_out"
+      rm -f "$secrets_out"
+      [ "$rc" = 0 ] || exit 1
+      forward_secrets || exit 1
+      run_logged in_machine "$BUNDLE_SCRIPT" "${args[@]}"
+    ) || die "bundle failed in $machine; full log: \"$log\""
+  else
+    forward_secrets
+    run_logged in_machine "$BUNDLE_SCRIPT" "${args[@]}" ||
+      die "bundle failed in $machine; full log: \"$log\""
+  fi
 
-  local bundle_dir="$B/target/$triple/debug/bundle" appimage deb
+  local bundle_dir="$B/target/$triple/$profile_name/bundle" appimage deb
   appimage="$(one_mac "$bundle_dir/appimage" '*.AppImage')"
   deb="$(one_mac "$bundle_dir/deb" '*.deb')"
+  if [ "$mode" = dev ] && [ "$arch" = x86_64 ]; then
+    # Unfiltered: the result line and a failure's output tail must reach the terminal.
+    say "==> headless launch smoke (dev $arch, xvfb-run, 10 s)"
+    in_machine "$HEADLESS_SCRIPT" "$appimage" 2>&1 | tee -a "$log" ||
+      die "headless launch failed in $machine; full log: \"$log\""
+  fi
   if [ -n "$out" ]; then
     mkdir -p "$out"
     # A rerun overwrites its own packages; other packages there (another
