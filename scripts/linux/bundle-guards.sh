@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Guards of one Linux bundle pair (AppImage + .deb). `scripts/linux/linux.sh
-# bundle` runs this in every mode, inside the OrbStack machine that built the
+# bundle` runs this in every mode, inside the Linux build VM that built the
 # bundles, after its stamp and identity checks and the AppImage repack, and
 # before the --out copy, so the bytes the Mac collects are the guarded bytes.
 # Linux plan, task 1.3.
@@ -16,8 +16,9 @@
 # linux.sh sets:
 #   MEMLORE_GUARD_VERSION      the version both bundle names carry
 #   MEMLORE_GUARD_DEB_DEPENDS  tauri.linux.conf.json's bundle.linux.deb.depends, joined with ", "
-#   MEMLORE_GUARD_LISTINGS     the SSD dir holding linux.sh's AppDir listings
+#   MEMLORE_GUARD_LISTINGS     the build VM's dir holding linux.sh's AppDir listings
 #                              appdir-{before,after,usrlib}-<mode>-<arch>.txt
+#   MEMLORE_GUARD_ARCH         the bundle's arch (aarch64|x86_64): the allow-list and listings
 #
 # Tools: bash, coreutils, dpkg-deb, strings/objdump (binutils), ldd. No VM, no vmpal.
 set -euo pipefail
@@ -50,7 +51,7 @@ version="${MEMLORE_GUARD_VERSION:?MEMLORE_GUARD_VERSION is not set}"
 deb_depends="${MEMLORE_GUARD_DEB_DEPENDS:?MEMLORE_GUARD_DEB_DEPENDS is not set}"
 listings="${MEMLORE_GUARD_LISTINGS:?MEMLORE_GUARD_LISTINGS is not set}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-arch="$(uname -m)"
+arch="${MEMLORE_GUARD_ARCH:?MEMLORE_GUARD_ARCH is not set}"
 codecs="$here/excluded-codecs.txt"
 allowlist="$here/appdir-usrlib-$arch.txt"
 

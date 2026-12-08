@@ -1,54 +1,76 @@
 #!/usr/bin/env bash
 #
-# Build and test Memlore for Linux in the OrbStack Linux machines, driven from
-# this Mac with `orb`. Each arch has its own isolated Ubuntu 22.04 machine that
-# mounts only the checkouts and the SSD build folder, at the same paths:
+# Build and test Memlore for Linux in the two shared VMPal Linux build VMs
+# (Agent OS, Ubuntu 22.04), driven from this Mac with `vmpal exec`/`vmpal cp`.
+# The VMs share nothing with the Mac: each run copies the sources in and the
+# results out.
 #
-#   aarch64 -> machine memlore-arm64, SSD folder /Volumes/Thi2TB/orbstack/memlore/arm64
-#   x86_64  -> machine memlore-amd64, SSD folder /Volumes/Thi2TB/orbstack/memlore/amd64
+#   aarch64 -> the arm64 build VM (registry role build-arm64)
+#   x86_64  -> the amd64 build VM (registry role build-amd64, through Rosetta)
 #
-# The interface is defined in the plan README
-# (docs/plans/2026-12-03-desktop-cross-platform-foundation/README.md,
-# "Linux build host: two OrbStack machines").
+# VM ids come from the registry /Volumes/Thi2TB/vmpal-build/linux-vms.conf
+# (outside git; names in the global CLAUDE.md "The VMs"). Mac side:
+# /Volumes/Thi2TB/vmpal-build/Memlore/<arm64|amd64>/{logs,listings,bundle,incoming}.
+# VM side: /build/Memlore/{incoming,src,rustup,cargo,target,cache,listings},
+# owned by the build account `builder`, which runs every cargo step.
+# The transport is scripts/linux/vmpal-common.sh: the shared Linux lock
+# ~/.vmpal-locks/linux.lock (exit 75 when another session holds it), one Linux
+# VM at a time, and a run stops only the VM it started. The interface is
+# defined in the plan README
+# (docs/plans/2026-12-03-desktop-cross-platform-foundation/README.md).
 #
 # Every subcommand prints `LINUX OK <subcommand> <arch>` as its last line on
-# success and exits non-zero otherwise. pnpm/node never run inside a machine:
-# node_modules belongs to the Mac. No in-machine command sources the repo-root
-# dotenv file. Only check/test/bundle forward environment variables: the
-# compile-time secret names in SECRET_NAMES that are set here, by name through
-# ORBENV (never a value in argv or output). Every cargo build/check/clippy/test
-# call passes --locked and --manifest-path src-tauri/Cargo.toml (or runs from
-# src-tauri): the prologue cds to the checkout root, which has no Cargo.toml.
+# success and exits non-zero otherwise. pnpm/node never run inside a VM:
+# node_modules belongs to the Mac. The repo-root dotenv file never enters a VM
+# (an empty placeholder stands in for it). Only check/test/bundle forward
+# environment variables: the compile-time secret names in SECRET_NAMES that are
+# set here, by name through `vmpal exec --env NAME` (never a value in argv or
+# output). Every cargo build/check/clippy/test call passes --locked and
+# --manifest-path src-tauri/Cargo.toml (or runs from src-tauri): the prologue
+# cds to the copied checkout root, which has no Cargo.toml. Long runs:
+# `caffeinate -i bash scripts/linux/linux.sh …`.
 set -euo pipefail
-# An inherited ORBENV would forward arbitrary variables into every orb call.
-unset ORBENV
 
 # Keep equal to the Mac's Rust toolchain (`rustc -V`).
 RUST_TOOLCHAIN="1.99.0"
 # Pinned cargo-sweep (crates.io latest when this was written).
 CARGO_SWEEP_VERSION="0.8.0"
 SSD_VOLUME="/Volumes/Thi2TB"
-SSD_BASE="$SSD_VOLUME/orbstack/memlore"
+MAC_BASE="$SSD_VOLUME/vmpal-build/Memlore"
+VM_BASE="/build/Memlore"
+# The build image execs as root, and root ignores file modes (permission-denial
+# tests pass wrongly, a test can write to /). Every cargo/rustup/tauri step
+# runs as this ordinary account, which setup creates and which owns $VM_BASE;
+# only apt and folder setup run as root.
+VM_USER="builder"
+# From root in the VM to VM_USER. setpriv execs in place (exit status, timeout
+# and signals unchanged) and keeps the environment, so --env secrets survive;
+# the scripts set HOME/USER/LOGNAME themselves.
+AS_BUILDER=(setpriv --reuid="$VM_USER" --regid="$VM_USER" --init-groups --)
+# Every setup/check/test/bundle step in the VM; vmpal's own default is 2h.
+VM_TIMEOUT="12h"
 # The single apt list; the Linux plan extends it. Bundle-time packages
 # (Linux plan 1.3): gstreamer1.0-plugins-good/-bad (h264parse), libfuse2, and
 # binutils (strings/objdump for bundle-guards.sh); `file` and `xdg-utils` are
 # already listed. xvfb (Linux plan 1.4): the x86_64 dev bundle's headless launch.
-APT_PACKAGES="build-essential pkg-config curl file git strace xdg-utils perl patchelf libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev libssl-dev libxdo-dev libasound2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libfuse2 binutils xvfb"
+# The build VMs' minimal image lacks ca-certificates (curl over https), xz-utils,
+# procps (ps/pkill/pgrep) and xauth (xvfb-run).
+APT_PACKAGES="build-essential pkg-config ca-certificates curl xz-utils procps xauth file git strace xdg-utils perl patchelf libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev libssl-dev libxdo-dev libasound2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libfuse2 binutils xvfb"
 # The subset of APT_PACKAGES installed for tests only (keyring, extra codecs,
 # libheif). Every `setup` writes the libraries of their closure to
 # listings/test-only-libs.txt, which `bundle` keeps out of the AppImage.
 TEST_ONLY_PACKAGES=""
-# The fixed update-test endpoint, exported inside the machine in
+# The fixed update-test endpoint, exported inside the VM in
 # `bundle --mode update-test` only; never taken from the caller.
 UPDATE_TEST_ENDPOINT="http://127.0.0.1:8765/latest.json"
-# The only variables a machine ever receives (check/test/bundle), and only the
+# The only variables a VM ever receives (check/test/bundle), and only the
 # ones set in the caller's environment.
 SECRET_NAMES=(GDRIVE_CLIENT_ID GDRIVE_CLIENT_SECRET GOOGLE_FONTS_API_KEY MEMLORE_MAPKIT_TOKEN)
 
 usage() {
   cat >&2 <<EOF
 usage:
-  bash scripts/linux/linux.sh <aarch64|x86_64> setup            # create the machine if missing, apt deps, rustup, tauri-cli, cargo-sweep (idempotent)
+  bash scripts/linux/linux.sh <aarch64|x86_64> setup            # apt deps, rustup, tauri-cli, cargo-sweep in the existing build VM (idempotent)
   bash scripts/linux/linux.sh <aarch64|x86_64> check            # cargo check --locked --all-targets, then clippy (report-only)
   bash scripts/linux/linux.sh <aarch64|x86_64> test [filter]    # cargo test --locked --workspace
   bash scripts/linux/linux.sh <aarch64|x86_64> bundle --mode dev|rc [--out <mac dir>]
@@ -64,13 +86,15 @@ die() {
   exit 1
 }
 
+# bash 5 on the Mac (Homebrew): associative arrays and $EPOCHREALTIME.
+[ "${BASH_VERSINFO[0]}" -ge 5 ] || die "needs bash 5 or newer (this is $BASH_VERSION); run it with Homebrew's bash"
 [ $# -ge 2 ] || usage
 arch="$1"
 sub="$2"
 shift 2
 case "$arch" in
-  aarch64) orb_arch=arm64 ;;
-  x86_64) orb_arch=amd64 ;;
+  aarch64) vm_arch=arm64 ;;
+  x86_64) vm_arch=amd64 ;;
   *) usage ;;
 esac
 filter=""
@@ -110,116 +134,251 @@ case "$sub" in
   *) usage ;;
 esac
 
-machine="memlore-$orb_arch"
-B="$SSD_BASE/$orb_arch"
+role="build-$vm_arch"
+role_name="the $vm_arch build VM"
+# This arch's Mac folder (logs, listings, copied-back bundles, the outgoing tar).
+M="$MAC_BASE/$vm_arch"
 
-# The checkout is the repo that holds this script; the main checkout is the
-# main working tree of its repository (differs when run from a worktree).
+# The checkout is the repo that holds this script.
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
-main_checkout="$root"
-if common_dir="$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
-  main_checkout="$(cd "$(dirname "$common_dir")" && pwd -P)"
-fi
 cd "$root"
 
-# The `--mount` arguments of `orb create`, used both to create a machine and
-# in the hint printed when a checkout is not visible, so they never drift.
-mount_args() {
-  printf '%s\n' --mount "$root:$root"
-  [ "$main_checkout" = "$root" ] || printf '%s\n' --mount "$main_checkout:$main_checkout"
-  printf '%s\n' --mount "$SSD_BASE:$SSD_BASE"
-}
+# shellcheck source=scripts/linux/vmpal-common.sh
+source "$root/scripts/linux/vmpal-common.sh"
 
-create_hint() {
-  local args=() line
-  while IFS= read -r line; do args+=("$line"); done < <(mount_args)
-  printf '  mkdir -p %q/{rustup,cargo,target,cache}\n' "$B" >&2
-  printf '  orb create --isolated -a %q' "$orb_arch" >&2
-  printf ' %q' "${args[@]}" ubuntu:jammy "$machine" >&2
-  printf '\n' >&2
-}
+# Preflight stage 1 is Mac-only (arguments above, the volume here, each
+# subcommand's own checks and pnpm build); a refused run never takes the lock
+# or starts a VM.
+[ -d "$SSD_VOLUME" ] || die "Thi2TB is not mounted (no $SSD_VOLUME)"
+mkdir -p "$M/logs" "$M/listings" "$M/bundle" "$M/incoming"
 
-machine_exists() {
-  # Capture first: `orb list -q | grep -q` can fail on SIGPIPE under pipefail.
-  local machines
-  machines="$(orb list -q)"
-  grep -qx "$machine" <<<"$machines"
-}
-
-check_visible() {
-  if ! orb -m "$machine" test -d "$root/src-tauri"; then
-    echo "error: $root is not visible inside $machine." >&2
-    echo "An isolated machine sees only its --mount paths, and $machine was created without this checkout." >&2
-    echo "Re-creating it with this checkout mounted is the user's call (the SSD toolchains survive). The create command for this checkout:" >&2
-    create_hint
-    exit 1
-  fi
-}
-
-# --- preflight ---------------------------------------------------------------
-if [ "$sub" = setup ]; then
-  # setup creates $SSD_BASE itself; it only needs the volume.
-  [ -d "$SSD_VOLUME" ] || die "Thi2TB is not mounted (no $SSD_VOLUME)"
-else
-  [ -d "$SSD_BASE" ] || die "Thi2TB is not mounted (no $SSD_BASE)"
-fi
-command -v orb >/dev/null || die "orb not found on PATH (install OrbStack)"
-if [ "$sub" != setup ]; then
-  machine_exists || die "OrbStack machine $machine does not exist; run: bash scripts/linux/linux.sh $arch setup"
-  # setup checks it right after creating (or finding) the machine.
-  check_visible
-fi
-
-# Prologue of every in-machine user script: $1 is the checkout, $2 the SSD
-# arch folder. The rest of the arguments are subcommand-specific.
-# shellcheck disable=SC2016 # expanded inside the machine
-ENV_PROLOGUE='set -euo pipefail
-root="$1"; B="$2"; shift 2
+# Prologue of every in-VM script: $1 is the copied checkout, $2 the VM's
+# project folder. The rest of the arguments are subcommand-specific.
+# shellcheck disable=SC2016 # expanded inside the VM
+BUILDER_PRELUDE='set -euo pipefail
+export HOME="/home/$(id -un)" USER="$(id -un)" LOGNAME="$(id -un)"
+'
+# shellcheck disable=SC2016 # expanded inside the VM
+ENV_PROLOGUE="$BUILDER_PRELUDE"'root="$1"; B="$2"; shift 2
 export RUSTUP_HOME="$B/rustup" CARGO_HOME="$B/cargo" CARGO_TARGET_DIR="$B/target" XDG_CACHE_HOME="$B/cache"
-export PATH="$CARGO_HOME/bin:$PATH"
+CARGO_BUILD_JOBS="$(nproc)"
+export CARGO_BUILD_JOBS PATH="$CARGO_HOME/bin:$PATH"
 cd "$root"
 '
 
-# Runs "$ENV_PROLOGUE$1" as the machine's user, with the remaining arguments.
+# The forwarded secrets (`--env NAME` pairs), set by forward_secrets.
+ENV_ARGS=()
+
+# Runs `vmpal exec` in the build VM with a 12h timeout; "$@" are exec's
+# options, then -- and the program.
+run_in_vm() {
+  local rc=0
+  "${VMPAL[@]}" exec "$vm" --timeout "$VM_TIMEOUT" "$@" || rc=$?
+  [ "$rc" != 124 ] || echo "error: timed out in $role_name after $VM_TIMEOUT" >&2
+  return "$rc"
+}
+
+# Runs "$ENV_PROLOGUE$1" in the build VM as VM_USER, with the forwarded
+# secrets and the remaining arguments.
 in_machine() {
   local script="$1"
   shift
-  orb -m "$machine" bash -lc "$ENV_PROLOGUE$script" memlore-linux "$root" "$B" "$@"
+  run_in_vm "${ENV_ARGS[@]+"${ENV_ARGS[@]}"}" -- "${AS_BUILDER[@]}" \
+    /bin/bash -c "$ENV_PROLOGUE$script" memlore-linux "$VM_BASE/src" "$VM_BASE" "$@"
 }
 
-# Runs "$1" as root in the machine, with the remaining arguments.
+# Runs "$1" in the build VM as VM_USER without the prologue (no cd, no
+# secrets), with the remaining arguments.
+as_builder() {
+  local script="$1"
+  shift
+  run_in_vm -- "${AS_BUILDER[@]}" /bin/bash -c "$BUILDER_PRELUDE$script" memlore-linux "$@"
+}
+
+# Runs "$1" in the build VM as root (the build image's exec account), without
+# the prologue (no cd, no secrets), with the remaining arguments.
 as_root() {
   local script="$1"
   shift
-  orb -m "$machine" -u root bash -c "set -euo pipefail
+  run_in_vm -- /bin/bash -c "set -euo pipefail
 $script" memlore-linux "$@"
 }
 
+# A short probe in the build VM (vmpal's default timeout).
+vm_probe() { "${VMPAL[@]}" exec "$vm" -- "$@"; }
+
+# --- preflight, stage 2: the VM ----------------------------------------------
+# After stage 1: registry, VM exists, lock (with the cleanup trap), no other
+# Linux VM running, start if stopped, ready, not busy, --env forwarding, arch,
+# glibc 2.35, clock skew within 2 s.
+vm_preflight() {
+  local state others busy probe t0 t1 now
+  vm="$(vp_registry "$role")" ||
+    die "$role_name is the '$role=' line of $VP_REGISTRY (names: global CLAUDE.md \"The VMs\"); setup does not create the VM"
+  state="$(vp_state "$vm")"
+  [ "$state" != missing ] ||
+    die "$role_name ($role=$vm in $VP_REGISTRY) does not exist in VMPal; creating it is the user's call (global CLAUDE.md \"The VMs\"); setup does not create it"
+
+  # The EXIT/INT/TERM traps are set by start_log, which always runs first.
+  VP_SESSION="${MEMLORE_VMPAL_SESSION:-linux.sh:$$}"
+  vp_lock_acquire "linux.sh $arch $sub" "$vm"
+  # Holding the lock: the shared log is this run's now.
+  cat "$log" >"$log_final"
+  rm -f "$log"
+  log="$log_final"
+  if [ "$VP_LOCK_TAKEN" = 1 ]; then
+    say "==> Linux lock taken (session $VP_SESSION)"
+  else
+    say "==> Linux lock already held by this session ($VP_SESSION)"
+  fi
+  others="$(vp_other_linux_running "$vm")" || die "could not read the state of the registry's VMs"
+  [ -z "$others" ] ||
+    die "another Linux VM is running (one Linux VM at a time; this run never stops it): $others"
+
+  vp_start_if_stopped "$vm"
+  vp_wait_ready "$vm"
+  busy="$(vp_busy "$vm")"
+  [ -z "$busy" ] || die "$role_name is busy ($busy); wait, or ask the session that holds it"
+  vp_tools_ok "$vm" ||
+    die "$role_name does not forward a variable by name (vmpal exec --env NAME needs VMPal Tools 0.35 or newer)"
+  probe="$(vm_probe dpkg --print-architecture)" || die "dpkg --print-architecture failed in $role_name"
+  [ "$probe" = "$vm_arch" ] || die "$role_name is $probe, expected $vm_arch"
+  probe="$(vm_probe ldd --version 2>&1)" || die "ldd --version failed in $role_name"
+  probe="${probe%%$'\n'*}"
+  [[ "$probe" == *" 2.35" ]] || die "$role_name has \"$probe\", expected glibc 2.35"
+  t0="$EPOCHREALTIME"
+  now="$(vm_probe date +%s.%N)" || die "date failed in $role_name"
+  t1="$EPOCHREALTIME"
+  awk -v a="$t0" -v b="$t1" -v v="$now" 'BEGIN { exit !(v >= a - 2 && v <= b + 2) }' ||
+    die "the clock of $role_name ($now) is more than 2 s off this Mac's ($t0 .. $t1); cargo could miss an edit"
+  say "==> $role_name ready: $vm_arch, glibc 2.35, clock within 2 s, --env forwarding works"
+}
+
+# Stops the VM if this run started it, then releases the lock if this run took
+# it, before the last line; the EXIT trap does the same on a failure.
+vm_finish() {
+  if [ -n "$VP_STARTED_VM" ]; then
+    say "==> stopping $role_name (this run started it)"
+    vp_stop_if_started || die "could not stop $role_name"
+  fi
+  if [ "$VP_LOCK_TAKEN" = 1 ]; then
+    vp_lock_release
+    say "==> Linux lock released"
+  fi
+}
+
+# Copies the sources into the VM: the tracked and untracked-not-ignored files
+# of src-tauri, scripts/linux and package.json that exist, plus dist/ when
+# present, with their directories (so mtimes, and cargo's freshness, survive).
+# In the VM they are unpacked into src.new, an empty dotenv placeholder is
+# added, then src.new replaces src (deleted files go too).
+sync_src() {
+  local list="$M/incoming/src.list" tarball="$M/incoming/src.tar" f d n=0 out dirs
+  local -A seen=()
+  : >"$list"
+  while IFS= read -r -d '' f; do
+    # -c also lists files deleted in the working tree.
+    [ -f "$f" ] || [ -L "$f" ] || [ -d "$f" ] || continue
+    case "${f##*/}" in
+      .env | .env.* | *.env) die "refusing to copy \"$f\" into a VM: a dotenv file" ;;
+    esac
+    if [ -d "$f" ] && [ ! -L "$f" ]; then
+      [ -n "${seen[$f]:-}" ] || { seen[$f]=1; printf '%s\0' "$f" >>"$list"; }
+      continue
+    fi
+    # Its not-yet-listed parent directories, outermost first.
+    d="$f"
+    dirs=()
+    while [[ "$d" == */* ]]; do
+      d="${d%/*}"
+      [ -z "${seen[$d]:-}" ] || break
+      seen[$d]=1
+      dirs=("$d" "${dirs[@]}")
+    done
+    [ "${#dirs[@]}" -eq 0 ] || printf '%s\0' "${dirs[@]}" >>"$list"
+    printf '%s\0' "$f" >>"$list"
+    n=$((n + 1))
+  done < <(
+    git ls-files -z -co --exclude-standard -- src-tauri scripts/linux package.json
+    [ ! -d dist ] || find dist -print0
+  )
+  [ "$n" -gt 0 ] || die "no source files to copy (git ls-files listed none)"
+  COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata --no-recursion --null -cf "$tarball" -T "$list" ||
+    die "tar of the sources failed"
+  "${VMPAL[@]}" cp "$tarball" "$vm:$VM_BASE/incoming/src.tar" >/dev/null ||
+    die "copying the sources into $role_name failed"
+  rm -f "$tarball" "$list"
+  # vmpal cp writes as root; VM_USER unpacks, so it owns every copied file.
+  # shellcheck disable=SC2016 # expanded inside the VM
+  as_root 'chown "$2:$2" "$1"' "$VM_BASE/incoming/src.tar" "$VM_USER" ||
+    die "handing the sources to $VM_USER in $role_name failed"
+  # shellcheck disable=SC2016 # expanded inside the VM
+  out="$(as_builder '
+    base="$1"; n="$2"
+    cd "$base"
+    rm -rf src.new src.old
+    mkdir src.new
+    tar --no-same-owner -xf incoming/src.tar -C src.new
+    rm -f incoming/src.tar
+    got="$(find src.new \( -type f -o -type l \) | wc -l)"
+    [ "$got" -eq "$n" ] || { echo "error: unpacked $got files, the Mac sent $n" >&2; exit 1; }
+    dotenv="$(find src.new \( -name .env -o -name ".env.*" -o -name "*.env" \))"
+    [ -z "$dotenv" ] || { echo "error: a dotenv file is in the copied sources: $dotenv" >&2; exit 1; }
+    # build.rs watches the repo-root dotenv (rerun-if-changed): a missing file
+    # would rerun it, and rebuild the app crate, on every run. Empty reads as
+    # missing; an old mtime keeps cargo fresh.
+    : >src.new/.env
+    touch -d @1 src.new/.env
+    [ ! -s src.new/.env ] || { echo "error: the dotenv placeholder is not empty" >&2; exit 1; }
+    if [ -d src ]; then mv src src.old; fi
+    mv src.new src
+    rm -rf src.old
+    echo "sources: $n files, dotenv placeholder: empty"
+  ' "$VM_BASE" "$n")" || die "unpacking the sources in $role_name failed"
+  say "==> $out"
+}
+
 # --- setup -------------------------------------------------------------------
-setup_steps() {
-  local cli_pkg="$root/node_modules/@tauri-apps/cli/package.json" cli_version
+# Stage 1 of setup (Mac only): the tauri-cli version to install and the
+# manifest's [profile.dev] block.
+setup_preflight() {
+  local cli_pkg="$root/node_modules/@tauri-apps/cli/package.json"
   [ -f "$cli_pkg" ] || die "no $cli_pkg; run pnpm install on the Mac first"
-  cli_version="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$cli_pkg")"
+  cli_version="$(json_field "$cli_pkg" version)"
   [[ "$cli_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
     die "unexpected @tauri-apps/cli version '$cli_version' in $cli_pkg"
-
-  echo "==> 1/9 SSD folders: $B/{rustup,cargo,target,cache} ready"
-
-  echo "==> 2/9 machine $machine"
-  if machine_exists; then
-    echo "machine $machine already exists (mounts left unchanged)"
-  else
-    local args=() line
-    while IFS= read -r line; do args+=("$line"); done < <(mount_args)
-    printf 'creating: orb create --isolated -a %q' "$orb_arch"
-    printf ' %q' "${args[@]}" ubuntu:jammy "$machine"
-    printf '\n'
-    orb create --isolated -a "$orb_arch" "${args[@]}" ubuntu:jammy "$machine"
+  # A build VM has no ~/.cargo/config.toml, so the manifest's block is the only one.
+  if ! grep -qx '\[profile\.dev\]' src-tauri/Cargo.toml ||
+    ! grep -qxF '[profile.dev.package."*"]' src-tauri/Cargo.toml; then
+    die "src-tauri/Cargo.toml has no [profile.dev] / [profile.dev.package.\"*\"] block (keep it identical to ~/.cargo/config.toml)"
   fi
-  check_visible
+}
+
+setup_steps() {
+  echo "==> 1/9 account $VM_USER; folders: Mac $M/{logs,listings,bundle,incoming}, VM $VM_BASE/{incoming,src,rustup,cargo,target,cache,listings}, owned by $VM_USER"
+  # shellcheck disable=SC2016 # expanded inside the VM
+  as_root '
+    base="$1"; user="$2"
+    id -u "$user" >/dev/null 2>&1 || useradd -m -s /bin/bash "$user"
+    for d in incoming src rustup cargo target cache listings; do mkdir -p "$base/$d"; done
+    chown -R "$user:$user" "$base"
+  ' "$VM_BASE" "$VM_USER"
+
+  echo "==> 2/9 $role_name ($role in the registry): ready, $vm_arch, glibc 2.35 (checked above)"
+  # A dummy variable, never a secret: --env values reach the build account.
+  ENV_ARGS=(--env MEMLORE_ENV_PROBE)
+  # shellcheck disable=SC2016 # expanded inside the VM
+  MEMLORE_ENV_PROBE=builder-env-probe in_machine '
+    user="$1"
+    [ "$(id -un)" = "$user" ] || { echo "error: the build steps run as $(id -un), expected $user" >&2; exit 1; }
+    [ "${MEMLORE_ENV_PROBE:-}" = builder-env-probe ] ||
+      { echo "error: a variable forwarded by --env does not reach $user" >&2; exit 1; }
+    echo "build steps run as $(id -un) (uid $(id -u)), HOME=$HOME; --env variables reach it"
+  ' "$VM_USER"
+  ENV_ARGS=()
 
   echo "==> 3/9 apt packages"
-  # shellcheck disable=SC2016 # expanded inside the machine
+  # shellcheck disable=SC2016 # expanded inside the VM
   as_root '
     # $1 is the space-separated package list (word splitting intended).
     if dpkg -s $1 >/dev/null 2>&1; then
@@ -231,7 +390,7 @@ setup_steps() {
   ' "$APT_PACKAGES"
 
   echo "==> 4/9 Rust $RUST_TOOLCHAIN"
-  # shellcheck disable=SC2016 # expanded inside the machine
+  # shellcheck disable=SC2016 # expanded inside the VM
   in_machine '
     toolchain="$1"
     fresh=0
@@ -260,7 +419,7 @@ setup_steps() {
   ' "$RUST_TOOLCHAIN"
 
   echo "==> 5/9 tauri-cli $cli_version"
-  # shellcheck disable=SC2016 # expanded inside the machine
+  # shellcheck disable=SC2016 # expanded inside the VM
   in_machine '
     cli_version="$1"
     if [ "$(cargo tauri -V 2>/dev/null || true)" = "tauri-cli $cli_version" ]; then
@@ -277,7 +436,7 @@ setup_steps() {
   ' "$cli_version"
 
   echo "==> 6/9 cargo-sweep $CARGO_SWEEP_VERSION"
-  # shellcheck disable=SC2016 # expanded inside the machine
+  # shellcheck disable=SC2016 # expanded inside the VM
   in_machine '
     sweep_version="$1"
     installed() { cargo install --list | grep -qx "cargo-sweep v$sweep_version:"; }
@@ -294,18 +453,13 @@ setup_steps() {
   ' "$CARGO_SWEEP_VERSION"
 
   echo "==> 7/9 [profile.dev] in src-tauri/Cargo.toml"
-  # A machine has no ~/.cargo/config.toml, so the manifest's block is the only one.
-  if grep -qx '\[profile\.dev\]' src-tauri/Cargo.toml &&
-    grep -qxF '[profile.dev.package."*"]' src-tauri/Cargo.toml; then
-    echo "[profile.dev] block present"
-  else
-    die "src-tauri/Cargo.toml has no [profile.dev] / [profile.dev.package.\"*\"] block (keep it identical to ~/.cargo/config.toml)"
-  fi
+  echo "[profile.dev] block present (checked on the Mac before the VM started)"
 
   echo "==> 8/9 versions"
-  # shellcheck disable=SC2016 # expanded inside the machine
+  # shellcheck disable=SC2016 # expanded inside the VM
   in_machine '
     rustc -V
+    rustc -vV | sed -n "s/^host: /rustc host: /p"
     cargo -V
     cargo tauri -V
     echo "cargo-sweep $(cargo install --list | sed -n "s/^cargo-sweep v\(.*\):$/\1/p")"
@@ -313,12 +467,12 @@ setup_steps() {
     echo "webkit2gtk-4.1 / gstreamer-1.0: $(pkg-config --modversion webkit2gtk-4.1 gstreamer-1.0 | tr "\n" " ")"
   '
 
-  echo "==> 9/9 test-only closure -> $B/listings/test-only-libs.txt"
+  echo "==> 9/9 test-only closure -> $VM_BASE/listings/test-only-libs.txt, copied to $M/listings"
   local p others=""
   for p in $APT_PACKAGES libwebkit2gtk-4.1-0 libgtk-3-0; do
     case " $TEST_ONLY_PACKAGES " in *" $p "*) ;; *) others="$others $p" ;; esac
   done
-  # shellcheck disable=SC2016 # expanded inside the machine
+  # shellcheck disable=SC2016 # expanded inside the VM
   in_machine '
     tests="$1"; others="$2"
     out="$B/listings/test-only-libs.txt"
@@ -346,34 +500,56 @@ setup_steps() {
     LC_ALL=C sort -u "$tmp/libs" >"$out"
     echo "test-only packages: $(wc -l <"$tmp/only"), libraries: $(wc -l <"$out") -> $out"
   ' "$TEST_ONLY_PACKAGES" "$others"
-  echo "LINUX OK setup $arch"
+  rm -f "$M/listings/test-only-libs.txt"
+  "${VMPAL[@]}" cp "$vm:$VM_BASE/listings/test-only-libs.txt" "$M/listings/test-only-libs.txt" >/dev/null ||
+    die "copying test-only-libs.txt out of $role_name failed"
+  [ -f "$M/listings/test-only-libs.txt" ] || die "no $M/listings/test-only-libs.txt after the copy"
+  echo "copied to $M/listings/test-only-libs.txt"
 }
 
 do_setup() {
-  mkdir -p "$B/rustup" "$B/cargo" "$B/target" "$B/cache" "$B/listings"
-  local log="$B/cache/setup-$arch.log"
-  echo "==> $machine setup (full log: $log)"
+  setup_preflight
+  start_log setup
+  vm_preflight
   # pipefail: a failed step makes the pipeline, and so the script, fail.
-  setup_steps 2>&1 | tee "$log"
+  setup_steps 2>&1 | tee -a "$log"
+  vm_finish
+  say "LINUX OK setup $arch"
 }
 
 # --- shared by check / test / sweep / bundle ---------------------------------
 
-# setup ran: its toolchain (and the given extra cargo tools) are on the SSD,
-# where the machine's $CARGO_HOME/bin is the same path.
+# setup ran: the build account owns the project folder, and its toolchain (and
+# the given extra cargo tools) are in the VM.
 require_setup() {
-  local tool
-  for tool in cargo "$@"; do
-    [ -x "$B/cargo/bin/$tool" ] ||
-      die "no $tool in \"$B/cargo/bin\"; run: bash scripts/linux/linux.sh $arch setup"
-  done
+  # shellcheck disable=SC2016 # expanded inside the VM
+  as_root '
+    arch="$1"; base="$2"; user="$3"; bin="$2/cargo/bin"; shift 3
+    id -u "$user" >/dev/null 2>&1 ||
+      { echo "error: no account $user; run: bash scripts/linux/linux.sh $arch setup" >&2; exit 1; }
+    [ "$(stat -c %U "$base")" = "$user" ] ||
+      { echo "error: $base is not owned by $user; run: bash scripts/linux/linux.sh $arch setup" >&2; exit 1; }
+    for tool in cargo "$@"; do
+      [ -x "$bin/$tool" ] ||
+        { echo "error: no $tool in $bin; run: bash scripts/linux/linux.sh $arch setup" >&2; exit 1; }
+    done
+  ' "$arch" "$VM_BASE" "$VM_USER" "$@" || die "$role_name is not set up"
 }
 
-# Starts the subcommand's log (on the SSD, the same path on the Mac).
+# Starts the subcommand's log (on the Mac; the VM's output streams into it).
+# Until the lock is taken, lines go to this run's own pre-log: the shared log
+# may be another run's live log. vm_preflight moves them over once it holds the
+# lock; the EXIT trap (vp_cleanup) removes a pre-log left by a refused run.
 start_log() {
-  log="$B/cache/$1-$arch.log"
+  log_final="$M/logs/$1-$arch.log"
+  log="$M/incoming/$1-$arch.$$.pre.log"
   : >"$log"
-  echo "==> $machine $1 (full log: \"$log\")"
+  # vp_cleanup returns the exit status; under set -e a non-zero one would end
+  # the trap before the rm, so it is guarded (the status still stands).
+  trap 'vp_cleanup || true; rm -f "$M/incoming/$sub-$arch.$$.pre.log"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  echo "==> $role_name $1 (full log: \"$log_final\")"
 }
 
 # Prints a harness line to the terminal and to the log.
@@ -388,53 +564,56 @@ run_logged() {
   "$@" 2>&1 | tee -a "$log" | show
 }
 
-# Forwards, by name only, the secrets set in the caller's environment.
+# Forwards, by name only, the secrets set in the caller's environment:
+# ENV_ARGS gets one `--env NAME` pair per set name.
 forward_secrets() {
-  local name names=()
+  local name
+  ENV_ARGS=()
   for name in "${SECRET_NAMES[@]}"; do
     if [ -n "${!name+x}" ]; then
-      names+=("$name")
+      ENV_ARGS+=(--env "$name")
       say "==> secret $name: set"
     else
       say "==> secret $name: unset"
     fi
   done
-  if [ ${#names[@]} -gt 0 ]; then
-    ORBENV="$(IFS=:; printf '%s' "${names[*]}")"
-    export ORBENV
-  fi
 }
 
 # --- check -------------------------------------------------------------------
 do_check() {
-  require_setup cargo-clippy
   start_log check
+  vm_preflight
+  require_setup cargo-clippy
+  sync_src
   forward_secrets
   say "==> cargo check --locked --all-targets"
-  # shellcheck disable=SC2016 # expanded inside the machine
+  # shellcheck disable=SC2016 # expanded inside the VM
   run_logged in_machine 'cargo check --locked --all-targets --manifest-path src-tauri/Cargo.toml' ||
-    die "cargo check failed in $machine; full log: \"$log\""
+    die "cargo check failed in $role_name; full log: \"$log\""
 
   # Report-only: clippy never fails the subcommand.
-  local clippy_log="$B/cache/clippy-$arch.log" clippy_rc=0 warnings
+  local clippy_log="$M/logs/clippy-$arch.log" clippy_rc=0 warnings
   say "==> cargo clippy --locked --all-targets (report-only, log: \"$clippy_log\")"
-  # shellcheck disable=SC2016 # expanded inside the machine
+  # shellcheck disable=SC2016 # expanded inside the VM
   in_machine 'cargo clippy --locked --all-targets --manifest-path src-tauri/Cargo.toml' \
     >"$clippy_log" 2>&1 || clippy_rc=$?
   # Count diagnostics, not cargo's "generated N warnings" summaries.
   warnings="$(grep -E '^warning' "$clippy_log" | grep -cvE 'generated [0-9]+ warnings?' || true)"
   say "==> clippy: ${warnings:-0} warning(s), exit $clippy_rc (report-only)"
+  vm_finish
   say "LINUX OK check $arch"
 }
 
 # --- test --------------------------------------------------------------------
 do_test() {
-  require_setup
   start_log test
+  vm_preflight
+  require_setup
+  sync_src
   forward_secrets
   say "==> cargo test --locked --workspace${filter:+ $filter}"
   local rc=0
-  # shellcheck disable=SC2016 # expanded inside the machine
+  # shellcheck disable=SC2016 # expanded inside the VM
   run_logged in_machine '
     filter="$1"
     set -- test --locked --workspace --manifest-path src-tauri/Cargo.toml
@@ -446,34 +625,43 @@ do_test() {
     ! grep -q '^warning' "$log" &&
     ! grep -q 'test result: FAILED' "$log" &&
     grep -q 'test result: ok\.' "$log"; then
+    vm_finish
     say "LINUX OK test $arch"
     return 0
   fi
-  die "test is not green in $machine (cargo exit $rc; a ^warning line, a FAILED result or no passed result fails it); full log: \"$log\""
+  die "test is not green in $role_name (cargo exit $rc; a ^warning line, a FAILED result or no passed result fails it); full log: \"$log\""
 }
 
 # --- sweep -------------------------------------------------------------------
 do_sweep() {
-  require_setup cargo-sweep
+  local size
   start_log sweep
-  say "==> before: $(du -sh "$B")"
+  vm_preflight
+  require_setup cargo-sweep
+  sync_src
+  # shellcheck disable=SC2016 # expanded inside the VM
+  size="$(as_root 'du -sh "$1"' "$VM_BASE")" || die "du failed in $role_name"
+  say "==> before: $size"
   # cargo-sweep finds the target dir with cargo metadata, so it honours the
   # prologue's CARGO_TARGET_DIR ($B/target). It has no --locked flag.
-  # shellcheck disable=SC2016 # expanded inside the machine
+  # shellcheck disable=SC2016 # expanded inside the VM
   in_machine 'cargo sweep --time 7 src-tauri' 2>&1 | tee -a "$log" ||
-    die "cargo sweep failed in $machine; full log: \"$log\""
-  say "==> after: $(du -sh "$B")"
-  in_machine 'df -h /' 2>&1 | tee -a "$log" || die "df failed in $machine"
+    die "cargo sweep failed in $role_name; full log: \"$log\""
+  # shellcheck disable=SC2016 # expanded inside the VM
+  size="$(as_root 'du -sh "$1"' "$VM_BASE")" || die "du failed in $role_name"
+  say "==> after: $size"
+  as_root 'df -h /' 2>&1 | tee -a "$log" || die "df failed in $role_name"
+  vm_finish
   say "LINUX OK sweep $arch"
 }
 
 # --- bundle ------------------------------------------------------------------
-# In-machine part of `bundle`: $1 target triple, $2 arch, $3 the expected
+# In-VM part of `bundle`: $1 target triple, $2 arch, $3 the expected
 # version, $4 productName, $5 deb package name, $6 mode (dev|rc|update-test),
 # $7 tauri.linux.conf.json's deb depends (", "-joined, for the guards), $8 the
 # fixed update-test endpoint, $9 1 to write the usr/lib allow-list (dev only).
 # The modes differ only in data: profile dir, cargo args, identity, version.
-# shellcheck disable=SC2016 # expanded inside the machine
+# shellcheck disable=SC2016 # expanded inside the VM
 BUNDLE_SCRIPT='
 triple="$1"; arch="$2"; version="$3"; product="$4"; package="$5"; mode="$6"
 deb_depends="$7"; endpoint="$8"; write_allowlist="$9"
@@ -663,13 +851,13 @@ set -- "$bundle_dir"
 [ "$write_allowlist" != 1 ] || set -- "$@" --write-allowlist
 echo "==> bundle-guards.sh $*"
 MEMLORE_GUARD_VERSION="$version" MEMLORE_GUARD_DEB_DEPENDS="$deb_depends" MEMLORE_GUARD_LISTINGS="$listings" \
-  bash "$root/scripts/linux/bundle-guards.sh" "$@"
+  MEMLORE_GUARD_ARCH="$arch" bash "$root/scripts/linux/bundle-guards.sh" "$@"
 '
 
 # Headless launch smoke of a guarded dev AppImage ($1), x86_64 only (Linux plan
-# 1.4): only the dev identity is ever launched in a machine. Up at 10 s with no
+# 1.4): only the dev identity is ever launched in a build VM. Up at 10 s with no
 # "panicked at" passes; anything else fails and prints the output tail.
-# shellcheck disable=SC2016 # expanded inside the machine
+# shellcheck disable=SC2016 # expanded inside the VM
 HEADLESS_SCRIPT='
 appimage="$1"
 smoke="$(mktemp -d)"
@@ -677,7 +865,7 @@ trap '\''rm -rf "$smoke"'\'' EXIT
 (cd "$smoke" && "$appimage" --appimage-extract >/dev/null)
 mkdir "$smoke/config" "$smoke/data" "$smoke/cache"
 # Its own session, so the kill reaches xvfb-run, Xvfb, the app and its WebKit
-# children; no inherited stdio, so no survivor can hold the orb pipe open.
+# children; no inherited stdio, so no survivor can hold the exec pipe open.
 (
   cd "$smoke" &&
     exec setsid xvfb-run -a env HOME="$smoke" XDG_CONFIG_HOME="$smoke/config" XDG_DATA_HOME="$smoke/data" \
@@ -695,8 +883,7 @@ for sig in TERM KILL; do
 done
 wait "$pid" 2>/dev/null || true
 left="$(ps -o pid=,args= -s "$pid" || true; pgrep -af "$smoke/squashfs-root" || true)"
-# No `exit 0` on success: in this login shell, `exit` runs ~/.bash_logout,
-# whose clear_console turns the status into 1.
+# No `exit 0` on success: the status of the if below is the status of the script.
 if [ "$up" = 1 ] && [ -z "$left" ] && ! grep -q "panicked at" "$smoke/out.log"; then
   echo "headless launch: up after 10 s, no panic"
 else
@@ -726,7 +913,7 @@ json_field() {
 do_bundle() {
   # Every mode: the update-test endpoint never comes from the caller.
   [ -z "${MEMLORE_UPDATE_ENDPOINT_TEST+x}" ] ||
-    die "MEMLORE_UPDATE_ENDPOINT_TEST is set in this environment; bundle never takes it from the caller, in any mode (update-test sets its fixed loopback endpoint inside the machine): unset it"
+    die "MEMLORE_UPDATE_ENDPOINT_TEST is set in this environment; bundle never takes it from the caller, in any mode (update-test sets its fixed loopback endpoint inside the VM): unset it"
   # rc/update-test: all four compile-time secrets set and non-empty, else
   # build.rs would bake in the repo-root dotenv's dev values. Names only.
   local name missing=0 any=0
@@ -749,9 +936,6 @@ do_bundle() {
     write_allowlist=1
   fi
 
-  require_setup cargo-tauri
-  [ -f "$B/listings/test-only-libs.txt" ] ||
-    die "no \"$B/listings/test-only-libs.txt\"; run: bash scripts/linux/linux.sh $arch setup"
   local triple="$arch-unknown-linux-gnu" version product package profile_name deb_depends pnpm_script
   version="$(json_field src-tauri/tauri.conf.json version)"
   [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
@@ -773,15 +957,24 @@ do_bundle() {
   [ -z "$out" ] || [ ! -e "$out" ] || [ -d "$out" ] || die "--out \"$out\" is not a directory"
 
   start_log bundle
-  # pnpm never runs in a machine; the bundle uses this Mac-built dist/.
+  # pnpm never runs in a VM; the bundle uses this Mac-built dist/.
   say "==> pnpm $pnpm_script (on the Mac)"
   if ! pnpm "$pnpm_script" >>"$log" 2>&1; then
     tail -n 40 "$log" >&2
-    die "pnpm $pnpm_script failed; full log: \"$log\""
+    die "pnpm $pnpm_script failed (its output tail is above)"
   fi
   [ -f dist/index.html ] || die "no \"$root/dist/index.html\" after pnpm $pnpm_script"
 
+  # Stage 2: the VM.
+  vm_preflight
+  require_setup cargo-tauri
+  # shellcheck disable=SC2016 # expanded inside the VM
+  as_root '[ -f "$1" ] || { echo "error: no $1; run: bash scripts/linux/linux.sh $2 setup" >&2; exit 1; }' \
+    "$VM_BASE/listings/test-only-libs.txt" "$arch" || die "$role_name has no test-only library listing"
+  sync_src
+
   local args=("$triple" "$arch" "$version" "$product" "$package" "$mode" "$deb_depends" "$UPDATE_TEST_ENDPOINT" "$write_allowlist")
+  local brc=0
   if [ "$mode" = dev ] && [ "$any" = 0 ]; then
     # Dev convenience: none of the four is set here, so load just those names
     # from the Mac's repo-root dotenv (parsed, never sourced; names only).
@@ -799,22 +992,78 @@ do_bundle() {
       [ "$rc" = 0 ] || exit 1
       forward_secrets || exit 1
       run_logged in_machine "$BUNDLE_SCRIPT" "${args[@]}"
-    ) || die "bundle failed in $machine; full log: \"$log\""
+    ) || brc=$?
   else
     forward_secrets
-    run_logged in_machine "$BUNDLE_SCRIPT" "${args[@]}" ||
-      die "bundle failed in $machine; full log: \"$log\""
+    if [ "$mode" != dev ]; then
+      # The four reached the VM by name; never a value in the output.
+      # shellcheck disable=SC2016 # expanded inside the VM
+      in_machine '
+        for n in "$@"; do
+          if [ -n "${!n:-}" ]; then echo "==> $n: present"; else echo "error: $n did not reach the VM" >&2; exit 1; fi
+        done
+      ' "${SECRET_NAMES[@]}" 2>&1 | tee -a "$log" || die "a compile-time secret did not reach $role_name; nothing was built"
+    fi
+    run_logged in_machine "$BUNDLE_SCRIPT" "${args[@]}" || brc=$?
   fi
 
-  local bundle_dir="$B/target/$triple/$profile_name/bundle" appimage deb
+  # The listings come out always, also after a failed bundle.
+  local listings_ok=1
+  "${VMPAL[@]}" cp "$vm:$VM_BASE/listings/." "$M/listings/" >/dev/null || listings_ok=0
+  if [ "$brc" != 0 ]; then
+    [ "$listings_ok" = 1 ] || echo "warning: copying the listings out of $role_name failed too" >&2
+    die "bundle failed in $role_name; full log: \"$log\"; listings: \"$M/listings\""
+  fi
+  [ "$listings_ok" = 1 ] || die "copying the listings out of $role_name failed"
+  say "==> listings copied to \"$M/listings\""
+
+  # The packages come out by cp, each checked by sha256 in the VM and on the Mac.
+  local bundle_dir="$M/bundle/$profile_name" appimage deb vm_appimage="" sums kind hash path dest got
+  # shellcheck disable=SC2016 # expanded inside the VM
+  sums="$(as_root '
+    for kind in appimage deb; do
+      case "$kind" in appimage) pat="*.AppImage" ;; deb) pat="*.deb" ;; esac
+      found="$(find "$1/$kind" -maxdepth 1 -type f -name "$pat")"
+      if [ -z "$found" ] || [ "$(printf "%s\n" "$found" | wc -l)" -ne 1 ]; then
+        echo "error: expected exactly one $pat in $1/$kind, found: ${found:-none}" >&2
+        exit 1
+      fi
+      printf "%s\t%s\t%s\n" "$kind" "$(sha256sum <"$found" | cut -d " " -f 1)" "$found"
+    done
+  ' "$VM_BASE/target/$triple/$profile_name/bundle")" || die "no single AppImage and .deb in $role_name"
+  rm -rf "$bundle_dir"
+  mkdir -p "$bundle_dir/appimage" "$bundle_dir/deb"
+  while IFS=$'\t' read -r kind hash path; do
+    # The VM prints these lines; only the two known kinds and their file
+    # suffixes may name a path on the Mac.
+    case "$kind:${path##*/}" in
+      appimage:?*.AppImage | deb:?*.deb) ;;
+      *) die "unexpected package line from $role_name: kind \"$kind\", file \"${path##*/}\"" ;;
+    esac
+    [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || die "bad sha256 line from $role_name for $kind"
+    dest="$bundle_dir/$kind/${path##*/}"
+    "${VMPAL[@]}" cp "$vm:$path" "$dest" </dev/null >/dev/null || die "copying \"$path\" out of $role_name failed"
+    got="$(shasum -a 256 "$dest")"
+    got="${got%% *}"
+    [ "$got" = "$hash" ] || die "sha256 of \"$dest\" is $got on the Mac, $hash in $role_name"
+    say "==> copied out $kind: \"$dest\" (sha256 $hash, equal in the VM and on the Mac)"
+    [ "$kind" != appimage ] || vm_appimage="$path"
+  done <<<"$sums"
   appimage="$(one_mac "$bundle_dir/appimage" '*.AppImage')"
   deb="$(one_mac "$bundle_dir/deb" '*.deb')"
+  if [ "$write_allowlist" = 1 ]; then
+    "${VMPAL[@]}" cp "$vm:$VM_BASE/src/scripts/linux/appdir-usrlib-$arch.txt" \
+      "$root/scripts/linux/appdir-usrlib-$arch.txt" >/dev/null ||
+      die "copying the written allow-list out of $role_name failed"
+    say "==> allow-list written: \"$root/scripts/linux/appdir-usrlib-$arch.txt\""
+  fi
   if [ "$mode" = dev ] && [ "$arch" = x86_64 ]; then
     # Unfiltered: the result line and a failure's output tail must reach the terminal.
     say "==> headless launch smoke (dev $arch, xvfb-run, 10 s)"
-    in_machine "$HEADLESS_SCRIPT" "$appimage" 2>&1 | tee -a "$log" ||
-      die "headless launch failed in $machine; full log: \"$log\""
+    in_machine "$HEADLESS_SCRIPT" "$vm_appimage" 2>&1 | tee -a "$log" ||
+      die "headless launch failed in $role_name; full log: \"$log\""
   fi
+  vm_finish
   if [ -n "$out" ]; then
     mkdir -p "$out"
     # A rerun overwrites its own packages; other packages there (another
