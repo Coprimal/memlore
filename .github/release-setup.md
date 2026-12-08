@@ -66,10 +66,10 @@ are appended to it:
   builds read. A failed append leaves that OS on its previous feed and never
   touches macOS.
 - Every OS append runs locally on this Mac: Linux through `release-linux.sh`
-  (added by the Linux plan), which builds in the OrbStack machines
-  `memlore-arm64` / `memlore-amd64` through `scripts/linux/linux.sh`; Windows
-  per the Windows plan. An OS append never has a GitHub Actions variant, and
-  `/cf-ship` has no `--cloud` (removed on 2026-12-05).
+  (Linux plan task 8.1; it does not exist yet), which builds in the Linux build
+  VMs through `scripts/linux/linux.sh`; Windows per the Windows plan. An OS
+  append never has a GitHub Actions variant, and `/cf-ship` has no `--cloud`
+  (removed on 2026-12-05).
 - The minisign key never leaves the Mac: build machines and VMs build
   unsigned, the Mac signs.
 - `MEMLORE_UPDATE_ENDPOINT_TEST` is never set for a build that a release script

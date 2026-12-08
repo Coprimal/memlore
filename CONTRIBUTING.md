@@ -93,14 +93,14 @@ macOS is the shipping desktop OS. Linux and Windows plug into the same code thro
 
 ### Linux builds and tests
 
-Linux builds and tests (arm64 and x64) run locally on the maintainer's Mac through `scripts/linux/linux.sh`, in two isolated OrbStack machines, `memlore-arm64` and `memlore-amd64` (Ubuntu 22.04). Their toolchains and Cargo target folders live on the external SSD under `/Volumes/Thi2TB/orbstack/memlore/<arch>/`, next to the macOS build cache above:
+Linux builds and tests (arm64 and x64) run locally on the maintainer's Mac through `scripts/linux/linux.sh`, in two shared VMPal build VMs (Ubuntu 22.04): the arm64 build VM and the amd64 build VM, which runs through Rosetta and is about 5× slower. Their disks live on the external SSD, like the macOS build cache above. The script copies the tracked sources in (no dotenv file, no build output) to `/build/Memlore/src`, builds there as a non-root account, and copies logs, listings and bundles back to `/Volumes/Thi2TB/vmpal-build/Memlore/<arm64|amd64>/`. Every run holds `~/.vmpal-locks/linux.lock`, so only one Linux VM runs at a time; a held lock exits with 75 (wait and re-run). It needs bash 5 or newer (Homebrew bash):
 
 ```sh
 bash scripts/linux/linux.sh aarch64 test    # build + tests, zero warnings
 bash scripts/linux/linux.sh x86_64 test     # x64, slower (Rosetta)
 ```
 
-GUI smoke tests of those builds run in a separate, test-only Linux VM through `scripts/linux/smoke-vm.sh`; nothing is ever built there.
+GUI smoke tests of those builds run in a separate, test-only Linux VM through `scripts/linux/smoke-vm.sh` (`lock --purpose <text>` first, `unlock` when done); nothing is ever built there.
 
 There is no CI for Linux, x64 or Windows checks: every check runs on the maintainer's Mac (Windows builds per its own port plan). Maintainers keep a feature × OS parity table locally and update it with every desktop change.
 

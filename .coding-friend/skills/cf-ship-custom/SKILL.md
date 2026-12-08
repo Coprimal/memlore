@@ -268,7 +268,7 @@ Both scripts refuse to start unless all of these hold. Each is a stop condition,
 
 Only for a mac release, and only after Step B7's macOS publish passed. Run each OS's append script, which the OS plans add (Linux: `release-linux.sh`). None exists yet: skip this step until one does.
 
-- Every OS append runs locally on this Mac. Linux: `release-linux.sh`, which builds in the OrbStack machines `memlore-arm64` / `memlore-amd64` through `scripts/linux/linux.sh`. Windows: per the Windows plan.
+- Every OS append runs locally on this Mac. Linux: `release-linux.sh`, which builds in the Linux build VMs through `scripts/linux/linux.sh` (Linux plan task 8.1; it does not exist yet). Windows: per the Windows plan.
 - An OS append never has a GitHub Actions variant, and this skill never dispatches a workflow. `/cf-ship` has no `--cloud` since 2026-12-05; never reintroduce it for an OS append.
 - The append uploads that OS's bundles into the published `v<version>` with `gh release upload` (never `--clobber` on a live asset, never a per-OS tag), then commits and pushes to `main` `website/updates/<os>-latest.json` written and validated by `scripts/update-feed.ts` (the website deploy only rebuilds on a push, so an unpushed feed never reaches users).
 - Step B8 still verifies only the macOS assets (`.dmg`, `.app.tar.gz`, its `.sig`, `latest.json`); an appended OS's bundles on the same release are not a B8 failure.
