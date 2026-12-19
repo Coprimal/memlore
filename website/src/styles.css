@@ -4569,3 +4569,90 @@ html:has(.docs-layout) {
   ) {
   letter-spacing: normal;
 }
+
+/* More apps from Coprimal: footer-adjacent icon strip with a custom tooltip. */
+.more-apps {
+  overflow: visible;
+  padding: 0;
+}
+.more-apps__inner {
+  padding: var(--space-lg) var(--cell-inline);
+  overflow: visible;
+}
+.more-apps h2 {
+  margin: 0 0 var(--space-sm);
+  font-size: var(--text-base);
+  font-weight: 500;
+  color: var(--color-muted);
+}
+.more-apps__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.more-apps__list li {
+  margin: 0;
+  padding: 0;
+}
+.more-apps__item {
+  position: relative;
+  display: block;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+}
+.more-apps__item img {
+  display: block;
+  width: 40px;
+  height: 40px;
+  object-fit: contain;
+}
+.more-apps__tip {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 50%;
+  z-index: var(--z-sticky-nav);
+  width: max-content;
+  max-width: 220px;
+  padding: 8px 10px;
+  border: var(--rule-width) solid var(--color-rule-strong);
+  border-radius: 8px;
+  background: var(--color-raised);
+  color: var(--color-ink-soft);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: start;
+  box-shadow: 0 6px 18px var(--color-shadow);
+  transform: translateX(-50%);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 80ms linear;
+}
+.more-apps__tip strong {
+  display: block;
+  color: var(--color-ink);
+  font-weight: 600;
+}
+.more-apps__item:hover .more-apps__tip,
+.more-apps__item:focus-visible .more-apps__tip {
+  opacity: 1;
+  visibility: visible;
+}
+.more-apps__list li:first-child .more-apps__tip {
+  left: 0;
+  transform: none;
+}
+.more-apps__list li:last-child .more-apps__tip {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .more-apps__tip {
+    transition: none;
+  }
+}

@@ -35,6 +35,32 @@ Examples for one platform (`<p>` is `--mac` or `--web`):
 
 Each platform has its own bump-relevant paths, printed by `bump-info.sh` under "Path→platform mapping" — that list is authoritative. `src/` and `public/` are the shared UI and count for **both**; `website/`, `mockup/`, `docs/` and `e2e/` count for neither.
 
+### Step B0.9: Refresh "More apps from Coprimal"
+
+Keeps the README line and the landing page section in step with the list of Coprimal apps, so a new app shows up here on the next ship. Run it on every ship, before anything else is committed. With `--dry-run`, only say what would change.
+
+1. Read the list (the single source, kept in the coprimal.dev repo; each app has `id`, `name`, `repo`, `url`, `description`, `icon`). If it cannot be read, warn and go on: this step never blocks a release.
+
+   ```bash
+   apps=$(mktemp); gh api repos/Coprimal/coprimal.dev/contents/apps.json -H 'Accept: application/vnd.github.raw' > "$apps"
+   ```
+
+2. `README.md`: the last section, whose heading ends with `More apps from Coprimal`, holds one line. Make it equal to the output of this command (this app, `Coprimal/memlore`, is left out):
+
+   ```bash
+   jq -r --arg self "Coprimal/memlore" '[.apps[]|select(.repo!=$self)|"[\(.name)](\(.url))"]|join(" · ")' "$apps"
+   ```
+
+3. Landing page `website/src/LandingPage.tsx`: replace everything between the JSX markers `{/* more-apps:start */}` and `{/* more-apps:end */}` with the items below (same markup the page already has, one `<li>` per app). The page is JSX, so convert the output: `class=` to `className=` and a self-closed `<img ... />`, e.g. pipe it through `sed -e 's/class=/className=/g' -e 's/loading="lazy">/loading="lazy" \/>/'`, then run `npx prettier --write website/src/LandingPage.tsx`. The localized landing pages render from this one file. Never touch the section's heading, its CSS or anything outside the markers. If the markers are missing, stop and tell the user.
+
+   ```bash
+   jq -r --arg self "Coprimal/memlore" '
+     def esc: gsub("&";"&amp;")|gsub("<";"&lt;")|gsub(">";"&gt;")|gsub("\"";"&quot;");
+     .apps[]|select(.repo!=$self)|
+     "<li><a class=\"more-apps__item\" href=\"\(.url)\" target=\"_blank\" rel=\"noopener\"><img src=\"\(.icon)\" width=\"40\" height=\"40\" alt=\"\" loading=\"lazy\"><span class=\"more-apps__tip\" role=\"tooltip\"><strong>\(.name|esc)</strong>\(.description|esc)</span></a></li>"' "$apps"
+   ```
+4. If `git diff -- README.md website/src/LandingPage.tsx` shows a change, on `main` commit only those paths with the message `docs: refresh More apps from Coprimal` and push. Do it before the release steps, so the tree is clean again. Off `main`, leave the change uncommitted and say so in the summary. No change means nothing to say.
+
 ### Step B1: Get bump context
 
 **Run this ALWAYS — even when the working tree is clean.** A clean tree means the work is already committed; it does not mean there is nothing to release, because the tag may not exist yet.
