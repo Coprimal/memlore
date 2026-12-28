@@ -193,6 +193,8 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_Pipes",
   "Win32_System_Threading",
 ] }
+# One process per vault: a second launch focuses the running app (`lib.rs`).
+tauri-plugin-single-instance = "~2.4"
 
 [dev-dependencies]
 # Exposes the engine's `cfg(any(test, feature = "test-support"))` helpers to glue

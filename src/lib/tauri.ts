@@ -1920,6 +1920,10 @@ export const exportData = (
   scope?: ExportScope,
 ): Promise<ExportSummary> => invoke('export_data', { dest, format, scope })
 
+/** Show the last exported file in the OS file manager. The backend remembers
+ *  the path, so the webview never names one. */
+export const revealLastExport = (): Promise<void> => invoke('reveal_last_export')
+
 export const writeMarkdownZip = (dest: string, entries: [string, string][]): Promise<number> =>
   invoke('write_markdown_zip', { dest, entries })
 

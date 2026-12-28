@@ -127,6 +127,61 @@ export function photoLibraryLabelKeys(kind: OsTraits['photoLibrary']): PhotoLibr
       }
 }
 
+/** i18n keys (namespace `common`) of the updater copy that depends on when the update installs. */
+export interface UpdaterLabelKeys {
+  availableBody: string
+  updateTooltip: string
+  /** Footer label between the last byte and the end of the background step. */
+  finishing: string
+  backgroundFailed: string
+  ready: string
+  readyBody: string
+  restartTooltip: string
+  /** Toast when Restart fails. `null` where the update is already on disk by then. */
+  restartFailed: string | null
+}
+
+/** Windows only downloads in the background and installs on Restart, and a quit
+ *  drops the download; the other OSes install in the background. */
+export function updaterLabelKeys(os: OsTraits['os']): UpdaterLabelKeys {
+  return os === 'windows'
+    ? {
+        availableBody: 'updater.available_body_windows',
+        updateTooltip: 'updater.footer_update_tooltip_windows',
+        finishing: 'updater.footer_verifying',
+        backgroundFailed: 'updater.download_failed_body',
+        ready: 'updater.ready_windows',
+        readyBody: 'updater.ready_body_windows',
+        restartTooltip: 'updater.footer_restart_tooltip_windows',
+        restartFailed: 'updater.restart_failed_windows',
+      }
+    : {
+        availableBody: 'updater.available_body',
+        updateTooltip: 'updater.footer_update_tooltip',
+        finishing: 'updater.footer_installing',
+        backgroundFailed: 'updater.install_failed_body',
+        ready: 'updater.ready',
+        readyBody: 'updater.ready_body',
+        restartTooltip: 'updater.footer_restart_tooltip',
+        restartFailed: null,
+      }
+}
+
+/** i18n keys (namespace `ai`) of the MCP copy that names the machine: "this Mac" or "this computer". */
+export function mcpLabelKeys(os: OsTraits['os']): { description: string; privacyBody: string } {
+  return os === 'macos'
+    ? { description: 'feature.mcp_server.description', privacyBody: 'mcp.privacy_body' }
+    : {
+        description: 'feature.mcp_server.description_computer',
+        privacyBody: 'mcp.privacy_body_computer',
+      }
+}
+
+/** i18n key (namespace `export`) of the button that shows an export in the OS file manager. */
+export function revealLabelKey(os: OsTraits['os']): string {
+  return os === 'windows' ? 'reveal_explorer' : 'reveal'
+}
+
 /**
  * i18n keys of the OS-unlock copy. `settingsHint` is in the `settings`
  * namespace; every other key is in `auth`.

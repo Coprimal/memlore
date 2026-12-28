@@ -26,6 +26,7 @@
 
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde::{Deserialize, Serialize};
@@ -591,6 +592,18 @@ fn export_data_to_path(
 
 // ─── Tauri commands ───────────────────────────────────────────────────────────
 
+/// Where `export_data` wrote its last file in this run; `None` before the first.
+#[derive(Default)]
+pub struct LastExportPath(Mutex<Option<PathBuf>>);
+
+fn last_export_path(last: &LastExportPath) -> Result<PathBuf, String> {
+    last.0
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone()
+        .ok_or_else(|| "nothing was exported in this run".to_string())
+}
+
 /// Export journal data to a file at `dest`.
 ///
 /// - `format`: `"memlore_json"` (default), `"plain_text"`.
@@ -603,18 +616,36 @@ pub fn export_data(
     app: AppHandle,
     state: State<'_, AppState>,
     key_state: State<'_, EncryptionKeyState>,
+    last_export: State<'_, LastExportPath>,
     dest: String,
     format: Option<ExportFormat>,
     scope: Option<ExportScope>,
 ) -> Result<ExportSummary, String> {
-    export_data_after_catchup_guard(
+    let dest_path = PathBuf::from(&dest);
+    let summary = export_data_after_catchup_guard(
         Some(&app),
         &state,
         &key_state,
         dest,
         format.unwrap_or_default(),
         scope.unwrap_or_default(),
-    )
+    )?;
+    if let Ok(mut last) = last_export.0.lock() {
+        *last = Some(dest_path);
+    }
+    Ok(summary)
+}
+
+/// Show the file `export_data` last wrote in the OS file manager.
+///
+/// Takes no path on purpose: a webview that could name one could make Windows
+/// open a network share and send the user's credentials to it, even while the
+/// app is locked. For the same reason no capability grants the opener plugin's
+/// own reveal command.
+#[tauri::command]
+pub async fn reveal_last_export(last_export: State<'_, LastExportPath>) -> Result<(), String> {
+    let path = last_export_path(&last_export)?;
+    tauri_plugin_opener::reveal_item_in_dir(path).map_err(|e| e.to_string())
 }
 
 /// Receives frontend-rendered Markdown content and packages it into a zip.
@@ -728,6 +759,11 @@ mod tests {
     fn journal_id(state: &AppState) -> String {
         let conn = state.lock().unwrap();
         crate::db::list_journals(&conn, None).unwrap()[0].id.clone()
+    }
+
+    #[test]
+    fn reveal_has_no_path_before_an_export() {
+        assert!(super::last_export_path(&super::LastExportPath::default()).is_err());
     }
 
     #[test]

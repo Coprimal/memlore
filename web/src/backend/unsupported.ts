@@ -274,6 +274,7 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   'export_media_to_path',
   'import_data',
   'preview_apple_journal_import',
+  'reveal_last_export',
   'write_apple_journal_import_report',
   'write_markdown_zip',
   // TODO(later): see docs/LATER.md - Recovery sheet

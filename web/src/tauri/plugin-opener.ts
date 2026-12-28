@@ -1,1 +1,1 @@
-export { openUrl, openPath } from './plugins'
+export { openUrl } from './plugins'

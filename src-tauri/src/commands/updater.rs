@@ -10,6 +10,11 @@
 //! user keeps working; the relaunch happens only when the user asks for it via
 //! `restart_app`. An update that quits the app out from under an open editor is
 //! worse than an update applied on the next ordinary launch.
+//!
+//! On Windows installing *is* exiting: the plugin starts the NSIS installer and
+//! calls `std::process::exit(0)`. There `install_update` only downloads and
+//! keeps the bytes in memory, and `restart_app` runs the installer. Quitting
+//! without a restart drops them; the next launch offers the update again.
 
 use serde::Serialize;
 use std::future::Future;
@@ -86,8 +91,20 @@ pub struct UpdateInfo {
 /// `install_update` cannot re-run the check itself without a second network
 /// round-trip; stashing the handle also guarantees the user installs exactly
 /// the build they were shown.
+///
+/// On Windows the second slot holds the update `install_update` downloaded and
+/// verified, for `restart_app` to install.
 #[derive(Default)]
-pub struct PendingUpdate(pub Mutex<Option<Update>>);
+pub struct PendingUpdate(
+    pub Mutex<Option<Update>>,
+    #[cfg(windows)] pub Mutex<Option<(Update, Vec<u8>)>>,
+);
+
+/// What the app shuts down before the Windows installer ends the process.
+/// Managed in `lib.rs`: the commands here are generic over the runtime, the
+/// shutdown is not.
+#[cfg(windows)]
+pub struct BeforeUpdateExit(pub Box<dyn Fn() + Send + Sync>);
 
 /// Take the stashed `Update` handle out of managed state, or replace it.
 /// Both commands go through here so poisoning is handled the same way.
@@ -122,11 +139,27 @@ pub async fn check_for_update<R: Runtime>(app: AppHandle<R>) -> Result<Option<Up
 
     let url = url::Url::parse(update_endpoint()).map_err(|e| e.to_string())?;
 
-    let update = app
+    let builder = app
         .updater_builder()
         .endpoints(vec![url])
         .map_err(|e| e.to_string())?
-        .timeout(CHECK_TIMEOUT)
+        .timeout(CHECK_TIMEOUT);
+
+    // Set here because `Update` copies it at check time; it runs in
+    // `Update::install`, just before the installer starts. A custom hook
+    // replaces the plugin's own, whose whole body is `cleanup_before_exit`.
+    #[cfg(windows)]
+    let builder = {
+        let app = app.clone();
+        builder.on_before_exit(move || {
+            app.cleanup_before_exit();
+            if let Some(shutdown) = app.try_state::<BeforeUpdateExit>() {
+                (shutdown.0)();
+            }
+        })
+    };
+
+    let update = builder
         .build()
         .map_err(|e| e.to_string())?
         .check()
@@ -153,6 +186,8 @@ pub async fn check_for_update<R: Runtime>(app: AppHandle<R>) -> Result<Option<Up
 /// bundle without touching the running process, so the user stays in their
 /// session and the new version takes effect on the next launch (either
 /// `restart_app`, or an ordinary quit-and-reopen).
+///
+/// On Windows it only downloads and verifies; see the module docs.
 #[tauri::command]
 pub async fn install_update<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     // Take the handle out and drop the guard before awaiting — a std
@@ -174,30 +209,36 @@ pub async fn install_update<R: Runtime>(app: AppHandle<R>) -> Result<(), String>
         let mut downloaded: u64 = 0;
         let mut last_emitted: Option<u64> = None;
         async move {
-            update
-                .download_and_install(
-                    move |chunk_len, total| {
-                        on_chunk.touch();
-                        downloaded += chunk_len as u64;
-                        // Throttled: a chunk is a few KB, so one event each
-                        // would flood the webview with thousands of IPC calls.
-                        if last_emitted
-                            .is_none_or(|prev| downloaded - prev >= PROGRESS_EMIT_STEP_BYTES)
-                        {
-                            last_emitted = Some(downloaded);
-                            emit_progress(&chunk_app, downloaded, total, false);
-                        }
-                    },
-                    move || {
-                        on_finish.finish();
-                        emit_progress(&finish_app, 0, None, true);
-                    },
-                )
-                .await
-                .map_err(|e| e.to_string())
+            let chunk = move |chunk_len: usize, total: Option<u64>| {
+                on_chunk.touch();
+                downloaded += chunk_len as u64;
+                // Throttled: a chunk is a few KB, so one event each
+                // would flood the webview with thousands of IPC calls.
+                if last_emitted.is_none_or(|prev| downloaded - prev >= PROGRESS_EMIT_STEP_BYTES) {
+                    last_emitted = Some(downloaded);
+                    emit_progress(&chunk_app, downloaded, total, false);
+                }
+            };
+            let finish = move || {
+                on_finish.finish();
+                emit_progress(&finish_app, 0, None, true);
+            };
+            #[cfg(not(windows))]
+            let result = update.download_and_install(chunk, finish);
+            #[cfg(windows)]
+            let result = update.download(chunk, finish);
+            result.await.map_err(|e| e.to_string())
         }
     };
-    with_stall_watchdog(&progress, DOWNLOAD_STALL_TIMEOUT, download).await
+    let result = with_stall_watchdog(&progress, DOWNLOAD_STALL_TIMEOUT, download).await;
+
+    #[cfg(windows)]
+    let result = {
+        let bytes = result?;
+        *pending(&app).1.lock().map_err(|e| e.to_string())? = Some((update, bytes));
+        Ok(())
+    };
+    result
 }
 
 /// Emit at most once per this many downloaded bytes.
@@ -291,8 +332,30 @@ async fn with_stall_watchdog<T>(
 /// `AppHandle::restart` is `-> !`: it does not return, so the `Ok` is
 /// unreachable and exists only to keep the command's signature uniform with
 /// every other one.
+///
+/// On Windows the downloaded update is installed here: `Update::install` starts
+/// the installer, which reopens the app, and exits the process. The frontend
+/// has stored every unsaved edit before it calls this (`restartApp` in
+/// `src/hooks/useUpdater.ts`). When the installer cannot start this returns the
+/// error and keeps the download for another try.
 #[tauri::command]
 pub fn restart_app<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let state = pending(&app);
+        let slot = state.1.lock().map_err(|e| e.to_string())?;
+        if let Some((update, bytes)) = slot.as_ref() {
+            // Returns only on failure. The exit hook may have run by then, and
+            // `cleanup_before_exit` hides the windows: never leave the app
+            // running without one. TODO(later): the background services stay
+            // stopped until the user reopens the app, see docs/LATER.md.
+            let result = update.install(bytes);
+            for window in app.webview_windows().values() {
+                let _ = window.show();
+            }
+            return result.map_err(|e| e.to_string());
+        }
+    }
     app.restart()
 }
 

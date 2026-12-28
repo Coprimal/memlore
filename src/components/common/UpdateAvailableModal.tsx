@@ -2,6 +2,7 @@ import { AlertTriangle, ArrowDownToLine, CheckCircle2, Loader2 } from 'lucide-re
 import { useTranslation } from 'react-i18next'
 import { Button } from './Button'
 import { Modal } from './Modal'
+import { osTraits, updaterLabelKeys } from '../../lib/platform'
 import { renderSimpleMarkdown } from '../../lib/simpleMarkdown'
 import { useUpdater, type UpdaterStatus } from '../../hooks/useUpdater'
 
@@ -70,7 +71,7 @@ export function UpdateAvailableModal() {
         {status === 'available' && update != null && (
           <>
             <p className="text-fg text-sm">
-              {t('updater.available_body', { version: update.version })}
+              {t(updaterLabelKeys(osTraits.os).availableBody, { version: update.version })}
             </p>
             {update.notes != null && update.notes.trim() !== '' && (
               <div className="space-y-1">

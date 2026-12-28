@@ -1,9 +1,12 @@
 import { ArrowDownToLine, RotateCw } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useUpdater } from '../../hooks/useUpdater'
+import { osTraits, updaterLabelKeys } from '../../lib/platform'
 import { ShimmerText } from '../common/ShimmerText'
 import { InlineOrb } from '../common/ThinkingOrb'
 import { Tooltip } from '../common/Tooltip'
+
+const LABELS = updaterLabelKeys(osTraits.os)
 
 /** Green text pill: the one footer element meant to catch the eye. A plain
  *  `<button>`, not `<Button>`: the skins restyle every `Button` variant (Clay
@@ -27,7 +30,7 @@ export function FooterUpdateStatus() {
         ? Math.min(100, Math.round((progress.downloaded / progress.total) * 100))
         : null
     const label = progress?.done
-      ? t('updater.footer_installing')
+      ? t(LABELS.finishing)
       : percent != null
         ? t('updater.footer_downloading_percent', { percent })
         : t('updater.footer_downloading')
@@ -46,7 +49,7 @@ export function FooterUpdateStatus() {
   if (installedUpdate != null) {
     return (
       <Tooltip
-        content={t('updater.footer_restart_tooltip', { version: installedUpdate.version })}
+        content={t(LABELS.restartTooltip, { version: installedUpdate.version })}
         placement="top"
         multiline
       >
@@ -60,7 +63,7 @@ export function FooterUpdateStatus() {
 
   if (pendingUpdate != null) {
     return (
-      <Tooltip content={t('updater.footer_update_tooltip')} placement="top" multiline>
+      <Tooltip content={t(LABELS.updateTooltip)} placement="top" multiline>
         <button type="button" className={OFFER_CLASS} onClick={() => void installPending()}>
           <ArrowDownToLine className="size-3.5" strokeWidth={2} aria-hidden />
           {t('updater.footer_update', { version: pendingUpdate.version })}

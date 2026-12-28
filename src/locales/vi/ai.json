@@ -228,12 +228,14 @@
     },
     "mcp_server": {
       "title": "Máy chủ MCP",
-      "description": "Cho phép ứng dụng MCP trên máy đọc và ghi nhật ký của bạn trên máy Mac này."
+      "description": "Cho phép ứng dụng MCP trên máy đọc và ghi nhật ký của bạn trên máy Mac này.",
+      "description_computer": "Cho phép ứng dụng MCP trên máy đọc và ghi nhật ký của bạn trên máy tính này."
     }
   },
   "mcp": {
     "privacy_title": "Cho phép ứng dụng khác đọc nhật ký của bạn?",
     "privacy_body": "Bật tính năng này cho phép bất kỳ ứng dụng nào đang chạy với quyền của bạn trên máy Mac này đọc và ghi nhật ký đã giải mã qua một kết nối cục bộ. Không có mật khẩu thêm. Công tắc chính là sự xác nhận của bạn.",
+    "privacy_body_computer": "Bật tính năng này cho phép bất kỳ ứng dụng nào đang chạy với quyền của bạn trên máy tính này đọc và ghi nhật ký đã giải mã qua một kết nối cục bộ. Không có mật khẩu thêm. Công tắc chính là sự xác nhận của bạn.",
     "privacy_confirm": "Bật",
     "privacy_cancel": "Hủy",
     "onboarding_note": "Không cần nhà cung cấp AI. Bạn vẫn có thể bật tính năng này dù bỏ qua phần còn lại của thiết lập AI.",

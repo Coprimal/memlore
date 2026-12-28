@@ -87,7 +87,20 @@ pub fn run() {
         return;
     }
 
-    let builder = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+
+    // First, before any other plugin or `setup` opens the vault: a second launch
+    // hands over to the running app and exits, so one process has the database
+    // and the schedulers. `--mcp-stdio` returned above and is not affected.
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
+    }));
+
+    let builder = builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -293,7 +306,15 @@ pub fn run() {
             app.manage(commands::audio::AudioSamplesState::new());
             app.manage(commands::audio::AudioStreamState::new());
             app.manage(commands::audio::AudioSessionState::new());
+            app.manage(commands::export::LastExportPath::default());
             app.manage(commands::updater::PendingUpdate::default());
+            #[cfg(windows)]
+            {
+                let handle = app.handle().clone();
+                app.manage(commands::updater::BeforeUpdateExit(Box::new(move || {
+                    shutdown_before_update(&handle)
+                })));
+            }
             // Phase 6 v2 R11+: two-slot AI provider registry. Holds independent
             // `Arc<dyn AIProvider>` instances for the generation (chat + image)
             // and embedding slots. Empty on app start; populated from the
@@ -580,64 +601,7 @@ pub fn run() {
                 }
             }
             if let tauri::WindowEvent::CloseRequested { .. } = event {
-                let app_handle = window.app_handle().clone();
-                // Stop the background scheduler FIRST so it can't race
-                // the final sync below — without this, a scheduler tick
-                // firing between here and process exit would run a
-                // second `run_sync_now` concurrently, both contending
-                // for the AppState mutex. After `stop()`, the tokio
-                // task exits on its next tick; any in-flight sync it
-                // already started continues serially on its own thread.
-                if let Some(scheduler) =
-                    app_handle.try_state::<std::sync::Arc<sync::scheduler::SyncScheduler>>()
-                {
-                    scheduler.stop();
-                }
-                // Stop the reminder scheduler.
-                if let Some(reminder_scheduler) = app_handle
-                    .try_state::<std::sync::Arc<reminders::scheduler::ReminderScheduler>>()
-                {
-                    reminder_scheduler.stop();
-                }
-                // Stop the background compression queue.
-                if let Some(compression_queue) = app_handle
-                    .try_state::<std::sync::Arc<commands::compression::CompressionQueue>>()
-                {
-                    compression_queue.stop();
-                }
-                // Best-effort final push. Spawn the sync on a blocking
-                // thread so we don't hang the close handler if the
-                // provider is slow. The window closes regardless of the
-                // sync outcome — local data is source-of-truth, missing
-                // one push is recoverable on next launch.
-                tauri::async_runtime::spawn_blocking(move || {
-                    let state = app_handle.state::<AppState>();
-                    let key_state = app_handle.state::<EncryptionKeyState>();
-                    let enabled = state
-                        .lock()
-                        .ok()
-                        .and_then(|c| db::get_sync_enabled(&c).ok())
-                        .unwrap_or(false);
-                    if !enabled {
-                        return;
-                    }
-                    // Only attempt if the key is loaded — a locked app
-                    // has nothing useful to encrypt/decrypt anyway.
-                    if !key_state.is_initialized().unwrap_or(false) {
-                        return;
-                    }
-                    // Background final flush — not a user "Sync now", so
-                    // Automatic: skip own-cloud reconcile if this session
-                    // already reconciled successfully.
-                    if let Err(e) = commands::sync::run_sync_now(
-                        &app_handle,
-                        &state,
-                        &key_state,
-                        sync::SyncTrigger::Automatic,
-                    ) {
-                        log::warn!("final sync on close failed: {e}");
-                    }
-                });
+                on_close_requested(window.app_handle());
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -868,6 +832,7 @@ pub fn run() {
             commands::audio::get_recording_levels,
             // Export (E1/E2)
             commands::export::export_data,
+            commands::export::reveal_last_export,
             commands::export::write_markdown_zip,
             // Import (E3)
             commands::import::import_data,
@@ -1064,17 +1029,92 @@ pub fn run() {
             // signals the process group directly. (`Drop` on the manager is the
             // defensive backup; this hook is the primary app-exit path.)
             if let tauri::RunEvent::ExitRequested { .. } = event {
-                if let Some(mgr) =
-                    app.try_state::<std::sync::Arc<ai::on_device::server::LlamaServerManager>>()
-                {
-                    mgr.kill_sync();
-                }
-                if let Some(mgr) = app.try_state::<std::sync::Arc<mcp::server::McpServerManager>>()
-                {
-                    mgr.stop_sync();
-                }
+                on_exit_requested(app);
             }
         });
+}
+
+/// The main window was asked to close: stop the background workers and start a
+/// last sync.
+fn on_close_requested(app: &tauri::AppHandle) {
+    let app_handle = app.clone();
+    // Stop the background scheduler FIRST so it can't race
+    // the final sync below — without this, a scheduler tick
+    // firing between here and process exit would run a
+    // second `run_sync_now` concurrently, both contending
+    // for the AppState mutex. After `stop()`, the tokio
+    // task exits on its next tick; any in-flight sync it
+    // already started continues serially on its own thread.
+    if let Some(scheduler) =
+        app_handle.try_state::<std::sync::Arc<sync::scheduler::SyncScheduler>>()
+    {
+        scheduler.stop();
+    }
+    // Stop the reminder scheduler.
+    if let Some(reminder_scheduler) =
+        app_handle.try_state::<std::sync::Arc<reminders::scheduler::ReminderScheduler>>()
+    {
+        reminder_scheduler.stop();
+    }
+    // Stop the background compression queue.
+    if let Some(compression_queue) =
+        app_handle.try_state::<std::sync::Arc<commands::compression::CompressionQueue>>()
+    {
+        compression_queue.stop();
+    }
+    // Best-effort final push. Spawn the sync on a blocking
+    // thread so we don't hang the close handler if the
+    // provider is slow. The window closes regardless of the
+    // sync outcome — local data is source-of-truth, missing
+    // one push is recoverable on next launch.
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app_handle.state::<AppState>();
+        let key_state = app_handle.state::<EncryptionKeyState>();
+        let enabled = state
+            .lock()
+            .ok()
+            .and_then(|c| db::get_sync_enabled(&c).ok())
+            .unwrap_or(false);
+        if !enabled {
+            return;
+        }
+        // Only attempt if the key is loaded — a locked app
+        // has nothing useful to encrypt/decrypt anyway.
+        if !key_state.is_initialized().unwrap_or(false) {
+            return;
+        }
+        // Background final flush — not a user "Sync now", so
+        // Automatic: skip own-cloud reconcile if this session
+        // already reconciled successfully.
+        if let Err(e) = commands::sync::run_sync_now(
+            &app_handle,
+            &state,
+            &key_state,
+            sync::SyncTrigger::Automatic,
+        ) {
+            log::warn!("final sync on close failed: {e}");
+        }
+    });
+}
+
+/// The app is about to exit: kill the sidecar and stop the MCP server.
+fn on_exit_requested(app: &tauri::AppHandle) {
+    if let Some(mgr) = app.try_state::<std::sync::Arc<ai::on_device::server::LlamaServerManager>>()
+    {
+        mgr.kill_sync();
+    }
+    if let Some(mgr) = app.try_state::<std::sync::Arc<mcp::server::McpServerManager>>() {
+        mgr.stop_sync();
+    }
+}
+
+/// The Windows updater ends the process with `std::process::exit`, so neither
+/// `CloseRequested` nor `ExitRequested` ever fires: run both bodies, in their
+/// order on an ordinary quit. The last sync is only started, as on a quit.
+#[cfg(windows)]
+fn shutdown_before_update(app: &tauri::AppHandle) {
+    on_close_requested(app);
+    on_exit_requested(app);
 }
 
 #[cfg(test)]

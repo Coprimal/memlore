@@ -221,12 +221,14 @@
     },
     "mcp_server": {
       "title": "MCP Server",
-      "description": "Let desktop MCP clients read and write your journal on this Mac."
+      "description": "Let desktop MCP clients read and write your journal on this Mac.",
+      "description_computer": "Let desktop MCP clients read and write your journal on this computer."
     }
   },
   "mcp": {
     "privacy_title": "Allow other apps to read your journal?",
     "privacy_body": "Turning this on lets any app running as you on this Mac read and write your decrypted journal through a local connection. There is no extra password. The toggle is your acknowledgement.",
+    "privacy_body_computer": "Turning this on lets any app running as you on this computer read and write your decrypted journal through a local connection. There is no extra password. The toggle is your acknowledgement.",
     "privacy_confirm": "Turn on",
     "privacy_cancel": "Cancel",
     "onboarding_note": "Works without an AI provider. You can turn this on even if you skip the rest of AI setup.",

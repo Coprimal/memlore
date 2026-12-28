@@ -4,10 +4,10 @@ import { Folder } from 'lucide-react'
 import { listen } from '@tauri-apps/api/event'
 import { downloadDir } from '@tauri-apps/api/path'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
-import { openPath } from '@tauri-apps/plugin-opener'
 import {
   exportData,
   getSyncStatus,
+  revealLastExport,
   type ExportFormat,
   type ExportSummary,
 } from '../../../lib/tauri'
@@ -16,6 +16,8 @@ import {
   useSyncCatchup,
   type SyncCatchupProgress,
 } from '../../../hooks/useSyncCatchup'
+import { osTraits, revealLabelKey } from '../../../lib/platform'
+import { toast } from '../../../lib/toast'
 import { Button } from '../../common/Button'
 import { Callout } from '../../common/Callout'
 import { Select } from '../../common/Select'
@@ -67,7 +69,6 @@ export function ExportModal() {
   const [progressLabel, setProgressLabel] = useState('')
   const [summary, setSummary] = useState<ExportSummary | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [lastExportPath, setLastExportPath] = useState<string | null>(null)
   const [syncConfigured, setSyncConfigured] = useState(false)
   const [exportCatchupError, setExportCatchupError] = useState<SyncCatchupProgress | null>(null)
   const catchup = useSyncCatchup()
@@ -140,7 +141,6 @@ export function ExportModal() {
         // calling hook. This stub keeps the modal functional end-to-end.
         result = await exportData(filePath, 'memlore_json', { kind: 'all' })
       }
-      setLastExportPath(filePath)
       setSummary(result)
       setPhase('success')
     } catch (err) {
@@ -156,13 +156,13 @@ export function ExportModal() {
   }, [catchupIncomplete, dest, format, t])
 
   const handleReveal = useCallback(async () => {
-    if (!lastExportPath) return
     try {
-      await openPath(lastExportPath)
-    } catch {
-      // Reveal is best-effort; silently ignore if opener fails.
+      await revealLastExport()
+    } catch (err) {
+      console.error('[export] reveal failed', err)
+      toast(t('reveal_failed'))
     }
-  }, [lastExportPath])
+  }, [t])
 
   const handleReset = useCallback(() => {
     setPhase('idle')
@@ -261,7 +261,7 @@ export function ExportModal() {
               onClick={handleReveal}
               className="bg-success text-fg-inverse rounded-lg px-3 py-1.5 text-xs font-semibold hover:brightness-110 active:brightness-95"
             >
-              {t('reveal')}
+              {t(revealLabelKey(osTraits.os))}
             </button>
             <button
               type="button"

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { openPath, openUrl } from './plugins'
+import { openUrl } from './plugins'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -31,10 +31,4 @@ describe('opener', () => {
       expect(win).not.toHaveBeenCalled()
     },
   )
-})
-
-describe('opener openPath', () => {
-  it('rejects as unsupported on web', async () => {
-    await expect(openPath('/tmp/x')).rejects.toThrow('unsupported_on_web: openPath')
-  })
 })

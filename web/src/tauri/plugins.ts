@@ -19,10 +19,6 @@ export async function openUrl(url: string | URL): Promise<void> {
   window.open(parsed.href, '_blank', 'noopener,noreferrer')
 }
 
-export async function openPath(_path: string): Promise<void> {
-  throw new Error('unsupported_on_web: openPath')
-}
-
 // --- dialog ---
 
 export interface DialogFilter {

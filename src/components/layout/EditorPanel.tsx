@@ -44,6 +44,7 @@ import {
 import { bumpSaveGeneration, isLatestSaveGenerationForEntry } from '../../lib/saveGeneration'
 import type { RestoreEntryVersionDetail } from '../../lib/versionEvents'
 import { setPendingRestore, getPendingRestore } from '../../lib/pendingRestore'
+import { registerEditorFlush } from '../../lib/editorFlush'
 import { toast } from '../../lib/toast'
 import { consumeTitleFocus } from '../../lib/newEntry'
 import { useTabStore } from '../../stores/tabStore'
@@ -211,7 +212,7 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
   // Forward-declared ref to triggerAutoSave so the entry-load cleanup
   // (which runs before triggerAutoSave is defined in the source order)
   // can flush a pending debounced save before unmounting the doc.
-  const triggerAutoSaveRef = useRef<((ydoc: Y.Doc, id: string) => void) | null>(null)
+  const triggerAutoSaveRef = useRef<((ydoc: Y.Doc, id: string) => Promise<boolean>) | null>(null)
   // Per-entry generation: a stale in-flight snapshot of A must not emit
   // after a newer save of A, but a save of B must not suppress A's emit.
   const saveGenerationByEntryRef = useRef<Record<string, number>>({})
@@ -262,6 +263,10 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
   useEffect(() => {
     docRef.current = doc
   }, [doc])
+  // The last loaded doc with the entry it belongs to. On a switch `entryIdRef`
+  // moves to the new entry before `docRef` drops the old doc, so the pair of
+  // refs alone can name the wrong entry.
+  const docOwnerRef = useRef<{ doc: Y.Doc; entryId: string } | null>(null)
   // A write was rejected because the entry was trashed elsewhere (stale tab).
   // `trashedLocally` makes the editor read-only and shows the banner at once,
   // even while `entry.trashed_at` is still the stale null; the ref tells the
@@ -291,7 +296,7 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
   }, [t])
   const titleRef = useRef('')
   const savedTitleRef = useRef('')
-  const handleTitleSaveRef = useRef<((newTitle: string) => Promise<void>) | null>(null)
+  const handleTitleSaveRef = useRef<((newTitle: string) => Promise<boolean>) | null>(null)
   // Debounced title save timer — declared here so the entry-load cleanup can
   // flush or clear it.
   const titleSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -508,6 +513,7 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
           ydoc = createYDoc(entryId)
         }
         attachedDoc = ydoc
+        docOwnerRef.current = { doc: ydoc, entryId }
         setDoc(ydoc)
 
         // Seed live metrics from the freshly-loaded Y.Doc so the FooterBar
@@ -562,6 +568,8 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
         persistedMediaIdsRef.current,
         finalMediaIds,
       )
+      // The saves below own these edits now; the next entry starts clean.
+      hasUnpersistedEditsRef.current = false
       let flushed = false
       // Flush any pending debounced auto-save before tearing the editor
       // state down — without this, switching entries (or closing the map
@@ -658,8 +666,9 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
     updateActiveTab({ selectedEntryId: null, dirty: false })
   }, [entry?.is_invisible, activeVaultId, updateActiveTab])
 
-  // Auto-save callback — serializes Y.Doc and calls backend
-  const triggerAutoSave = useCallback((ydoc: Y.Doc, currentEntryId: string) => {
+  // Auto-save callback — serializes Y.Doc and calls backend. Resolves to
+  // whether the backend stored it; it never rejects.
+  const triggerAutoSave = useCallback((ydoc: Y.Doc, currentEntryId: string): Promise<boolean> => {
     const gen = bumpSaveGeneration(saveGenerationByEntryRef.current, currentEntryId)
     setSaveStatus('saving')
     const bytes = serializeYDoc(ydoc)
@@ -670,11 +679,11 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
     const savedKey = docChangeKey(ydoc)
     const editGen = localEditGenRef.current
 
-    saveEntryContent(currentEntryId, yjsDoc, contentText, previewText)
+    return saveEntryContent(currentEntryId, yjsDoc, contentText, previewText)
       .then(() => {
         // Only the latest in-flight save of THIS entry emits.
         if (!isLatestSaveGenerationForEntry(saveGenerationByEntryRef.current, currentEntryId, gen))
-          return
+          return true
         // A late save of the previous entry (flushed on switch) must not touch
         // the open entry's status or baselines: A's bytes as B's baseline
         // would snapshot A's content into B's version history.
@@ -705,10 +714,11 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
         // that move per keystroke; everything else stays untouched.
         emitEntryPatched(currentEntryId, { preview_text: previewText })
         emitEntryDocSaved(currentEntryId)
+        return true
       })
       .catch((err: unknown) => {
         if (!isLatestSaveGenerationForEntry(saveGenerationByEntryRef.current, currentEntryId, gen))
-          return
+          return false
         // Trashed elsewhere (stale tab): stop quietly; the In Trash banner
         // explains why and the editor goes read-only.
         if (isTrashedEntryError(err)) {
@@ -722,22 +732,23 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
           } else {
             warnTrashedSaveLost(currentEntryId, tRef.current('panel.trashed_save_lost'))
           }
-          return
+          return false
         }
         // A failed save of the previous entry (or one flushed on unmount)
         // must not flip the open one's status; its doc is gone, so say its
         // last changes were lost.
         if (!mountedRef.current || currentEntryId !== entryIdRef.current) {
           warnLateSaveLost(currentEntryId, err, tRef.current('panel.late_save_lost'))
-          return
+          return false
         }
         setSaveStatus('error')
         // Web only: the browser quota is full (web/src/backend/storage/idb.ts).
         if (err instanceof Error && err.name === 'StorageQuotaError') {
           setSaveError(tRef.current('panel.storage_full'))
-          return
+          return false
         }
         setSaveError(err instanceof Error ? err.message : 'Auto-save failed')
+        return false
       })
   }, [])
 
@@ -974,10 +985,10 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
     return () => window.removeEventListener('memlore:entries-changed', onOtherTabSave)
   }, [entryId, activeVaultId, handleEditorUpdate])
 
-  // Save title changes via updateEntry
+  // Save title changes via updateEntry. Resolves to whether it was stored.
   const handleTitleSave = useCallback(
-    async (newTitle: string) => {
-      if (!entry) return
+    async (newTitle: string): Promise<boolean> => {
+      if (!entry) return false
       titleSavingRef.current = true
       try {
         const updated = await updateEntry(entry.id, newTitle, undefined, undefined)
@@ -994,6 +1005,7 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
         // the auto-save path: title editing should not flash the list to
         // a Loading placeholder on every debounced save tick.
         emitEntryPatched(entry.id, { title: updated.title })
+        return true
       } catch (err: unknown) {
         // Trashed elsewhere: stop quietly, same as the content auto-save.
         if (isTrashedEntryError(err)) {
@@ -1005,15 +1017,16 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
           } else {
             warnTrashedSaveLost(entry.id, tRef.current('panel.trashed_save_lost'))
           }
-          return
+          return false
         }
         // A late title save of the previous entry (or one flushed on unmount)
         // must not put its error on the open one.
         if (!mountedRef.current || entry.id !== entryIdRef.current) {
           warnLateSaveLost(entry.id, err, tRef.current('panel.late_save_lost'))
-          return
+          return false
         }
         setSaveError(err instanceof Error ? err.message : 'Save failed')
+        return false
       } finally {
         titleSavingRef.current = false
       }
@@ -1069,6 +1082,50 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
+
+  // The flush on leave, awaitable: `flushEditors()` runs it before the process
+  // ends without an unmount. "Unsaved" covers a pending debounce, a save in
+  // flight and one that failed, so each is stored (again) before it resolves.
+  // Text typed while a save is awaited is stored by another round. Rejects when
+  // a save fails; a save already rejected as trashed is not retried.
+  useEffect(
+    () =>
+      registerEditorFlush(async () => {
+        const owedDoc = () => {
+          const owner = docOwnerRef.current
+          return hasUnpersistedEditsRef.current &&
+            !contentRejectedRef.current &&
+            owner?.doc === docRef.current &&
+            owner?.entryId === entryIdRef.current
+            ? owner
+            : null
+        }
+        do {
+          const saves: (Promise<boolean> | undefined)[] = []
+          if (autoSaveTimer.current) {
+            clearTimeout(autoSaveTimer.current)
+            autoSaveTimer.current = null
+          }
+          const owed = owedDoc()
+          if (owed) saves.push(triggerAutoSaveRef.current?.(owed.doc, owed.entryId))
+          if (titleSaveTimer.current) {
+            clearTimeout(titleSaveTimer.current)
+            titleSaveTimer.current = null
+          }
+          if (titleRef.current !== savedTitleRef.current && !titleRejectedRef.current) {
+            saves.push(handleTitleSaveRef.current?.(titleRef.current))
+          }
+          if ((await Promise.all(saves)).includes(false)) {
+            // Trashed: the next flush skips this text, so say now that it is lost.
+            if (entryIdRef.current && (contentRejectedRef.current || titleRejectedRef.current)) {
+              warnTrashedSaveLost(entryIdRef.current, tRef.current('panel.trashed_save_lost'))
+            }
+            throw new Error('editor flush failed')
+          }
+        } while (owedDoc() || titleSaveTimer.current)
+      }),
+    [],
+  )
 
   const titleInputRef = useRef<HTMLTextAreaElement | null>(null)
 
