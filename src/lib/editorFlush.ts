@@ -6,11 +6,24 @@
  */
 const flushers = new Set<() => Promise<void>>()
 
-/** Returns the unregister function. `flush` rejects when a save failed. */
+/**
+ * Returns the unregister function. `flush` rejects when a save failed.
+ *
+ * One run at a time per panel: a call made while a flush is still running
+ * joins it. Two flush loops on one panel would each make the other's save
+ * stale, so neither would ever see its own save land.
+ */
 export function registerEditorFlush(flush: () => Promise<void>): () => void {
-  flushers.add(flush)
+  let running: Promise<void> | null = null
+  const single = (): Promise<void> => {
+    running ??= flush().finally(() => {
+      running = null
+    })
+    return running
+  }
+  flushers.add(single)
   return () => {
-    flushers.delete(flush)
+    flushers.delete(single)
   }
 }
 
