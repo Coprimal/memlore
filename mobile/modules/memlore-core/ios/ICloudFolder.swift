@@ -7,12 +7,15 @@ import os
 /// The iCloud Drive folder the user picked (M2b), handed to the engine as its
 /// `FolderAccess`. Swift owns the picker, the security-scoped bookmark, the
 /// scope and the placeholder prefetch; Rust reads and writes the folder with
-/// plain I/O, like the desktop does in the same folder.
+/// plain I/O, like the desktop does in the same folder, except media files:
+/// `prepareFile` copies those out for it.
 ///
 /// Everything that touches the bookmark, the scope or the files runs on
 /// `queue`, never on `engineQueue`, and nothing here calls the engine: Rust
 /// calls `prepare` and `forget` from `engineQueue` or its own threads and
-/// waits. The scope stays open for the process once a folder is prepared
+/// waits. The exception is `prepareFile`: it copies on `fileQueue`, never
+/// waits for `queue` and only relies on the scope being open.
+/// The scope stays open for the process once a folder is prepared
 /// (Rust uses the path between calls), and only one is ever open.
 ///
 /// A pick only stages the folder (`pending`, in memory: an app kill drops an
@@ -42,6 +45,15 @@ final class ICloudFolder: FolderAccess, @unchecked Sendable {
   /// The coordinated read `prepare` is waiting on, if any: `forget` cancels
   /// it, since a directory the File Provider never fills would hold `queue`.
   private let inFlight = OSAllocatedUnfairLock<NSFileCoordinator?>(uncheckedState: nil)
+
+  /// Runs `prepareFile`'s copies, apart from `queue`, which a walk can hold
+  /// for a minute.
+  private let fileQueue = DispatchQueue(
+    label: "app.memlore.mobile.icloud-files", qos: .userInitiated, attributes: .concurrent)
+
+  /// The coordinators of the `prepareFile` copies queued or running: `forget`
+  /// cancels them all. Apart from `inFlight`, which a walk would cancel.
+  private let fileReads = OSAllocatedUnfairLock<Set<NSFileCoordinator>>(uncheckedState: [])
 
   /// The background walk and the foreground calls waiting for `queue`.
   private struct Background {
@@ -109,11 +121,64 @@ final class ICloudFolder: FolderAccess, @unchecked Sendable {
   func forget() {
     forgotten.withLock { $0 &+= 1 }
     inFlight.withLockUnchecked { $0?.cancel() }
+    fileReads.withLockUnchecked { $0.forEach { $0.cancel() } }
     queue.sync {
       pending = nil
       scoped?.stopAccessingSecurityScopedResource()
       scoped = nil
       UserDefaults.standard.removeObject(forKey: Self.bookmarkKey)
+    }
+  }
+
+  /// Copies the file at `path` to `destPath` inside a coordinated read, which
+  /// has iCloud download it first. Any thread; returns by `timeoutMs`
+  /// whatever the copy is doing. Rust never reads the iCloud path itself: a
+  /// plain read of a file iOS evicted can block for good (M4a, task 2.1).
+  ///
+  /// The copy goes to a temporary file beside `destPath` and is renamed only
+  /// while this call still waits for it, so a copy that lands too late is
+  /// deleted and never touches the `destPath` of a retry.
+  func prepareFile(path: String, destPath: String, timeoutMs: UInt32) -> FileReadyFfi {
+    let deadline = DispatchTime.now() + .milliseconds(Int(timeoutMs))
+    let started = forgotten.withLock { $0 }
+    let dest = URL(fileURLWithPath: destPath)
+    try? FileManager.default.removeItem(at: dest)
+    // Ends like `destPath`, so the engine's sweep of stale copies finds it
+    // after an app kill.
+    let temp = dest.deletingLastPathComponent()
+      .appendingPathComponent("\(UUID().uuidString).\(dest.lastPathComponent)")
+    // The call's answer, set once: by the copy, or by this thread giving up.
+    let answer = OSAllocatedUnfairLock<FileReadyFfi?>(uncheckedState: nil)
+    let finished = DispatchSemaphore(value: 0)
+    // Shared only for `cancel()`, which any thread may call.
+    nonisolated(unsafe) let coordinator = NSFileCoordinator()
+    // Before the copy checks `isCurrent`: a `forget` after that check cancels it.
+    fileReads.withLockUnchecked { _ = $0.insert(coordinator) }
+    fileQueue.async {
+      defer {
+        self.fileReads.withLockUnchecked { _ = $0.remove(coordinator) }
+        finished.signal()
+      }
+      let result = self.copyFile(URL(fileURLWithPath: path), to: temp, coordinator) {
+        self.isCurrent(started) && answer.withLockUnchecked { $0 == nil }
+      }
+      answer.withLockUnchecked { state in
+        guard state == nil, self.isCurrent(started) else { return }
+        state = result == .ready && rename(temp.path, destPath) != 0 ? .notReady : result
+      }
+      // Already gone when it was renamed.
+      try? FileManager.default.removeItem(at: temp)
+    }
+    if finished.wait(timeout: deadline) == .timedOut {
+      // Ends the wait for iCloud (Cocoa error 3072); a copy already running
+      // goes on, and is deleted above.
+      coordinator.cancel()
+      NSLog("[ICloudFolder] file not ready after %ld ms", Int(timeoutMs))
+    }
+    return answer.withLockUnchecked { state in
+      let result = state ?? .notReady
+      state = result
+      return result
     }
   }
 
@@ -234,6 +299,95 @@ final class ICloudFolder: FolderAccess, @unchecked Sendable {
     if state.walking {
       inFlight.withLockUnchecked { $0?.cancel() }
     }
+  }
+
+  // MARK: File copy
+
+  /// On `fileQueue`. `ready` when the whole of `source` is at `temp`;
+  /// `missing` only when `source` itself does not exist (never judged from
+  /// the copy's error, which may be about `temp`). May leave a partial `temp`.
+  /// Logs no name: a media file's name is its id.
+  private func copyFile(
+    _ source: URL, to temp: URL, _ coordinator: NSFileCoordinator, _ keepGoing: () -> Bool
+  ) -> FileReadyFfi {
+    guard keepGoing() else { return .notReady }
+    if Self.withoutMaterializing({ Self.isMissing(source) }) { return .missing }
+    let begin = Date()
+    var result = FileReadyFfi.notReady
+    var size: Int64 = 0
+    var failure: NSError?
+    var refusal: NSError?
+    coordinator.coordinate(readingItemAt: source, options: [], error: &refusal) { url in
+      guard keepGoing() else { return }
+      Self.withoutMaterializing {
+        // Checked before the copy: a directory would be copied whole.
+        guard Self.localSize(url) != nil else {
+          if Self.isMissing(url) { result = .missing }
+          return
+        }
+        do {
+          try FileManager.default.copyItem(at: url, to: temp)
+          if let whole = Self.localSize(url), whole == Self.localSize(temp) {
+            size = whole
+            result = .ready
+          }
+        } catch {
+          failure = error as NSError
+          if Self.isMissing(url) { result = .missing }
+        }
+      }
+    }
+    if let refusal, refusal.code != NSUserCancelledError,
+      Self.withoutMaterializing({ Self.isMissing(source) })
+    {
+      result = .missing
+    }
+    let elapsed = Date().timeIntervalSince(begin)
+    if result == .ready {
+      NSLog("[ICloudFolder] file copied: %lld bytes in %.1f s", size, elapsed)
+    } else {
+      let error = refusal ?? failure
+      NSLog(
+        "[ICloudFolder] file not copied after %.1f s: %@ %ld", elapsed,
+        error?.domain ?? "no error", error?.code ?? 0)
+    }
+    return result
+  }
+
+  /// Runs `body` with this thread's on-demand downloads off, so touching a
+  /// file or directory that is unexpectedly not on the phone fails with
+  /// EDEADLK instead of blocking, maybe for good. Restored after: the queue
+  /// reuses its threads. The evidence is simulator-only (M4a, task 2.1).
+  private static func withoutMaterializing<T>(_ body: () -> T) -> T {
+    let type = IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES
+    let previous = getiopolicy_np(type, IOPOL_SCOPE_THREAD)
+    let off =
+      previous >= 0
+      && setiopolicy_np(type, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_OFF) == 0
+    defer { if off { _ = setiopolicy_np(type, IOPOL_SCOPE_THREAD, previous) } }
+    return body()
+  }
+
+  /// Whether nothing exists at `url`, not even a legacy placeholder
+  /// (`realURL`). Any other failure (no scope, a dataless directory) is not
+  /// "missing".
+  private static func isMissing(_ url: URL) -> Bool {
+    let placeholder = url.deletingLastPathComponent()
+      .appendingPathComponent(".\(url.lastPathComponent).icloud")
+    return [url, placeholder].allSatisfy { file in
+      var info = stat()
+      return lstat(file.path, &info) != 0 && errno == ENOENT
+    }
+  }
+
+  /// The size of the regular file at `url`; nil when it is anything else or
+  /// its bytes are not on the phone.
+  private static func localSize(_ url: URL) -> Int64? {
+    var info = stat()
+    guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+      info.st_flags & UInt32(SF_DATALESS) == 0
+    else { return nil }
+    return info.st_size
   }
 
   // MARK: Picker
@@ -485,6 +639,7 @@ final class ICloudFolder: FolderAccess, @unchecked Sendable {
   private func awaitDownloads(_ files: [URL], _ keepGoing: () -> Bool, until limit: Date)
     -> Wait
   {
+    // TODO(later): docs/LATER.md "iCloud join can hang…"
     var waiting = files
     let begin = Date()
     let deadline = min(begin.addingTimeInterval(Self.downloadDeadline), limit)

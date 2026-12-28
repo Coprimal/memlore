@@ -143,6 +143,15 @@ private func toException(_ error: Error) -> Exception {
     return Exception(
       name: "MemloreNotASyncFolder", description: "This folder is not a Memlore sync folder",
       code: "ERR_NOT_SYNC_FOLDER")
+  case MemloreError.MediaTooLarge(let limitBytes):
+    return Exception(
+      name: "MemloreMediaTooLarge",
+      description: "The file is larger than the limit of \(limitBytes) bytes",
+      code: "ERR_MEDIA_TOO_LARGE")
+  case MemloreError.MediaUnavailable:
+    return Exception(
+      name: "MemloreMediaUnavailable", description: "This media is not available right now",
+      code: "ERR_MEDIA_UNAVAILABLE")
   default:
     return Exception(name: "MemloreIo", description: error.localizedDescription, code: "ERR_IO")
   }
