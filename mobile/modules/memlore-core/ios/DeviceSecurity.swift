@@ -16,8 +16,18 @@ final class DeviceSecurity {
   /// and lock, in the order those ran on the engine queue. The sync timer
   /// follows it.
   static var vaultUnlocked = false {
-    didSet { SyncDriver.shared.setUnlocked(vaultUnlocked) }
+    didSet {
+      SyncDriver.shared.setUnlocked(vaultUnlocked)
+      if !vaultUnlocked { dismissAll() }
+    }
   }
+
+  /// Closes what must not stay on screen over a locked app (the media
+  /// viewer). Process-wide: a JS reload does not close it.
+  private static var dismissals: [UUID: @MainActor () -> Void] = [:]
+  /// How often `dismissAll` ran: work that presents something later compares
+  /// it with the count at its start.
+  private(set) static var dismissalCount = 0
 
   /// How long a pending auto-lock keeps the shield up when JS never calls
   /// `releasePrivacyShield()` (no listener yet, a reload), so the app is never
@@ -116,6 +126,27 @@ final class DeviceSecurity {
     finishFlushWait()
   }
 
+  /// Registers `dismiss`, called once at the next lock of the vault or end of
+  /// a reveal or an open invisible vault. Returns the token for `unregisterDismissal`.
+  static func registerDismissal(_ dismiss: @escaping @MainActor () -> Void) -> UUID {
+    let token = UUID()
+    dismissals[token] = dismiss
+    return token
+  }
+
+  static func unregisterDismissal(_ token: UUID) {
+    dismissals[token] = nil
+  }
+
+  /// Also called by `MemloreCoreModule` when a reveal or the open invisible
+  /// vault ends without a background transition.
+  static func dismissAll() {
+    dismissalCount += 1
+    let pending = dismissals.values
+    dismissals = [:]
+    pending.forEach { $0() }
+  }
+
   /// Recording, mirroring or AirPlay of any of the app's screens.
   static func isScreenCaptured() -> Bool {
     UIApplication.shared.connectedScenes
@@ -146,9 +177,13 @@ final class DeviceSecurity {
   /// WebView still runs; `didEnterBackground` waits for the answer.
   /// The sync timer stops (no engine call); a running sync goes on until
   /// the background cancel in `finishFlushWait`.
+  /// The media viewer closes, not every registered dismissal: a permission
+  /// alert resigns active too, and must not close what asked for it. Nor does
+  /// `dismissalCount` change: nothing locked.
   private func willResignActive() {
     SyncDriver.shared.setActive(false)
     showShield()
+    MediaViewer.closeCurrent()
     flushRequest = nil
     if Self.vaultUnlocked { requestFlush() }
   }
@@ -249,7 +284,8 @@ final class DeviceSecurity {
   }
 
   /// Ends the wait (ack, timeout, foreground return, expiry or reload), once
-  /// per background transition. For every interval it ends the lock session
+  /// per background transition. For every interval it runs the registered
+  /// dismissals and ends the lock session
   /// (second lock and invisible vault, no-ops when there is none), then sends
   /// `onLockSessionEnded`. Only "immediate" locks the vault here: a suspended
   /// app runs no timer, so a 1/5/15-minute interval is measured at
@@ -270,6 +306,7 @@ final class DeviceSecurity {
     flushTimeout = nil
     let lockDue = Self.vaultUnlocked && AutoLockCache.seconds == 0
     if !lockDue { cancelSync() }
+    Self.dismissAll()
     let send = self.sendEvent
     endLockSession {
       send("onLockSessionEnded", [:])

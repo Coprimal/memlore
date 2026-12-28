@@ -14,7 +14,9 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import EntryEditorDom from '@/editor/EntryEditorDom';
 import type { Version } from '@/modules/memlore-core';
+import { useEditorMedia } from '@/src/components/AttachmentStrip';
 import { ErrorText } from '@/src/components/ErrorText';
+import { useEntryMedia } from '@/src/hooks/useEntryMedia';
 import { useLockSession } from '@/src/hooks/useLockSession';
 import { setPendingRestore, useVersions } from '@/src/hooks/useVersions';
 import { activeLocale, t } from '@/src/i18n';
@@ -82,6 +84,7 @@ export default function VersionHistoryScreen() {
   const router = useRouter();
   const session = useLockSession();
   const history = useVersions(id);
+  const editorMedia = useEditorMedia(useEntryMedia(id));
   const hidden =
     (params.locked === '1' && !session.revealed) ||
     (params.invisible === '1' && !session.vaultOpen) ||
@@ -207,6 +210,7 @@ export default function VersionHistoryScreen() {
         label={previewed ? versionLabel(previewed, now) : ''}
         canRestore={canRestore}
         content={history.content}
+        editorMedia={editorMedia}
         onRestore={confirmRestore}
         onClose={() => setSelected(null)}
       />
@@ -229,6 +233,8 @@ function VersionPreview(props: {
   label: string;
   canRestore: boolean;
   content: (versionId: string) => Promise<string | null>;
+  /** Pictures only: a tap on one opens nothing here. */
+  editorMedia: ReturnType<typeof useEditorMedia>;
   onRestore: (version: Version) => void;
   onClose: () => void;
 }) {
@@ -295,6 +301,7 @@ function VersionPreview(props: {
               onFormatState={noop}
               onLinkPress={noop}
               onRestored={noop}
+              {...props.editorMedia}
               readOnly
               dom={{ style: { flex: 1 } }}
             />

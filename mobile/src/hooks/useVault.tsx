@@ -57,6 +57,9 @@ const KNOWN_CODES: Record<MemloreErrorCode, true> = {
   ERR_NOT_SYNC_FOLDER: true,
   ERR_CANCELLED: true,
   ERR_NOT_ICLOUD_FOLDER: true,
+  ERR_MEDIA_TOO_LARGE: true,
+  ERR_MEDIA_UNAVAILABLE: true,
+  ERR_MEDIA_NOT_PREVIEWABLE: true,
 };
 const ERROR_CODES = Object.keys(KNOWN_CODES) as MemloreErrorCode[];
 

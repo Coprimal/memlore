@@ -1,5 +1,6 @@
 {
   "ios": {
-    "NSFaceIDUsageDescription": "Memlore dùng Face ID để mở khóa nhật ký của bạn. Bạn vẫn luôn có thể dùng mật khẩu."
+    "NSFaceIDUsageDescription": "Memlore dùng Face ID để mở khóa nhật ký của bạn. Bạn vẫn luôn có thể dùng mật khẩu.",
+    "NSPhotoLibraryAddUsageDescription": "Memlore chỉ lưu ảnh hoặc video vào thư viện khi bạn chọn Lưu trong bảng chia sẻ."
   }
 }

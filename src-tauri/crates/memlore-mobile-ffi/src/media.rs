@@ -6,9 +6,10 @@
 //! A fetch brings one cloud file (a full file or a thumbnail) to the media
 //! folder. In an iCloud folder the engine never reads the cloud path (a
 //! plain read of a file iOS evicted can block for good): `FolderAccess`
-//! copies the sealed file next to its destination (`*.cloudcopy`). The
-//! decrypted bytes go to a `*.part` file, which gets its permanent name only
-//! once the entry gate has passed again, just before the path is stored. No
+//! copies the sealed file next to its destination (`*.cloudcopy`). Once the
+//! entry gate has passed again after that wait, the decrypted bytes go to a
+//! `*.part` file, which gets its permanent name only when the gate passes
+//! once more, just before the path is stored. No
 //! lock and no key copy is held while a fetch waits for iCloud or the
 //! network, `lock()` waits for one that is decrypting, and a [`FetchClaim`]
 //! deletes both temporary files however the fetch ends. A fetch that fails after its wait reports
@@ -109,6 +110,9 @@ pub struct MediaPreviewFfi {
     pub thumbnail_path: Option<String>,
     /// MIME type.
     pub file_type: String,
+    /// The extension [`MemloreEngine::fetch_media_file`] gives the file when
+    /// it fetches it.
+    pub cache_extension: String,
 }
 
 /// The decrypted full file of one media item, on this device.
@@ -280,6 +284,7 @@ impl MemloreEngine {
                 file_path: Some(media.storage_path).filter(|p| Path::new(p).is_file()),
                 thumbnail_path: media.thumbnail_path.filter(|p| Path::new(p).is_file()),
                 file_type: media.file_type,
+                cache_extension: cache_extension(&media.file_name),
             })
         })
     }
@@ -549,6 +554,9 @@ impl MemloreEngine {
             Fetched::Copied => std::fs::read(&files.copy).map_err(|e| e.kind().to_string()),
             Fetched::Read(sealed) => Ok(sealed),
         };
+        // An entry hidden during the wait is never decrypted. The gate below
+        // still decides: the entry can be hidden during the decrypt too.
+        self.with_scope(|conn, scope| require_listed_media(conn, scope, &media_id).map(drop))?;
         let path = files.dest.to_string_lossy().into_owned();
         let saved = match sealed.and_then(|sealed| self.open_sealed(&sealed, &files.part)) {
             // The inner error is a failed rename: a lock swept the `.part`.
@@ -724,7 +732,9 @@ impl MemloreEngine {
     /// The key check, the spawn, the stored abort handle and the stored
     /// `drive` all happen under the `sync_task` slot, as in
     /// `spawn_sync_task`: `lock()` holds it from its aborts to the key
-    /// clear, so a task either starts before the aborts or not at all. The
+    /// clear, so a task either starts before the aborts or not at all. A
+    /// `drive` built from credentials that changed since (a disconnect holds
+    /// the slot while it clears them) serves this fetch only. The
     /// task holds no key; the abort may come after its end, and
     /// [`Self::open_sealed`] then stops the fetch.
     fn spawn_fetch<T: Send + 'static>(
@@ -742,8 +752,9 @@ impl MemloreEngine {
         if let Some(handle) = self.media_fetches.running().get_mut(key) {
             *handle = Some(task.abort_handle());
         }
-        if drive.is_some() {
-            *self.media_fetches.drive() = drive;
+        let credentials = self.credentials.version();
+        if let Some(drive) = drive.filter(|drive| drive.credentials == credentials) {
+            *self.media_fetches.drive() = Some(drive);
         }
         Ok(task)
     }
@@ -1060,7 +1071,6 @@ fn require_listed_media(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::io::{Read, Write};
     use std::path::Path;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -1587,7 +1597,9 @@ pub(crate) mod tests {
     /// locks is refused with `Locked` at once, before iCloud answers. The
     /// answer that arrives after the lock leaves nothing behind. One whose
     /// entry is hidden meanwhile (the second lock) is refused by the gate
-    /// after the download. Neither leaves a file or a stored path.
+    /// after the download, before anything is decrypted: `witness` is a hard
+    /// link to the `.part` file, so it keeps any plaintext written there.
+    /// Neither leaves a file or a stored path.
     #[test]
     fn a_lock_during_a_fetch_leaves_no_file_and_no_path() {
         let _serial = serial();
@@ -1598,6 +1610,9 @@ pub(crate) mod tests {
             .unwrap();
         phone.set_entry_locked(fixture.entry.clone(), true).unwrap();
         fixture.cloud_media("held-media", "photo.png", b"original", b"thumbnail");
+        let witness = fixture.dir.path().join("witness");
+        let media_dir = fixture.dir.path().join("media");
+        std::fs::create_dir_all(&media_dir).unwrap();
 
         for vault_lock in [true, false] {
             for thumbnail in [false, true] {
@@ -1605,6 +1620,13 @@ pub(crate) mod tests {
                 assert!(phone
                     .unlock_second_lock(SECOND_LOCK_PASSWORD.to_string())
                     .unwrap());
+                std::fs::write(&witness, b"untouched").unwrap();
+                let part = if thumbnail {
+                    "held-media.thumb.jpg.part"
+                } else {
+                    "held-media.png.part"
+                };
+                std::fs::hard_link(&witness, media_dir.join(part)).unwrap();
                 let (prepares, copies) =
                     (fixture.access.prepares(), fixture.access.prepare_files());
                 // Not ready at first: the folder is prepared once, then the
@@ -1646,6 +1668,11 @@ pub(crate) mod tests {
                 assert_eq!(fixture.access.prepares(), prepares + 1, "{case}");
                 wait_until(&case, || phone.media_fetches.running().is_empty());
                 assert_eq!(fixture.media_files(), Vec::<String>::new(), "{case}");
+                assert_eq!(
+                    std::fs::read(&witness).unwrap(),
+                    b"untouched",
+                    "{case}: plaintext was written"
+                );
                 if vault_lock {
                     phone.unlock("password12".to_string()).unwrap();
                 }
@@ -1667,8 +1694,11 @@ pub(crate) mod tests {
     /// reads it: the lock must not sweep (its step before the key clear)
     /// until then. The key is held until it has, so the fetch cannot finish
     /// first: it is refused, and no file and no path stay.
+    #[cfg(unix)]
     #[test]
     fn a_lock_after_the_copy_is_ready_writes_no_plaintext() {
+        use std::io::{Read, Write};
+
         let _serial = serial();
         let fixture = CloudFixture::new();
         let phone = &fixture.phone;

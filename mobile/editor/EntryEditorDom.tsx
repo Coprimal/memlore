@@ -4,13 +4,21 @@ import { Editor, getSchema, type JSONContent } from '@tiptap/core'
 import Collaboration from '@tiptap/extension-collaboration'
 import { yDocToProsemirrorJSON } from '@tiptap/y-tiptap'
 import { useDOMImperativeHandle, type DOMProps } from 'expo/dom'
-import { useEffect, useRef, useState, type Ref } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type Ref } from 'react'
 import * as Y from 'yjs'
 
+import type { MediaPreview } from '../modules/memlore-core'
 import desktopSchema from './__fixtures__/desktop-schema.json'
 import { installContentPolicy, safeExternalUrl, setLinkHandler } from './contentPolicy'
 import { fromBase64, restoreVersionCommand, setContentCommand } from './editorCommands'
 import { buildMobileExtensions } from './extensions'
+import {
+  installMediaTaps,
+  MEDIA_CSS,
+  resetMedia,
+  type MediaHost,
+  type MediaLabels,
+} from './mediaNodeView'
 import { schemaDifferences, snapshotSchema } from './schemaSnapshot'
 
 /** Desktop `AUTO_SAVE_DEBOUNCE_MS` (EditorPanel.tsx). */
@@ -84,6 +92,18 @@ type BridgeHandle = {
   exec(cmd?: unknown, arg?: unknown): void
 }
 
+/** Theme tokens for the media nodes: CSS colours, and the corner radius in px. */
+export type MediaTheme = {
+  /** The box behind a picture, the placeholder and the audio pill. */
+  surface: string
+  /** The text on `surface`. */
+  text: string
+  /** The play badge's disc and its icon. */
+  badge: string
+  badgeIcon: string
+  radius: number
+}
+
 interface Props {
   /** The entry's Yjs full state (base64); '' for an entry with no body yet. */
   initialStateB64: string
@@ -117,6 +137,23 @@ interface Props {
    * idle re-lock (the save runs only after a pause).
    */
   onActivity?: () => Promise<void>
+  /**
+   * A media node's picture, asked for when the node comes near the screen. The
+   * answer is only drawn, never written to the document. Without it, media
+   * nodes stay placeholders.
+   */
+  loadMedia?: (mediaId: string) => Promise<MediaPreview>
+  /** A tap on a media node. Native shows a failure; a rejection is ignored here. */
+  openMedia?: (mediaId: string) => Promise<void>
+  /** Read once, when the editor mounts; English when absent. */
+  mediaLabels?: MediaLabels
+  /** Without it, media nodes use shades of the text colour and square corners. */
+  mediaTheme?: MediaTheme
+  /**
+   * Any change drops the pictures at once and asks `loadMedia` again: what
+   * native may show has changed (a reveal or a re-lock).
+   */
+  mediaEpoch?: number
   readOnly: boolean
   ref?: Ref<EntryEditorHandle>
   dom?: DOMProps
@@ -145,6 +182,11 @@ export default function EntryEditorDom({
   onLinkPress,
   onRestored,
   onActivity,
+  loadMedia,
+  openMedia,
+  mediaLabels,
+  mediaTheme,
+  mediaEpoch,
   readOnly,
   ref,
 }: Props) {
@@ -191,6 +233,17 @@ export default function EntryEditorDom({
     return () => setLinkHandler(null)
   }, [])
 
+  // The same for media nodes.
+  useEffect(() => installMediaTaps(), [])
+
+  // Not on mount: the nodes load by themselves then.
+  const shownEpoch = useRef(mediaEpoch)
+  useLayoutEffect(() => {
+    if (shownEpoch.current === mediaEpoch) return
+    shownEpoch.current = mediaEpoch
+    resetMedia()
+  }, [mediaEpoch])
+
   // Mounted once per entry: the screen keys this component by entry id.
   useEffect(() => {
     const element = mountRef.current
@@ -200,6 +253,8 @@ export default function EntryEditorDom({
     // once, with the text in the DOM (never if the editor is destroyed first).
     // Not `requestAnimationFrame`: WebKit stalls it ~10 s in an empty entry.
     const onCreate = (editable: boolean) => () => void onReadyRef.current(editable)
+    // No refs: a native action is a proxy that finds the current prop by name.
+    const media: MediaHost = { loadMedia, openMedia, labels: mediaLabels }
     const doc = new Y.Doc()
     let safe = schemaDifferences(desktopSchemaSnapshot(), mobileSchemaSnapshot()).length === 0
     try {
@@ -214,7 +269,7 @@ export default function EntryEditorDom({
         element,
         editable: false,
         editorProps: EDITOR_PROPS,
-        extensions: buildMobileExtensions(),
+        extensions: buildMobileExtensions(media),
         content: readOnlyContent(doc),
         onCreate: onCreate(false),
       })
@@ -230,7 +285,7 @@ export default function EntryEditorDom({
       editable: !readOnly,
       editorProps: EDITOR_PROPS,
       extensions: [
-        ...buildMobileExtensions(),
+        ...buildMobileExtensions(media),
         Collaboration.configure({ document: doc, field: 'default' }),
       ],
       onCreate: onCreate(!readOnly),
@@ -351,9 +406,10 @@ export default function EntryEditorDom({
         minWidth: 0,
         fontFamily: '-apple-system, system-ui, sans-serif',
         padding: 12,
+        ...(mediaTheme && mediaVariables(mediaTheme)),
       }}
     >
-      <style>{EDITOR_CSS}</style>
+      <style>{EDITOR_CSS + MEDIA_CSS}</style>
       {mode === 'unsafe' ? (
         <p data-testid="editor-read-only-fallback">
           This entry opens read-only on mobile.
@@ -362,6 +418,18 @@ export default function EntryEditorDom({
       <div ref={mountRef} data-mode={mode ?? 'loading'} />
     </div>
   )
+}
+
+/** The variables `MEDIA_CSS` paints with. */
+function mediaVariables(theme: MediaTheme): CSSProperties {
+  const variables: Record<`--media-${string}`, string> = {
+    '--media-surface': theme.surface,
+    '--media-text': theme.text,
+    '--media-badge': theme.badge,
+    '--media-badge-icon': theme.badgeIcon,
+    '--media-radius': `${theme.radius}px`,
+  }
+  return variables
 }
 
 function formatState(editor: Editor): FormatState {

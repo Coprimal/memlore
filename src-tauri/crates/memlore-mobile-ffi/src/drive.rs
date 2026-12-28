@@ -247,8 +247,11 @@ impl MemloreEngine {
         if !self.key_state.is_initialized().map_err(io)? {
             return Err(MemloreError::Locked);
         }
-        drop(self.cancel_sync_and_wait());
+        // Held through the clear: no media fetch stores a Drive provider
+        // with the old credentials in between (`spawn_fetch`).
+        let sync_slot = self.cancel_sync_and_wait();
         let cleared = apply_disconnect_clear(&self.state, &self.connect_hooks());
+        drop(sync_slot);
         self.forget_folder();
         self.sync_report.set_needs_folder(false);
         cleared.map_err(io)

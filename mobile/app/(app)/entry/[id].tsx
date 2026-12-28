@@ -23,6 +23,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import EntryEditorDom, { type EntryEditorHandle, type FormatState } from '@/editor/EntryEditorDom';
 import { type SetContentPayload, templateBody } from '@/editor/templateBody';
 import type { MemloreErrorCode, Template } from '@/modules/memlore-core';
+import { AttachmentStrip, useEditorMedia } from '@/src/components/AttachmentStrip';
 import { EditorToolbar } from '@/src/components/EditorToolbar';
 import { EntryMeta, META_ROW_HEIGHT } from '@/src/components/EntryMeta';
 import { EntryPlaceholder, placeholderBody } from '@/src/components/EntryPlaceholder';
@@ -33,8 +34,10 @@ import {
   getCachedRow,
   useEntryActions,
   useEntryDetail,
+  useEntryListsDirty,
 } from '@/src/hooks/useEntries';
 import { useEntryDoc } from '@/src/hooks/useEntryDoc';
+import { useEntryMedia } from '@/src/hooks/useEntryMedia';
 import { noteActivity, useLockSession } from '@/src/hooks/useLockSession';
 import { useTemplateLookup } from '@/src/hooks/useTemplates';
 import { errorCode, useVault } from '@/src/hooks/useVault';
@@ -56,8 +59,8 @@ const EXTERNAL_URL = /^(https?:|mailto:)/i;
 /** The engine's refusal to lock an entry in Trash (desktop `trashedEntryError.ts`). */
 const TRASHED_ENTRY_MESSAGE = 'entry is in Trash; restore it to edit';
 
-/** What a successful reveal retries: both reads, or the lock change that was refused. */
-type RevealFor = 'read' | 'lock' | 'unlock';
+/** What a successful reveal retries: both reads, or the lock change or media open refused. */
+type RevealFor = 'read' | 'lock' | 'unlock' | 'media';
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -79,6 +82,16 @@ function lockFailedMessage(e: unknown): string {
   return t('mobile.error');
 }
 
+/** Why a media item did not open; null for ERR_LOCKED (the lock screen already shows). */
+function mediaErrorText(code: MemloreErrorCode): string | null {
+  if (code === 'ERR_LOCKED') return null;
+  // TODO(later): only a short list of file types opens on the phone (docs/LATER.md
+  // "Mobile media: only some file types open on the phone").
+  if (code === 'ERR_MEDIA_NOT_PREVIEWABLE') return t('mobile.media.not_previewable');
+  if (code === 'ERR_MEDIA_UNAVAILABLE') return t('mobile.media.unavailable');
+  return t('mobile.media.open_failed');
+}
+
 /**
  * One entry: its title field and meta row above the DOM editor. The
  * placeholder paints in the push's frame from the list's row cache (then from
@@ -91,6 +104,10 @@ function lockFailedMessage(e: unknown): string {
  * history (header menu) opens at once while it saves; a restore confirmed
  * there runs here on return, after a snapshot of the current content (desktop
  * EditorPanel).
+ *
+ * Media: the editor draws the inline items and the strip under it lists them
+ * all; a tap on either opens the item in the native viewer (`openItem`), and
+ * a failure shows above the strip.
  *
  * Second lock: Lock entry / Unlock entry (header menu, only while a second-lock
  * password is set). A read refused with ERR_SECOND_LOCK_REQUIRED (a covered
@@ -124,6 +141,12 @@ export default function EntryScreen() {
   const entry = useEntryDetail(id, attempt);
   const doc = useEntryDoc(id, attempt);
   const actions = useEntryActions(id, entry.detail);
+  const media = useEntryMedia(id);
+  const editorMedia = useEditorMedia(media);
+  // The current one: a list read for an older lock state is dropped, and an
+  // open can outlast a reveal or re-lock.
+  const reloadMedia = useRef(media.reload);
+  reloadMedia.current = media.reload;
   const notFound = entry.notFound || doc.status === 'notFound' || actions.notFound;
   const lockRequired = !notFound && (entry.lockRequired || doc.status === 'lockRequired');
   const failed = !notFound && !lockRequired && (entry.failed || doc.status === 'failed');
@@ -143,6 +166,12 @@ export default function EntryScreen() {
   const vaultOpened = useRef(false);
   // The change to run once a sheet has slid away after a reveal or a vault open.
   const afterReveal = useRef<(() => void) | null>(null);
+  // The media item whose open was refused for want of the reveal.
+  const refusedMedia = useRef<string | null>(null);
+  // An item is opening: another tap is ignored.
+  const openingItem = useRef(false);
+  // Why the last tapped media item did not open.
+  const [mediaError, setMediaError] = useState<string | null>(null);
   // The reads already ran once more after a reveal.
   const readRetried = useRef(false);
 
@@ -463,6 +492,53 @@ export default function EntryScreen() {
     ]);
   }, []);
 
+  // A sync that changed entries (or a lock change) bumps the lists: this one too.
+  const listsDirty = useEntryListsDirty();
+  const seenListsDirty = useRef(listsDirty);
+  useEffect(() => {
+    if (seenListsDirty.current === listsDirty) return;
+    seenListsDirty.current = listsDirty;
+    void reloadMedia.current();
+  }, [listsDirty]);
+
+  /**
+   * Opens a media item tapped in the strip or the editor; true once its viewer
+   * is up. A failure shows its reason above the strip; a refusal for want of
+   * the reveal shows the sheet and tries once more after a reveal.
+   */
+  const openItem = useCallback(
+    async (mediaId: string, retried = false): Promise<boolean> => {
+      if (openingItem.current) return false;
+      openingItem.current = true;
+      setMediaError(null);
+      const code = await media.open(mediaId);
+      openingItem.current = false;
+      if (code === null) {
+        // Its file is on the phone now: a tile without a picture asks again.
+        void reloadMedia.current();
+        return true;
+      }
+      if (!mounted.current) return false;
+      if (code === 'ERR_SECOND_LOCK_REQUIRED' && !retried) {
+        refusedMedia.current = mediaId;
+        revealed.current = false;
+        setRevealFor('media');
+        return false;
+      }
+      setMediaError(mediaErrorText(code));
+      return false;
+    },
+    [media.open],
+  );
+
+  // The editor's tap: it must reject when nothing opened, or the node loads again.
+  const openMedia = useCallback(
+    async (mediaId: string) => {
+      if (!(await openItem(mediaId))) throw new Error('not opened');
+    },
+    [openItem],
+  );
+
   /** `actions.trash()` saves the open edits first; on success the screen goes back. */
   const moveToTrash = useCallback(async () => {
     if (!(await actions.trash())) return;
@@ -621,8 +697,9 @@ export default function EntryScreen() {
 
   /**
    * The reveal sheet closed: retry what it was for after a reveal, else leave
-   * a covered entry. A lock change runs once the sheet has slid away (iOS): an
-   * Alert shown while the sheet is still dismissing may never appear.
+   * a covered entry. A lock change or a media open runs once the sheet has slid
+   * away (iOS): an Alert or a viewer shown while the sheet is still dismissing
+   * may never appear.
    */
   const closeReveal = useCallback(() => {
     const why = revealFor;
@@ -638,10 +715,14 @@ export default function EntryScreen() {
       readRetried.current = true;
       setAttempt((n) => n + 1);
     } else if (why !== null && ok) {
-      afterReveal.current = () => void changeLock(why === 'lock', true);
+      const mediaId = refusedMedia.current;
+      afterReveal.current = () => {
+        if (why !== 'media') void changeLock(why === 'lock', true);
+        else if (mediaId !== null) void openItem(mediaId, true);
+      };
       if (Platform.OS !== 'ios') runAfterReveal();
     }
-  }, [revealFor, leaveHidden, changeLock]);
+  }, [revealFor, leaveHidden, changeLock, openItem]);
 
   /** The vault sheet closed: the move continues only after a vault opened. */
   function closeVaultSheet() {
@@ -856,11 +937,26 @@ export default function EntryScreen() {
                   onLinkPress={onLinkPress}
                   onRestored={onRestored}
                   onActivity={onEditorActivity}
+                  {...editorMedia}
+                  openMedia={openMedia}
                   readOnly={false}
                   dom={{ style: { flex: 1 }, hideKeyboardAccessoryView: true }}
                 />
               ) : null}
             </View>
+            <AttachmentStrip
+              media={media.media}
+              openingId={media.openingId}
+              error={
+                mediaError ??
+                (media.error && media.media.length === 0
+                  ? t('nav:media_gallery.entry_load_failed')
+                  : null)
+              }
+              loadPreview={media.loadPreview}
+              onOpen={(mediaId) => void openItem(mediaId)}
+              atBottom={!(editable === true && format?.focused)}
+            />
             {editable === true && format?.focused ? (
               <EditorToolbar state={format} exec={exec} />
             ) : null}

@@ -7,6 +7,20 @@ import UIKit
 /// creation in `EngineHolder` never races and the JS thread never blocks.
 private let engineQueue = DispatchQueue(label: "app.memlore.mobile.engine", qos: .userInitiated)
 
+/// The media calls that can block for as long as iCloud or the network takes,
+/// or decode a picture, never run on `engineQueue`. Previews and opens have a
+/// queue each: slow cloud thumbnails never hold up an item the user tapped.
+private let previewQueue = mediaQueue(name: "app.memlore.mobile.media.preview", limit: 4)
+private let openQueue = mediaQueue(name: "app.memlore.mobile.media.open", limit: 2)
+
+private func mediaQueue(name: String, limit: Int) -> OperationQueue {
+  let queue = OperationQueue()
+  queue.name = name
+  queue.maxConcurrentOperationCount = limit
+  queue.qualityOfService = .userInitiated
+  return queue
+}
+
 /// One engine per process, rooted at Application Support/vault. Expo creates
 /// a new module instance on a JS reload; the engine (and its DB connection)
 /// stays. Only touched on `engineQueue`.
@@ -48,54 +62,70 @@ private final class EngineHolder: @unchecked Sendable {
   }
 }
 
+/// CompleteUntilFirstUserAuthentication, not Complete: M2's background sync
+/// has to read the vault while the device is locked.
+private let vaultProtection: [FileAttributeKey: Any] = [
+  .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication
+]
+
 /// Applied before the engine opens `memlore.db`, on every launch (all steps
 /// are idempotent). Best effort: a failure is logged and the vault still
 /// opens, since the files work without these attributes.
 private func protectVaultFolder(_ vault: URL) {
   let fileManager = FileManager.default
-  // CompleteUntilFirstUserAuthentication, not Complete: M2's background sync
-  // has to read the vault while the device is locked.
-  let protection: [FileAttributeKey: Any] = [
-    .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication
-  ]
+  protectFolder(vault, name: "vault")
+  // The engine's `media_dir()`. Its files inherit the folder's class.
+  protectFolder(vault.appendingPathComponent("media", isDirectory: true), name: "media")
+  // Non-recursive: the engine writes only siblings of `memlore.db` and the
+  // media files here.
+  do {
+    for file in try fileManager.contentsOfDirectory(at: vault, includingPropertiesForKeys: nil) {
+      do {
+        try fileManager.setAttributes(vaultProtection, ofItemAtPath: file.path)
+      } catch {
+        NSLog("[MemloreCore] could not set a vault file's protection class (\(errorCode(error)))")
+      }
+    }
+  } catch {
+    NSLog("[MemloreCore] could not list the vault folder (\(errorCode(error)))")
+  }
+}
+
+/// Creates `folder`, sets its protection class and excludes it from backups.
+/// `name` is for the log.
+private func protectFolder(_ folder: URL, name: String) {
+  let fileManager = FileManager.default
   do {
     try fileManager.createDirectory(
-      at: vault, withIntermediateDirectories: true, attributes: protection)
+      at: folder, withIntermediateDirectories: true, attributes: vaultProtection)
   } catch {
-    NSLog("[MemloreCore] could not create the vault folder: \(error)")
+    NSLog("[MemloreCore] could not create the \(name) folder (\(errorCode(error)))")
   }
   // `createDirectory` only applies the class to a folder it creates. New
   // files (SQLite's -wal/-shm/-journal, the boot file's temp-then-rename)
   // inherit the folder's class, so an existing folder needs it set too.
   do {
-    try fileManager.setAttributes(protection, ofItemAtPath: vault.path)
+    try fileManager.setAttributes(vaultProtection, ofItemAtPath: folder.path)
   } catch {
-    NSLog("[MemloreCore] could not set the vault folder's protection class: \(error)")
-  }
-  // Non-recursive: the engine writes only siblings of `memlore.db` here
-  // today; a subfolder added later (M4 media) inherits the folder's class.
-  do {
-    for file in try fileManager.contentsOfDirectory(at: vault, includingPropertiesForKeys: nil) {
-      do {
-        try fileManager.setAttributes(protection, ofItemAtPath: file.path)
-      } catch {
-        NSLog("[MemloreCore] could not set a vault file's protection class: \(error)")
-      }
-    }
-  } catch {
-    NSLog("[MemloreCore] could not list the vault folder: \(error)")
+    NSLog("[MemloreCore] could not protect the \(name) folder (\(errorCode(error)))")
   }
   // Excluded from iCloud and computer backups (decision 4): the boot file
   // holds the master key wrapped by the password, and a backup copy would
-  // allow offline password guessing.
+  // allow offline password guessing. The media files are decrypted.
   do {
     var values = URLResourceValues()
     values.isExcludedFromBackup = true
-    var url = vault
+    var url = folder
     try url.setResourceValues(values)
   } catch {
-    NSLog("[MemloreCore] could not exclude the vault from backups: \(error)")
+    NSLog("[MemloreCore] could not exclude the \(name) folder from backups (\(errorCode(error)))")
   }
+}
+
+/// A file-system error for the log: its text can hold a path.
+private func errorCode(_ error: Error) -> String {
+  let error = error as NSError
+  return "\(error.domain) \(error.code)"
 }
 
 /// Maps engine errors to the codes `index.ts` documents. Rust messages carry
@@ -152,6 +182,13 @@ private func toException(_ error: Error) -> Exception {
     return Exception(
       name: "MemloreMediaUnavailable", description: "This media is not available right now",
       code: "ERR_MEDIA_UNAVAILABLE")
+  case MediaError.notPreviewable:
+    return Exception(
+      name: "MemloreMediaNotPreviewable", description: "This type of file cannot be opened here",
+      code: "ERR_MEDIA_NOT_PREVIEWABLE")
+  case MediaError.noPresenter:
+    return Exception(
+      name: "MemloreIo", description: "No view controller to present the viewer", code: "ERR_IO")
   default:
     return Exception(name: "MemloreIo", description: error.localizedDescription, code: "ERR_IO")
   }
@@ -164,6 +201,24 @@ private func withEngine<T>(_ body: (MemloreEngine) throws -> T) throws -> T {
     return try body(EngineHolder.shared.get())
   } catch {
     throw toException(error)
+  }
+}
+
+/// Runs `body` with the shared engine on `queue` (`previewQueue` or
+/// `openQueue`); it settles `promise` itself unless it throws. Like
+/// `syncTickVault`, only the engine reference is taken on `engineQueue`.
+private func onMediaQueue(
+  _ queue: OperationQueue, _ promise: Promise,
+  _ body: @escaping (MemloreEngine) throws -> Void
+) {
+  queue.addOperation {
+    autoreleasepool {
+      do {
+        try body(engineQueue.sync { try EngineHolder.shared.get() })
+      } catch {
+        promise.reject(toException(error))
+      }
+    }
   }
 }
 
@@ -252,6 +307,17 @@ private func autoLockVault(done: @escaping @MainActor () -> Void) {
   }
 }
 
+/// Closes the media viewer after a reveal or the open invisible vault ended,
+/// or an entry was locked or made invisible. Call on `engineQueue` right after
+/// the engine call: an `openMedia` the engine still allowed then either has
+/// its viewer up, which this closes, or finds `dismissalCount` changed and
+/// shows nothing. A `mediaPreview` it still allowed sends no picture.
+private func dismissHiddenMedia() {
+  DispatchQueue.main.async {
+    MainActor.assumeIsolated { DeviceSecurity.dismissAll() }
+  }
+}
+
 /// `DeviceSecurity`'s background re-lock of the second lock and the invisible
 /// vault, after the flush wait. On `engineQueue`, so it runs after the saves
 /// queued before it. Both calls are infallible no-ops while the vault is
@@ -263,6 +329,7 @@ private func endLockSession(done: @escaping @MainActor () -> Void) {
         engine.lockSecondLock()
         engine.closeInvisibleVault()
       }
+      dismissHiddenMedia()
     } catch {
       NSLog("[MemloreCore] could not end the lock session: \(error)")
     }
@@ -1040,6 +1107,57 @@ public class MemloreCoreModule: Module {
       }
     }.runOnQueue(engineQueue)
 
+    AsyncFunction("listEntryMedia") { (entryId: String) throws -> [EntryMediaRecord] in
+      try withEngine { engine in
+        try engine.listEntryMedia(entryId: entryId).map { EntryMediaRecord($0) }
+      }
+    }.runOnQueue(engineQueue)
+
+    AsyncFunction("mediaPreview") { (mediaId: String, promise: Promise) in
+      MainActor.assumeIsolated {
+        let dismissals = DeviceSecurity.dismissalCount
+        onMediaQueue(previewQueue, promise) { engine in
+          let preview = try MediaBridge.preview(mediaId, engine: engine)
+          DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+              // Locked, or the lock session ended, while the picture was made.
+              if DeviceSecurity.dismissalCount != dismissals { preview.removePicture() }
+              promise.resolve(preview)
+            }
+          }
+        }
+      }
+    }.runOnQueue(.main)
+
+    // Resolves once the viewer is up.
+    AsyncFunction("openMedia") { (mediaId: String, promise: Promise) in
+      MainActor.assumeIsolated {
+        let dismissals = DeviceSecurity.dismissalCount
+        onMediaQueue(openQueue, promise) { engine in
+          let file = try MediaBridge.openableFile(mediaId, engine: engine)
+          DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+              do {
+                // Locked, or the lock session ended, while the file came.
+                guard DeviceSecurity.dismissalCount == dismissals else {
+                  throw DeviceSecurity.vaultUnlocked
+                    ? MemloreError.MediaUnavailable : MemloreError.Locked
+                }
+                // The viewer would sit above the privacy shield.
+                guard UIApplication.shared.applicationState == .active else {
+                  throw MemloreError.MediaUnavailable
+                }
+                let presenter = self.appContext?.utilities?.currentViewController()
+                try MediaViewer.present(file, from: presenter) { promise.resolve() }
+              } catch {
+                promise.reject(toException(error))
+              }
+            }
+          }
+        }
+      }
+    }.runOnQueue(.main)
+
     AsyncFunction("searchEntries") {
       (query: String, filters: SearchFiltersRecord) throws -> [SearchResultRecord] in
       let ffiFilters = SearchFiltersFfi(
@@ -1107,6 +1225,7 @@ public class MemloreCoreModule: Module {
 
     AsyncFunction("lockSecondLock") { () throws in
       try withEngine { engine in engine.lockSecondLock() }
+      dismissHiddenMedia()
     }.runOnQueue(engineQueue)
 
     AsyncFunction("changeSecondLockPassword") {
@@ -1118,6 +1237,8 @@ public class MemloreCoreModule: Module {
 
     AsyncFunction("disableSecondLock") { (password: String) throws in
       try withEngine { engine in try engine.disableSecondLock(password: password) }
+      // It ends the reveal and closes the invisible vault.
+      dismissHiddenMedia()
     }.runOnQueue(engineQueue)
 
     AsyncFunction("setSecondLockShowExistence") { (show: Bool) throws in
@@ -1136,12 +1257,14 @@ public class MemloreCoreModule: Module {
 
     AsyncFunction("setEntryLocked") { (entryId: String, locked: Bool) throws in
       try withEngine { engine in try engine.setEntryLocked(entryId: entryId, locked: locked) }
+      if locked { dismissHiddenMedia() }
     }.runOnQueue(engineQueue)
 
     AsyncFunction("setJournalLocked") { (journalId: String, locked: Bool) throws in
       try withEngine { engine in
         try engine.setJournalLocked(journalId: journalId, locked: locked)
       }
+      if locked { dismissHiddenMedia() }
     }.runOnQueue(engineQueue)
 
     AsyncFunction("openInvisibleVault") { (password: String) throws in
@@ -1150,6 +1273,7 @@ public class MemloreCoreModule: Module {
 
     AsyncFunction("closeInvisibleVault") { () throws in
       try withEngine { engine in engine.closeInvisibleVault() }
+      dismissHiddenMedia()
     }.runOnQueue(engineQueue)
 
     AsyncFunction("changeInvisibleVaultPassword") {
@@ -1167,12 +1291,14 @@ public class MemloreCoreModule: Module {
       try withEngine { engine in
         try engine.setEntryInvisible(entryId: entryId, invisible: invisible)
       }
+      if invisible { dismissHiddenMedia() }
     }.runOnQueue(engineQueue)
 
     AsyncFunction("setJournalInvisible") { (journalId: String, invisible: Bool) throws in
       try withEngine { engine in
         try engine.setJournalInvisible(journalId: journalId, invisible: invisible)
       }
+      if invisible { dismissHiddenMedia() }
     }.runOnQueue(engineQueue)
 
     // Google Drive and sync (ADR §13). The tokens, PKCE verifier and state
