@@ -54,6 +54,8 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 arch="${MEMLORE_GUARD_ARCH:?MEMLORE_GUARD_ARCH is not set}"
 codecs="$here/excluded-codecs.txt"
 allowlist="$here/appdir-usrlib-$arch.txt"
+# shellcheck source=scripts/linux/appimage-exec.sh
+source "$here/appimage-exec.sh"
 
 case "$(basename "$(dirname "$bundle_dir")")" in
   debug) mode=dev product="Memlore Dev" ;;
@@ -83,7 +85,7 @@ say "$mode $arch: $(basename "$appimage"), $(basename "$deb")"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/appimage" "$tmp/deb"
-(cd "$tmp/appimage" && "$appimage" --appimage-extract >/dev/null)
+(cd "$tmp/appimage" && extract_appimage "$appimage" "$arch")
 A="$tmp/appimage/squashfs-root"
 dpkg-deb -x "$deb" "$tmp/deb"
 D="$tmp/deb"
@@ -112,6 +114,14 @@ done < <(find "$A" -type f -print0)
 while IFS= read -r -d '' f; do
   if is_elf "$f"; then printf '%s\n' "$f" >>"$tmp/elfs-deb"; fi
 done < <(find "$D" -type f -print0)
+
+# 0. The x86_64 AppImage still has its type-2 marker: a copy zeroed for the
+# amd64 build VM (appimage-exec.sh) can never ship.
+if [ "$arch" = x86_64 ]; then
+  marker="$(appimage_marker "$appimage")"
+  [ "$marker" = "41 49 02" ] || fail "$(basename "$appimage") has \"$marker\" at offset 8, not the AppImage marker 41 49 02"
+  say "AppImage type-2 marker: $marker at offset 8"
+fi
 
 # 1. ldd: no unresolved library in any AppDir ELF.
 : >"$tmp/notfound"

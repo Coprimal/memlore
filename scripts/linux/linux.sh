@@ -60,6 +60,10 @@ APT_PACKAGES="build-essential pkg-config ca-certificates curl xz-utils procps xa
 # libheif). Every `setup` writes the libraries of their closure to
 # listings/test-only-libs.txt, which `bundle` keeps out of the AppImage.
 TEST_ONLY_PACKAGES=""
+# The packages whose GStreamer plugins a bundle may ship: the ones APT_PACKAGES
+# installs or pulls in (core, base, good, bad, x, gl). The build VMs are shared,
+# so a plugin another project installed is skipped, never staged.
+GSTREAMER_PLUGIN_PACKAGES="libgstreamer1.0-0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-x gstreamer1.0-gl"
 # The fixed update-test endpoint, exported inside the VM in
 # `bundle --mode update-test` only; never taken from the caller.
 UPDATE_TEST_ENDPOINT="http://127.0.0.1:8765/latest.json"
@@ -659,12 +663,13 @@ do_sweep() {
 # In-VM part of `bundle`: $1 target triple, $2 arch, $3 the expected
 # version, $4 productName, $5 deb package name, $6 mode (dev|rc|update-test),
 # $7 tauri.linux.conf.json's deb depends (", "-joined, for the guards), $8 the
-# fixed update-test endpoint, $9 1 to write the usr/lib allow-list (dev only).
+# fixed update-test endpoint, $9 1 to write the usr/lib allow-list (dev only),
+# ${10} the packages whose GStreamer plugins may ship.
 # The modes differ only in data: profile dir, cargo args, identity, version.
 # shellcheck disable=SC2016 # expanded inside the VM
 BUNDLE_SCRIPT='
 triple="$1"; arch="$2"; version="$3"; product="$4"; package="$5"; mode="$6"
-deb_depends="$7"; endpoint="$8"; write_allowlist="$9"
+deb_depends="$7"; endpoint="$8"; write_allowlist="$9"; plugin_packages="${10}"
 case "$mode" in dev) profile_name=debug ;; *) profile_name=release ;; esac
 profile="$CARGO_TARGET_DIR/$triple/$profile_name"
 bundle_dir="$profile/bundle"
@@ -674,6 +679,7 @@ test_only="$listings/test-only-libs.txt"
 tmp="$(mktemp -d)"
 trap '\''rm -rf "$tmp"'\'' EXIT
 fail() { echo "error: $*" >&2; exit 1; }
+source "$root/scripts/linux/appimage-exec.sh"
 
 [ -f "$codecs" ] || fail "no $codecs"
 [ -f "$test_only" ] || fail "no $test_only; run: bash scripts/linux/linux.sh $arch setup"
@@ -739,7 +745,8 @@ rm -rf "$bundle_dir/appimage" "$bundle_dir/deb"
 
 # Plugin filter (first layer): linuxdeploy copies every plugin of
 # GSTREAMER_PLUGINS_DIR and deploys its closure, so stage only the plugins the
-# bundle may ship; a left-out plugin never drags its libraries in.
+# bundle may ship; a left-out plugin never drags its libraries in. A plugin of
+# any other package (or of none) came from another project: skipped too.
 stage="$tmp/gstreamer-1.0"
 mkdir "$stage"
 left_out=""
@@ -747,12 +754,27 @@ for p in "/usr/lib/$arch-linux-gnu/gstreamer-1.0"/*; do
   [ -f "$p" ] || continue
   if never_shipped "${p##*/}"; then
     left_out="$left_out ${p##*/}"
-  else
-    ln -s "$p" "$stage/${p##*/}"
+    continue
   fi
+  owner="$(dpkg -S "$p" 2>/dev/null | sed "s/:.*//" || true)"
+  case " $plugin_packages " in
+    *" ${owner:-none} "*) ln -s "$p" "$stage/${p##*/}" ;;
+    *) echo "==> skipped foreign plugin: ${p##*/} (${owner:-no package})" ;;
+  esac
 done
 echo "==> GStreamer plugins: $(find "$stage" -mindepth 1 | wc -l) staged; left out:${left_out:- none}"
 echo "staged plugins: $(cd "$stage" && find . -mindepth 1 | sed "s|^\./||" | LC_ALL=C sort | tr "\n" " ")"
+# A needed plugin lost by the filter (a failing dpkg -S) must fail here: the
+# allow-list compare of bundle-guards.sh only sees extra files.
+[ -n "$(find "$stage" -mindepth 1 -print -quit)" ] || fail "no GStreamer plugin was staged"
+allowlist="$root/scripts/linux/appdir-usrlib-$arch.txt"
+if [ "$write_allowlist" != 1 ] && [ -f "$allowlist" ]; then
+  missing=""
+  while IFS= read -r p; do
+    [ -e "$stage/${p##*/}" ] || missing="$missing ${p##*/}"
+  done < <(grep "^usr/lib/gstreamer-1.0/" "$allowlist" || true)
+  [ -z "$missing" ] || fail "GStreamer plugins of $allowlist not staged:$missing"
+fi
 
 set -- --target "$triple" --bundles appimage,deb
 release_config="{\"build\":{\"beforeBuildCommand\":\"\"},\"bundle\":{\"createUpdaterArtifacts\":false}}"
@@ -770,6 +792,22 @@ if [ "$mode" = update-test ]; then
   export MEMLORE_UPDATE_ENDPOINT_TEST="$endpoint"
 else
   unset MEMLORE_UPDATE_ENDPOINT_TEST
+fi
+
+# The bundler zeroes the AppImage marker of linuxdeploy but not of its appimage
+# plugin, which the amd64 VM then cannot execute (appimage-exec.sh). It keeps a
+# cached plugin, so fetch it here when missing (the bundler URL) and zero it.
+plugin="$XDG_CACHE_HOME/tauri/linuxdeploy-plugin-appimage.AppImage"
+# TODO(later): pin this tool and the AppImage type2-runtime by URL + SHA256 before task 8.1 (docs/LATER.md).
+if [ "$arch" = x86_64 ]; then
+  if [ ! -f "$plugin" ]; then
+    mkdir -p "${plugin%/*}"
+    curl --proto "=https" --tlsv1.2 -sSfL -o "$plugin.part" \
+      "https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-$arch.AppImage"
+    chmod 770 "$plugin.part"
+    mv "$plugin.part" "$plugin"
+  fi
+  zero_appimage_marker "$plugin"
 fi
 
 echo "==> cargo tauri build $profile_name --target $triple ($mode)"
@@ -793,11 +831,10 @@ done
 # GOTCHA 3: drop the bundled jammy libwayland-* (they clash with a newer
 # host mesa: blank webview, EGL_BAD_PARAMETER) and repack over the same name.
 # The same repack prunes every excluded codec and test-only library (second layer).
-plugin="$XDG_CACHE_HOME/tauri/linuxdeploy-plugin-appimage.AppImage"
 [ -x "$plugin" ] || fail "no $plugin (the AppImage bundler downloads it)"
 echo "==> repacking $appimage without libwayland-*, excluded codecs and test-only libraries"
 mkdir "$tmp/repack"
-(cd "$tmp/repack" && "$appimage" --appimage-extract >/dev/null)
+(cd "$tmp/repack" && extract_appimage "$appimage" "$arch")
 provides "$tmp/repack/squashfs-root" >"$listings/appdir-before-$mode-$arch.txt"
 rm -f "$tmp"/repack/squashfs-root/usr/lib/libwayland-*
 pruned=""
@@ -819,7 +856,7 @@ rm -f "$appimage"
 
 echo "==> checking the packages"
 mkdir "$tmp/check-appimage" "$tmp/check-deb"
-(cd "$tmp/check-appimage" && "$appimage" --appimage-extract >/dev/null)
+(cd "$tmp/check-appimage" && extract_appimage "$appimage" "$arch")
 provides "$tmp/check-appimage/squashfs-root" >"$listings/appdir-after-$mode-$arch.txt"
 (cd "$tmp/check-appimage/squashfs-root" && find usr/lib ! -type d | LC_ALL=C sort) \
   >"$listings/appdir-usrlib-$mode-$arch.txt"
@@ -860,9 +897,10 @@ MEMLORE_GUARD_VERSION="$version" MEMLORE_GUARD_DEB_DEPENDS="$deb_depends" MEMLOR
 # shellcheck disable=SC2016 # expanded inside the VM
 HEADLESS_SCRIPT='
 appimage="$1"
+source "$root/scripts/linux/appimage-exec.sh"
 smoke="$(mktemp -d)"
 trap '\''rm -rf "$smoke"'\'' EXIT
-(cd "$smoke" && "$appimage" --appimage-extract >/dev/null)
+(cd "$smoke" && extract_appimage "$appimage" x86_64)
 mkdir "$smoke/config" "$smoke/data" "$smoke/cache"
 # Its own session, so the kill reaches xvfb-run, Xvfb, the app and its WebKit
 # children; no inherited stdio, so no survivor can hold the exec pipe open.
@@ -973,7 +1011,7 @@ do_bundle() {
     "$VM_BASE/listings/test-only-libs.txt" "$arch" || die "$role_name has no test-only library listing"
   sync_src
 
-  local args=("$triple" "$arch" "$version" "$product" "$package" "$mode" "$deb_depends" "$UPDATE_TEST_ENDPOINT" "$write_allowlist")
+  local args=("$triple" "$arch" "$version" "$product" "$package" "$mode" "$deb_depends" "$UPDATE_TEST_ENDPOINT" "$write_allowlist" "$GSTREAMER_PLUGIN_PACKAGES")
   local brc=0
   if [ "$mode" = dev ] && [ "$any" = 0 ]; then
     # Dev convenience: none of the four is set here, so load just those names
