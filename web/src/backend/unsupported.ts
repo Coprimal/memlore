@@ -118,6 +118,8 @@ export const QUERY_DEFAULTS: Record<string, DefaultValue> = {
   list_reminders: [],
   // Version retention is a desktop setting; the web reads history read-only (commands/versions.ts).
   get_version_retention_days: 7,
+  // The web build never transcodes video (useVideoTranscodeAvailability answers without asking).
+  get_video_transcode_availability: 'unavailable',
   // TODO(later): see docs/LATER.md - font downloads
   get_font_cache_stats: { usedBytes: 0, fontCount: 0 },
   search_google_fonts_catalog: [],
