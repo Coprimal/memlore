@@ -6,9 +6,11 @@ import {
   coerceDesignSystem,
   coerceSurfaceStyle,
   coerceCornerRadius,
+  coerceSignatureCornerRadius,
   lightModeAllowed,
   applyDesignSystem,
   applyCornerRadius,
+  applySignatureCornerRadius,
   readActiveDesignSystem,
 } from './designSystem'
 import { LIGHT_MODE_ENABLED } from './themeConfig'
@@ -175,5 +177,27 @@ describe('applyCornerRadius', () => {
     applyCornerRadius('low')
     expect(document.documentElement.classList.contains('rad-medium')).toBe(false)
     expect(document.documentElement.classList.contains('rad-high')).toBe(false)
+  })
+})
+
+describe('Signature corner radius', () => {
+  afterEach(() => {
+    document.documentElement.className = ''
+  })
+
+  it.each([undefined, 'HIGH', 1])('coerces %s to low', (value) => {
+    expect(coerceSignatureCornerRadius(value)).toBe('low')
+  })
+
+  it.each([
+    ['medium', 'rad-high sig-rad-medium'],
+    ['high', 'rad-high sig-rad-high'],
+    ['low', 'rad-high'],
+  ] as const)('applying %s leaves the Clean class alone', (level, expected) => {
+    document.documentElement.className = 'rad-high sig-rad-medium'
+
+    applySignatureCornerRadius(level)
+
+    expect(document.documentElement.className).toBe(expected)
   })
 })

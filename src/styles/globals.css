@@ -1394,6 +1394,36 @@
   border-radius: var(--button-radius);
 }
 
+/* Signature Corner radius retunes the container rungs only. Its classes are
+   `sig-rad-*`, not `rad-*`: the Clean level defaults to High and is stamped
+   under every design system. Low stamps nothing, so it stays the shipped
+   look. `--button-radius` is untouched (buttons and fields stay pills), as
+   are `xs/sm/md` so chips and tiny controls do not go blobby. The active
+   sidebar tab keeps its cutaway shape. Specificity (0,3,0) beats the
+   `.dark.surface-lumen` ladder (0,2,0): an explicit choice wins there too. */
+:root.ds-signature.sig-rad-medium {
+  --radius-lg: 0.625rem;
+  --radius-xl: 0.9rem;
+  --radius-2xl: 1.25rem;
+}
+
+:root.ds-signature.sig-rad-high {
+  --radius-lg: 0.75rem;
+  --radius-xl: 1.15rem;
+  --radius-2xl: 1.75rem;
+}
+
+/* The `card-glow` frame (dashboard cards, calendar month, tag table) carries a
+   literal 16px, today's `2xl`. At Medium and High it follows the rung; Low
+   matches no rule here and keeps the literal. */
+:root.ds-signature:is(.sig-rad-medium, .sig-rad-high) .card-glow {
+  border-radius: var(--radius-2xl);
+}
+
+:root.ds-signature:is(.sig-rad-medium, .sig-rad-high) .card-glow-inner {
+  border-radius: calc(var(--radius-2xl) - 1px);
+}
+
 /* Signature runs only the *field* half of the sweep above, and runs it
    unconditionally against its own `--button-radius` (the 9999px pill in
    `:root`), so every text field, `PasswordInput`, `ComboBox` and bare modal
