@@ -9782,6 +9782,79 @@ pub fn update_media_thumbnail_path(
     Ok(())
 }
 
+/// Repair absolute media paths that no longer point into `media_dir`.
+///
+/// iOS moves the app container between installs, so the paths stored in
+/// `media` go stale while the files keep their names. The phone calls this at
+/// unlock; the desktop never does. Per row:
+/// - `storage_path` outside `media_dir`: rewritten when `media_dir` holds a
+///   file of that name; otherwise emptied when the cloud has a copy
+///   (`'uploaded'` with a `cloud_path`), so the row falls back to it;
+///   otherwise the whole row, thumbnail included, is left as it is, because
+///   the path is the only trace of an original that never reached the cloud.
+/// - `thumbnail_path` outside `media_dir`: rewritten the same way, else `NULL`.
+///
+/// A cloud-only row (`storage_path = ''`) keeps its empty `storage_path` and
+/// only has its cached thumbnail repaired. Runs in one transaction and returns
+/// the number of rows changed (0 on a second call).
+///
+/// `media_dir` must be an absolute path to an existing directory; otherwise
+/// nothing is changed and 0 is returned, because every file would look missing.
+pub fn rebase_media_paths(conn: &Connection, media_dir: &std::path::Path) -> Result<usize> {
+    if !media_dir.is_absolute() || !media_dir.is_dir() {
+        return Ok(0);
+    }
+
+    // The file of the same name inside `media_dir`, if there is one.
+    let find_in_media_dir = |stale: &str| -> Option<String> {
+        let candidate = media_dir.join(std::path::Path::new(stale).file_name()?);
+        candidate
+            .is_file()
+            .then(|| candidate.to_string_lossy().into_owned())
+    };
+    let is_stale =
+        |path: &str| !path.is_empty() && !std::path::Path::new(path).starts_with(media_dir);
+
+    let tx = conn.unchecked_transaction()?;
+    let rows = {
+        let mut stmt = tx.prepare(&format!("SELECT {MEDIA_COLUMNS} FROM media"))?;
+        let mapped = stmt.query_map([], row_to_media)?;
+        mapped.collect::<Result<Vec<_>>>()?
+    };
+
+    let mut changed = 0;
+    for media in rows {
+        let storage_stale = is_stale(&media.storage_path);
+        let thumbnail_stale = media.thumbnail_path.as_deref().is_some_and(is_stale);
+        if !storage_stale && !thumbnail_stale {
+            continue;
+        }
+
+        let storage_path = if !storage_stale {
+            media.storage_path
+        } else if let Some(found) = find_in_media_dir(&media.storage_path) {
+            found
+        } else if media.upload_status == "uploaded"
+            && media.cloud_path.as_deref().is_some_and(|p| !p.is_empty())
+        {
+            String::new()
+        } else {
+            continue;
+        };
+        let thumbnail_path = if thumbnail_stale {
+            media.thumbnail_path.as_deref().and_then(find_in_media_dir)
+        } else {
+            media.thumbnail_path
+        };
+        changed += tx.execute(
+            "UPDATE media SET storage_path = ?1, thumbnail_path = ?2 WHERE id = ?3",
+            rusqlite::params![storage_path, thumbnail_path, media.id],
+        )?;
+    }
+    tx.commit()?;
+    Ok(changed)
+}
+
 /// Set (or clear) the `awaiting_compression` hold flag on a media row. While
 /// set, the row is excluded from `list_pending_uploads` so the ORIGINAL is not
 /// uploaded before the background compression worker has swapped in the
@@ -17847,6 +17920,76 @@ mod tests {
         // Hold cleared → now uploadable.
         let pending = list_pending_uploads(&conn).unwrap();
         assert!(pending.iter().any(|p| p.id == m.id));
+    }
+
+    /// iOS moves the app container, so stored absolute paths go stale. The
+    /// repair must never drop the path of an original the cloud does not have.
+    #[test]
+    fn rebase_media_paths_repairs_stale_container_paths_and_keeps_pending_uploads() {
+        let conn = setup();
+        let jid = make_journal(&conn, "J");
+        let eid = make_entry(&conn, &jid, "E", "body");
+        let old_dir = tempfile::tempdir().unwrap();
+        let new_dir = tempfile::tempdir().unwrap();
+        let stale_media = |name: &str| {
+            let m = make_media(&conn, &eid);
+            let path = old_dir.path().join(format!("{name}.jpg"));
+            let thumb = old_dir.path().join(format!("{name}.thumb.jpg"));
+            update_media_storage_path(&conn, &m.id, path.to_str().unwrap()).unwrap();
+            update_media_thumbnail_path(&conn, &m.id, thumb.to_str()).unwrap();
+            m.id
+        };
+
+        // Its files moved along with the container.
+        let moved = stale_media("moved");
+        let moved_path = new_dir.path().join("moved.jpg");
+        let moved_thumb = new_dir.path().join("moved.thumb.jpg");
+        std::fs::write(&moved_path, b"original").unwrap();
+        std::fs::write(&moved_thumb, b"thumb").unwrap();
+        // No local file, but the cloud has a copy.
+        let uploaded = stale_media("uploaded");
+        mark_media_uploaded(&conn, &uploaded, "device1/media/uploaded", 1_000_000).unwrap();
+        // Cloud-only: no original here, but its cached thumbnail moved along.
+        let cloud_only = stale_media("cloud-only");
+        let cloud_only_thumb = new_dir.path().join("cloud-only.thumb.jpg");
+        std::fs::write(&cloud_only_thumb, b"thumb").unwrap();
+        update_media_storage_path(&conn, &cloud_only, "").unwrap();
+        mark_media_uploaded(&conn, &cloud_only, "device1/media/cloud-only", 1_000_000).unwrap();
+        // No local file and no cloud copy.
+        let pending = stale_media("pending");
+        let pending_before = get_media(&conn, &pending).unwrap().unwrap();
+
+        // An unusable media dir proves nothing about the files: change nothing.
+        let uploaded_before = get_media(&conn, &uploaded).unwrap().unwrap();
+        let missing_dir = new_dir.path().join("missing");
+        assert_eq!(rebase_media_paths(&conn, &missing_dir).unwrap(), 0);
+        let row = get_media(&conn, &uploaded).unwrap().unwrap();
+        assert_eq!(row.storage_path, uploaded_before.storage_path);
+        assert_eq!(row.thumbnail_path, uploaded_before.thumbnail_path);
+
+        assert_eq!(rebase_media_paths(&conn, new_dir.path()).unwrap(), 3);
+
+        let row = get_media(&conn, &moved).unwrap().unwrap();
+        assert_eq!(row.storage_path, moved_path.to_str().unwrap());
+        assert_eq!(row.thumbnail_path.as_deref(), moved_thumb.to_str());
+        assert_eq!(row.upload_status, "pending");
+
+        let row = get_media(&conn, &uploaded).unwrap().unwrap();
+        assert_eq!(row.storage_path, "");
+        assert_eq!(row.thumbnail_path, None);
+        assert_eq!(row.upload_status, "uploaded");
+        assert_eq!(row.cloud_path.as_deref(), Some("device1/media/uploaded"));
+
+        let row = get_media(&conn, &cloud_only).unwrap().unwrap();
+        assert_eq!(row.storage_path, "");
+        assert_eq!(row.thumbnail_path.as_deref(), cloud_only_thumb.to_str());
+
+        let row = get_media(&conn, &pending).unwrap().unwrap();
+        assert_eq!(row.storage_path, pending_before.storage_path);
+        assert_eq!(row.thumbnail_path, pending_before.thumbnail_path);
+        assert_eq!(row.upload_status, "pending");
+
+        assert_eq!(rebase_media_paths(&conn, new_dir.path()).unwrap(), 0);
     }
 
     #[test]
