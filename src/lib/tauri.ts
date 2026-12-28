@@ -1906,12 +1906,13 @@ export type ExportScope =
   | { kind: 'journal'; journal_id: string }
   | { kind: 'date_range'; start: number; end: number }
 
+/** Field names as the backend sends them (`ops::backup::ExportSummary`, snake_case). */
 export interface ExportSummary {
-  entryCount: number
-  journalCount: number
-  tagCount: number
-  mediaCount: number
-  mediaSkipped: number
+  entry_count: number
+  journal_count: number
+  tag_count: number
+  media_count: number
+  media_skipped: number
 }
 
 export const exportData = (
