@@ -4015,6 +4015,7 @@ dependencies = [
  "urlencoding",
  "uuid",
  "whatlang",
+ "windows-sys 0.61.2",
  "wiremock",
  "yrs",
  "zeroize",

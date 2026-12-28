@@ -4126,6 +4126,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "Windows plan task 4.7")]
     fn export_media_to_path_copies_bytes() {
         let conn = setup_db();
         let src_dir = home_tempdir();
@@ -4140,6 +4141,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "Windows plan task 4.7")]
     fn export_media_to_path_errors_when_storage_path_missing() {
         let conn = setup_db();
         let jid = crate::db::create_journal(&conn, "J3", None).unwrap().id;
@@ -4216,6 +4218,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "Windows plan task 4.7")]
     fn export_media_to_path_rejects_missing_parent_dir() {
         let conn = setup_db();
         let home = std::env::var("HOME").unwrap();
@@ -4234,6 +4237,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn export_media_to_path_rejects_symlink_destination() {
         let conn = setup_db();
@@ -4276,6 +4280,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "Windows plan task 4.7")]
     fn export_media_to_path_rejects_ssh_dir() {
         let conn = setup_db();
         let home = std::env::var("HOME").unwrap();

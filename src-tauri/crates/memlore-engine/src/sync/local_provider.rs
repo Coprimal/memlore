@@ -1032,7 +1032,9 @@ mod tests {
             .await
             .unwrap();
         let path = dir.path().join("dev-a/entries/eid1.bin");
-        std::fs::File::open(&path)
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
             .unwrap()
             .set_times(
                 std::fs::FileTimes::new()

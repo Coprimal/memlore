@@ -68,7 +68,7 @@ pub fn mcp_socket_path(home: &Path, id: &str) -> PathBuf {
 /// Linux MCP socket: `$XDG_DATA_HOME/<id>/mcp.sock`, or
 /// `<home>/.local/share/<id>/mcp.sock` when `XDG_DATA_HOME` is unset, empty
 /// or relative (the XDG spec says to ignore a relative value). Same folder as
-/// Tauri's app data dir on Linux. Pure, so it is tested on every OS.
+/// Tauri's app data dir on Linux. Pure, so it is tested on macOS too.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn linux_mcp_socket_path(home: &Path, xdg_data_home: Option<&Path>, id: &str) -> PathBuf {
     let data_home = match xdg_data_home {
@@ -175,7 +175,9 @@ mod tests {
     }
 
     /// Guards that the bridge finds the server's socket on Linux: both go
-    /// through `default_mcp_socket_path`, which uses this formula.
+    /// through `default_mcp_socket_path`, which uses this formula. Unix only:
+    /// `/data/xdg` is not an absolute path on Windows.
+    #[cfg(unix)]
     #[test]
     fn linux_mcp_socket_path_follows_xdg_data_home() {
         let home = Path::new("/home/someone");

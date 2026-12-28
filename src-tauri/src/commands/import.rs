@@ -7739,6 +7739,7 @@ span.sPaint {{color: #c41e3a}}
         let symlink_target = outside.path().join("target.bin");
         fs::write(&symlink_target, b"symlink-target").unwrap();
         let leaf_link = media_root.path().join("leaf-link.bin");
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&symlink_target, &leaf_link).unwrap();
 
         let manifest = media_root
@@ -7775,6 +7776,7 @@ span.sPaint {{color: #c41e3a}}
             symlink_target.exists(),
             "symlink targets outside media_root must survive"
         );
+        #[cfg(unix)]
         assert!(
             leaf_link.exists(),
             "leaf symlinks must not be followed or deleted"
@@ -7939,6 +7941,7 @@ span.sPaint {{color: #c41e3a}}
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn stage_apple_resources_rejects_post_scan_leaf_symlink_to_outside() {
         let export = tempfile::tempdir().unwrap();
@@ -8800,6 +8803,7 @@ span.sPaint {{color: #c41e3a}}
         assert!(!dest.exists(), "refused dest must not be written");
     }
 
+    #[cfg(unix)]
     #[test]
     fn write_apple_journal_import_report_refuses_dest_under_source_symlink_prefix() {
         let tmp = tempfile::tempdir().unwrap();
@@ -10102,6 +10106,7 @@ mod apple_journal_import_tests {
         count
     }
 
+    #[cfg(unix)]
     fn peak_rss_bytes() -> Option<u64> {
         let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
         let rc = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
@@ -10117,6 +10122,11 @@ mod apple_journal_import_tests {
         {
             Some((usage.ru_maxrss as u64).saturating_mul(1024))
         }
+    }
+
+    #[cfg(not(unix))]
+    fn peak_rss_bytes() -> Option<u64> {
+        None
     }
 
     fn macos_heic_decode_sample(scan: &AppleJournalFolder) -> Option<bool> {
@@ -10147,6 +10157,7 @@ mod apple_journal_import_tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn classify_export_disk_fails_closed_on_unreadable_subtree() {
         let tmp = tempfile::tempdir().unwrap();

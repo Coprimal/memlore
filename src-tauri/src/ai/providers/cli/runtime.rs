@@ -402,10 +402,12 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::time::Duration;
 
     // Not `-lc`: a login shell sources the user's profile (e.g. a conda
     // hook), which can take seconds under load and trip the poll caps.
+    #[cfg(unix)]
     fn bash() -> Command {
         let mut c = Command::new("/bin/bash");
         c.arg("-c");
@@ -424,6 +426,7 @@ mod tests {
         assert!(msg.contains("/opt/homebrew/bin") || msg.contains("/usr/local/bin"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn resolve_binary_finds_bash() {
         // bash is virtually guaranteed on dev machines and CI.
@@ -431,6 +434,7 @@ mod tests {
         assert!(p.is_absolute(), "resolved path must be absolute: {p:?}");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn spawn_jsonl_forwards_events_and_completes() {
         let mut cmd = bash();
@@ -453,6 +457,7 @@ mod tests {
         assert_eq!(events[1]["a"].as_i64(), Some(2));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn spawn_jsonl_skips_malformed_lines() {
         let mut cmd = bash();
@@ -475,6 +480,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn spawn_jsonl_cancellation_kills_child() {
         let mut cmd = bash();
@@ -582,6 +588,7 @@ mod tests {
     /// Regression: a CLI that writes more stdout after the handler stopped
     /// early (`Ok(false)`) must not die of SIGPIPE and turn a successful
     /// turn into "CLI exited with code …".
+    #[cfg(unix)]
     #[tokio::test]
     async fn spawn_jsonl_early_stop_tolerates_trailing_stdout() {
         let mut cmd = bash();
@@ -591,6 +598,7 @@ mod tests {
         assert!(result.is_ok(), "expected Ok(()), got {result:?}");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn spawn_jsonl_nonzero_exit_includes_stderr() {
         let mut cmd = bash();
@@ -609,6 +617,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn spawn_jsonl_handler_returning_false_stops_loop() {
         let mut cmd = bash();
@@ -629,6 +638,7 @@ mod tests {
         assert_eq!(count, 1);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn spawn_jsonl_writes_stdin_body() {
         let mut cmd = bash();
@@ -654,6 +664,7 @@ mod tests {
     /// the child fills stdout before it finishes reading. With the
     /// concurrent-writer fix, a body larger than the typical 64 KiB
     /// pipe buffer must round-trip cleanly.
+    #[cfg(unix)]
     #[tokio::test]
     async fn spawn_jsonl_handles_prompt_larger_than_pipe_buffer() {
         // 256 KiB body — well past macOS / Linux pipe buffer sizes.

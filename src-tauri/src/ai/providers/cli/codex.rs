@@ -424,6 +424,7 @@ fn extract_error_msg(evt: &Value) -> String {
 mod tests {
     use super::*;
     use crate::ai::provider::MessageRole;
+    #[cfg(unix)]
     use std::io::Write;
 
     fn msg(role: MessageRole, content: &str) -> Message {
@@ -433,6 +434,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn shell_escape(s: &str) -> String {
         format!("'{}'", s.replace('\'', "'\\''"))
     }
@@ -441,6 +443,7 @@ mod tests {
     /// the parser. `stdout_lines` are echoed before exit; if
     /// `last_message_text` is `Some`, the script also writes that
     /// string to the path passed via `--output-last-message`.
+    #[cfg(unix)]
     fn write_codex_stub(
         tmp: &tempfile::TempDir,
         stdout_lines: &[&str],
@@ -479,6 +482,7 @@ done"#
         path
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn chat_forwards_agent_message_text() {
         let tmp = tempfile::tempdir().unwrap();
@@ -500,6 +504,7 @@ done"#
         assert_eq!(out, "hello from codex");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn chat_falls_back_to_output_file_when_no_agent_message() {
         let tmp = tempfile::tempdir().unwrap();
@@ -520,6 +525,7 @@ done"#
         assert_eq!(out, "fallback answer from file");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn chat_surfaces_auth_failure_with_friendly_message() {
         let tmp = tempfile::tempdir().unwrap();
@@ -545,6 +551,7 @@ done"#
         }
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn chat_surfaces_model_unavailable_with_hint() {
         let tmp = tempfile::tempdir().unwrap();
@@ -568,6 +575,7 @@ done"#
         }
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn chat_ignores_unknown_top_level_event_types() {
         // Defensive parser: unknown top-level event types must not
@@ -597,6 +605,7 @@ done"#
     /// item.completed surfaces anyway (MCP server in user config,
     /// model hallucinating an unsandboxed call, schema drift), the
     /// provider must abort rather than silently relay the answer.
+    #[cfg(unix)]
     #[tokio::test]
     async fn chat_aborts_when_cli_emits_command_executed_item() {
         let tmp = tempfile::tempdir().unwrap();
@@ -624,6 +633,7 @@ done"#
         }
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn chat_aborts_when_cli_emits_mcp_tool_call_item() {
         let tmp = tempfile::tempdir().unwrap();
@@ -648,6 +658,7 @@ done"#
     /// Empty reply on a clean stream must surface as a typed error
     /// so the UI doesn't show a blank assistant message with no
     /// explanation.
+    #[cfg(unix)]
     #[tokio::test]
     async fn chat_errors_on_empty_reply() {
         let tmp = tempfile::tempdir().unwrap();
@@ -675,6 +686,7 @@ done"#
 
     /// turn.completed with status=failed must surface as a fatal,
     /// not be treated as clean.
+    #[cfg(unix)]
     #[tokio::test]
     async fn chat_surfaces_failed_turn_completed() {
         let tmp = tempfile::tempdir().unwrap();

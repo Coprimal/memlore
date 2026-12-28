@@ -327,6 +327,7 @@ impl ClaudeCliProvider {
 mod tests {
     use super::*;
     use crate::ai::provider::MessageRole;
+    #[cfg(unix)]
     use std::io::Write;
 
     fn msg(role: MessageRole, content: &str) -> Message {
@@ -338,6 +339,7 @@ mod tests {
 
     /// Build a temporary `claude`-replacement script that emits a canned
     /// stream-json sequence on stdout and exits cleanly.
+    #[cfg(unix)]
     fn write_stub_script(tmp_dir: &tempfile::TempDir, stdout_lines: &[&str]) -> std::path::PathBuf {
         let path = tmp_dir.path().join("claude-stub");
         let mut f = std::fs::File::create(&path).unwrap();
@@ -353,10 +355,12 @@ mod tests {
         path
     }
 
+    #[cfg(unix)]
     fn shell_escape(s: &str) -> String {
         format!("'{}'", s.replace('\'', "'\\''"))
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn chat_aggregates_text_deltas() {
         let tmp = tempfile::tempdir().unwrap();
@@ -379,6 +383,7 @@ mod tests {
         assert_eq!(out, "hello world");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn chat_surfaces_auth_failure_with_friendly_message() {
         let tmp = tempfile::tempdir().unwrap();
@@ -403,6 +408,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn chat_aborts_when_cli_emits_tool_use_block() {
         // Privacy invariant: even though we pass `--tools ""`, a future
@@ -431,6 +437,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn chat_aborts_when_cli_emits_server_tool_use_block() {
         // Same invariant for the `server_tool_use` block (web_search /

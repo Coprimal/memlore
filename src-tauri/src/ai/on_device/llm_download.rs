@@ -918,6 +918,10 @@ mod tests {
         all(target_os = "linux", target_arch = "aarch64"),
         ignore = "no llama-server catalog asset for linux/aarch64 yet (Linux plan); see docs/LATER.md"
     )]
+    #[cfg_attr(
+        all(windows, target_arch = "aarch64"),
+        ignore = "Windows plan task 4.6"
+    )]
     async fn ensure_server_binary_extracts_and_is_idempotent() {
         let tmp = tempfile::tempdir().unwrap();
         let mgr = manager(&tmp);
@@ -996,6 +1000,10 @@ mod tests {
     #[cfg_attr(
         all(target_os = "linux", target_arch = "aarch64"),
         ignore = "no llama-server catalog asset for linux/aarch64 yet (Linux plan); see docs/LATER.md"
+    )]
+    #[cfg_attr(
+        all(windows, target_arch = "aarch64"),
+        ignore = "Windows plan task 4.6"
     )]
     async fn ensure_server_binary_error_state_and_no_binary() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1370,13 +1378,17 @@ mod tests {
         }
 
         // Drive it through the manager end-to-end too: binary_path()
-        // resolves and is_binary_installed() is true.
-        let mgr = LlmAssetManager::new(tmp.path().to_path_buf());
-        assert_eq!(mgr.binary_path(), dest_binary);
-        assert!(
-            mgr.is_binary_installed(),
-            "is_binary_installed() must be true once llama-server exists at binary_path()"
-        );
+        // resolves and is_binary_installed() is true. Unix only: on Windows
+        // binary_path() is llama-server.exe, which no .tar.gz asset ships.
+        #[cfg(unix)]
+        {
+            let mgr = LlmAssetManager::new(tmp.path().to_path_buf());
+            assert_eq!(mgr.binary_path(), dest_binary);
+            assert!(
+                mgr.is_binary_installed(),
+                "is_binary_installed() must be true once llama-server exists at binary_path()"
+            );
+        }
     }
 
     // ─── 8c. tar.gz single-member extraction (kept for a future standalone

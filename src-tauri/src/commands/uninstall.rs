@@ -750,12 +750,22 @@ mod tests {
 
     const ID: &str = "app.memlore";
 
+    /// `p` as an absolute path on this OS. Without a drive, Windows treats
+    /// `/Users/…` as relative and every reject test would pass vacuously.
+    fn abs(p: &str) -> PathBuf {
+        PathBuf::from(if cfg!(windows) {
+            format!("C:{p}")
+        } else {
+            p.to_owned()
+        })
+    }
+
     fn home() -> PathBuf {
-        PathBuf::from("/Users/tester")
+        abs("/Users/tester")
     }
 
     fn temp() -> PathBuf {
-        PathBuf::from("/var/folders/ab/T")
+        abs("/var/folders/ab/T")
     }
 
     // ── is_safe_data_path ────────────────────────────────────────────────────
@@ -774,7 +784,7 @@ mod tests {
             "/Users/tester/.local/share/app.memlore",
         ] {
             assert!(
-                is_safe_data_path(Path::new(p), &home(), ID),
+                is_safe_data_path(&abs(p), &home(), ID),
                 "must accept real data path {p}"
             );
         }
@@ -794,10 +804,7 @@ mod tests {
             "/tmp/app.memlore",
             "/Users/other/Library/Caches/app.memlore",
         ] {
-            assert!(
-                !is_safe_data_path(Path::new(p), &home(), ID),
-                "must reject {p}"
-            );
+            assert!(!is_safe_data_path(&abs(p), &home(), ID), "must reject {p}");
         }
     }
 
@@ -805,13 +812,13 @@ mod tests {
     fn rejects_paths_whose_leaf_is_not_exactly_an_owned_name() {
         // A sibling directory in the very same parent must not qualify.
         assert!(!is_safe_data_path(
-            Path::new("/Users/tester/Library/Caches/com.apple.Safari"),
+            &abs("/Users/tester/Library/Caches/com.apple.Safari"),
             &home(),
             ID
         ));
         // Nor may a *child* of a real target sneak past on its parent's name.
         assert!(!is_safe_data_path(
-            Path::new("/Users/tester/Library/Application Support/app.memlore/media"),
+            &abs("/Users/tester/Library/Application Support/app.memlore/media"),
             &home(),
             ID
         ));
@@ -838,7 +845,7 @@ mod tests {
             ID
         ));
         assert!(!is_safe_data_path(
-            Path::new("/Users/tester/Library/../../../etc/app.memlore"),
+            &abs("/Users/tester/Library/../../../etc/app.memlore"),
             &home(),
             ID
         ));
@@ -847,7 +854,7 @@ mod tests {
     #[test]
     fn rejects_empty_identifier() {
         assert!(!is_safe_data_path(
-            Path::new("/Users/tester/Library/Caches/anything"),
+            &abs("/Users/tester/Library/Caches/anything"),
             &home(),
             ""
         ));
@@ -858,7 +865,7 @@ mod tests {
         // `strip_prefix` is component-wise, so /Users/tester2 must not match
         // home=/Users/tester. Guards the classic textual-prefix trap.
         assert!(!is_safe_data_path(
-            Path::new("/Users/tester2/Library/Caches/app.memlore"),
+            &abs("/Users/tester2/Library/Caches/app.memlore"),
             &home(),
             ID
         ));
@@ -898,7 +905,7 @@ mod tests {
         ));
         // Same leaf, different directory.
         assert!(!is_safe_temp_path(
-            Path::new("/Users/tester/memlore-import-media"),
+            &abs("/Users/tester/memlore-import-media"),
             &temp()
         ));
     }
@@ -906,22 +913,21 @@ mod tests {
     // ── is_safe_bundle_path / bundle_root_from_exe ───────────────────────────
 
     #[test]
+    #[cfg_attr(windows, ignore = "Windows plan task 4.8")]
     fn rejects_translocated_and_misnamed_bundles() {
-        assert!(!is_safe_bundle_path(Path::new(
+        assert!(!is_safe_bundle_path(&abs(
             "/private/var/folders/ab/AppTranslocation/1234/d/Memlore.app"
         )));
-        assert!(!is_safe_bundle_path(Path::new("/Applications/Safari.app")));
-        assert!(!is_safe_bundle_path(Path::new("/Memlore.app")));
+        assert!(!is_safe_bundle_path(&abs("/Applications/Safari.app")));
+        assert!(!is_safe_bundle_path(&abs("/Memlore.app")));
         assert!(!is_safe_bundle_path(Path::new("relative/Memlore.app")));
     }
 
     #[test]
     fn bundle_root_walks_up_from_the_executable() {
         assert_eq!(
-            bundle_root_from_exe(Path::new(
-                "/Applications/Memlore.app/Contents/MacOS/Memlore"
-            )),
-            Some(PathBuf::from("/Applications/Memlore.app"))
+            bundle_root_from_exe(&abs("/Applications/Memlore.app/Contents/MacOS/Memlore")),
+            Some(abs("/Applications/Memlore.app"))
         );
     }
 
@@ -929,7 +935,7 @@ mod tests {
     fn bundle_root_is_none_for_a_dev_build() {
         // `pnpm tauri dev` — the UI must never offer to delete this.
         assert_eq!(
-            bundle_root_from_exe(Path::new(
+            bundle_root_from_exe(&abs(
                 "/Users/tester/git/Memlore/src-tauri/target/debug/memlore"
             )),
             None
@@ -939,7 +945,7 @@ mod tests {
     #[test]
     fn bundle_root_is_none_when_translocated() {
         assert_eq!(
-            bundle_root_from_exe(Path::new(
+            bundle_root_from_exe(&abs(
                 "/private/var/folders/ab/AppTranslocation/1234/d/Memlore.app/Contents/MacOS/Memlore"
             )),
             None
