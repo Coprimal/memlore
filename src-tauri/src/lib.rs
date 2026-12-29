@@ -473,12 +473,12 @@ pub fn run() {
 
             // Start the background video-compression queue. Videos are
             // inserted immediately and transcoded off the UI path by this
-            // worker; its startup sweep re-enqueues any row still held at
-            // `awaiting_compression = 1` after a crash. Managed as state so
-            // the ingest commands can enqueue jobs and CloseRequested can
-            // stop it.
+            // worker; its sweep after each unlock re-enqueues any row still
+            // held at `awaiting_compression = 1` by an earlier run. Managed as
+            // state so the ingest commands can enqueue jobs and the quit paths
+            // can stop it.
             let compression_queue =
-                commands::compression::CompressionQueue::start(app.handle().clone());
+                commands::compression::CompressionQueue::start(app.handle().clone(), &data_dir);
             app.manage(compression_queue);
 
             // Traffic lights: config `trafficLightPosition` is gone (tao would
@@ -1063,6 +1063,8 @@ pub fn run() {
             // idempotent. It deliberately does NOT need a runtime handle — it
             // signals the process group directly. (`Drop` on the manager is the
             // defensive backup; this hook is the primary app-exit path.)
+            // TODO(later): Cmd+Q on macOS emits only `Exit`, so neither call below
+            // runs then; see docs/LATER.md "Quit and uninstall cleanup".
             if let tauri::RunEvent::ExitRequested { .. } = event {
                 if let Some(mgr) =
                     app.try_state::<std::sync::Arc<ai::on_device::server::LlamaServerManager>>()
@@ -1072,6 +1074,14 @@ pub fn run() {
                 if let Some(mgr) = app.try_state::<std::sync::Arc<mcp::server::McpServerManager>>()
                 {
                     mgr.stop_sync();
+                }
+            }
+            // `Exit`, not `ExitRequested`: Cmd+Q on macOS emits only `Exit`.
+            if let tauri::RunEvent::Exit = event {
+                if let Some(queue) =
+                    app.try_state::<std::sync::Arc<commands::compression::CompressionQueue>>()
+                {
+                    queue.stop();
                 }
             }
         });

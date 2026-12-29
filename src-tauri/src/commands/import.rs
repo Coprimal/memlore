@@ -3560,8 +3560,8 @@ fn import_apple_journal_folder(
 
 /// Hand collected video-compression jobs to the background worker. Rows were
 /// already flagged `awaiting_compression` in the import transaction; if the
-/// queue is unavailable (tests, no Tauri context) the startup resume sweep
-/// picks them up instead, so the hold is never permanent.
+/// queue is unavailable (tests, no Tauri context) the resume sweep after the
+/// next unlock picks them up instead, so the hold is never permanent.
 fn enqueue_import_video_compression(
     app: Option<&AppHandle>,
     jobs: Vec<crate::commands::compression::CompressionJob>,

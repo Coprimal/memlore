@@ -738,6 +738,8 @@ fn spawn_reaper(targets: &[PathBuf], log_path: &Path) -> Result<(), String> {
 /// after the reaper starts. All are best-effort: a missing state just means
 /// that subsystem never started.
 fn stop_background_workers(app: &AppHandle) {
+    // TODO(later): the next three are managed as `Arc<_>`, so these lookups find
+    // nothing; see docs/LATER.md "Quit and uninstall cleanup".
     if let Some(s) = app.try_state::<crate::sync::scheduler::SyncScheduler>() {
         s.stop();
     }
