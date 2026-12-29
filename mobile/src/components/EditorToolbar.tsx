@@ -1,5 +1,14 @@
 import { type SFSymbol, SymbolView } from 'expo-symbols';
-import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import {
+  ActionSheetIOS,
+  ActivityIndicator,
+  Alert,
+  Pressable,
+  ScrollView,
+  Text,
+  View,
+} from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { EntryEditorHandle, Format, FormatState } from '@/editor/EntryEditorDom';
@@ -20,12 +29,28 @@ const BUTTONS: { format: ToggleFormat; symbol: SFSymbol; label: TKey }[] = [
   { format: 'blockquote', symbol: 'text.quote', label: 'editor:slash.quote' },
 ];
 
+/** How long an attach runs before its spinner shows. */
+const SPINNER_DELAY_MS = 150;
+
+type Props = {
+  state: FormatState;
+  exec: EntryEditorHandle['exec'];
+  /** An attach runs: the attach button waits. */
+  adding: boolean;
+  cameraAvailable: boolean;
+  /** Called once the action sheet has gone, so a picker can be presented. */
+  onPickMedia: () => void;
+  onCaptureMedia: () => void;
+};
+
 /**
- * The formatting bar above the keyboard while the editor is focused. Its
+ * The formatting bar above the keyboard while the editor is focused, and at the
+ * bottom of the screen while an attach runs without the keyboard. Its
  * buttons are `Pressable`s, which never become first responder, so a press
- * leaves the WebView focused (and its keyboard up) and only sends `exec`.
+ * leaves the WebView focused (and its keyboard up) and only sends `exec`. The
+ * attach button stays outside the scrolling row, so it always shows.
  */
-export function EditorToolbar(props: { state: FormatState; exec: EntryEditorHandle['exec'] }) {
+export function EditorToolbar(props: Props) {
   const { state, exec } = props;
 
   const editLink = () => {
@@ -53,8 +78,24 @@ export function EditorToolbar(props: { state: FormatState; exec: EntryEditorHand
     );
   };
 
+  /** The sheet can outlive this bar (it may take the editor's focus). */
+  const attach = () => {
+    const { cameraAvailable, onPickMedia, onCaptureMedia } = props;
+    const options = [t('mobile.media.photo_library')];
+    if (cameraAvailable) options.push(t('mobile.media.camera'));
+    options.push(t('common:confirm_dialog.cancel'));
+    ActionSheetIOS.showActionSheetWithOptions(
+      { options, cancelButtonIndex: options.length - 1 },
+      (index) => {
+        // iOS calls back once the sheet is dismissed; one frame more to be sure.
+        if (index === 0) requestAnimationFrame(onPickMedia);
+        else if (index === 1 && cameraAvailable) requestAnimationFrame(onCaptureMedia);
+      },
+    );
+  };
+
   return (
-    <View style={styles.bar}>
+    <View style={[styles.bar, !state.focused && styles.atBottom]}>
       {/* TODO(later): the buttons overflow narrow phones (docs/LATER.md "Mobile M3a notes"). */}
       <ScrollView
         horizontal
@@ -80,6 +121,7 @@ export function EditorToolbar(props: { state: FormatState; exec: EntryEditorHand
           onPress={editLink}
         />
       </ScrollView>
+      <AttachButton adding={props.adding} onPress={attach} />
       <Pressable
         testID="toolbar-done"
         accessibilityRole="button"
@@ -122,13 +164,63 @@ function ToolbarButton(props: {
   );
 }
 
-const styles = StyleSheet.create((theme) => ({
+/** Dims at once while an attach runs; the spinner and its text come after a moment. */
+function AttachButton(props: { adding: boolean; onPress: () => void }) {
+  const { theme } = useUnistyles();
+  const { adding } = props;
+  const spinner = useDelayed(adding, SPINNER_DELAY_MS);
+  return (
+    <Pressable
+      testID="toolbar-attach"
+      accessibilityRole="button"
+      accessibilityLabel={adding ? t('mobile.media.adding') : t('mobile.media.attach')}
+      accessibilityState={{ disabled: adding, busy: adding }}
+      disabled={adding}
+      onPress={props.onPress}
+      style={({ pressed }) => [
+        styles.button,
+        pressed && styles.buttonPressed,
+        adding && !spinner && styles.buttonBusy,
+        spinner && styles.buttonAdding,
+      ]}
+    >
+      {spinner ? (
+        <>
+          <ActivityIndicator color={theme.colors.fgSecondary} />
+          <Text style={styles.addingLabel}>{t('mobile.media.adding')}</Text>
+        </>
+      ) : (
+        <SymbolView name="photo.badge.plus" tintColor={theme.colors.fg} size={20} />
+      )}
+    </Pressable>
+  );
+}
+
+/** `on`, but only once it has stayed true for `ms`. */
+function useDelayed(on: boolean, ms: number): boolean {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    if (!on) {
+      setShown(false);
+      return;
+    }
+    const timer = setTimeout(() => setShown(true), ms);
+    return () => clearTimeout(timer);
+  }, [on, ms]);
+  return on && shown;
+}
+
+const styles = StyleSheet.create((theme, rt) => ({
   bar: {
     flexDirection: 'row',
     alignItems: 'center',
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: theme.colors.borderSubtle,
     backgroundColor: theme.colors.panel2,
+  },
+  // No keyboard under it: keep it above the home indicator.
+  atBottom: {
+    paddingBottom: rt.insets.bottom,
   },
   buttons: {
     alignItems: 'center',
@@ -147,6 +239,19 @@ const styles = StyleSheet.create((theme) => ({
   },
   buttonPressed: {
     backgroundColor: theme.colors.surfaceControlHover,
+  },
+  buttonBusy: {
+    opacity: 0.6,
+  },
+  buttonAdding: {
+    width: 'auto',
+    flexDirection: 'row',
+    gap: theme.space(2),
+    paddingHorizontal: theme.space(2),
+  },
+  addingLabel: {
+    fontSize: 14,
+    color: theme.colors.fgSecondary,
   },
   done: {
     height: 44,

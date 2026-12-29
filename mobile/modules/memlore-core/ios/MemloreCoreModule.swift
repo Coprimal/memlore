@@ -12,6 +12,8 @@ private let engineQueue = DispatchQueue(label: "app.memlore.mobile.engine", qos:
 /// queue each: slow cloud thumbnails never hold up an item the user tapped.
 private let previewQueue = mediaQueue(name: "app.memlore.mobile.media.preview", limit: 4)
 private let openQueue = mediaQueue(name: "app.memlore.mobile.media.open", limit: 2)
+/// Serial: `MediaIngest` wipes the whole staging folder after each run.
+private let ingestQueue = mediaQueue(name: "app.memlore.mobile.media.ingest", limit: 1)
 
 private func mediaQueue(name: String, limit: Int) -> OperationQueue {
   let queue = OperationQueue()
@@ -32,6 +34,8 @@ private final class EngineHolder: @unchecked Sendable {
     if let engine {
       return engine
     }
+    // What a killed app left there.
+    MediaIngest.wipeStaging()
     let vault = try Self.vaultFolder()
     protectVaultFolder(vault)
     let appVersion =
@@ -122,8 +126,8 @@ private func protectFolder(_ folder: URL, name: String) {
   }
 }
 
-/// A file-system error for the log: its text can hold a path.
-private func errorCode(_ error: Error) -> String {
+/// A system error for the log: its text can hold a path.
+func errorCode(_ error: Error) -> String {
   let error = error as NSError
   return "\(error.domain) \(error.code)"
 }
@@ -204,8 +208,8 @@ private func withEngine<T>(_ body: (MemloreEngine) throws -> T) throws -> T {
   }
 }
 
-/// Runs `body` with the shared engine on `queue` (`previewQueue` or
-/// `openQueue`); it settles `promise` itself unless it throws. Like
+/// Runs `body` with the shared engine on `queue` (`previewQueue`, `openQueue`
+/// or `ingestQueue`); it settles `promise` itself unless it throws. Like
 /// `syncTickVault`, only the engine reference is taken on `engineQueue`.
 private func onMediaQueue(
   _ queue: OperationQueue, _ promise: Promise,
@@ -281,9 +285,14 @@ private func refreshAutoLockCache(_ engine: MemloreEngine) {
 /// which follows it). Call on `engineQueue` right after the engine call
 /// succeeded: the main thread runs these in engine-queue order, so the flag
 /// ends in the engine's state. An unlock (password, Face ID, create,
-/// onboarding) also kicks the scheduler here, before the timer starts.
+/// onboarding) also kicks the scheduler here, before the timer starts; a lock
+/// or a vault delete wipes the staged media.
 private func markVault(unlocked: Bool) {
-  if unlocked { (try? EngineHolder.shared.get())?.syncKick() }
+  if unlocked {
+    (try? EngineHolder.shared.get())?.syncKick()
+  } else {
+    MediaIngest.wipeStaging()
+  }
   DispatchQueue.main.async {
     MainActor.assumeIsolated { DeviceSecurity.vaultUnlocked = unlocked }
   }
@@ -307,14 +316,47 @@ private func autoLockVault(done: @escaping @MainActor () -> Void) {
   }
 }
 
-/// Closes the media viewer after a reveal or the open invisible vault ended,
-/// or an entry was locked or made invisible. Call on `engineQueue` right after
-/// the engine call: an `openMedia` the engine still allowed then either has
+/// Closes the media viewer and the picker after a reveal or the open invisible
+/// vault ended, or an entry was locked or made invisible. Call on `engineQueue`
+/// right after the engine call: an `openMedia` the engine still allowed then either has
 /// its viewer up, which this closes, or finds `dismissalCount` changed and
-/// shows nothing. A `mediaPreview` it still allowed sends no picture.
+/// shows nothing. A `mediaPreview` it still allowed sends no picture. A running
+/// `MediaIngest` is interrupted.
 private func dismissHiddenMedia() {
   DispatchQueue.main.async {
     MainActor.assumeIsolated { DeviceSecurity.dismissAll() }
+  }
+}
+
+/// Opens the photo picker or the camera and attaches what the user picked to
+/// `entryId`. `resolve` gets what was added, or nothing when the picker was
+/// cancelled or closed by a lock.
+@MainActor
+private func attachPicked(
+  _ kind: MediaPicker.Kind, to entryId: String, from presenter: UIViewController?,
+  _ promise: Promise, resolve: @escaping ([EntryMediaRecord]) -> Void
+) {
+  do {
+    // The lock that would close the picker is over.
+    guard DeviceSecurity.vaultUnlocked else { throw MemloreError.Locked }
+    // The picker would sit above the privacy shield.
+    guard UIApplication.shared.applicationState == .active else {
+      throw MemloreError.MediaUnavailable
+    }
+    try MediaPicker.present(kind, from: presenter) { sources in
+      guard !sources.isEmpty else {
+        resolve([])
+        return
+      }
+      // Registered here, on the main thread: no lock gets in between the
+      // picker and the ingest.
+      let ingest = MediaIngest(sources)
+      onMediaQueue(ingestQueue, promise) { engine in
+        resolve(try ingest.run(entryId: entryId, engine: engine).map { EntryMediaRecord($0) })
+      }
+    }
+  } catch {
+    promise.reject(toException(error))
   }
 }
 
@@ -1157,6 +1199,40 @@ public class MemloreCoreModule: Module {
         }
       }
     }.runOnQueue(.main)
+
+    // Both resolve once every picked item is attached or has failed.
+    AsyncFunction("pickMedia") { (entryId: String, limit: Int, promise: Promise) in
+      let presenter = self.appContext?.utilities?.currentViewController()
+      MainActor.assumeIsolated {
+        attachPicked(.library(limit: limit), to: entryId, from: presenter, promise) { added in
+          promise.resolve(added)
+        }
+      }
+    }.runOnQueue(.main)
+
+    AsyncFunction("captureMedia") { (entryId: String, promise: Promise) in
+      let presenter = self.appContext?.utilities?.currentViewController()
+      MainActor.assumeIsolated {
+        attachPicked(.camera, to: entryId, from: presenter, promise) { added in
+          if let photo = added.first {
+            promise.resolve(photo)
+          } else {
+            promise.resolve()
+          }
+        }
+      }
+    }.runOnQueue(.main)
+
+    AsyncFunction("isCameraAvailable") { () -> Bool in
+      MainActor.assumeIsolated { MediaPicker.isCameraAvailable }
+    }.runOnQueue(.main)
+
+    AsyncFunction("removeUnreferencedMedia") {
+      (entryId: String, mediaIds: [String]) throws -> Int in
+      try withEngine { engine in
+        try Int(engine.removeUnreferencedMedia(entryId: entryId, mediaIds: mediaIds))
+      }
+    }.runOnQueue(engineQueue)
 
     AsyncFunction("searchEntries") {
       (query: String, filters: SearchFiltersRecord) throws -> [SearchResultRecord] in

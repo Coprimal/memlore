@@ -29,8 +29,8 @@ export type StartupMode = 'first_launch' | 'password_locked' | 'boot_file_corrup
  * Files location); the previous folder is kept.
  * ERR_MEDIA_TOO_LARGE: the file is over the media size limit.
  * ERR_MEDIA_UNAVAILABLE: the media cannot be fetched now (offline, not in the
- * cloud, or the app went to the background and the fetch was aborted); try
- * again later.
+ * cloud, or the app went to the background and the fetch or the attach was
+ * aborted); try again later.
  * ERR_MEDIA_NOT_PREVIEWABLE: `openMedia` refuses a file type the phone does
  * not preview; open it on a computer.
  */
@@ -507,6 +507,34 @@ declare class MemloreCoreModule extends NativeModule<MemloreCoreEvents> {
    * phone does not preview.
    */
   openMedia(mediaId: string): Promise<void>;
+  /**
+   * Opens the photo picker (photos and videos, at most `limit`, never more than
+   * 10) and attaches what the user picked to the entry, inline and one item
+   * after the other; resolves with what was added once the last one is done
+   * (originals can come from iCloud, videos are converted). [] when the user
+   * cancelled, a lock or a trip to the background closed the picker, or one is
+   * already open. A failed item is left out; with nothing added it rejects with
+   * the first item's error: ERR_MEDIA_TOO_LARGE, ERR_FORMAT (not a readable
+   * photo or video), ERR_MEDIA_UNAVAILABLE (the original cannot be fetched, or
+   * the app went to the background meanwhile), ERR_LOCKED, or refused like
+   * `listEntryMedia`. The entry's document is not changed: insert the nodes and
+   * save it at once, since the next lock deletes media it does not show.
+   */
+  pickMedia(entryId: string, limit: number): Promise<EntryMedia[]>;
+  /**
+   * Takes one photo with the camera and attaches it like `pickMedia`; null when
+   * the user cancelled or the camera was closed. ERR_IO unless
+   * `isCameraAvailable()`.
+   */
+  captureMedia(entryId: string): Promise<EntryMedia | null>;
+  /** Whether this device has a camera; not whether the app may use it. */
+  isCameraAvailable(): Promise<boolean>;
+  /**
+   * Deletes those of `mediaIds` attached since the last unlock that the entry's
+   * STORED document does not show (save it first); any other id is skipped.
+   * Resolves with how many were deleted; refused like `listEntryMedia`.
+   */
+  removeUnreferencedMedia(entryId: string, mediaIds: string[]): Promise<number>;
   /** Predefined templates first, then user templates. */
   listTemplates(): Promise<Template[]>;
   /** Creates an empty user template; '' is ERR_FORMAT. */

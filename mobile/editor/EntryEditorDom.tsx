@@ -10,7 +10,12 @@ import * as Y from 'yjs'
 import type { MediaPreview } from '../modules/memlore-core'
 import desktopSchema from './__fixtures__/desktop-schema.json'
 import { installContentPolicy, safeExternalUrl, setLinkHandler } from './contentPolicy'
-import { fromBase64, restoreVersionCommand, setContentCommand } from './editorCommands'
+import {
+  fromBase64,
+  insertMediaCommand,
+  restoreVersionCommand,
+  setContentCommand,
+} from './editorCommands'
 import { buildMobileExtensions } from './extensions'
 import {
   installMediaTaps,
@@ -68,14 +73,16 @@ export type EditorCommand =
   | 'blur'
   | 'setContent'
   | 'restoreVersion'
+  | 'insertMedia'
 
 /**
  * Native calls `flush()`; the DOM side answers with `onFlushed` once the save
  * is done. `exec` runs a toolbar command (a no-op unless editable); `arg` is
  * the URL for `setLink`, where '' removes the link, a JSON
- * `SetContentPayload` (templateBody.ts) for `setContent`, and a version's Yjs
- * state (base64) for `restoreVersion`, which answers with `onRestored`.
- * Invalid arguments do nothing.
+ * `SetContentPayload` (templateBody.ts) for `setContent`, a version's Yjs
+ * state (base64) for `restoreVersion`, which answers with `onRestored`, and a
+ * JSON array of `InsertMediaItem` (editorCommands.ts) for `insertMedia`: a
+ * `flush()` right after it saves the new nodes. Invalid arguments do nothing.
  */
 export type EntryEditorHandle = {
   flush: () => void
@@ -484,6 +491,7 @@ const COMMANDS: Record<EditorCommand, (editor: Editor, arg: string) => void> = {
   blur: (editor) => editor.view.dom.blur(),
   setContent: setContentCommand,
   restoreVersion: restoreVersionCommand,
+  insertMedia: insertMediaCommand,
 }
 
 /** Native may send anything across the bridge; unknown commands do nothing. */

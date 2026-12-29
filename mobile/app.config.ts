@@ -68,6 +68,9 @@ const config: ExpoConfig = {
       // M4a: "Save Image" / "Save Video" in the media viewer's share sheet. Without it iOS ends the app there.
       NSPhotoLibraryAddUsageDescription:
         'Memlore saves a photo or video to your library only when you choose Save in the share sheet.',
+      // M4a: the camera option of the attach button (a photo only, so no microphone key).
+      NSCameraUsageDescription:
+        'Memlore uses the camera to add a photo to your journal entry.',
       // M2c iCloud background prefetch (docs/plans/2026-11-05-mobile-m2c-background-prefetch/); removing both keys turns it off.
       UIBackgroundModes: ['fetch', 'processing'],
       BGTaskSchedulerPermittedIdentifiers: [

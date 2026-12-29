@@ -1,0 +1,91 @@
+# Attach a photo from the photo library (M4a task 4.5): the attach button opens
+# the system picker, the picked photo shows in the attachment strip, and it is
+# still there after leaving and reopening the entry (saved, not removed by the
+# cleanup on leave).
+#
+# Runs against the Release simulator build (see vault-create-unlock.yaml):
+#   pnpm mobile:ios:release
+#   pnpm mobile:e2e
+# clearState wipes the app's container, so the flow creates its own vault.
+# The photo is a generated test picture (fixtures/attach-photo.jpg).
+appId: app.memlore.mobile
+---
+- launchApp:
+    clearState: true
+- addMedia:
+    - "fixtures/attach-photo.jpg"
+- extendedWaitUntil:
+    visible:
+      id: backup-notice
+    timeout: 15000
+- tapOn:
+    id: password-input
+- inputText: "12345678"
+- tapOn:
+    id: confirm-password-input
+- inputText: "12345678"
+- tapOn:
+    id: create-vault-button
+- extendedWaitUntil:
+    visible:
+      id: recovery-phrase
+    timeout: 30000
+- tapOn:
+    id: phrase-saved-button
+- extendedWaitUntil:
+    visible:
+      id: entry-count
+    timeout: 15000
+
+- tapOn:
+    id: new-entry-button
+- extendedWaitUntil:
+    notVisible:
+      id: entry-placeholder
+    timeout: 15000
+- tapOn:
+    point: "50%,40%"
+- inputText: "entry with an attachment"
+- tapOn:
+    id: toolbar-attach
+- extendedWaitUntil:
+    visible: "Photo library"
+    timeout: 5000
+- waitForAnimationToEnd:
+    timeout: 3000
+- tapOn: "Photo library"
+# The system picker runs outside the app and Maestro cannot read it, so its
+# newest photo (top left, the fixture) and its confirm button (top right) are
+# tapped by position once it has settled.
+- waitForAnimationToEnd:
+    timeout: 5000
+- tapOn:
+    point: "17%,26%"
+- waitForAnimationToEnd:
+    timeout: 3000
+- tapOn:
+    point: "90%,14%"
+- extendedWaitUntil:
+    visible:
+      id: attachment-0
+    timeout: 30000
+- assertVisible:
+    id: attachment-strip
+
+# Leave and reopen: the photo was saved with the entry.
+- tapOn:
+    point: "10%,7%"
+- extendedWaitUntil:
+    visible:
+      id: entry-count
+    timeout: 10000
+- tapOn:
+    id: entry-row-0
+- extendedWaitUntil:
+    notVisible:
+      id: entry-placeholder
+    timeout: 15000
+- extendedWaitUntil:
+    visible:
+      id: attachment-0
+    timeout: 15000

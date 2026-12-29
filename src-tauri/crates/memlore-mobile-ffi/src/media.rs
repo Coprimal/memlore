@@ -256,6 +256,9 @@ pub struct MediaIngestPolicyFfi {
     pub photo_max_edge: Option<u32>,
     /// JPEG quality (0 to 100); `None` when photo compression is off.
     pub photo_quality: Option<u8>,
+    /// False when video compression is off: only a clip over the cap is
+    /// converted then.
+    pub video_compress: bool,
     /// `AVAssetExportSession` preset name; Standard's when video compression
     /// is off, for a clip over the cap.
     pub video_preset: Option<String>,
@@ -324,12 +327,13 @@ impl MemloreEngine {
     pub fn media_ingest_policy(&self) -> Result<MediaIngestPolicyFfi, MemloreError> {
         self.with_unlocked(|conn| {
             let (photo_max_edge, photo_quality) = resolve_compression_mode(conn).params().unzip();
-            let video_preset = resolve_video_compression_mode(conn)
-                .preset_name()
-                .or_else(|| VideoCompressionMode::Standard.preset_name());
+            let video_mode_preset = resolve_video_compression_mode(conn).preset_name();
+            let video_preset =
+                video_mode_preset.or_else(|| VideoCompressionMode::Standard.preset_name());
             Ok(MediaIngestPolicyFfi {
                 photo_max_edge,
                 photo_quality,
+                video_compress: video_mode_preset.is_some(),
                 video_preset: video_preset.map(str::to_string),
                 max_video_bytes: resolve_upload_limits(conn).1,
             })
@@ -1317,6 +1321,27 @@ pub(crate) mod tests {
         assert_eq!(db::count_media(&engine.state.lock().unwrap()).unwrap(), 0);
         let files = std::fs::read_dir(dir.path().join("media")).map_or(0, Iterator::count);
         assert_eq!(files, 0, "a refused attach left a file");
+    }
+
+    /// Video compression "off" must reach the phone, which still gets
+    /// Standard's preset for a clip over the cap.
+    #[test]
+    fn ingest_policy_tells_video_compression_off_from_a_mode() {
+        let (_dir, engine) = unlocked_engine();
+        for (mode, compress, preset) in [
+            ("off", false, "AVAssetExportPreset960x540"),
+            ("aggressive", true, "AVAssetExportPreset640x480"),
+        ] {
+            db::set_setting(
+                &engine.state.lock().unwrap(),
+                "video_compression_mode",
+                mode,
+            )
+            .unwrap();
+            let policy = engine.media_ingest_policy().unwrap();
+            assert_eq!(policy.video_compress, compress, "{mode}");
+            assert_eq!(policy.video_preset.as_deref(), Some(preset), "{mode}");
+        }
     }
 
     /// Only media attached this session, inline, on the given entry and

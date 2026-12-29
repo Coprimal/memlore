@@ -21,8 +21,9 @@ import {
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import EntryEditorDom, { type EntryEditorHandle, type FormatState } from '@/editor/EntryEditorDom';
+import type { InsertMediaItem } from '@/editor/editorCommands';
 import { type SetContentPayload, templateBody } from '@/editor/templateBody';
-import type { MemloreErrorCode, Template } from '@/modules/memlore-core';
+import type { EntryMedia, MemloreErrorCode, Template } from '@/modules/memlore-core';
 import { AttachmentStrip, useEditorMedia } from '@/src/components/AttachmentStrip';
 import { EditorToolbar } from '@/src/components/EditorToolbar';
 import { EntryMeta, META_ROW_HEIGHT } from '@/src/components/EntryMeta';
@@ -37,7 +38,7 @@ import {
   useEntryListsDirty,
 } from '@/src/hooks/useEntries';
 import { useEntryDoc } from '@/src/hooks/useEntryDoc';
-import { useEntryMedia } from '@/src/hooks/useEntryMedia';
+import { type AddMediaResult, useEntryMedia } from '@/src/hooks/useEntryMedia';
 import { noteActivity, useLockSession } from '@/src/hooks/useLockSession';
 import { useTemplateLookup } from '@/src/hooks/useTemplates';
 import { errorCode, useVault } from '@/src/hooks/useVault';
@@ -92,6 +93,25 @@ function mediaErrorText(code: MemloreErrorCode): string | null {
   return t('mobile.media.open_failed');
 }
 
+/** Why nothing was attached; null for ERR_LOCKED (the lock screen already shows). */
+function addMediaErrorText(code: MemloreErrorCode, limitMb: number | null): string | null {
+  if (code === 'ERR_LOCKED') return null;
+  if (code === 'ERR_MEDIA_TOO_LARGE' && limitMb !== null) {
+    return t('mobile.media.too_large', { limitMb });
+  }
+  return t('mobile.media.add_failed');
+}
+
+/** The `insertMedia` items of new media, by the strip's rule (an SVG is a plain file: no node). */
+function insertItems(added: EntryMedia[]): InsertMediaItem[] {
+  return added.flatMap(({ id, fileType }) => {
+    const type = fileType.toLowerCase();
+    if (type.startsWith('image/svg')) return [];
+    const kind = (['image', 'video', 'audio'] as const).find((k) => type.startsWith(`${k}/`));
+    return kind ? [{ mediaId: id, kind }] : [];
+  });
+}
+
 /**
  * One entry: its title field and meta row above the DOM editor. The
  * placeholder paints in the push's frame from the list's row cache (then from
@@ -107,7 +127,9 @@ function mediaErrorText(code: MemloreErrorCode): string | null {
  *
  * Media: the editor draws the inline items and the strip under it lists them
  * all; a tap on either opens the item in the native viewer (`openItem`), and
- * a failure shows above the strip.
+ * a failure shows above the strip. The toolbar attaches photos and videos
+ * (`attachMedia`): their nodes are saved at once, and what the saved entry does
+ * not show in the end is deleted when the screen leaves.
  *
  * Second lock: Lock entry / Unlock entry (header menu, only while a second-lock
  * password is set). A read refused with ERR_SECOND_LOCK_REQUIRED (a covered
@@ -209,6 +231,10 @@ export default function EntryScreen() {
   // Hidden by the second lock: the leave must not save (the gate refuses it).
   const gone = useRef(false);
   const mounted = useRef(true);
+  // Media attached on this screen: on leaving, those the entry does not show go.
+  const attachedIds = useRef<string[]>([]);
+  // The save right after an attach; never rejects.
+  const attachFlush = useRef<Promise<boolean>>(Promise.resolve(true));
 
   useEffect(() => {
     if (!notFound) return;
@@ -349,15 +375,20 @@ export default function EntryScreen() {
     });
   }, []);
 
-  /** Title and body saved (or the cap passed). */
-  const flushEntry = useCallback(
+  /**
+   * Title and body saved (or the cap passed): true once the editor answered
+   * its flush in time. After an attach's own flush, whose answer would count
+   * for this one too.
+   */
+  const flushEntry = useCallback(async (): Promise<boolean> => {
     // A trashed or hidden entry is never saved again (the engine refuses it anyway).
-    () =>
-      trashed.current || gone.current
-        ? Promise.resolve()
-        : Promise.race([Promise.all([flushTitle(), flushEditor()]), delay(FLUSH_CAP_MS)]),
-    [flushTitle, flushEditor],
-  );
+    if (trashed.current || gone.current) return false;
+    const saves = Promise.all([flushTitle(), attachFlush.current.then(flushEditor)]);
+    return Promise.race([
+      saves.then(([, flushed]) => flushed),
+      delay(FLUSH_CAP_MS).then(() => false),
+    ]);
+  }, [flushTitle, flushEditor]);
 
   // Save before lock: every lock flushes this entry first while it is open.
   useEffect(
@@ -378,9 +409,15 @@ export default function EntryScreen() {
     }
     if (flushing.current) return;
     flushing.current = true;
-    void flushEntry().then(() => {
+    void flushEntry().then((flushed) => {
       // A lock during the flush already removed the screen.
       if (!mounted.current) return;
+      // Only after a save that ended well: one that lands later could still show
+      // them. The next lock deletes what is left here.
+      if (flushed && doc.lastSaveError() === null) {
+        void media.removeUnreferenced(attachedIds.current);
+        attachedIds.current = [];
+      }
       setLeaving(true);
       repeat();
     });
@@ -537,6 +574,46 @@ export default function EntryScreen() {
       if (!(await openItem(mediaId))) throw new Error('not opened');
     },
     [openItem],
+  );
+
+  /**
+   * Attaches what `add` brings: the nodes go in and are saved at once (a lock
+   * deletes media the stored entry does not show), then the strip reads again.
+   * When the entry is no longer open for editing (the user left, or is
+   * leaving), the new media is deleted instead; after a lock that call is
+   * refused, and the lock already deleted it.
+   */
+  const attachMedia = useCallback(
+    async (add: () => Promise<AddMediaResult>) => {
+      const closed = () => !mounted.current || flushing.current || trashed.current || gone.current;
+      if (closed()) return;
+      setMediaError(null);
+      const result = await add();
+      if ('error' in result) {
+        if (mounted.current) setMediaError(addMediaErrorText(result.error, result.limitMb));
+        return;
+      }
+      const { added } = result;
+      if (added.length === 0) return;
+      const ids = added.map((item) => item.id);
+      const editorExec = editorRef.current?.exec;
+      if (closed() || !editorExec || !editableRef.current) {
+        void media.removeUnreferenced(ids);
+        return;
+      }
+      attachedIds.current.push(...ids);
+      editorExec('insertMedia', JSON.stringify(insertItems(added)));
+      attachFlush.current = flushEditor();
+      await attachFlush.current;
+      if (mounted.current) void reloadMedia.current();
+    },
+    [media.removeUnreferenced, flushEditor],
+  );
+
+  const onPickMedia = useCallback(() => void attachMedia(media.pick), [attachMedia, media.pick]);
+  const onCaptureMedia = useCallback(
+    () => void attachMedia(media.capture),
+    [attachMedia, media.capture],
   );
 
   /** `actions.trash()` saves the open edits first; on success the screen goes back. */
@@ -873,6 +950,9 @@ export default function EntryScreen() {
     ? placeholderBody(entry.detail.contentText ?? '')
     : (row?.previewText ?? null);
 
+  // Also during an attach: the picker can take the editor's focus.
+  const toolbar = editable === true && format !== null && (format.focused || media.adding);
+
   // One sheet for both: the read after a reveal swaps the content above it,
   // never the sliding sheet itself.
   return (
@@ -955,10 +1035,17 @@ export default function EntryScreen() {
               }
               loadPreview={media.loadPreview}
               onOpen={(mediaId) => void openItem(mediaId)}
-              atBottom={!(editable === true && format?.focused)}
+              atBottom={!toolbar}
             />
-            {editable === true && format?.focused ? (
-              <EditorToolbar state={format} exec={exec} />
+            {toolbar ? (
+              <EditorToolbar
+                state={format}
+                exec={exec}
+                adding={media.adding}
+                cameraAvailable={media.cameraAvailable}
+                onPickMedia={onPickMedia}
+                onCaptureMedia={onCaptureMedia}
+              />
             ) : null}
           </KeyboardAvoidingView>
           {overlay ? (
