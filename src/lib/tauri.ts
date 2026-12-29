@@ -3064,6 +3064,9 @@ export const uninstallPreview = (): Promise<UninstallPreview> => invoke('uninsta
 export const uninstallApp = (removeAppBundle: boolean): Promise<void> =>
   invoke('uninstall_app', { removeAppBundle })
 
+/** Ends the app at once: store unsaved work first. */
+export const quitApp = (): Promise<void> => invoke('quit_app')
+
 // ─── MapKit JS token (Phase 4 T16) ───────────────────────────────────────────
 
 export { getMapkitToken, type MapkitTokenResult } from './getMapkitToken'

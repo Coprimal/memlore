@@ -332,6 +332,7 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   // TODO(later): see docs/LATER.md - Updater and desktop shell
   'enable_linux_autostart',
   'install_update',
+  'quit_app',
   'restart_app',
   'seed_demo_data',
   'uninstall_app',

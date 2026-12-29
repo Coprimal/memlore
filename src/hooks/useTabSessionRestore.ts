@@ -31,7 +31,7 @@ export function flushTabSession(): void {
 }
 
 /** Never rejects: a failed or hung last save must not keep the window open. */
-async function flushEditorsBeforeClose(): Promise<void> {
+export async function flushEditorsBeforeClose(): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error('editor flush timed out')), CLOSE_FLUSH_TIMEOUT_MS)

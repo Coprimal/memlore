@@ -4,8 +4,23 @@ import { useTabStore } from '../stores/tabStore'
 import { useUiStore } from '../stores/uiStore'
 import { requestCloseActiveTab } from '../lib/requestCloseActiveTab'
 import { triggerNewEntry } from '../lib/newEntry'
+import { quitApp } from '../lib/tauri'
 import { useSync } from './useSync'
+import { flushEditorsBeforeClose, flushTabSession } from './useTabSessionRestore'
 import { checkForUpdates } from './useUpdater'
+
+/** The macOS Quit runs no window close, so it stores the same things itself.
+ *  If this never reaches `quitApp`, Rust quits on its own after a few seconds. */
+async function flushAndQuit(): Promise<void> {
+  try {
+    flushTabSession()
+  } catch (e) {
+    // Full or blocked storage: the open tabs are lost, the text must not be.
+    console.warn('[quit] storing the open tabs failed', e)
+  }
+  await flushEditorsBeforeClose()
+  await quitApp()
+}
 
 export function useMenuEvents() {
   const newTab = useTabStore((s) => s.newTab)
@@ -47,6 +62,11 @@ export function useMenuEvents() {
       // Window > Close Tab (⌘W) — same path as the webview keydown handler.
       listen('menu:close-tab', () => {
         requestCloseActiveTab()
+      }),
+
+      // Memlore > Quit (⌘Q).
+      listen('menu:quit', () => {
+        void flushAndQuit().catch((e) => console.error('[quit] quit failed', e))
       }),
     ]
 
