@@ -1,10 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
+import type { Editor } from '@tiptap/react'
+import { insertMediaNodes } from '../lib/insertMediaNodes'
 import { useVideoPicker } from './useVideoPicker'
 
 vi.mock('../lib/tauri', () => ({
   pickVideo: vi.fn(),
 }))
+
+vi.mock('../lib/insertMediaNodes', () => ({ insertMediaNodes: vi.fn() }))
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(),
@@ -17,20 +21,7 @@ import { convertFileSrc } from '@tauri-apps/api/core'
 const mockPickVideo = vi.mocked(tauri.pickVideo)
 const mockConvertFileSrc = vi.mocked(convertFileSrc)
 
-function makeMockEditor() {
-  const run = vi.fn()
-  const setVideoMock = vi.fn(() => ({ run }))
-  const focusMock = vi.fn(() => ({
-    setVideo: setVideoMock,
-    run,
-  }))
-  const chainMock = vi.fn(() => ({ focus: focusMock }))
-  return {
-    chain: chainMock,
-    _setVideo: setVideoMock,
-    _run: run,
-  }
-}
+const editor = {} as Editor
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -40,19 +31,19 @@ beforeEach(() => {
 describe('useVideoPicker', () => {
   it('calls pickVideo with entryId and inserts a video node with src + data-media-id', async () => {
     mockPickVideo.mockResolvedValue({ mediaId: 'video-abc', localPath: '/Users/thi/clip.mp4' })
-    const editor = makeMockEditor()
 
     const { result } = renderHook(() => useVideoPicker())
     await act(async () => {
-      await result.current.insertVideo(editor as never, 'entry-xyz')
+      await result.current.insertVideo(editor, 'entry-xyz')
     })
 
     expect(mockPickVideo).toHaveBeenCalledWith('entry-xyz', 'inline')
     expect(mockConvertFileSrc).toHaveBeenCalledWith('/Users/thi/clip.mp4')
-    expect(editor.chain).toHaveBeenCalled()
-    expect(editor._setVideo).toHaveBeenCalledWith({
-      src: 'asset://localhost/Users/thi/clip.mp4',
-      'data-media-id': 'video-abc',
-    })
+    expect(vi.mocked(insertMediaNodes).mock.calls).toEqual([
+      [
+        editor,
+        [{ type: 'video', src: 'asset://localhost/Users/thi/clip.mp4', mediaId: 'video-abc' }],
+      ],
+    ])
   })
 })

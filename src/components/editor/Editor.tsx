@@ -37,6 +37,7 @@ import {
   createInlineMediaDeletionTracker,
   type InlineMediaDeletionTracker,
 } from '../../lib/inlineMediaDeletionTracker'
+import { insertMediaNodes } from '../../lib/insertMediaNodes'
 import Collaboration from '@tiptap/extension-collaboration'
 import Placeholder from '@tiptap/extension-placeholder'
 import { buildSharedExtensions } from './sharedExtensions'
@@ -534,26 +535,19 @@ export function Editor({
   // `images` defaults to pendingPasteImages for the popover path; the web
   // paste path passes the just-saved list directly (state is not yet set).
   const insertInline = (images: { mediaId: string; localPath: string }[]) => {
-    for (const { mediaId, localPath } of images) {
-      if (editor) {
-        // Restore the original paste position before each insertion so
-        // burst-paste images land sequentially from the caret, not at
-        // whatever position the user moved to during the popover.
-        const pos = pasteSelectionRef.current
-        const chain = editor.chain()
-        if (pos !== null) {
-          chain.focus().setTextSelection(pos)
-        } else {
-          chain.focus()
-        }
-        chain
-          .setImage({
-            src: convertFileSrc(localPath),
-            'data-media-id': mediaId,
-          } as Parameters<ReturnType<typeof editor.chain>['setImage']>[0])
-          .run()
-      }
-    }
+    if (!editor || images.length === 0) return
+    // Restore the original paste position so the images land there, not at
+    // whatever position the user moved to during the popover.
+    const pos = pasteSelectionRef.current
+    if (pos !== null) editor.commands.setTextSelection(pos)
+    insertMediaNodes(
+      editor,
+      images.map(({ mediaId, localPath }) => ({
+        type: 'image',
+        src: convertFileSrc(localPath),
+        mediaId,
+      })),
+    )
   }
 
   const handlePasteModeSelect = async (
