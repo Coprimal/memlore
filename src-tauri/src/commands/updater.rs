@@ -293,6 +293,12 @@ async fn with_stall_watchdog<T>(
 /// every other one.
 #[tauri::command]
 pub fn restart_app<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
+    // This command runs on the main thread, where `restart` skips
+    // `RunEvent::Exit`: without this, a video being compressed would look like
+    // the cause of a crash to the relaunched app.
+    if let Some(queue) = app.try_state::<Arc<crate::commands::compression::CompressionQueue>>() {
+        queue.stop();
+    }
     app.restart()
 }
 

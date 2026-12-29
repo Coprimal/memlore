@@ -9798,7 +9798,7 @@ pub fn set_media_awaiting_compression(conn: &Connection, id: &str, awaiting: boo
 }
 
 /// IDs of media rows still awaiting background compression, oldest first. Used
-/// by the compression worker's startup sweep to re-enqueue jobs interrupted by
+/// by the compression worker's sweep after unlock to re-enqueue jobs interrupted by
 /// a crash or app close mid-transcode.
 pub fn list_media_ids_awaiting_compression(conn: &Connection) -> Result<Vec<String>> {
     let mut stmt = conn
