@@ -58,6 +58,7 @@
     "footer_downloading_percent": "Đang tải bản cập nhật… {{percent}}%",
     "footer_installing": "Đang cài đặt bản cập nhật…",
     "footer_restart": "Khởi động lại để cập nhật",
-    "footer_restart_tooltip": "Memlore {{version}} đã được cài đặt. Khởi động lại để bắt đầu dùng."
+    "footer_restart_tooltip": "Memlore {{version}} đã được cài đặt. Khởi động lại để bắt đầu dùng.",
+    "restart_unsaved": "Memlore không lưu được các thay đổi mới nhất nên chưa khởi động lại. Vui lòng thử lại."
   }
 }

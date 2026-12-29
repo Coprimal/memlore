@@ -1,6 +1,9 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { useMemo, useSyncExternalStore } from 'react'
+import { flushEditors } from '../lib/editorFlush'
+import i18n from '../lib/i18n'
+import { toast } from '../lib/toast'
 import { useUiStore } from '../stores/uiStore'
 import { flushTabSession } from './useTabSessionRestore'
 
@@ -80,6 +83,13 @@ let snapshot: UpdaterState = {
 }
 let startupChecked = false
 const listeners = new Set<() => void>()
+
+/** A save slower than this counts as failed, so Restart is never stuck. */
+const EDITOR_FLUSH_TIMEOUT_MS = 10_000
+
+/** `restartApp` is running, up to the answer of `restart_app`; a second click
+ *  must not restart twice. */
+let restarting = false
 
 /** The one in-flight `check_for_update`, shared by every caller. Tracked apart
  *  from `snapshot.status`, which stays `'idle'` for a silent check and so
@@ -274,11 +284,32 @@ export async function installPendingUpdate(): Promise<void> {
 /**
  * Relaunch into the installed build — the only place the app exits for an
  * update, and only ever from the user pressing "Restart".
+ *
+ * The process ends without unmounting React, so the editors' debounced saves
+ * are stored first. A save that fails or never settles keeps the app running,
+ * with the update still offered.
  */
 export async function restartApp(): Promise<void> {
+  if (restarting) return
+  restarting = true
+  try {
+    await flushAndRestart()
+  } finally {
+    restarting = false
+  }
+}
+
+async function flushAndRestart(): Promise<void> {
   // This is now the real exit point: Rust kills the process, so the window's
   // `CloseRequested` flush never runs and the tab session would be lost.
   flushTabSession()
+  try {
+    await flushEditorsInTime()
+  } catch (e) {
+    console.error('[updater] editor flush before restart failed', e)
+    restartToast('updater.restart_unsaved')
+    return
+  }
   try {
     await invoke('restart_app')
   } catch (e) {
@@ -286,6 +317,23 @@ export async function restartApp(): Promise<void> {
     // update is already on disk either way.
     console.error('[updater] restart_app failed', e)
   }
+}
+
+async function flushEditorsInTime(): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('editor flush timed out')), EDITOR_FLUSH_TIMEOUT_MS)
+  })
+  try {
+    await Promise.race([flushEditors(), timeout])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** Bottom centre, not over the ready card's Restart button. */
+function restartToast(key: string): void {
+  toast(i18n.t(key, { ns: 'common' }), { duration: 6000 })
 }
 
 /** "Later" / "Close" — drop whatever the updater was showing. */
