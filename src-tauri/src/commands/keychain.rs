@@ -214,9 +214,9 @@ pub fn enable_biometric_unlock(
 
 /// Disable biometric unlock: clear `os_kek_wrapped_master` from the boot file
 /// (reverting `unlock_method` to `Password`, which remains valid since
-/// `wrapped_key` is untouched), remove the Keychain item, and clear the
-/// setting. Idempotent — a missing Keychain item or boot file field is not an
-/// error. The orchestration (and why the boot file goes first) lives in
+/// `wrapped_key` is untouched), clear the setting, and remove the Keychain
+/// item. Idempotent — a missing Keychain item or boot file field is not an
+/// error. The orchestration (and why the order matters) lives in
 /// `memlore_engine::vault::biometric::disable_biometric_unlock`.
 #[tauri::command(async)]
 pub fn disable_biometric_unlock(
@@ -242,21 +242,19 @@ pub fn disable_biometric_unlock(
 }
 
 /// Re-wrap the NEW master key under the existing os_kek after a key rotation,
-/// updating the boot file's `os_kek_wrapped_master` in place. On failure the
-/// engine drops the boot file's os_kek wrap, wipes the Keychain entry and
-/// clears the setting, so the UI falls back to password unlock (never a
-/// lockout). See `memlore_engine::vault::biometric::restore_biometric_after_rotation`.
+/// updating the boot file's `os_kek_wrapped_master` in place. On failure, or
+/// when the OS key store is not reachable, the engine drops the boot file's
+/// os_kek wrap, wipes the Keychain entry (a key store that is not reachable
+/// keeps its entry, which then wraps nothing) and clears the setting, so the UI
+/// falls back to password unlock (never a lockout). See `memlore_engine::vault::biometric::restore_biometric_after_rotation`.
 ///
-/// No-op without an OS key store or when biometric is not enabled.
+/// No-op when biometric is not enabled.
 pub(crate) fn restore_biometric_keychain_after_rotation<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &crate::AppState,
     key_state: &crate::EncryptionKeyState,
 ) {
     let _op = biometric_op_guard();
-    if !is_os_kek_available() {
-        return;
-    }
     use tauri::Manager;
 
     let data_dir = match app.path().app_data_dir() {

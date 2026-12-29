@@ -400,6 +400,26 @@ describe('useAuth (password-only model)', () => {
     expect(result.current.isBiometricEnabled).toBe(false)
   })
 
+  it('shows the backend state after a disable that could not remove the key', async () => {
+    vi.mocked(tauri.getEncryptionMode).mockResolvedValue('password')
+    vi.mocked(tauri.isBiometricAvailable).mockResolvedValue(true)
+    vi.mocked(tauri.isBiometricUnlockEnabled).mockResolvedValue(true)
+    vi.mocked(tauri.disableBiometricUnlock).mockRejectedValueOnce('prompt dismissed')
+
+    const { result } = renderHook(() => useAuth())
+
+    await waitFor(() => {
+      expect(result.current.isBiometricEnabled).toBe(true)
+    })
+
+    vi.mocked(tauri.isBiometricUnlockEnabled).mockResolvedValue(false)
+    const r = await result.current.disableBiometric()
+    expect(r.success).toBe(false)
+    await waitFor(() => {
+      expect(result.current.isBiometricEnabled).toBe(false)
+    })
+  })
+
   // ─── rotateMasterKey ────────────────────────────────────────────────────
 
   it('rotateMasterKey: returns { success: true } when backend resolves', async () => {
