@@ -1,8 +1,8 @@
 import { Pressable, Text } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import { useReduceMotion } from '@/src/components/ui/IconButton';
 import { raised } from '@/src/components/ui/raised';
+import { useReduceMotion } from '@/src/hooks/useReduceMotion';
 
 /** The app's one text button. */
 export function ActionButton(props: {

@@ -20,6 +20,7 @@ import { useEntryMedia } from '@/src/hooks/useEntryMedia';
 import { useLockSession } from '@/src/hooks/useLockSession';
 import { setPendingRestore, useVersions } from '@/src/hooks/useVersions';
 import { activeLocale, t } from '@/src/i18n';
+import { useEditorTheme } from '@/src/theme/editorTheme';
 
 /** How long a load runs before its spinner shows (fast loads never flash it). */
 const SPINNER_DELAY_MS = 150;
@@ -239,7 +240,7 @@ function VersionPreview(props: {
   onClose: () => void;
 }) {
   const { version, content } = props;
-  const { theme } = useUnistyles();
+  const editorTheme = useEditorTheme();
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [readyId, setReadyId] = useState<string | null>(null);
   const versionId = version?.id ?? null;
@@ -303,11 +304,7 @@ function VersionPreview(props: {
               onLinkPress={noop}
               onRestored={noop}
               {...props.editorMedia}
-              textTheme={{
-                text: theme.colors.fg,
-                page: theme.colors.panel1,
-                caret: theme.colors.accent,
-              }}
+              editorTheme={editorTheme}
               readOnly
               dom={{ style: { flex: 1 } }}
             />
@@ -427,14 +424,14 @@ const styles = StyleSheet.create((theme) => ({
   preview: {
     flex: 1,
   },
-  // The editor's metrics (EntryEditorDom: padding 12, 17 px, line height 1.5).
+  // The editor's metrics (mobile/editor/editorCss.ts).
   standIn: {
-    padding: 12,
+    paddingVertical: 12,
+    paddingHorizontal: theme.space(5),
     backgroundColor: theme.colors.panel1,
   },
   standInText: {
-    fontSize: 17,
-    lineHeight: 25.5,
+    ...theme.type.prose,
     color: theme.colors.fg,
   },
 }));

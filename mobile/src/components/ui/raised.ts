@@ -5,6 +5,8 @@ import type { BoxShadowValue } from 'react-native';
  * an unblurred light layer 1 pt down, which on iOS shows as a pale line under
  * cards and buttons.
  */
-export function raised(layers: readonly BoxShadowValue[]): BoxShadowValue[] {
+export function raised(layers: readonly BoxShadowValue[]): readonly BoxShadowValue[] {
+  // The web pass that bundles the DOM editor turns theme arrays into plain objects.
+  if (!Array.isArray(layers)) return layers;
   return layers.filter((layer) => layer.blurRadius !== 0);
 }

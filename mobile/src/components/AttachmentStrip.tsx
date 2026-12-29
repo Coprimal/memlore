@@ -16,11 +16,11 @@ import type { MediaTheme } from '@/editor/EntryEditorDom';
 import type { MediaLabels } from '@/editor/mediaNodeView';
 import type { EntryMedia, MediaPreview } from '@/modules/memlore-core';
 import { ErrorText } from '@/src/components/ErrorText';
+import { raised } from '@/src/components/ui/raised';
+import { useDelayed } from '@/src/hooks/useDelayed';
 import type { useEntryMedia } from '@/src/hooks/useEntryMedia';
 import { activeLocale, t } from '@/src/i18n';
 
-/** How long an open runs before its spinner shows (a file on the phone never flashes it). */
-const SPINNER_DELAY_MS = 150;
 /** How long a node without a picture waits for the entry's list, for its shape. */
 const LIST_WAIT_MS = 3000;
 
@@ -37,18 +37,23 @@ type Props = {
   onOpen: (mediaId: string) => void;
   /** The strip is the screen's last row: keep it above the home indicator. */
   atBottom: boolean;
+  /** Smaller tiles, to leave room to write while the keyboard is up. */
+  compact?: boolean;
 };
 
 /**
  * The entry's media under its editor, one row of tiles; nothing when there is
  * no media. A photo or a video shows its picture, anything else its name and
  * size. A tap dims its tile at once; the spinner comes only when the file
- * takes longer.
+ * takes longer. A fade over what lies above it (the editor) ends its last line
+ * softly.
  */
 export function AttachmentStrip(props: Props) {
+  const compact = props.compact ?? false;
   if (props.media.length === 0 && !props.error) return null;
   return (
-    <View style={[styles.root, props.atBottom && styles.atBottom]}>
+    <View style={props.atBottom && styles.atBottom}>
+      <View pointerEvents="none" style={styles.fade} />
       {props.error ? (
         <View style={styles.error}>
           <ErrorText message={props.error} />
@@ -66,13 +71,14 @@ export function AttachmentStrip(props: Props) {
           style={styles.list}
           contentContainerStyle={styles.content}
           data={props.media}
-          extraData={props.openingId}
+          extraData={`${props.openingId}|${compact}`}
           keyExtractor={(item) => item.id}
           renderItem={({ item, index }) => (
             <Tile
               testID={`attachment-${index}`}
               item={item}
               opening={props.openingId === item.id}
+              compact={compact}
               loadPreview={props.loadPreview}
               onPress={() => props.onOpen(item.id)}
             />
@@ -87,15 +93,16 @@ function Tile(props: {
   testID: string;
   item: EntryMedia;
   opening: boolean;
+  compact: boolean;
   loadPreview: LoadPreview;
   onPress: () => void;
 }) {
   const { theme } = useUnistyles();
-  const { item, opening } = props;
+  const { item, opening, compact } = props;
   const kind = kindOf(item.fileType);
   const pictured = kind === 'image' || kind === 'video';
   const url = usePicture(item, pictured, props.loadPreview);
-  const spinner = useDelayed(opening, SPINNER_DELAY_MS);
+  const spinner = useDelayed(opening);
   const size = formatSize(item.fileSize);
   const detail = pictured ? t(`nav:media_gallery.badge.${kind}`) : size;
 
@@ -109,6 +116,7 @@ function Tile(props: {
       style={({ pressed }) => [
         styles.tile,
         pictured ? styles.pictureTile : styles.fileTile,
+        compact && (pictured ? styles.pictureTileCompact : styles.fileTileCompact),
         (pressed || opening) && styles.tilePressed,
       ]}
     >
@@ -140,10 +148,14 @@ function Tile(props: {
             )}
           </View>
           <View style={styles.fileText}>
-            <Text style={styles.fileName} numberOfLines={1} ellipsizeMode="middle">
+            <Text
+              style={[styles.fileName, compact && styles.fileNameCompact]}
+              numberOfLines={1}
+              ellipsizeMode="middle"
+            >
               {item.fileName}
             </Text>
-            {size ? (
+            {size && !compact ? (
               <Text style={styles.fileSize} numberOfLines={1}>
                 {size}
               </Text>
@@ -326,79 +338,93 @@ function Spinner() {
   );
 }
 
-/** `on`, but only once it has stayed true for `ms`. */
-function useDelayed(on: boolean, ms: number): boolean {
-  const [shown, setShown] = useState(false);
-  useEffect(() => {
-    if (!on) {
-      setShown(false);
-      return;
-    }
-    const timer = setTimeout(() => setShown(true), ms);
-    return () => clearTimeout(timer);
-  }, [on, ms]);
-  return on && shown;
-}
-
 const styles = StyleSheet.create((theme, rt) => ({
-  root: {
-    gap: theme.space(2),
-    paddingVertical: theme.space(2),
-  },
   atBottom: {
-    paddingBottom: rt.insets.bottom + theme.space(2),
+    paddingBottom: rt.insets.bottom,
+  },
+  fade: {
+    position: 'absolute',
+    bottom: '100%',
+    left: 0,
+    right: 0,
+    height: theme.space(4),
+    experimental_backgroundImage: `linear-gradient(to top, ${theme.colors.panel1}, transparent)`,
   },
   error: {
-    paddingHorizontal: 12,
+    paddingVertical: theme.space(2),
+    paddingHorizontal: theme.space(5),
   },
   list: {
     flexGrow: 0,
   },
+  // The vertical padding is inside the list, which would cut the tiles' shadow.
   content: {
+    alignItems: 'center',
     gap: theme.space(2),
-    paddingHorizontal: 12,
+    paddingVertical: theme.space(2),
+    paddingHorizontal: theme.space(5),
   },
   tile: {
-    height: 64,
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
-    borderRadius: theme.radii.sm,
-    backgroundColor: theme.colors.surfaceControl,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.colors.borderCard,
+    borderRadius: theme.radii.md,
   },
   pictureTile: {
-    width: 64,
+    width: theme.space(18),
+    height: theme.space(18),
+    backgroundColor: theme.colors.surfaceControl,
   },
+  pictureTileCompact: {
+    width: theme.space(12),
+    height: theme.space(12),
+  },
+  // A small `Card`; it grows with larger text.
   fileTile: {
-    width: 180,
+    width: theme.space(48),
+    minHeight: theme.space(18),
     flexDirection: 'row',
     gap: theme.space(2),
+    paddingVertical: theme.space(1),
     paddingHorizontal: theme.space(3),
+    backgroundColor: theme.colors.elevated,
+    boxShadow: raised(theme.elevation[1]),
+  },
+  fileTileCompact: {
+    width: theme.space(36),
+    minHeight: theme.space(12),
   },
   tilePressed: {
     opacity: 0.6,
   },
   badge: {
-    width: 28,
-    height: 28,
+    width: theme.space(7),
+    height: theme.space(7),
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 14,
+    borderRadius: theme.space(3.5),
     backgroundColor: theme.colors.elevated,
   },
   fileIcon: {
-    width: 24,
+    width: theme.space(6),
     alignItems: 'center',
   },
   fileText: {
     flex: 1,
+    // Baloo 2 sits about 2 pt high in its line.
+    top: theme.space(0.5),
   },
   fileName: {
-    fontSize: 14,
+    ...theme.type.label,
     color: theme.colors.fg,
   },
+  fileNameCompact: {
+    ...theme.type.caption,
+  },
   fileSize: {
-    fontSize: 12,
+    ...theme.type.caption,
     color: theme.colors.fgSecondary,
   },
 }));

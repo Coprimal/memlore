@@ -1,15 +1,22 @@
-import { Stack } from 'expo-router';
+import { router, Stack } from 'expo-router';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { IconButton } from '@/src/components/ui/IconButton';
 import { LockSessionProvider, noteActivity } from '@/src/hooks/useLockSession';
+import { t } from '@/src/i18n';
 
 // Deep links to a pushed route (entry, trash) still get the tabs below them.
 export const unstable_settings = { anchor: '(tabs)' };
 
+function goBack() {
+  if (router.canGoBack()) router.back();
+  else router.replace('/');
+}
+
 /**
  * Everything behind the unlocked guard: the tabs, and the routes pushed over
- * them (entry, trash), which get the default native header with its back button.
+ * them, which keep the native header (an entry's has clay buttons).
  * The lock session lives here, so a vault lock ends it with the tree; every
  * touch (capture phase, never claiming it) counts as activity for its re-lock.
  */
@@ -30,6 +37,27 @@ export default function AppLayout() {
           }}
         >
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+          {/* Here and not in the screen, so the push's first frame has its back button. */}
+          <Stack.Screen
+            name="entry/[id]"
+            options={{
+              headerTitle: '',
+              unstable_headerLeftItems: () => [
+                {
+                  type: 'custom',
+                  // iOS 26 would draw its glass disc behind the button.
+                  hidesSharedBackground: true,
+                  element: (
+                    <IconButton
+                      symbol="chevron.left"
+                      accessibilityLabel={t('onboard.back')}
+                      onPress={goBack}
+                    />
+                  ),
+                },
+              ],
+            }}
+          />
         </Stack>
       </View>
     </LockSessionProvider>

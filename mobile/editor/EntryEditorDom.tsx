@@ -16,6 +16,8 @@ import {
   restoreVersionCommand,
   setContentCommand,
 } from './editorCommands'
+import { EDITOR_CSS } from './editorCss'
+import { fontFaceCss, fontsLoaded } from './editorFonts'
 import { buildMobileExtensions } from './extensions'
 import {
   installMediaTaps,
@@ -37,13 +39,6 @@ const ACTIVITY_THROTTLE_MS = 10_000
 
 // Before the editor mounts and renders any media node (see contentPolicy.ts).
 installContentPolicy()
-
-/**
- * The WebView has no CSS reset: without this, the body's 8 px margin and the
- * first paragraph's top margin put the first line below the native
- * placeholder's (padding 12, then 17 px / 1.5 text).
- */
-const EDITOR_CSS = 'body { margin: 0 } .ProseMirror > :first-child { margin-top: 0 }'
 
 /** What the native toolbar shows as active. */
 export type Format =
@@ -111,11 +106,28 @@ export type MediaTheme = {
   radius: number
 }
 
-/** Theme colours for the entry's text, the page behind it and the caret. */
-export type TextTheme = {
+/** Theme tokens for the entry's text (editorCss.ts): font families, CSS colours, a radius in px. */
+export type EditorTheme = {
+  fontFamily: string
+  headingFontFamily: string
   text: string
+  /** List markers and done tasks. */
+  muted: string
+  /** Behind the text. */
   page: string
-  caret: string
+  link: string
+  selection: string
+  /** The caret and the checkboxes. */
+  accent: string
+  highlight: string
+  quoteBar: string
+  quoteText: string
+  /** Behind inline code, code blocks and table headers. */
+  code: string
+  /** Horizontal rules, and the borders of code blocks and tables. */
+  rule: string
+  /** Of code blocks. */
+  radius: number
 }
 
 interface Props {
@@ -130,7 +142,7 @@ interface Props {
   /** Called after each `flush()`: any pending save has completed (or failed). */
   onFlushed: () => Promise<void>
   /**
-   * Once, when the document is in the DOM: native can drop its placeholder.
+   * Once, when the document is in the DOM and its font loaded: native can drop its placeholder.
    * `editable` is false when the entry opened read-only (asked for, or the
    * unsafe fallback), so native can lock its own fields too.
    */
@@ -163,8 +175,8 @@ interface Props {
   mediaLabels?: MediaLabels
   /** Without it, media nodes use shades of the text colour and square corners. */
   mediaTheme?: MediaTheme
-  /** Without it, the WebView's own colours: black text on a clear page. */
-  textTheme?: TextTheme
+  /** Applied live: an appearance switch restyles the open entry. */
+  editorTheme: EditorTheme
   /**
    * Any change drops the pictures at once and asks `loadMedia` again: what
    * native may show has changed (a reveal or a re-lock).
@@ -177,9 +189,14 @@ interface Props {
 
 type Mode = 'editable' | 'read-only' | 'unsafe'
 
+/** Keeps the caret's line above the 16 px fade over the attachment strip. */
+const CARET_MARGIN = 20
+
 /** The whole WebView is the writing surface: a tap anywhere below the text focuses it. */
 const EDITOR_PROPS = {
-  attributes: { style: 'min-height: 80vh; outline: none; font-size: 17px; line-height: 1.5' },
+  attributes: { style: 'min-height: 80vh; outline: none' },
+  scrollThreshold: { top: 0, right: 0, bottom: CARET_MARGIN, left: 0 },
+  scrollMargin: { top: 5, right: 5, bottom: CARET_MARGIN, left: 5 },
 }
 
 /**
@@ -202,7 +219,7 @@ export default function EntryEditorDom({
   openMedia,
   mediaLabels,
   mediaTheme,
-  textTheme,
+  editorTheme,
   mediaEpoch,
   readOnly,
   ref,
@@ -265,11 +282,14 @@ export default function EntryEditorDom({
   useEffect(() => {
     const element = mountRef.current
     if (!element) return
+    // Starts now, so it runs while the editor is built.
+    const fonts = fontsLoaded(editorTheme.fontFamily)
     // Tiptap emits `create` from a timer after it builds the view, and y-tiptap
     // renders the document synchronously while the view is built: so this runs
     // once, with the text in the DOM (never if the editor is destroyed first).
     // Not `requestAnimationFrame`: WebKit stalls it ~10 s in an empty entry.
-    const onCreate = (editable: boolean) => () => void onReadyRef.current(editable)
+    const onCreate = (editable: boolean) => () =>
+      void fonts.then(() => onReadyRef.current(editable))
     // No refs: a native action is a proxy that finds the current prop by name.
     const media: MediaHost = { loadMedia, openMedia, labels: mediaLabels }
     const doc = new Y.Doc()
@@ -364,9 +384,18 @@ export default function EntryEditorDom({
     const onHidden = () => {
       if (document.visibilityState === 'hidden') save()
     }
+    // The keyboard shortens the page, and WebKit brings the caret back only to
+    // its very edge, under the fade. Not `commands.scrollIntoView()`: no
+    // transaction while a key may be on its way in.
+    const onResize = () => {
+      if (!editor.isFocused) return
+      const caret = editor.view.coordsAtPos(editor.state.selection.head)
+      window.scrollBy(0, Math.max(0, caret.bottom + CARET_MARGIN - window.innerHeight))
+    }
     doc.on('update', onDocUpdate)
     document.addEventListener('visibilitychange', onHidden)
     window.addEventListener('pagehide', save)
+    window.addEventListener('resize', onResize)
 
     // Trailing throttle; an unchanged state does not cross the bridge again.
     let formatTimer: ReturnType<typeof setTimeout> | null = null
@@ -403,6 +432,7 @@ export default function EntryEditorDom({
       doc.off('update', onDocUpdate)
       document.removeEventListener('visibilitychange', onHidden)
       window.removeEventListener('pagehide', save)
+      window.removeEventListener('resize', onResize)
       if (formatTimer) clearTimeout(formatTimer)
       execRef.current = () => {}
       flushRef.current = () => Promise.resolve()
@@ -418,18 +448,10 @@ export default function EntryEditorDom({
     // to its content: an empty entry's editor was 0 px wide, so a tap could
     // never land on it. `flex: 1` makes the writing surface the full width.
     <div
-      style={{
-        flex: 1,
-        minWidth: 0,
-        fontFamily: '-apple-system, system-ui, sans-serif',
-        padding: 12,
-        color: textTheme?.text,
-        backgroundColor: textTheme?.page,
-        caretColor: textTheme?.caret,
-        ...(mediaTheme && mediaVariables(mediaTheme)),
-      }}
+      className="memlore-editor"
+      style={{ ...editorVariables(editorTheme), ...(mediaTheme && mediaVariables(mediaTheme)) }}
     >
-      <style>{EDITOR_CSS + MEDIA_CSS}</style>
+      <style>{fontFaceCss(editorTheme.fontFamily) + EDITOR_CSS + MEDIA_CSS}</style>
       {mode === 'unsafe' ? (
         <p data-testid="editor-read-only-fallback">
           This entry opens read-only on mobile.
@@ -438,6 +460,27 @@ export default function EntryEditorDom({
       <div ref={mountRef} data-mode={mode ?? 'loading'} />
     </div>
   )
+}
+
+/** The variables `EDITOR_CSS` paints with. */
+function editorVariables(theme: EditorTheme): CSSProperties {
+  const variables: Record<`--editor-${string}`, string> = {
+    '--editor-font': JSON.stringify(theme.fontFamily),
+    '--editor-heading-font': JSON.stringify(theme.headingFontFamily),
+    '--editor-text': theme.text,
+    '--editor-muted': theme.muted,
+    '--editor-page': theme.page,
+    '--editor-link': theme.link,
+    '--editor-selection': theme.selection,
+    '--editor-accent': theme.accent,
+    '--editor-highlight': theme.highlight,
+    '--editor-quote-bar': theme.quoteBar,
+    '--editor-quote-text': theme.quoteText,
+    '--editor-code': theme.code,
+    '--editor-rule': theme.rule,
+    '--editor-radius': `${theme.radius}px`,
+  }
+  return variables
 }
 
 /** The variables `MEDIA_CSS` paints with. */

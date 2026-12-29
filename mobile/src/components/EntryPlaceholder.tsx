@@ -1,7 +1,6 @@
-import { Pressable, type StyleProp, Text, View, type ViewStyle } from 'react-native';
+import { Fragment } from 'react';
+import { Pressable, type StyleProp, Text, type ViewStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-
-import { t } from '@/src/i18n';
 
 /** About how much `content_text` the placeholder shows: a screenful and then some. */
 const BODY_LIMIT = 4000;
@@ -20,23 +19,18 @@ export function placeholderBody(text: string): string {
 }
 
 /**
- * The native stand-in for an entry: its title and plain text with the editor's
- * metrics (EntryEditorDom: padding 12, 17 px, line height 1.5, system font), so
- * the editor can replace it without a jump. Not scrollable: the text is clipped.
- * `style` lets a screen lay it over the editor (`StyleSheet.absoluteFill`);
- * `onPress` gets a tap on it (the screen focuses the editor once it is ready).
- * The title is one line, like the screen's single-line title field.
- * `spacerHeight` leaves room under the title for a row the screen draws there
- * (the entry's meta row), so the body starts where the editor does.
+ * The native stand-in for an entry's body: its plain text with the editor's
+ * metrics (mobile/editor/editorCss.ts: its padding, its font, 1em between
+ * paragraphs), so the editor can replace it without a jump. Not scrollable:
+ * the text is clipped. `style` lets a screen lay it over the editor
+ * (`StyleSheet.absoluteFill`); `onPress` gets a tap on it (the screen focuses
+ * the editor once it is ready).
  */
 export function EntryPlaceholder(props: {
-  title: string | null;
   body: string | null;
   style?: StyleProp<ViewStyle>;
   onPress?: () => void;
-  spacerHeight?: number;
 }) {
-  const title = props.title?.trim();
   return (
     // Not one accessibility element: its texts stay readable on their own.
     <Pressable
@@ -46,13 +40,23 @@ export function EntryPlaceholder(props: {
       onPress={props.onPress}
       style={[styles.root, props.style]}
     >
-      <Text style={[styles.title, !title && styles.untitled]} numberOfLines={1}>
-        {title || t('nav:media_gallery.untitled')}
-      </Text>
-      {props.spacerHeight ? <View style={{ height: props.spacerHeight }} /> : null}
-      <View style={styles.body}>
-        {props.body ? <Text style={styles.text}>{props.body}</Text> : null}
-      </View>
+      {props.body ? (
+        // Each line of `content_text` is a paragraph. One text for them all: a
+        // text of its own rounds its height up, which adds up down the page.
+        <Text style={styles.text}>
+          {props.body.split('\n').map((line, index) => (
+            <Fragment key={index}>
+              {index > 0 ? (
+                <>
+                  {'\n'}
+                  <Text style={styles.gap}>{'\n'}</Text>
+                </>
+              ) : null}
+              {line}
+            </Fragment>
+          ))}
+        </Text>
+      ) : null}
     </Pressable>
   );
 }
@@ -63,25 +67,20 @@ const styles = StyleSheet.create((theme) => ({
     overflow: 'hidden',
     backgroundColor: theme.colors.panel1,
   },
-  title: {
-    paddingTop: 12,
-    paddingHorizontal: 12,
-    fontSize: 22,
-    fontWeight: '600',
-    color: theme.colors.fg,
-  },
-  untitled: {
-    color: theme.colors.fgMuted,
-  },
-  // EntryEditorDom's wrapper: `padding: 12`, then the editor's 17 px / 1.5 text.
-  body: {
-    flex: 1,
-    overflow: 'hidden',
-    padding: 12,
-  },
+  // Absolute, so it can be taller than the box: laid out within it, the lines
+  // at the cut lose the gaps between paragraphs.
   text: {
-    fontSize: 17,
-    lineHeight: 25.5,
+    position: 'absolute',
+    top: 12,
+    left: theme.space(5),
+    right: theme.space(5),
+    ...theme.type.prose,
+    // The editor has them off (TipTap's base style).
+    fontVariant: ['no-common-ligatures'],
     color: theme.colors.fg,
+  },
+  // An empty line 1em high.
+  gap: {
+    lineHeight: theme.type.prose.fontSize,
   },
 }));

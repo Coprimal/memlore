@@ -6,15 +6,14 @@ import {
   useRouter,
 } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
-import { SymbolView } from 'expo-symbols';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActionSheetIOS,
   Alert,
+  Keyboard,
   KeyboardAvoidingView,
   Linking,
   Platform,
-  Pressable,
   TextInput,
   View,
 } from 'react-native';
@@ -26,10 +25,11 @@ import { type SetContentPayload, templateBody } from '@/editor/templateBody';
 import type { EntryMedia, MemloreErrorCode, Template } from '@/modules/memlore-core';
 import { AttachmentStrip, useEditorMedia } from '@/src/components/AttachmentStrip';
 import { EditorToolbar } from '@/src/components/EditorToolbar';
-import { EntryMeta, META_ROW_HEIGHT } from '@/src/components/EntryMeta';
+import { EntryMeta } from '@/src/components/EntryMeta';
 import { EntryPlaceholder, placeholderBody } from '@/src/components/EntryPlaceholder';
 import { ErrorText } from '@/src/components/ErrorText';
 import { PasswordSheet } from '@/src/components/PasswordSheet';
+import { IconButton } from '@/src/components/ui/IconButton';
 import {
   type EntryFlags,
   getCachedRow,
@@ -46,11 +46,14 @@ import { type PendingRestore, takePendingRestore } from '@/src/hooks/useVersions
 import { t } from '@/src/i18n';
 import { registerFlusher } from '@/src/lib/flushRegistry';
 import { clearPendingRestore } from '@/src/lib/pendingRestore';
+import { useEditorTheme } from '@/src/theme/editorTheme';
 
 /** How long "Entry not found" stays readable before the screen goes back. */
 const NOT_FOUND_BACK_MS = 1000;
 /** The placeholder goes even if the editor never says it is ready. */
 const OVERLAY_FALLBACK_MS = 8000;
+/** From `onReady` to the placeholder's end: the WebView paints its first frame a little later. */
+const FIRST_PAINT_MS = 50;
 /** A title being typed is saved once it has not changed for this long. */
 const TITLE_SAVE_DEBOUNCE_MS = 800;
 /** Leaving waits at most this long for the title and body saves. */
@@ -113,17 +116,16 @@ function insertItems(added: EntryMedia[]): InsertMediaItem[] {
 }
 
 /**
- * One entry: its title field and meta row above the DOM editor. The
- * placeholder paints in the push's frame from the list's row cache (then from
- * `getEntry`) and lies over all three until the editor says it is ready; it
- * leaves the meta row's fixed height under its title, so the swap does not
- * jump. Leaving (Back, swipe back) first saves the title and flushes the
- * editor; Move to Trash (header menu) leaves without it. A `template` param
- * (a new entry from the template picker) fills the body once the editor is
- * ready, only while it is still empty; the title is left alone. Version
- * history (header menu) opens at once while it saves; a restore confirmed
- * there runs here on return, after a snapshot of the current content (desktop
- * EditorPanel).
+ * One entry: its title field and meta row above the DOM editor. All three
+ * paint in the push's frame from the list's row cache (then from `getEntry`):
+ * the title and the meta row take no input until `getEntry` answered, and the
+ * placeholder lies over the editor until it says it is ready. Leaving (Back,
+ * swipe back) first saves the title and flushes the editor; Move to Trash
+ * (header menu) leaves without it. A `template` param (a new entry from the
+ * template picker) fills the body once the editor is ready, only while it is
+ * still empty; the title is left alone. Version history (header menu) opens at
+ * once while it saves; a restore confirmed there runs here on return, after a
+ * snapshot of the current content (desktop EditorPanel).
  *
  * Media: the editor draws the inline items and the strip under it lists them
  * all; a tap on either opens the item in the native viewer (`openItem`), and
@@ -165,6 +167,7 @@ export default function EntryScreen() {
   const actions = useEntryActions(id, entry.detail);
   const media = useEntryMedia(id);
   const editorMedia = useEditorMedia(media);
+  const editorTheme = useEditorTheme();
   // The current one: a list read for an older lock state is dropped, and an
   // open can outlast a reveal or re-lock.
   const reloadMedia = useRef(media.reload);
@@ -199,6 +202,7 @@ export default function EntryScreen() {
 
   const editorRef = useRef<EntryEditorHandle>(null);
   const [overlay, setOverlay] = useState(true);
+  const overlayTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // From `onReady`: null until the editor is ready, false when it opened read-only.
   const [editable, setEditable] = useState<boolean | null>(null);
   // The same, for callbacks that must not wait for a render.
@@ -207,6 +211,7 @@ export default function EntryScreen() {
   const parkedRestore = useRef<PendingRestore | null>(null);
   // From `onFormatState`: the toolbar shows while `focused`.
   const [format, setFormat] = useState<FormatState | null>(null);
+  const [keyboardUp, setKeyboardUp] = useState(false);
   // A tap on the placeholder: focus the editor once it is ready.
   const pendingFocus = useRef(false);
   const lookupTemplate = useTemplateLookup();
@@ -248,9 +253,21 @@ export default function EntryScreen() {
   // Again for each read after a reveal.
   useEffect(() => {
     setOverlay(true);
-    const timer = setTimeout(() => setOverlay(false), OVERLAY_FALLBACK_MS);
-    return () => clearTimeout(timer);
+    overlayTimer.current = setTimeout(() => setOverlay(false), OVERLAY_FALLBACK_MS);
+    return () => {
+      if (overlayTimer.current) clearTimeout(overlayTimer.current);
+    };
   }, [attempt]);
+
+  // The strip shrinks while the keyboard is up, whichever field raised it.
+  useEffect(() => {
+    const show = Keyboard.addListener('keyboardWillShow', () => setKeyboardUp(true));
+    const hide = Keyboard.addListener('keyboardWillHide', () => setKeyboardUp(false));
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
 
   /** Leaves at once, without saving: the entry is hidden by the second lock. */
   const leaveHidden = useCallback(() => {
@@ -491,7 +508,8 @@ export default function EntryScreen() {
     async (canEdit: boolean) => {
       editableRef.current = canEdit;
       setEditable(canEdit);
-      setOverlay(false);
+      if (overlayTimer.current) clearTimeout(overlayTimer.current);
+      overlayTimer.current = setTimeout(() => setOverlay(false), FIRST_PAINT_MS);
       const restore = parkedRestore.current;
       parkedRestore.current = null;
       if (restore) {
@@ -891,7 +909,7 @@ export default function EntryScreen() {
     // Nothing of a hidden entry shows while the screen leaves.
     return (
       <View style={styles.screen}>
-        <Stack.Screen options={{ headerTitle: '', headerRight: () => null }} />
+        <Stack.Screen options={{ unstable_headerRightItems: () => [] }} />
       </View>
     );
   }
@@ -899,7 +917,7 @@ export default function EntryScreen() {
   if (notFound || failed) {
     return (
       <View style={styles.screen}>
-        <Stack.Screen options={{ headerTitle: '', headerRight: () => null }} />
+        <Stack.Screen options={{ unstable_headerRightItems: () => [] }} />
         <View style={styles.message}>
           <ErrorText message={notFound ? t('editor:panel.not_found') : t('mobile.error')} />
         </View>
@@ -944,7 +962,10 @@ export default function EntryScreen() {
     />
   );
 
-  const placeholderTitle = (entry.detail ?? row)?.title ?? null;
+  // Until then the title and the meta show cached values: an edit made on them
+  // would be lost or shown stale when the entry's own arrive.
+  const loaded = entry.detail !== null;
+  const shownTitle = title ?? (entry.detail ?? row)?.title ?? '';
   // Once the entry is read, its own text (even empty) replaces the preview.
   const body = entry.detail
     ? placeholderBody(entry.detail.contentText ?? '')
@@ -958,27 +979,26 @@ export default function EntryScreen() {
   return (
     <View style={styles.screen}>
       {lockRequired ? (
-        <Stack.Screen options={{ headerTitle: '', headerRight: () => null }} />
+        <Stack.Screen options={{ unstable_headerRightItems: () => [] }} />
       ) : (
         <>
           <Stack.Screen
             options={{
-              headerTitle: '',
-              headerRight: () => (
-                <Pressable
-                  testID="entry-menu"
-                  accessibilityRole="button"
-                  accessibilityLabel={t('editor:pills.more_aria')}
-                  hitSlop={8}
-                  onPress={openMenu}
-                >
-                  <SymbolView
-                    name="ellipsis.circle"
-                    tintColor={theme.colors.accentText}
-                    size={24}
-                  />
-                </Pressable>
-              ),
+              unstable_headerRightItems: () => [
+                {
+                  type: 'custom',
+                  // iOS 26 would draw its glass disc behind the button.
+                  hidesSharedBackground: true,
+                  element: (
+                    <IconButton
+                      testID="entry-menu"
+                      symbol="ellipsis"
+                      accessibilityLabel={t('editor:pills.more_aria')}
+                      onPress={openMenu}
+                    />
+                  ),
+                },
+              ],
             }}
           />
           {/* The WebView frame ends at the toolbar, which sits right above the keyboard. */}
@@ -990,20 +1010,23 @@ export default function EntryScreen() {
             <TextInput
               testID="entry-title-input"
               style={styles.title}
-              value={title ?? placeholderTitle ?? ''}
+              value={shownTitle}
               onChangeText={onChangeTitle}
+              onFocus={() => {
+                // An earlier tap on the placeholder must not take the focus from here.
+                pendingFocus.current = false;
+              }}
               onBlur={() => void flushTitle()}
               onSubmitEditing={() => void flushTitle()}
-              editable={title !== null && editable !== false}
+              editable={loaded && title !== null && editable !== false}
               placeholder={t('nav:media_gallery.untitled')}
               placeholderTextColor={theme.colors.fgMuted}
               returnKeyType="done"
             />
-            <EntryMeta
-              meta={actions.meta}
-              actions={{ ...actions, move }}
-              canAddTags={entry.detail !== null}
-            />
+            {/* Not `disabled`, which dims: this usually lasts a few frames. */}
+            <View pointerEvents={loaded ? 'auto' : 'none'} accessibilityElementsHidden={!loaded}>
+              <EntryMeta meta={actions.meta} actions={{ ...actions, move }} canAddTags />
+            </View>
             <View style={styles.editor}>
               {doc.status === 'ready' && doc.stateB64 !== null ? (
                 <EntryEditorDom
@@ -1018,14 +1041,19 @@ export default function EntryScreen() {
                   onRestored={onRestored}
                   onActivity={onEditorActivity}
                   {...editorMedia}
-                  textTheme={{
-                    text: theme.colors.fg,
-                    page: theme.colors.panel1,
-                    caret: theme.colors.accent,
-                  }}
+                  editorTheme={editorTheme}
                   openMedia={openMedia}
                   readOnly={false}
                   dom={{ style: { flex: 1 }, hideKeyboardAccessoryView: true }}
+                />
+              ) : null}
+              {overlay ? (
+                <EntryPlaceholder
+                  body={body}
+                  style={StyleSheet.absoluteFill}
+                  onPress={() => {
+                    pendingFocus.current = true;
+                  }}
                 />
               ) : null}
             </View>
@@ -1040,7 +1068,8 @@ export default function EntryScreen() {
               }
               loadPreview={media.loadPreview}
               onOpen={(mediaId) => void openItem(mediaId)}
-              atBottom={!toolbar}
+              atBottom={!toolbar && !keyboardUp}
+              compact={keyboardUp}
             />
             {toolbar ? (
               <EditorToolbar
@@ -1053,17 +1082,6 @@ export default function EntryScreen() {
               />
             ) : null}
           </KeyboardAvoidingView>
-          {overlay ? (
-            <EntryPlaceholder
-              title={placeholderTitle}
-              body={body}
-              style={StyleSheet.absoluteFill}
-              spacerHeight={META_ROW_HEIGHT}
-              onPress={() => {
-                pendingFocus.current = true;
-              }}
-            />
-          ) : null}
         </>
       )}
       {/* No ScrollView above them here, so their first tap is never taken. */}
@@ -1080,13 +1098,11 @@ const styles = StyleSheet.create((theme) => ({
   message: {
     padding: theme.space(4),
   },
-  // EntryPlaceholder's title metrics, so the swap does not jump.
   title: {
-    paddingTop: 12,
-    paddingBottom: 0,
-    paddingHorizontal: 12,
-    fontSize: 22,
-    fontWeight: '600',
+    ...theme.type.entryTitle,
+    paddingTop: theme.space(3),
+    paddingBottom: theme.space(1),
+    paddingHorizontal: theme.space(5),
     color: theme.colors.fg,
   },
   editor: {

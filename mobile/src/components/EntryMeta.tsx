@@ -1,6 +1,13 @@
 import { SymbolView } from 'expo-symbols';
 import { type ReactNode, useState } from 'react';
-import { ActionSheetIOS, Pressable, ScrollView, Text, View } from 'react-native';
+import {
+  ActionSheetIOS,
+  Pressable,
+  type StyleProp,
+  Text,
+  View,
+  type ViewStyle,
+} from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { Emotion, Tag } from '@/modules/memlore-core';
@@ -11,15 +18,11 @@ import type { EntryMeta as Meta } from '@/src/hooks/useEntries';
 import { useJournals } from '@/src/hooks/useOrganize';
 import { activeLocale, t } from '@/src/i18n';
 
-/**
- * The row's fixed height: it scrolls sideways instead of wrapping, so the
- * editor below always starts at the same place (the placeholder leaves the
- * same room under its title).
- */
+/** The first row's height at the default text size; larger text makes it grow. */
 export const META_ROW_HEIGHT = 44;
 
-// Compact, so the row's controls (add tag last) fit a phone's width: the year
-// only when it is not the current one.
+// Compact, so the first row fits a phone's width: the year only when it is not
+// the current one.
 const DATE_PARTS: Intl.DateTimeFormatOptions = {
   day: 'numeric',
   month: 'short',
@@ -61,9 +64,9 @@ type Props = {
 };
 
 /**
- * The entry's meta row under its title: date, emotion, favorite, journal and
- * tags, each opening its sheet or picker. Changes do not touch the document,
- * so they stay on for a read-only entry too.
+ * The entry's meta rows under its title: date, emotion and favorite, then the
+ * journal (filled) and the tags (outlined), each opening its sheet or picker.
+ * Changes do not touch the document, so they stay on for a read-only entry too.
  */
 export function EntryMeta({ meta, actions, canAddTags }: Props) {
   const { theme } = useUnistyles();
@@ -98,22 +101,14 @@ export function EntryMeta({ meta, actions, canAddTags }: Props) {
 
   return (
     <View style={styles.root}>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
-        contentContainerStyle={styles.content}
-      >
+      <View style={styles.row}>
         <Pill
           testID="entry-date-pill"
           label={t('editor:pills.date_edit_aria')}
           disabled={off}
           onPress={() => setSheet('date')}
         >
-          <SymbolView name="calendar" tintColor={theme.colors.fgSecondary} size={14} />
-          <Text style={styles.pillText} numberOfLines={1}>
-            {meta ? formatEntryDate(meta.entryDate) : ''}
-          </Text>
+          <Text style={styles.pillText}>{meta ? formatEntryDate(meta.entryDate) : ''}</Text>
         </Pill>
         <Pill
           testID="emotion-pill"
@@ -140,16 +135,23 @@ export function EntryMeta({ meta, actions, canAddTags }: Props) {
           accessibilityLabel={t(favorite ? 'editor:pills.fav_remove' : 'editor:pills.fav_add')}
           accessibilityState={{ selected: favorite, disabled: off }}
           disabled={off}
-          hitSlop={6}
+          hitSlop={4}
           onPress={() => void actions.toggleFavorite()}
-          style={[styles.pill, off && styles.off]}
+          style={({ pressed }) => [
+            styles.pill,
+            styles.favorite,
+            pressed && styles.pillPressed,
+            off && styles.off,
+          ]}
         >
           <SymbolView
             name={favorite ? 'star.fill' : 'star'}
-            tintColor={favorite ? theme.colors.warning : theme.colors.fgSecondary}
+            tintColor={favorite ? theme.colors.warningText : theme.colors.fgSecondary}
             size={16}
           />
         </Pressable>
+      </View>
+      <View style={[styles.row, styles.secondRow]}>
         <Pill
           testID="journal-pill"
           label={
@@ -159,6 +161,7 @@ export function EntryMeta({ meta, actions, canAddTags }: Props) {
           }
           disabled={off}
           onPress={() => setSheet('journal')}
+          style={styles.journal}
         >
           <SymbolView name="book.closed" tintColor={theme.colors.fgSecondary} size={14} />
           <Text style={journalName ? styles.pillText : styles.pillMuted} numberOfLines={1}>
@@ -166,7 +169,7 @@ export function EntryMeta({ meta, actions, canAddTags }: Props) {
           </Text>
         </Pill>
         {meta?.tags.map((tag, index) => (
-          <View key={tag.id} testID={`tag-pill-${index}`} style={styles.pill}>
+          <View key={tag.id} testID={`tag-pill-${index}`} style={[styles.pill, styles.outlined]}>
             <Text style={styles.pillText} numberOfLines={1}>
               {tag.name}
             </Text>
@@ -174,8 +177,9 @@ export function EntryMeta({ meta, actions, canAddTags }: Props) {
               testID={`tag-pill-remove-${index}`}
               accessibilityRole="button"
               accessibilityLabel={t('editor:pills.tag_remove', { name: tag.name })}
-              hitSlop={8}
+              hitSlop={REMOVE_HIT_SLOP}
               onPress={() => void actions.removeTag(tag.id)}
+              style={({ pressed }) => pressed && styles.removePressed}
             >
               <SymbolView name="xmark" tintColor={theme.colors.fgMuted} size={10} />
             </Pressable>
@@ -186,12 +190,13 @@ export function EntryMeta({ meta, actions, canAddTags }: Props) {
           label={t('editor:pills.tag_list_aria')}
           disabled={off || !canAddTags}
           onPress={() => setSheet('tags')}
+          style={styles.outlined}
         >
           <Text style={styles.pillMuted} numberOfLines={1}>
             {t('editor:pills.tag_add')}
           </Text>
         </Pill>
-      </ScrollView>
+      </View>
       {meta ? (
         <>
           <DateSheet
@@ -227,11 +232,17 @@ export function EntryMeta({ meta, actions, canAddTags }: Props) {
   );
 }
 
+/** 36 pt pills, 44 pt targets: half of the 8 pt between two lines on each side. */
+const PILL_HIT_SLOP = { top: 4, bottom: 4 };
+/** Makes the 10 pt cross a 44 pt target, up to the next pill and no further. */
+const REMOVE_HIT_SLOP = { top: 17, bottom: 17, left: 19, right: 15 };
+
 function Pill(props: {
   testID: string;
   label: string;
   disabled: boolean;
   onPress: () => void;
+  style?: StyleProp<ViewStyle>;
   children: ReactNode;
 }) {
   return (
@@ -241,46 +252,90 @@ function Pill(props: {
       accessibilityLabel={props.label}
       accessibilityState={{ disabled: props.disabled }}
       disabled={props.disabled}
+      hitSlop={PILL_HIT_SLOP}
       onPress={props.onPress}
-      style={[styles.pill, props.disabled && styles.off]}
+      style={({ pressed }) => [
+        styles.pill,
+        props.style,
+        pressed && styles.pillPressed,
+        props.disabled && styles.off,
+      ]}
     >
       {props.children}
     </Pressable>
   );
 }
 
-const styles = StyleSheet.create((theme) => ({
+const styles = StyleSheet.create((theme, rt) => ({
   root: {
-    height: META_ROW_HEIGHT,
+    paddingHorizontal: theme.space(5),
+    paddingBottom: theme.space(1),
   },
-  content: {
+  // Wraps rather than leaving the screen: larger text, a phone under 390 pt.
+  row: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
-    gap: theme.space(2),
-    paddingHorizontal: 12,
+    columnGap: theme.space(1.5),
+    rowGap: theme.space(2),
+    minHeight: META_ROW_HEIGHT,
+    paddingVertical: theme.space(1),
+  },
+  secondRow: {
+    minHeight: theme.space(9),
+    paddingVertical: 0,
   },
   pill: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: theme.space(1.5),
-    height: 30,
-    paddingHorizontal: theme.space(2.5),
-    borderRadius: theme.radii.xl,
+    minWidth: theme.space(11),
+    minHeight: theme.space(9),
+    maxWidth: '100%',
+    paddingVertical: theme.space(2),
+    paddingHorizontal: theme.space(2.25),
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.colors.borderCard,
+    borderRadius: theme.radii.button,
     backgroundColor: theme.colors.surfaceControl,
+  },
+  pillPressed: {
+    backgroundColor: theme.colors.surfaceControlHover,
+  },
+  favorite: {
+    minWidth: theme.space(9),
+  },
+  // A long name leaves room for tags beside it; larger text needs the width.
+  journal: {
+    maxWidth: rt.fontScale > 1 ? '100%' : '50%',
+  },
+  outlined: {
+    borderColor: theme.colors.borderStrong,
+    backgroundColor: theme.colors.panel1,
   },
   off: {
     opacity: 0.4,
   },
   pillText: {
-    fontSize: 14,
+    flexShrink: 1,
+    ...theme.type.label,
+    // Baloo 2 sits about 2 pt high in its line.
+    top: theme.space(0.5),
     color: theme.colors.fgSecondary,
   },
   pillMuted: {
-    fontSize: 14,
+    flexShrink: 1,
+    ...theme.type.label,
+    top: theme.space(0.5),
     color: theme.colors.fgMuted,
   },
+  removePressed: {
+    opacity: 0.5,
+  },
   dot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
+    width: theme.space(2.5),
+    height: theme.space(2.5),
+    borderRadius: theme.space(1.25),
   },
 }));

@@ -1,26 +1,10 @@
 import { type SFSymbol, SymbolView } from 'expo-symbols';
-import { useEffect, useState } from 'react';
-import { AccessibilityInfo, Pressable } from 'react-native';
+import { Pressable } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { raised } from './raised';
+import { useReduceMotion } from '@/src/hooks/useReduceMotion';
 
-/** The OS "Reduce Motion" setting, live. Buttons skip their press scale while it is on. */
-export function useReduceMotion(): boolean {
-  const [reduce, setReduce] = useState(false);
-  useEffect(() => {
-    let active = true;
-    void AccessibilityInfo.isReduceMotionEnabled().then((on) => {
-      if (active) setReduce(on);
-    });
-    const subscription = AccessibilityInfo.addEventListener('reduceMotionChanged', setReduce);
-    return () => {
-      active = false;
-      subscription.remove();
-    };
-  }, []);
-  return reduce;
-}
+import { raised } from './raised';
 
 /** A round clay button with an SF Symbol. `accent` is the screen's primary action. */
 export function IconButton(props: {
