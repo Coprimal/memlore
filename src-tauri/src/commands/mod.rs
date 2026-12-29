@@ -16,6 +16,7 @@ pub mod gdrive;
 pub mod geocoding;
 pub mod hello_kek;
 pub mod import;
+pub(crate) mod import_media_rescue;
 pub mod invisible_lock;
 pub mod journals;
 pub mod keychain;

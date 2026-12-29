@@ -114,7 +114,6 @@ fn recover_with_passphrase_post_unlock(state: &AppState, now_ms: i64) {
     }) {
         log::warn!("trash: unlock retention sweep skipped: {e}");
     }
-    crate::commands::import::reap_stale_apple_import_manifests_on_unlock(state);
 }
 
 /// Test-only password-mode first-run setup helper (no Tauri state wrappers).
