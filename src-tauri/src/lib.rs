@@ -446,6 +446,22 @@ pub fn run() {
                 commands::ai::start_indexing_worker(unlock_app_handle.clone());
             });
 
+            // Clean up after an Apple Journal import that a crash cut off. Off
+            // the unlock path: it lists the whole media folder.
+            let reaper_app_handle = app.handle().clone();
+            let reaper_media_dir = data_dir.join("media");
+            app.handle().listen("app:unlocked", move |_event| {
+                let app = reaper_app_handle.clone();
+                let media_dir = reaper_media_dir.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    commands::import::reap_stale_apple_import_manifests_on_unlock(
+                        &app.state::<AppState>(),
+                        &media_dir,
+                        commands::import::is_vault_on_disk,
+                    );
+                });
+            });
+
             if cfg!(debug_assertions) {
                 app.handle().plugin(
                     tauri_plugin_log::Builder::default()
@@ -473,12 +489,12 @@ pub fn run() {
 
             // Start the background video-compression queue. Videos are
             // inserted immediately and transcoded off the UI path by this
-            // worker; its startup sweep re-enqueues any row still held at
-            // `awaiting_compression = 1` after a crash. Managed as state so
-            // the ingest commands can enqueue jobs and CloseRequested can
-            // stop it.
+            // worker; its sweep after each unlock re-enqueues any row still
+            // held at `awaiting_compression = 1` by an earlier run. Managed as
+            // state so the ingest commands can enqueue jobs and the quit paths
+            // can stop it.
             let compression_queue =
-                commands::compression::CompressionQueue::start(app.handle().clone());
+                commands::compression::CompressionQueue::start(app.handle().clone(), &data_dir);
             app.manage(compression_queue);
 
             // Traffic lights: config `trafficLightPosition` is gone (tao would
@@ -1063,6 +1079,8 @@ pub fn run() {
             // idempotent. It deliberately does NOT need a runtime handle — it
             // signals the process group directly. (`Drop` on the manager is the
             // defensive backup; this hook is the primary app-exit path.)
+            // TODO(later): Cmd+Q on macOS emits only `Exit`, so neither call below
+            // runs then; see docs/LATER.md "Quit and uninstall cleanup".
             if let tauri::RunEvent::ExitRequested { .. } = event {
                 if let Some(mgr) =
                     app.try_state::<std::sync::Arc<ai::on_device::server::LlamaServerManager>>()
@@ -1072,6 +1090,14 @@ pub fn run() {
                 if let Some(mgr) = app.try_state::<std::sync::Arc<mcp::server::McpServerManager>>()
                 {
                     mgr.stop_sync();
+                }
+            }
+            // `Exit`, not `ExitRequested`: Cmd+Q on macOS emits only `Exit`.
+            if let tauri::RunEvent::Exit = event {
+                if let Some(queue) =
+                    app.try_state::<std::sync::Arc<commands::compression::CompressionQueue>>()
+                {
+                    queue.stop();
                 }
             }
         });

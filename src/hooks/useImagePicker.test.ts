@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
+import type { Editor } from '@tiptap/react'
+import { insertMediaNodes } from '../lib/insertMediaNodes'
 import { useImagePicker } from './useImagePicker'
 import type { ImageActionResult } from './useImageInsertPicker'
 
@@ -7,6 +9,8 @@ import type { ImageActionResult } from './useImageInsertPicker'
 vi.mock('../lib/tauri', () => ({
   pickImage: vi.fn(),
 }))
+
+vi.mock('../lib/insertMediaNodes', () => ({ insertMediaNodes: vi.fn() }))
 
 // Mock @tauri-apps/api/core
 vi.mock('@tauri-apps/api/core', () => ({
@@ -20,24 +24,7 @@ import { convertFileSrc } from '@tauri-apps/api/core'
 const mockPickImage = vi.mocked(tauri.pickImage)
 const mockConvertFileSrc = vi.mocked(convertFileSrc)
 
-// Minimal TipTap Editor mock that chains correctly
-function makeMockEditor() {
-  const run = vi.fn()
-  const updateAttributesMock = vi.fn(() => ({ run }))
-  const setImageMock = vi.fn(() => ({ run }))
-  const focusMock = vi.fn(() => ({
-    setImage: setImageMock,
-    updateAttributes: updateAttributesMock,
-    run,
-  }))
-  const chainMock = vi.fn(() => ({ focus: focusMock }))
-  return {
-    chain: chainMock,
-    _setImage: setImageMock,
-    _updateAttributes: updateAttributesMock,
-    _run: run,
-  }
-}
+const editor = {} as Editor
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -45,23 +32,23 @@ beforeEach(() => {
 })
 
 describe('useImagePicker — pickInlineImage', () => {
-  it('pickInlineImage calls editor setImage with correct src and data-media-id', async () => {
+  it('pickInlineImage inserts the image with its src and media id', async () => {
     mockPickImage.mockResolvedValue({ mediaId: 'media-abc', localPath: '/Users/thi/photo.png' })
-    const editor = makeMockEditor()
 
     const { result } = renderHook(() => useImagePicker())
     let out: ImageActionResult = {} as ImageActionResult
     await act(async () => {
-      out = await result.current.pickInlineImage(editor as never, 'entry-xyz')
+      out = await result.current.pickInlineImage(editor, 'entry-xyz')
     })
 
     expect(mockPickImage).toHaveBeenCalledWith('entry-xyz', 'inline')
     expect(mockConvertFileSrc).toHaveBeenCalledWith('/Users/thi/photo.png')
-    expect(editor.chain).toHaveBeenCalled()
-    expect(editor._setImage).toHaveBeenCalledWith({
-      src: 'asset://localhost/Users/thi/photo.png',
-      'data-media-id': 'media-abc',
-    })
+    expect(vi.mocked(insertMediaNodes).mock.calls).toEqual([
+      [
+        editor,
+        [{ type: 'image', src: 'asset://localhost/Users/thi/photo.png', mediaId: 'media-abc' }],
+      ],
+    ])
     expect(out).toEqual({ saved: 1, insertedInline: true, error: null })
   })
 })

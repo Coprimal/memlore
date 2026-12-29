@@ -252,7 +252,7 @@ export function ExportModal() {
           <div className="flex items-center gap-2">
             <span className="text-base leading-none">✓</span>
             <p className="text-success text-sm font-medium">
-              {t('modal.success')} — {summary.entryCount} entries
+              {t('modal.success_count', { count: summary.entry_count })}
             </p>
           </div>
           <div className="mt-3 flex gap-2">

@@ -1,6 +1,7 @@
 import { useCallback } from 'react'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import type { Editor } from '@tiptap/react'
+import { insertMediaNodes } from '../lib/insertMediaNodes'
 import { pickImage } from '../lib/tauri'
 import { parseImageError, type ImageActionResult } from './useImageInsertPicker'
 
@@ -22,13 +23,7 @@ export function useImagePicker() {
         const result = await pickImage(entryId, 'inline')
         if (!result) return { saved: 0, insertedInline: false, error: null } // user cancelled
         const src = convertFileSrc(result.localPath)
-        editor
-          .chain()
-          .focus()
-          .setImage({ src, 'data-media-id': result.mediaId } as Parameters<
-            ReturnType<typeof editor.chain>['setImage']
-          >[0])
-          .run()
+        insertMediaNodes(editor, [{ type: 'image', src, mediaId: result.mediaId }])
         return { saved: 1, insertedInline: true, error: null }
       } catch (err) {
         const message =

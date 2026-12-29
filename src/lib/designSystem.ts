@@ -50,15 +50,18 @@ export function coerceSurfaceStyle(v: unknown): SurfaceStyle {
 }
 
 /**
- * Clean-only corner-radius level — orthogonal to the design-system
- * union. `low` stamps no class; `medium` stamps `.rad-medium`;
- * `high` (the default) stamps `.rad-high`.
+ * Corner-radius level — orthogonal to the design-system union. Clean and
+ * Signature each store their own. `low` stamps no class; `medium` and
+ * `high` stamp `.rad-*` (Clean) or `.sig-rad-*` (Signature).
  */
 export type CornerRadius = 'low' | 'medium' | 'high'
 
 export const CORNER_RADII: readonly CornerRadius[] = ['low', 'medium', 'high']
 
 export const DEFAULT_CORNER_RADIUS: CornerRadius = 'high'
+
+/** Signature's own level. `low` is the look Signature shipped with. */
+export const DEFAULT_SIGNATURE_CORNER_RADIUS: CornerRadius = 'low'
 
 function isCornerRadius(v: unknown): v is CornerRadius {
   return typeof v === 'string' && (CORNER_RADII as readonly string[]).includes(v)
@@ -67,6 +70,11 @@ function isCornerRadius(v: unknown): v is CornerRadius {
 /** Anything not in `CORNER_RADII` falls back to the default (high). */
 export function coerceCornerRadius(v: unknown): CornerRadius {
   return isCornerRadius(v) ? v : DEFAULT_CORNER_RADIUS
+}
+
+/** Anything not in `CORNER_RADII` falls back to Signature's default (low). */
+export function coerceSignatureCornerRadius(v: unknown): CornerRadius {
+  return isCornerRadius(v) ? v : DEFAULT_SIGNATURE_CORNER_RADIUS
 }
 
 /**
@@ -79,6 +87,17 @@ export function applyCornerRadius(r: CornerRadius): void {
   const root = document.documentElement.classList
   root.toggle('rad-medium', r === 'medium')
   root.toggle('rad-high', r === 'high')
+}
+
+/**
+ * Same contract as `applyCornerRadius` for Signature's level: stamps
+ * `sig-rad-medium` / `sig-rad-high`, consumed only by
+ * `:root.ds-signature`, so it is inert under Clean/Clay.
+ */
+export function applySignatureCornerRadius(r: CornerRadius): void {
+  const root = document.documentElement.classList
+  root.toggle('sig-rad-medium', r === 'medium')
+  root.toggle('sig-rad-high', r === 'high')
 }
 
 /**

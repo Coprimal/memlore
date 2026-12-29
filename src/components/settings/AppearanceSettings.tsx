@@ -80,8 +80,15 @@ function LayoutSkeleton({ preset }: { preset: LayoutPreset }) {
 /// `AppearanceSettings` — theme, accent color, and display preferences.
 export function AppearanceSettings() {
   const { t } = useTranslation('settings')
-  const { designSystem, setDesignSystem, lightAllowed, cornerRadius, setCornerRadius } =
-    useDesignSystem()
+  const {
+    designSystem,
+    setDesignSystem,
+    lightAllowed,
+    cornerRadius,
+    setCornerRadius,
+    signatureCornerRadius,
+    setSignatureCornerRadius,
+  } = useDesignSystem()
   const { resolvedTheme } = useTheme()
   const theme = useUiStore((s) => s.theme)
   const setTheme = useUiStore((s) => s.setTheme)
@@ -342,18 +349,24 @@ export function AppearanceSettings() {
                       </SettingsRow>
                     )}
 
-                    {designSystem === 'clean' && (
+                    {designSystem !== 'clay' && (
                       <SettingsRow
                         id="settings-anchor-corner-radius"
                         className={ROW}
                         divider={false}
                         title={t('appearance.corner_radius.title')}
-                        hint={t('appearance.corner_radius.hint')}
+                        hint={t(
+                          designSystem === 'clean'
+                            ? 'appearance.corner_radius.hint_clean'
+                            : 'appearance.corner_radius.hint_signature',
+                        )}
                       >
                         <SegmentedControl<CornerRadius>
                           ariaLabel={t('appearance.corner_radius.radiogroup_label')}
-                          value={cornerRadius}
-                          onChange={setCornerRadius}
+                          value={designSystem === 'clean' ? cornerRadius : signatureCornerRadius}
+                          onChange={
+                            designSystem === 'clean' ? setCornerRadius : setSignatureCornerRadius
+                          }
                           options={CORNER_RADIUS_OPTIONS.map((id) => ({
                             value: id,
                             label: t(`appearance.corner_radius.${id}.label`),
@@ -470,7 +483,8 @@ export function AppearanceSettings() {
                                 // same value as `rounded-xl` but is not matched by
                                 // Clean's `[class~='rounded-xl']` corner-radius sweep,
                                 // so these preset cards keep a fixed radius at every
-                                // Corner radius setting. Do not "tidy" it to rounded-xl.
+                                // Clean Corner radius setting (Signature's levels move
+                                // the token itself). Do not "tidy" it to rounded-xl.
                                 'flex flex-col items-center gap-2 rounded-(--radius-xl) p-3 transition-[box-shadow,border-color] duration-(--motion-duration-fast) outline-none',
                                 selected
                                   ? 'gradient-border-primary border border-transparent [--border-gradient-width:2px]'

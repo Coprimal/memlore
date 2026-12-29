@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from 'react'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import type { Editor } from '@tiptap/react'
+import { insertMediaNodes } from '../lib/insertMediaNodes'
 import { pickImagesFromLibrary } from '../lib/tauri'
 import { isWeb } from '../lib/platform'
 import { useImagePicker } from './useImagePicker'
@@ -106,20 +107,14 @@ export function useImageInsertPicker() {
         // 1-2s save lag the user actually sees).
         const results = await pickImagesFromLibrary(entryId, 'inline')
         if (results.length === 0) return { saved: 0, insertedInline: false, error: null }
-        // Sequential inserts: never Promise.all the .setImage() calls or DOM
-        // order can race against PHPicker pick order. .focus() only on the
-        // first iteration keeps the caret advancing through inserted nodes.
-        let first = true
-        for (const result of results) {
-          const src = convertFileSrc(result.localPath)
-          const chain = first ? editor.chain().focus() : editor.chain()
-          chain
-            .setImage({ src, 'data-media-id': result.mediaId } as Parameters<
-              ReturnType<typeof editor.chain>['setImage']
-            >[0])
-            .run()
-          first = false
-        }
+        insertMediaNodes(
+          editor,
+          results.map((r) => ({
+            type: 'image',
+            src: convertFileSrc(r.localPath),
+            mediaId: r.mediaId,
+          })),
+        )
         return { saved: results.length, insertedInline: true, error: null }
       } catch (err) {
         // Bridge unavailable on this host (non-macOS, swift-rs error).

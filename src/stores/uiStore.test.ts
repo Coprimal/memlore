@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import {
   DEFAULT_CORNER_RADIUS,
   DEFAULT_DESIGN_SYSTEM,
+  DEFAULT_SIGNATURE_CORNER_RADIUS,
   DEFAULT_SURFACE_STYLE,
 } from '../lib/designSystem'
 import {
@@ -38,6 +39,7 @@ beforeEach(() => {
     designSystem: DEFAULT_DESIGN_SYSTEM,
     surfaceStyle: DEFAULT_SURFACE_STYLE,
     cornerRadius: DEFAULT_CORNER_RADIUS,
+    signatureCornerRadius: DEFAULT_SIGNATURE_CORNER_RADIUS,
     searchOverlayOpen: false,
     reducedMotion: false,
     uiLanguage: 'en',
@@ -91,6 +93,7 @@ describe('uiStore', () => {
         designSystem: DEFAULT_DESIGN_SYSTEM,
         surfaceStyle: 'deep',
         cornerRadius: DEFAULT_CORNER_RADIUS,
+        signatureCornerRadius: 'low',
         reducedMotion: true,
         disableGradientPrimary: false,
         logoFollowsCursor: false,
@@ -372,6 +375,21 @@ describe('uiStore', () => {
       await useUiStore.persist.rehydrate()
 
       expect(useUiStore.getState().cornerRadius).toBe('high')
+    })
+  })
+
+  describe('signatureCornerRadius', () => {
+    it.each([
+      ['missing from an older blob', { cornerRadius: 'high' }, 'low'],
+      ['unknown', { signatureCornerRadius: 'HIGH' }, 'low'],
+      ['medium', { signatureCornerRadius: 'medium' }, 'medium'],
+      ['high', { signatureCornerRadius: 'high' }, 'high'],
+    ])('rehydrate when %s', async (_name, state, expected) => {
+      globalThis.localStorage.setItem('memlore-ui', JSON.stringify({ state, version: 0 }))
+
+      await useUiStore.persist.rehydrate()
+
+      expect(useUiStore.getState().signatureCornerRadius).toBe(expected)
     })
   })
 

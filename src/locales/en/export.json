@@ -12,7 +12,8 @@
     "cancel_button": "Cancel",
     "exporting": "Exporting…",
     "catchup_incomplete": "Export is unavailable until sync finishes ({{pulled}} / {{total}} entries synced).",
-    "success": "Export complete",
+    "success_count_one": "Export complete: {{count}} entry",
+    "success_count_other": "Export complete: {{count}} entries",
     "error": "Export failed"
   },
   "format": {

@@ -291,7 +291,8 @@
     },
     "corner_radius": {
       "title": "Corner radius",
-      "hint": "Reshapes buttons and button-like controls in the Clean design.",
+      "hint_clean": "Reshapes buttons and button-like controls in the Clean design.",
+      "hint_signature": "Reshapes cards, panels and dialogs in the Signature design. Buttons stay pills.",
       "radiogroup_label": "Corner radius",
       "low": {
         "label": "Low",

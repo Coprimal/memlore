@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter};
 use zip::ZipArchive;
 
 use crate::db;
@@ -385,11 +385,16 @@ fn content_hash(content_text: Option<&str>) -> String {
     hex::encode(h.finalize())
 }
 
-/// Returns `true` if `s` is safe to use as a zip entry path component. Mirrors
-/// the guard in `commands::export::is_safe_zip_component`.
+/// Returns `true` if `s` is safe to use as a zip entry path component and as a
+/// file name in the media folder. Stricter than the export side
+/// (`commands::export::is_safe_zip_component`): no hidden file, because the
+/// app keeps its own there (the Apple import manifest), and no `:`, which
+/// names a stream of another file on Windows.
 fn is_safe_component(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 255
+        && !s.starts_with('.')
+        && !s.contains(':')
         && !s.contains('/')
         && !s.contains('\\')
         && !s.contains('\0')
@@ -427,10 +432,14 @@ fn skip_merge_duplicate(
 
 // ─── Public entry point ──────────────────────────────────────────────────────
 
+/// `media_root` is the folder the imported attachments are stored in for good:
+/// `<app data>/media` in the app ([`app_media_root`]), a temp folder in tests.
+#[allow(clippy::too_many_arguments)]
 pub fn import_data_inner(
     app: Option<&AppHandle>,
     state: &AppState,
     key_state: &EncryptionKeyState,
+    media_root: &Path,
     src: String,
     format: ImportFormat,
     mode: ImportMode,
@@ -453,7 +462,7 @@ pub fn import_data_inner(
 
         match format {
             ImportFormat::MemloreZip => {
-                import_memlore_zip(app, state, backup_db_key.as_ref(), &src, mode)
+                import_memlore_zip(app, state, media_root, backup_db_key.as_ref(), &src, mode)
             }
             ImportFormat::MarkdownFolder => import_text_folder(
                 app,
@@ -472,24 +481,34 @@ pub fn import_data_inner(
                 journal_id.as_deref(),
             ),
             ImportFormat::DayOneZip => {
-                import_dayone_zip(app, state, &src, mode, journal_id.as_deref())
+                import_dayone_zip(app, state, media_root, &src, mode, journal_id.as_deref())
             }
             ImportFormat::JourneyZip => {
-                import_journey_zip(app, state, &src, mode, journal_id.as_deref())
+                import_journey_zip(app, state, media_root, &src, mode, journal_id.as_deref())
             }
             ImportFormat::AppleJournalFolder => {
                 // TODO(later): accept AppleJournalEntries.zip without a prior
                 // extract. See docs/LATER.md.
-                import_apple_journal_folder(app, state, &src, mode, journal_id.as_deref(), None)
+                import_apple_journal_folder(
+                    app,
+                    state,
+                    media_root,
+                    &src,
+                    mode,
+                    journal_id.as_deref(),
+                    None,
+                )
             }
         }
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn import_data_inner_with_options(
     app: Option<&AppHandle>,
     state: &AppState,
     key_state: &EncryptionKeyState,
+    media_root: &Path,
     src: String,
     format: ImportFormat,
     mode: ImportMode,
@@ -497,13 +516,16 @@ pub fn import_data_inner_with_options(
     options: Option<AppleJournalImportOptions>,
 ) -> Result<ImportSummary, String> {
     if format != ImportFormat::AppleJournalFolder {
-        return import_data_inner(app, state, key_state, src, format, mode, journal_id);
+        return import_data_inner(
+            app, state, key_state, media_root, src, format, mode, journal_id,
+        );
     }
     key_state.with_key(|_key| {
         emit_progress(app, 5, "reading");
         import_apple_journal_folder(
             app,
             state,
+            media_root,
             &src,
             mode,
             journal_id.as_deref(),
@@ -517,6 +539,7 @@ pub fn import_data_inner_with_options(
 fn import_memlore_zip(
     app: Option<&AppHandle>,
     state: &AppState,
+    media_root: &Path,
     backup_db_key: Option<&[u8; 32]>,
     src: &str,
     mode: ImportMode,
@@ -546,7 +569,7 @@ fn import_memlore_zip(
             &mut archive,
             "full_snapshot.json",
         )? {
-            return import_full_snapshot_zip(app, state, &mut archive, &snapshot);
+            return import_full_snapshot_zip(app, state, media_root, &mut archive, &snapshot);
         }
         // `full_snapshot.json.enc` — the automatic pre-recovery backup format
         // (`write_complete_memlore_backup` with a db_key; see
@@ -558,7 +581,7 @@ fn import_memlore_zip(
         if let Some(snapshot) =
             read_optional_encrypted_snapshot(&mut archive, backup_db_key, "full_snapshot.json.enc")?
         {
-            return import_full_snapshot_zip(app, state, &mut archive, &snapshot);
+            return import_full_snapshot_zip(app, state, media_root, &mut archive, &snapshot);
         }
     }
 
@@ -587,12 +610,6 @@ fn import_memlore_zip(
     };
 
     emit_progress(app, 20, "writing");
-
-    // ── Resolve media dir (outside the zip) ──────────────────────────────
-    // Media blobs are stored raw in the zip (never encrypted in the archive).
-    // Copy them into the app's media storage directory next to the DB so the
-    // existing media-resolve path picks them up.
-    let media_root = resolve_media_root(state)?;
 
     // ── DB transaction ───────────────────────────────────────────────────
     let conn_guard = state.lock()?;
@@ -644,6 +661,7 @@ fn import_memlore_zip(
     };
 
     let default_journal_id = fallback_journal_id(&tx)?;
+    let mut files = ImportedFiles::new(media_root, &tx)?;
 
     let total = entries.len().max(1);
     let mut imported = 0u64;
@@ -724,7 +742,7 @@ fn import_memlore_zip(
         // the export zip, so we do not re-encrypt — the app's media
         // pipeline stores plaintext media on disk already.
         for m in &imported_entry.media {
-            if let Err(e) = copy_media_from_zip(&mut archive, &media_root, &tx, &chosen_id, m) {
+            if let Err(e) = copy_media_from_zip(&mut archive, &mut files, &tx, &chosen_id, m) {
                 errors.push(format!(
                     "media {} for entry {}: {e}",
                     m.id, imported_entry.id
@@ -754,12 +772,12 @@ fn import_memlore_zip(
 fn import_full_snapshot_zip(
     app: Option<&AppHandle>,
     state: &AppState,
+    media_root: &Path,
     archive: &mut ZipArchive<std::fs::File>,
     snapshot: &db::FullBackupSnapshot,
 ) -> Result<ImportSummary, String> {
     emit_progress(app, 20, "writing");
 
-    let media_root = resolve_media_root(state)?;
     let conn_guard = state.lock()?;
     let tx = conn_guard
         .unchecked_transaction()
@@ -768,9 +786,39 @@ fn import_full_snapshot_zip(
     db::restore_full_snapshot(&tx, snapshot).map_err(|e| format!("restore snapshot: {e}"))?;
 
     let media_refs = db::list_backup_media_files(&tx).map_err(|e| format!("list media: {e}"))?;
-    let mut errors = Vec::new();
+    // The rows still have the paths of the machine that wrote the backup, or
+    // any path at all in a crafted one: none is kept unless it is ours. Done for
+    // every row before the first copy, which must not take such a file.
+    let mut files = ImportedFiles {
+        media_root,
+        live: LiveMediaFiles(Default::default()),
+    };
+    let mut kept_files = Vec::with_capacity(media_refs.len());
     for m in &media_refs {
-        if let Err(e) = copy_restored_media_from_zip(archive, &media_root, &tx, m) {
+        // The file from before the restore: at the path in the backup, or named
+        // after the row when the temp-folder rescue moved it since.
+        let named_after_row = media_root.join(restored_media_name(m));
+        kept_files.push(
+            [PathBuf::from(&m.storage_path), named_after_row]
+                .into_iter()
+                .find(|path| files.claim_existing(path)),
+        );
+        db::set_restored_media_storage_path(&tx, &m.id, "")
+            .map_err(|e| format!("reset media storage path: {e}"))?;
+        let thumbnail = db::get_media(&tx, &m.id)
+            .map_err(|e| format!("lookup media: {e}"))?
+            .and_then(|row| row.thumbnail_path);
+        if let Some(thumbnail) = thumbnail.as_deref().map(Path::new) {
+            // A video without one gets a new one; with a dead path it does not.
+            if !files.claim_existing(thumbnail) {
+                db::update_media_thumbnail_path(&tx, &m.id, None)
+                    .map_err(|e| format!("reset media thumbnail path: {e}"))?;
+            }
+        }
+    }
+    let mut errors = Vec::new();
+    for (m, kept) in media_refs.iter().zip(&kept_files) {
+        if let Err(e) = copy_restored_media_from_zip(archive, &mut files, &tx, m, kept.as_deref()) {
             errors.push(format!("media {}: {e}", m.id));
         }
     }
@@ -970,7 +1018,7 @@ fn journey_media_id(chosen_entry_id: &str, photo_filename: &str) -> String {
 /// Ids are deterministic, so a row that already exists is left alone.
 fn copy_dayone_photos(
     archive: &mut ZipArchive<std::fs::File>,
-    media_root: &Path,
+    files: &mut ImportedFiles,
     conn: &rusqlite::Connection,
     entry_id: &str,
     photos: &[(&DayOnePhoto, String)],
@@ -993,7 +1041,7 @@ fn copy_dayone_photos(
             _ => "image/jpeg",
         };
         if let Err(e) = copy_blob_from_zip(
-            archive, media_root, conn, entry_id, media_id, &zip_path, &file_name, mime, "inline",
+            archive, files, conn, entry_id, media_id, &zip_path, &file_name, mime, "inline",
         ) {
             errors.push(format!("photo {md5} for entry {entry_id}: {e}"));
         }
@@ -1056,27 +1104,168 @@ fn upsert_tag_by_name(
     db::upsert_tag_by_name(conn, name, color).map_err(|e| format!("upsert tag {name}: {e}"))
 }
 
-fn resolve_media_root(state: &AppState) -> Result<PathBuf, String> {
-    // The existing media pipeline stores files under `<app_data>/media/`.
-    // We don't have direct access to Tauri's path API here in the test
-    // environment, so we fall back to a temp dir when the DB is in-memory
-    // (unit tests) and only attempt a real path in production.
-    let conn = state.lock()?;
-    let raw = db::get_setting(&conn, "media_root_path").map_err(|e| e.to_string())?;
-    drop(conn);
-    if let Some(p) = raw {
-        let path = PathBuf::from(p);
-        let _ = std::fs::create_dir_all(&path);
-        return Ok(path);
+/// `<app data>/media`, where every other attachment lives. Deliberately not a
+/// setting: the webview can write any setting and must not be able to choose
+/// where an import writes.
+fn app_media_root(app: &AppHandle) -> Result<PathBuf, String> {
+    use tauri::Manager;
+    let media_root = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to resolve app data dir: {e}"))?
+        .join("media");
+    std::fs::create_dir_all(&media_root).map_err(|e| format!("create media folder: {e}"))?;
+    Ok(media_root)
+}
+
+/// Whether `path` is spelled exactly as `<dir>/<name>`. `Path` compares
+/// `<dir>/./<name>` as equal; the database compares text.
+fn is_plain_child(dir: &Path, path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| dir.join(name).as_os_str() == path.as_os_str())
+}
+
+/// The key two paths share when a disk that ignores case (macOS, Windows)
+/// treats them as one file.
+fn path_key(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
+}
+
+/// Every local file a media row points at, original or thumbnail, as
+/// [`path_key`]s.
+pub(crate) fn live_media_files(
+    conn: &rusqlite::Connection,
+) -> Result<LiveMediaFiles, rusqlite::Error> {
+    let mut live = std::collections::HashSet::new();
+    for row in db::list_media_local_paths(conn)? {
+        let thumbnail = db::get_media(conn, &row.id)?.and_then(|m| m.thumbnail_path);
+        for path in std::iter::once(row.storage_path).chain(thumbnail) {
+            live.insert(path_key(Path::new(&path)));
+        }
     }
-    // Fallback: a temp dir. Import will still succeed — media rows will
-    // point into the temp dir, which works for tests but is not ideal in
-    // prod. The frontend only calls this command from a real Tauri
-    // context where `media_root_path` is set at startup, so this branch is
-    // primarily test territory.
-    let temp = std::env::temp_dir().join("memlore-import-media");
-    let _ = std::fs::create_dir_all(&temp);
-    Ok(temp)
+    Ok(LiveMediaFiles(live))
+}
+
+pub(crate) struct LiveMediaFiles(std::collections::HashSet<String>);
+
+impl LiveMediaFiles {
+    pub(crate) fn contains(&self, path: &Path) -> bool {
+        self.0.contains(&path_key(path))
+    }
+}
+
+/// Whether `conn` is a vault, not the empty in-memory placeholder that
+/// `AppState` holds before the first unlock and during onboarding, for which
+/// "no row needs this file" is true of every file.
+///
+/// A vault that was locked meanwhile still counts: locking only drops the key.
+/// Asking `EncryptionKeyState` here would deadlock, since its lock comes before
+/// the DB lock (`with_key`).
+pub(crate) fn is_vault_on_disk(conn: &rusqlite::Connection) -> bool {
+    conn.path().is_some_and(|path| !path.is_empty())
+}
+
+/// Stores imported attachments in the media folder, next to live ones and
+/// under names that come from the archive. Two rules hold for any archive: a
+/// file that is already there is never written to or replaced, not even when
+/// the import then fails, and no two rows get the same file.
+struct ImportedFiles<'a> {
+    media_root: &'a Path,
+    live: LiveMediaFiles,
+}
+
+impl<'a> ImportedFiles<'a> {
+    /// `conn` is the import's transaction, after a "replace all" wipe.
+    fn new(media_root: &'a Path, conn: &rusqlite::Connection) -> Result<Self, String> {
+        let live = live_media_files(conn).map_err(|e| format!("list media files: {e}"))?;
+        Ok(Self { media_root, live })
+    }
+
+    /// Reserve `path` for one row. `false` when another row has it, or when its
+    /// name could be another spelling of a file name we would not recognise
+    /// (Unicode forms, Windows short names and trailing dots) or is hidden (the
+    /// app's own files).
+    fn claim(&mut self, path: &Path) -> bool {
+        let plain_name = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+            !n.starts_with('.')
+                && !n.ends_with('.')
+                && n.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        });
+        plain_name && is_plain_child(self.media_root, path) && self.live.0.insert(path_key(path))
+    }
+
+    /// [`Self::claim`] a file that is already there. A link does not count.
+    fn claim_existing(&mut self, path: &Path) -> bool {
+        std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) && self.claim(path)
+    }
+
+    /// Write `src` to `<media_root>/<name>` and return where it went: a fresh
+    /// `<uuid>-<name>` when that name is taken. `create_new` lets the file
+    /// system decide what is taken, in one step, so nothing can appear in
+    /// between. A failed write leaves no file.
+    ///
+    /// When the taken name is a file with the same bytes and no row, that file is
+    /// used instead of a second copy: a repeated "replace all" with the same
+    /// archive finds the files of the last one. A full restore looks for the
+    /// vault's own files before it gets here (`copy_restored_media_from_zip`).
+    fn store(&mut self, name: &str, src: &mut impl std::io::Read) -> std::io::Result<PathBuf> {
+        let wanted = self.media_root.join(name);
+        let fresh = self
+            .media_root
+            .join(format!("{}-{name}", uuid::Uuid::new_v4()));
+        let claimed = self.claim(&wanted);
+        let created = if claimed {
+            std::fs::File::create_new(&wanted)
+        } else {
+            Err(std::io::ErrorKind::AlreadyExists.into())
+        };
+        let (dest, mut out) = match created {
+            Ok(out) => (wanted.clone(), out),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                (fresh.clone(), std::fs::File::create_new(&fresh)?)
+            }
+            Err(e) => return Err(e),
+        };
+        if let Err(e) = std::io::copy(src, &mut out) {
+            drop(out);
+            let _ = std::fs::remove_file(&dest);
+            return Err(e);
+        }
+        drop(out);
+        if claimed && dest == fresh && same_content(&wanted, &fresh).unwrap_or(false) {
+            let _ = std::fs::remove_file(&fresh);
+            return Ok(wanted);
+        }
+        Ok(dest)
+    }
+}
+
+/// Whether two regular files have the same bytes.
+fn same_content(a: &Path, b: &Path) -> std::io::Result<bool> {
+    let (meta_a, meta_b) = (std::fs::symlink_metadata(a)?, std::fs::symlink_metadata(b)?);
+    if !meta_a.is_file() || !meta_b.is_file() || meta_a.len() != meta_b.len() {
+        return Ok(false);
+    }
+    same_bytes(std::fs::File::open(a)?, std::fs::File::open(b)?)
+}
+
+fn same_bytes(a: impl std::io::Read, b: impl std::io::Read) -> std::io::Result<bool> {
+    use std::io::BufRead as _;
+    let mut a = std::io::BufReader::with_capacity(64 * 1024, a);
+    let mut b = std::io::BufReader::with_capacity(64 * 1024, b);
+    loop {
+        let (left, right) = (a.fill_buf()?, b.fill_buf()?);
+        let n = left.len().min(right.len());
+        if n == 0 {
+            return Ok(left.len() == right.len());
+        }
+        if left[..n] != right[..n] {
+            return Ok(false);
+        }
+        a.consume(n);
+        b.consume(n);
+    }
 }
 
 /// Upsert an imported entry via `db::upsert_entry_from_sync`. `update_existing`
@@ -1152,7 +1341,7 @@ fn write_entry_row(
 
 fn copy_media_from_zip(
     archive: &mut ZipArchive<std::fs::File>,
-    media_root: &Path,
+    files: &mut ImportedFiles,
     conn: &rusqlite::Connection,
     entry_id: &str,
     m: &ImportedMedia,
@@ -1169,43 +1358,31 @@ fn copy_media_from_zip(
             m.id, ext
         ));
     }
-    let zip_path = format!("media/{}.{}", m.id, ext);
-    let mut zf = match archive.by_name(&zip_path) {
-        Ok(f) => f,
-        Err(_) => {
-            // Media blob missing from archive — skip without failing the
-            // whole import (matches the export side, which also tolerates
-            // missing blobs).
-            log::warn!("import: media {zip_path} absent from archive");
-            return Ok(());
-        }
-    };
-    // Copy to `<media_root>/<id>.<ext>`.
-    let dest = media_root.join(format!("{}.{ext}", m.id));
-    // Belt-and-braces: the filename parts are already `is_safe_component`
-    // validated, so `dest` cannot escape `media_root`. Re-check anyway so a
-    // future refactor that drops the input validation fails loudly.
-    if !dest.starts_with(media_root) {
-        return Err(format!(
-            "media path {} would escape media root {}",
-            dest.display(),
-            media_root.display()
-        ));
+    // TODO(later): an entry skipped as a duplicate never gets here, so its lost
+    // files stay lost (docs/LATER.md, "Imported media was stored in the system's
+    // temp folder").
+    let existing = db::get_media(conn, &m.id).map_err(|e| format!("lookup media: {e}"))?;
+    if existing.as_ref().is_some_and(|row| !is_lost_import(row)) {
+        return Ok(());
     }
-    let mut out = std::fs::File::create(&dest)
-        .map_err(|e| format!("create media {}: {e}", dest.display()))?;
-    std::io::copy(&mut zf, &mut out).map_err(|e| format!("copy media {}: {e}", dest.display()))?;
+    let zip_path = format!("media/{}.{}", m.id, ext);
+    if archive.by_name(&zip_path).is_err() {
+        // Media blob missing from archive — skip without failing the whole
+        // import (matches the export side, which also tolerates missing blobs).
+        log::warn!("import: media {zip_path} absent from archive");
+        return Ok(());
+    }
+    let blob_error = |e: zip::result::ZipError| format!("open media {zip_path}: {e}");
 
-    // Optionally verify sha256 before we persist the row.
     if let Some(expected) = &m.sha256 {
-        let bytes =
-            std::fs::read(&dest).map_err(|e| format!("read media {}: {e}", dest.display()))?;
-        let actual = {
-            let mut h = Sha256::new();
-            h.update(&bytes);
-            hex::encode(h.finalize())
-        };
+        let mut hasher = Sha256::new();
+        let mut blob = archive.by_name(&zip_path).map_err(blob_error)?;
+        std::io::copy(&mut blob, &mut hasher).map_err(|e| format!("read media {zip_path}: {e}"))?;
+        let actual = hex::encode(hasher.finalize());
         if &actual != expected {
+            if existing.is_some() {
+                return Err(format!("media {} is damaged in the archive", m.id));
+            }
             log::warn!(
                 "import: media {} sha256 mismatch (expected {}, got {}) — keeping file anyway",
                 m.id,
@@ -1215,6 +1392,15 @@ fn copy_media_from_zip(
         }
     }
 
+    let mut blob = archive.by_name(&zip_path).map_err(blob_error)?;
+    let dest = files
+        .store(&format!("{}.{ext}", m.id), &mut blob)
+        .map_err(|e| format!("copy media {zip_path}: {e}"))?;
+
+    if existing.is_some() {
+        return db::update_media_storage_path(conn, &m.id, &dest.to_string_lossy())
+            .map_err(|e| format!("update media row: {e}"));
+    }
     db::insert_imported_media(
         conn,
         &m.id,
@@ -1229,47 +1415,81 @@ fn copy_media_from_zip(
     Ok(())
 }
 
-fn copy_restored_media_from_zip(
-    archive: &mut ZipArchive<std::fs::File>,
-    media_root: &Path,
-    conn: &rusqlite::Connection,
-    m: &db::BackupMediaFile,
-) -> Result<(), String> {
+/// Whether the OS deleted the only copy of this attachment: an earlier import
+/// stored it in the temp folder, and it was never uploaded. Only then may an
+/// archive bring it back. Any other row without a file (a peer's attachment, an
+/// evicted one) is not lost, and an archive could plant content in it.
+fn is_lost_import(row: &db::Media) -> bool {
+    let path = Path::new(&row.storage_path);
+    let old_import_dir = crate::commands::import_media_rescue::old_import_dir();
+    row.cloud_path.is_none() && path.parent() == Some(&old_import_dir) && !path.exists()
+}
+
+/// `<id>.<ext>`: the name of a restored attachment in the archive's `media/`
+/// folder, and the one it gets in the media folder.
+fn restored_media_name(m: &db::BackupMediaFile) -> String {
     let ext = Path::new(&m.file_name)
         .extension()
         .and_then(|e| e.to_str())
-        .unwrap_or("bin")
-        .to_string();
-    if !is_safe_component(&m.id) || !is_safe_component(&ext) {
-        return Err(format!(
-            "unsafe media id or extension: {:?}/{:?}",
-            m.id, ext
-        ));
-    }
+        .unwrap_or("bin");
+    format!("{}.{ext}", m.id)
+}
 
-    let zip_path = format!("media/{}.{}", m.id, ext);
-    let dest = media_root.join(format!("{}.{ext}", m.id));
-    if !dest.starts_with(media_root) {
-        return Err(format!(
-            "media path {} would escape media root {}",
-            dest.display(),
-            media_root.display()
-        ));
-    }
-    let mut zf = match archive.by_name(&zip_path) {
-        Ok(f) => f,
-        Err(_) => {
-            db::set_restored_media_storage_path(conn, &m.id, dest.to_string_lossy().as_ref())
-                .map_err(|e| format!("update missing media storage path: {e}"))?;
-            return Err(format!("{zip_path} absent from archive"));
-        }
+/// Give the restored row its file. `kept` is the one this vault already has for
+/// it, reserved for this row: it is used as it is when the archive has the same
+/// bytes, and also when the archive cannot supply the file. Losing sight of a
+/// file that is still there would be worse than a backup that is not complete.
+fn copy_restored_media_from_zip(
+    archive: &mut ZipArchive<std::fs::File>,
+    files: &mut ImportedFiles,
+    conn: &rusqlite::Connection,
+    m: &db::BackupMediaFile,
+    kept: Option<&Path>,
+) -> Result<(), String> {
+    let set_path = |path: &Path| {
+        db::set_restored_media_storage_path(conn, &m.id, &path.to_string_lossy())
+            .map_err(|e| format!("update media storage path: {e}"))
     };
-    let mut out = std::fs::File::create(&dest)
-        .map_err(|e| format!("create media {}: {e}", dest.display()))?;
-    std::io::copy(&mut zf, &mut out).map_err(|e| format!("copy media {}: {e}", dest.display()))?;
-    db::set_restored_media_storage_path(conn, &m.id, dest.to_string_lossy().as_ref())
-        .map_err(|e| format!("update media storage path: {e}"))?;
-    Ok(())
+    match (store_restored_media(archive, files, m, kept), kept) {
+        (Ok(path), _) => set_path(&path),
+        (Err(e), Some(kept)) => {
+            log::warn!("import: media {}: {e}; kept the file that is here", m.id);
+            set_path(kept)
+        }
+        (Err(e), None) => Err(e),
+    }
+}
+
+fn store_restored_media(
+    archive: &mut ZipArchive<std::fs::File>,
+    files: &mut ImportedFiles,
+    m: &db::BackupMediaFile,
+    kept: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let name = restored_media_name(m);
+    if !is_safe_component(&m.id) || !is_safe_component(&name) {
+        return Err(format!("unsafe media id or extension: {name:?}"));
+    }
+    let zip_path = format!("media/{name}");
+    let absent = |_| format!("{zip_path} absent from archive");
+
+    if let Some(kept) = kept {
+        // Compared before anything is written: the disk may have no room for a
+        // second copy.
+        let mut blob = archive.by_name(&zip_path).map_err(absent)?;
+        let same_size = std::fs::metadata(kept).is_ok_and(|meta| meta.len() == blob.size());
+        if same_size
+            && std::fs::File::open(kept)
+                .and_then(|file| same_bytes(file, &mut blob))
+                .unwrap_or(false)
+        {
+            return Ok(kept.to_path_buf());
+        }
+    }
+    let mut blob = archive.by_name(&zip_path).map_err(absent)?;
+    files
+        .store(&name, &mut blob)
+        .map_err(|e| format!("copy media {zip_path}: {e}"))
 }
 
 /// Hard ceiling on a single decompressed media blob from a third-party zip
@@ -1282,7 +1502,7 @@ const MAX_IMPORT_BLOB_BYTES: u64 = 512 * 1024 * 1024;
 /// Generic blob-copy helper shared by Day One and Journey importers.
 /// Reads `zip_path` from `archive`, runs the bytes through the user's
 /// configured image compression (same settings as a normal editor insert),
-/// writes to `<media_root>/{media_id}.{ext}`, and inserts a media row.
+/// stores them as `{media_id}.{ext}` ([`ImportedFiles`]), and inserts a media row.
 /// Returns `Ok(())` silently if the path is absent (the blob was missing
 /// from the export — we skip rather than abort).
 ///
@@ -1293,7 +1513,7 @@ const MAX_IMPORT_BLOB_BYTES: u64 = 512 * 1024 * 1024;
 /// inline references use `media_id`, which never changes.
 fn copy_blob_from_zip(
     archive: &mut ZipArchive<std::fs::File>,
-    media_root: &Path,
+    files: &mut ImportedFiles,
     conn: &rusqlite::Connection,
     entry_id: &str,
     media_id: &str,
@@ -1359,16 +1579,9 @@ fn copy_blob_from_zip(
         ));
     }
 
-    let dest = media_root.join(&file_name);
-    if !dest.starts_with(media_root) {
-        return Err(format!(
-            "media path {} would escape media root {}",
-            dest.display(),
-            media_root.display()
-        ));
-    }
-
-    std::fs::write(&dest, &bytes).map_err(|e| format!("write media {}: {e}", dest.display()))?;
+    let dest = files
+        .store(&file_name, &mut bytes.as_slice())
+        .map_err(|e| format!("write media {file_name}: {e}"))?;
 
     let size = std::fs::metadata(&dest).map(|m| m.len() as i64).ok();
 
@@ -1587,6 +1800,7 @@ fn import_text_folder(
 fn import_dayone_zip(
     app: Option<&AppHandle>,
     state: &AppState,
+    media_root: &Path,
     src: &str,
     mode: ImportMode,
     journal_id: Option<&str>,
@@ -1616,7 +1830,6 @@ fn import_dayone_zip(
 
     emit_progress(app, 20, "writing");
 
-    let media_root = resolve_media_root(state)?;
     let conn_guard = state.lock()?;
     let tx = conn_guard
         .unchecked_transaction()
@@ -1633,6 +1846,7 @@ fn import_dayone_zip(
     };
 
     let default_journal = resolve_import_journal_id(&tx, journal_id)?;
+    let mut files = ImportedFiles::new(media_root, &tx)?;
     let mut tag_ids: std::collections::HashMap<String, String> = std::collections::HashMap::new();
 
     let total = export.entries.len().max(1);
@@ -1734,7 +1948,7 @@ fn import_dayone_zip(
                 } else {
                     copy_dayone_photos(
                         &mut archive,
-                        &media_root,
+                        &mut files,
                         &tx,
                         &imported_entry.id,
                         &photo_media,
@@ -1775,7 +1989,7 @@ fn import_dayone_zip(
                 } else {
                     copy_dayone_photos(
                         &mut archive,
-                        &media_root,
+                        &mut files,
                         &tx,
                         &existing_id,
                         &photo_media,
@@ -1813,7 +2027,7 @@ fn import_dayone_zip(
 
         copy_dayone_photos(
             &mut archive,
-            &media_root,
+            &mut files,
             &tx,
             &chosen_id,
             &photo_media,
@@ -1843,6 +2057,7 @@ fn import_dayone_zip(
 fn import_journey_zip(
     app: Option<&AppHandle>,
     state: &AppState,
+    media_root: &Path,
     src: &str,
     mode: ImportMode,
     journal_id: Option<&str>,
@@ -1875,7 +2090,6 @@ fn import_journey_zip(
 
     emit_progress(app, 20, "writing");
 
-    let media_root = resolve_media_root(state)?;
     let conn_guard = state.lock()?;
     let tx = conn_guard
         .unchecked_transaction()
@@ -1892,6 +2106,7 @@ fn import_journey_zip(
     };
 
     let default_journal = resolve_import_journal_id(&tx, journal_id)?;
+    let mut files = ImportedFiles::new(media_root, &tx)?;
     let mut tag_ids: std::collections::HashMap<String, String> = std::collections::HashMap::new();
 
     let total = json_names.len().max(1);
@@ -2109,7 +2324,7 @@ fn import_journey_zip(
             };
             if let Err(e) = copy_blob_from_zip(
                 &mut archive,
-                &media_root,
+                &mut files,
                 &tx,
                 &chosen_id,
                 &photo.media_id,
@@ -2300,10 +2515,12 @@ pub async fn import_data(
         use tauri::Manager;
         let state = app.state::<AppState>();
         let key_state = app.state::<EncryptionKeyState>();
+        let media_root = app_media_root(&app)?;
         import_data_inner_with_options(
             Some(&app),
             &state,
             &key_state,
+            &media_root,
             src,
             format,
             mode,
@@ -2350,13 +2567,13 @@ pub fn preview_apple_journal_import_inner(
 /// export source folder or the live media root. JS prefix checks are UX only.
 #[tauri::command]
 pub fn write_apple_journal_import_report(
-    state: State<'_, AppState>,
+    app: AppHandle,
     source: String,
     dest: String,
     text: String,
 ) -> Result<(), String> {
-    let media_root = resolve_media_root(&state).ok();
-    write_apple_journal_import_report_inner(&source, &dest, text.as_bytes(), media_root.as_deref())
+    let media_root = app_media_root(&app)?;
+    write_apple_journal_import_report_inner(&source, &dest, text.as_bytes(), Some(&media_root))
 }
 
 pub(crate) fn write_apple_journal_import_report_inner(
@@ -2928,7 +3145,7 @@ fn open_export_source_for_copy(
     Ok(file)
 }
 
-fn open_source_nofollow(src: &Path) -> Result<std::fs::File, AppleStagingError> {
+pub(crate) fn open_source_nofollow(src: &Path) -> Result<std::fs::File, AppleStagingError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -3502,6 +3719,7 @@ fn account_apple_preview(
 fn import_apple_journal_folder(
     app: Option<&AppHandle>,
     state: &AppState,
+    media_root: &Path,
     src: &str,
     mode: ImportMode,
     journal_id: Option<&str>,
@@ -3523,12 +3741,12 @@ fn import_apple_journal_folder(
     let _gate = APPLE_IMPORT_GATE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let media_root = resolve_media_root(state)?;
-    reap_stale_apple_import_manifests(state, &media_root);
+    // No vault check: the import below writes into this same connection.
+    reap_stale_apple_import_manifests(state, media_root, |_| true);
     let limits = apple_staging_limits_from_settings(state);
     let prepared = prepare_apple_journal_import_checked(
         Path::new(src),
-        &media_root,
+        media_root,
         limits,
         options.and_then(|opts| opts.expected_source_hash.as_deref()),
         &apple_conversion_timezone(options),
@@ -3560,8 +3778,8 @@ fn import_apple_journal_folder(
 
 /// Hand collected video-compression jobs to the background worker. Rows were
 /// already flagged `awaiting_compression` in the import transaction; if the
-/// queue is unavailable (tests, no Tauri context) the startup resume sweep
-/// picks them up instead, so the hold is never permanent.
+/// queue is unavailable (tests, no Tauri context) the resume sweep after the
+/// next unlock picks them up instead, so the hold is never permanent.
 fn enqueue_import_video_compression(
     app: Option<&AppHandle>,
     jobs: Vec<crate::commands::compression::CompressionJob>,
@@ -3626,8 +3844,13 @@ static APPLE_IMPORT_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Best-effort post-unlock sweep of crash leftovers from an interrupted Apple
 /// Journal import. Skips when an import is in progress and only logs errors,
 /// so it can never fail or block an unlock. Must not be called while holding
-/// the `AppState` DB lock (`resolve_media_root` and the reaper take it).
-pub(crate) fn reap_stale_apple_import_manifests_on_unlock(state: &AppState) {
+/// the `AppState` DB lock (the reaper takes it). `is_vault` is
+/// [`is_vault_on_disk`]; tests run on in-memory vaults.
+pub(crate) fn reap_stale_apple_import_manifests_on_unlock(
+    state: &AppState,
+    media_root: &Path,
+    is_vault: impl Fn(&rusqlite::Connection) -> bool,
+) {
     let _gate = match APPLE_IMPORT_GATE.try_lock() {
         Ok(guard) => guard,
         Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
@@ -3636,23 +3859,25 @@ pub(crate) fn reap_stale_apple_import_manifests_on_unlock(state: &AppState) {
             return;
         }
     };
-    match resolve_media_root(state) {
-        Ok(media_root) => reap_stale_apple_import_manifests(state, &media_root),
-        Err(e) => log::warn!("apple import: unlock reaper skipped: {e}"),
-    }
+    reap_stale_apple_import_manifests(state, media_root, is_vault);
 }
 
 /// Delete leftover `.apple-import-*.manifest.json` files and the staged
 /// regular files they list, but only after verifying each path is a regular
-/// file inside `media_root`. Never follows or deletes escaping paths.
+/// file directly in `media_root`, spelled as the import wrote it. Never follows
+/// or deletes escaping paths.
 ///
 /// A manifest can outlive a committed import (crash between commit and its
 /// removal), so a listed file that a `media` row references is a live
-/// original and is kept. If that DB check fails, the file is kept and so is
-/// the manifest, for a later retry. Takes the DB lock briefly per manifest
+/// original and is kept. If that DB check fails or `is_vault` says no, the file
+/// is kept and so is the manifest, for a later retry. Takes the DB lock briefly per manifest
 /// and never across the unlinks; callers hold `APPLE_IMPORT_GATE`, not the
 /// DB lock.
-pub(crate) fn reap_stale_apple_import_manifests(state: &AppState, media_root: &Path) {
+pub(crate) fn reap_stale_apple_import_manifests(
+    state: &AppState,
+    media_root: &Path,
+    is_vault: impl Fn(&rusqlite::Connection) -> bool,
+) {
     let Ok(entries) = std::fs::read_dir(media_root) else {
         return;
     };
@@ -3667,7 +3892,7 @@ pub(crate) fn reap_stale_apple_import_manifests(state: &AppState, media_root: &P
         let mut resolved = true;
         if let Ok(bytes) = std::fs::read(&path) {
             if let Ok(manifest) = serde_json::from_slice::<AppleImportManifestFile>(&bytes) {
-                resolved = reap_apple_manifest_files(state, media_root, &manifest.files);
+                resolved = reap_apple_manifest_files(state, media_root, &manifest.files, &is_vault);
             }
         }
         if !resolved {
@@ -3688,16 +3913,24 @@ pub(crate) fn reap_stale_apple_import_manifests(state: &AppState, media_root: &P
 
 /// Delete the unreferenced safe files of one manifest. Returns `true` when
 /// every listed file is resolved: deleted, referenced by `media`, or not a
-/// safe target (missing, symlink, escaping) and so never ours to delete.
-fn reap_apple_manifest_files(state: &AppState, media_root: &Path, files: &[String]) -> bool {
-    let candidates: Vec<&String> = files
+/// safe target (missing, symlink, escaping, another spelling of a path) and so
+/// never ours to delete.
+fn reap_apple_manifest_files(
+    state: &AppState,
+    media_root: &Path,
+    files: &[String],
+    is_vault: impl Fn(&rusqlite::Connection) -> bool,
+) -> bool {
+    let candidates: Vec<&Path> = files
         .iter()
-        .filter(|file| is_safe_apple_reap_target(media_root, Path::new(file.as_str())))
+        .map(Path::new)
+        .filter(|file| is_plain_child(media_root, file))
+        .filter(|file| is_safe_apple_reap_target(media_root, file))
         .collect();
     if candidates.is_empty() {
         return true;
     }
-    let deletable: Vec<&String> = {
+    let deletable: Vec<&Path> = {
         let conn = match state.lock() {
             Ok(conn) => conn,
             Err(err) => {
@@ -3705,23 +3938,27 @@ fn reap_apple_manifest_files(state: &AppState, media_root: &Path, files: &[Strin
                 return false;
             }
         };
-        let mut deletable = Vec::new();
-        for file in &candidates {
-            match db::media_path_is_referenced(&conn, file) {
-                Ok(true) => {}
-                Ok(false) => deletable.push(*file),
-                Err(err) => {
-                    log::warn!("apple import: reaper kept {file}, media check failed: {err}");
-                    return false;
-                }
+        if !is_vault(&conn) {
+            return false;
+        }
+        match live_media_files(&conn) {
+            Ok(live) => candidates
+                .into_iter()
+                .filter(|file| !live.contains(file))
+                .collect(),
+            Err(err) => {
+                log::warn!("apple import: reaper kept its files, media check failed: {err}");
+                return false;
             }
         }
-        deletable
     };
     let mut resolved = true;
     for file in deletable {
         if let Err(err) = std::fs::remove_file(file) {
-            log::warn!("failed to reap leftover Apple media {file}: {err}");
+            log::warn!(
+                "failed to reap leftover Apple media {}: {err}",
+                file.display()
+            );
             resolved = false;
         }
     }
@@ -4295,6 +4532,57 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         migrate(&conn).unwrap();
         AppState::new(conn)
+    }
+
+    /// Fixture only: the folder the import wrappers below pass to the importers
+    /// for this vault. Kept in its database so that `state` alone finds it.
+    const TEST_MEDIA_ROOT: &str = "test_media_root";
+
+    fn set_media_root(state: &AppState, path: &Path) {
+        let conn = state.lock().unwrap();
+        db::set_setting(&conn, TEST_MEDIA_ROOT, path.to_str().unwrap()).unwrap();
+    }
+
+    /// The folder set by [`set_media_root`], or one that is deleted right after
+    /// the import, for tests that do not look at the files.
+    fn with_media_root<T>(state: &AppState, import: impl FnOnce(&Path) -> T) -> T {
+        let set = db::get_setting(&state.lock().unwrap(), TEST_MEDIA_ROOT).unwrap();
+        match set {
+            Some(path) => import(Path::new(&path)),
+            None => import(tempfile::tempdir().unwrap().path()),
+        }
+    }
+
+    fn import_data_inner(
+        app: Option<&AppHandle>,
+        state: &AppState,
+        key_state: &EncryptionKeyState,
+        src: String,
+        format: ImportFormat,
+        mode: ImportMode,
+        journal_id: Option<String>,
+    ) -> Result<ImportSummary, String> {
+        with_media_root(state, |root| {
+            super::import_data_inner(app, state, key_state, root, src, format, mode, journal_id)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn import_data_inner_with_options(
+        app: Option<&AppHandle>,
+        state: &AppState,
+        key_state: &EncryptionKeyState,
+        src: String,
+        format: ImportFormat,
+        mode: ImportMode,
+        journal_id: Option<String>,
+        options: Option<AppleJournalImportOptions>,
+    ) -> Result<ImportSummary, String> {
+        with_media_root(state, |root| {
+            super::import_data_inner_with_options(
+                app, state, key_state, root, src, format, mode, journal_id, options,
+            )
+        })
     }
 
     fn make_key_state() -> EncryptionKeyState {
@@ -5273,6 +5561,639 @@ mod tests {
             "errors: {:?}",
             summary.errors
         );
+    }
+
+    /// Regression: every importer stored its attachments in the system temp
+    /// folder, which the OS empties, and left the media rows pointing there.
+    #[test]
+    fn every_import_stores_its_media_in_the_media_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let png = test_png_bytes(8, 6);
+
+        // A vault with one attachment, exported for the two Memlore ZIP modes.
+        let src = make_state();
+        let ks = make_key_state();
+        seed_entry(&src, &ks, "host", "host body", 1_700_000_000);
+        {
+            let conn = src.lock().unwrap();
+            let entry_id = db::list_all_entries(&conn).unwrap()[0].id.clone();
+            crate::commands::media::save_media_to_media_dir(
+                &conn,
+                &tmp.path().join("source-media"),
+                &entry_id,
+                &png,
+                "png",
+                "inline",
+            )
+            .unwrap();
+        }
+        let memlore_zip = tmp.path().join("vault.memlore.zip");
+        export_data_inner(
+            None,
+            &src,
+            &ks,
+            memlore_zip.to_string_lossy().to_string(),
+            ExportFormat::MemloreJson,
+            ExportScope::All,
+        )
+        .unwrap();
+
+        let journey_zip = tmp.path().join("journey.zip");
+        write_journey_zip_with_photos(
+            &journey_zip,
+            &[
+                r#"{"id":"JE1","date_journal":1705320000000,"text":"Body","lat":0.0,"lon":0.0,"photos":["shot.png"],"tags":[]}"#,
+            ],
+            &[("photos/shot.png", &png)],
+        );
+        let dayone_zip = tmp.path().join("dayone.zip");
+        {
+            use std::io::Write as _;
+            let mut zw = zip::ZipWriter::new(std::fs::File::create(&dayone_zip).unwrap());
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("Journal.json", opts).unwrap();
+            zw.write_all(br#"{"entries":[{"uuid":"D1","text":"Body","creationDate":"2024-01-15T10:30:00Z","isStarred":false,"tags":[],"photos":[{"identifier":"P1","md5":"abc","type":"png"}]}]}"#)
+                .unwrap();
+            zw.start_file("photos/abc.png", opts).unwrap();
+            zw.write_all(&png).unwrap();
+            zw.finish().unwrap();
+        }
+        let apple_dir = tmp.path().join("apple");
+        write_minimal_apple_export(&apple_dir, "Apple");
+
+        let media_root = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let mut strays = Vec::new();
+        for (src, format, mode) in [
+            (
+                &memlore_zip,
+                ImportFormat::MemloreZip,
+                ImportMode::MergeNewer,
+            ),
+            (
+                &memlore_zip,
+                ImportFormat::MemloreZip,
+                ImportMode::ReplaceAll,
+            ),
+            (&dayone_zip, ImportFormat::DayOneZip, ImportMode::MergeNewer),
+            (
+                &journey_zip,
+                ImportFormat::JourneyZip,
+                ImportMode::MergeNewer,
+            ),
+            (
+                &apple_dir,
+                ImportFormat::AppleJournalFolder,
+                ImportMode::MergeNewer,
+            ),
+        ] {
+            let case = format!("{format:?} {mode:?}");
+            let state = make_state();
+            // The webview can write this setting: it must not redirect imports.
+            db::set_setting(
+                &state.lock().unwrap(),
+                "media_root_path",
+                elsewhere.path().to_str().unwrap(),
+            )
+            .unwrap();
+            let summary = super::import_data_inner(
+                None,
+                &state,
+                &ks,
+                media_root.path(),
+                src.to_string_lossy().to_string(),
+                format,
+                mode,
+                None,
+            )
+            .unwrap();
+            assert!(summary.errors.is_empty(), "{case}: {:?}", summary.errors);
+
+            let conn = state.lock().unwrap();
+            let rows = db::list_media_local_paths(&conn).unwrap();
+            assert!(!rows.is_empty(), "{case}: no media imported");
+            for row in rows {
+                let media = db::get_media(&conn, &row.id).unwrap().unwrap();
+                for path in std::iter::once(media.storage_path).chain(media.thumbnail_path) {
+                    let path = PathBuf::from(path);
+                    assert!(path.is_file(), "{case}: {path:?}");
+                    if path.parent() != Some(media_root.path()) {
+                        strays.push(format!("{case}: {}", path.display()));
+                    }
+                }
+            }
+        }
+        assert!(strays.is_empty(), "{strays:#?}");
+    }
+
+    /// A Memlore ZIP with one entry and one attachment, as a hostile archive
+    /// would carry it.
+    fn write_crafted_zip(zip: &Path, id: &str, file_name: &str, sha256: Option<&str>, blob: &[u8]) {
+        use std::io::Write as _;
+        let entry = serde_json::json!({
+            "id": "crafted-entry", "journal_id": "any", "entry_date": 1_700_000_500,
+            "created_at": 1_700_000_500, "updated_at": 1_700_000_500, "content_text": "crafted",
+            "media": [{
+                "id": id, "file_name": file_name, "mime_type": "image/jpeg", "sha256": sha256,
+            }],
+        })
+        .to_string();
+        let manifest = br#"{"schema_version":2,"exported_at":"","app_version":"","entry_count":1,"journal_count":0,"tag_count":0,"media_count":1}"#;
+        let ext = file_name.rsplit('.').next().unwrap();
+        let mut zw = zip::ZipWriter::new(fs::File::create(zip).unwrap());
+        for (name, bytes) in [
+            ("manifest.json", manifest as &[u8]),
+            ("journals.json", b"[]"),
+            ("tags.json", b"[]"),
+            ("entries.jsonl", entry.as_bytes()),
+            (&format!("media/{id}.{ext}"), blob),
+        ] {
+            zw.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zw.write_all(bytes).unwrap();
+        }
+        zw.finish().unwrap();
+    }
+
+    fn import_zip(state: &AppState, root: &Path, zip: &Path, mode: ImportMode) -> ImportSummary {
+        super::import_data_inner(
+            None,
+            state,
+            &make_key_state(),
+            root,
+            zip.to_string_lossy().to_string(),
+            ImportFormat::MemloreZip,
+            mode,
+            None,
+        )
+        .unwrap()
+    }
+
+    /// A vault with one attachment in `root`. Returns the media id and its file,
+    /// which is not named after the id.
+    fn vault_with_attachment(root: &Path) -> (AppState, String, PathBuf) {
+        let state = make_state();
+        seed_entry(
+            &state,
+            &make_key_state(),
+            "host",
+            "host body",
+            1_700_000_000,
+        );
+        let attachment = {
+            let conn = state.lock().unwrap();
+            let entry_id = db::list_all_entries(&conn).unwrap()[0].id.clone();
+            crate::commands::media::save_media_to_media_dir(
+                &conn,
+                root,
+                &entry_id,
+                b"live bytes",
+                "mov",
+                "inline",
+            )
+            .unwrap()
+        };
+        (
+            state,
+            attachment.media_id,
+            PathBuf::from(attachment.local_path),
+        )
+    }
+
+    fn file_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The cleanup after a crashed Apple import trusts its manifest, so an
+    /// archive must not be able to bring one, or any other hidden file. On
+    /// Windows, a name with a colon writes into another file.
+    #[test]
+    fn archive_cannot_plant_an_apple_import_manifest() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (id, file_name) in [
+            (".apple-import-x.manifest", "x.json"),
+            ("live.mov:hidden", "x.jpg"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let (state, _, live) = vault_with_attachment(root.path());
+            let before = file_names(root.path());
+            let zip = tmp.path().join("crafted.zip");
+            write_crafted_zip(&zip, id, file_name, None, b"{}");
+
+            import_zip(&state, root.path(), &zip, ImportMode::MergeNewer);
+
+            assert_eq!(file_names(root.path()), before, "{id}");
+            assert_eq!(fs::read(live).unwrap(), b"live bytes");
+        }
+    }
+
+    /// The cleanup asks the database whether a file is live: it must not believe
+    /// the placeholder, nor miss a live file because the manifest spells it
+    /// differently.
+    #[test]
+    fn apple_reaper_spares_live_files_it_could_miss() {
+        let root = tempfile::tempdir().unwrap();
+        let (state, _, live) = vault_with_attachment(root.path());
+        let name = live.file_name().unwrap().to_str().unwrap();
+
+        // The placeholder database has no rows, so every file looks unused.
+        let manifest =
+            write_apple_import_manifest(root.path(), std::slice::from_ref(&live)).unwrap();
+        reap_stale_apple_import_manifests(&make_state(), root.path(), is_vault_on_disk);
+        assert!(live.exists() && manifest.exists());
+
+        for spelling in [
+            format!("{}/./{name}", root.path().display()),
+            format!("{}//{name}", root.path().display()),
+            format!("{}/{}", root.path().display(), name.to_uppercase()),
+        ] {
+            write_apple_import_manifest(root.path(), &[PathBuf::from(&spelling)]).unwrap();
+            reap_stale_apple_import_manifests(&state, root.path(), |_| true);
+            assert!(live.exists(), "deleted through {spelling}");
+        }
+    }
+
+    /// A peer's attachment that was never downloaded, or one evicted from the
+    /// cache, is not lost: an archive must not supply its content.
+    #[test]
+    fn archive_does_not_fill_an_attachment_that_is_not_lost() {
+        let tmp = tempfile::tempdir().unwrap();
+        let old_import_file = std::env::temp_dir()
+            .join("memlore-import-media")
+            .join(format!("{}.mov", uuid::Uuid::new_v4()));
+        let old_import_file = old_import_file.to_str().unwrap();
+        for (case, storage_path, cloud_path, sha256) in [
+            ("cloud only", "", Some("dev-b/media/x"), None),
+            ("evicted, no cloud path", "", None, None),
+            (
+                "lost, but in the cloud",
+                old_import_file,
+                Some("dev-b/media/x"),
+                None,
+            ),
+            ("missing elsewhere", "/elsewhere/clip.mov", None, None),
+            ("damaged archive", old_import_file, None, Some("00")),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let (state, id, live) = vault_with_attachment(root.path());
+            fs::remove_file(live).unwrap();
+            let before = {
+                let conn = state.lock().unwrap();
+                db::update_media_storage_path(&conn, &id, storage_path).unwrap();
+                if let Some(cloud_path) = cloud_path {
+                    db::mark_media_uploaded(&conn, &id, cloud_path, 1_000).unwrap();
+                }
+                format!("{:?}", db::get_media(&conn, &id).unwrap())
+            };
+            let zip = tmp.path().join("crafted.zip");
+            write_crafted_zip(&zip, &id, "clip.mov", sha256, b"planted");
+
+            import_zip(&state, root.path(), &zip, ImportMode::MergeNewer);
+
+            let conn = state.lock().unwrap();
+            let after = format!("{:?}", db::get_media(&conn, &id).unwrap());
+            assert_eq!(after, before, "{case}");
+            assert_eq!(file_names(root.path()), Vec::<String>::new(), "{case}");
+        }
+    }
+
+    /// The rows roll back when the transaction fails; the files must not have
+    /// changed under them.
+    #[test]
+    fn replace_all_that_fails_at_commit_changes_no_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        for full_snapshot in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let (state, id, saved) = vault_with_attachment(root.path());
+            // The name an earlier import or a download gave it, and the one the
+            // restore wants.
+            let live = root.path().join(format!("{id}.mov"));
+            fs::rename(saved, &live).unwrap();
+            db::update_media_storage_path(&state.lock().unwrap(), &id, live.to_str().unwrap())
+                .unwrap();
+            let scope = if full_snapshot {
+                ExportScope::All
+            } else {
+                let conn = state.lock().unwrap();
+                ExportScope::Journal {
+                    journal_id: db::list_journals(&conn, None).unwrap()[0].id.clone(),
+                }
+            };
+            let zip = tmp.path().join("backup.zip");
+            export_data_inner(
+                None,
+                &state,
+                &make_key_state(),
+                zip.to_string_lossy().to_string(),
+                ExportFormat::MemloreJson,
+                scope,
+            )
+            .unwrap();
+            // Changed since the backup.
+            fs::write(&live, b"newer bytes").unwrap();
+            state
+                .lock()
+                .unwrap()
+                .execute_batch(
+                    "CREATE TABLE fails_at_commit (
+                         entry_id TEXT REFERENCES entries(id) DEFERRABLE INITIALLY DEFERRED);
+                     CREATE TRIGGER fail_at_commit AFTER INSERT ON entries BEGIN
+                         INSERT INTO fails_at_commit VALUES ('no such entry');
+                     END;",
+                )
+                .unwrap();
+
+            let result = super::import_data_inner(
+                None,
+                &state,
+                &make_key_state(),
+                root.path(),
+                zip.to_string_lossy().to_string(),
+                ImportFormat::MemloreZip,
+                ImportMode::ReplaceAll,
+                None,
+            );
+
+            assert!(result.unwrap_err().starts_with("commit:"));
+            assert_eq!(
+                fs::read(&live).unwrap(),
+                b"newer bytes",
+                "full_snapshot={full_snapshot}"
+            );
+        }
+    }
+
+    /// An archive id that names the file of a live attachment, also in another
+    /// case: macOS and Windows disks treat both names as one file.
+    #[test]
+    fn archive_name_of_a_live_file_neither_replaces_nor_shares_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        for upper in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let (state, _, live) = vault_with_attachment(root.path());
+            let mut id = live.file_stem().unwrap().to_str().unwrap().to_string();
+            if upper {
+                id = id.to_uppercase();
+            }
+            for blob in [b"from the archive" as &[u8], b"live bytes"] {
+                let zip = tmp.path().join("crafted.zip");
+                write_crafted_zip(&zip, &id, "clip.mov", None, blob);
+
+                import_zip(&state, root.path(), &zip, ImportMode::MergeNewer);
+
+                assert_eq!(fs::read(&live).unwrap(), b"live bytes", "upper={upper}");
+                let conn = state.lock().unwrap();
+                let imported = PathBuf::from(
+                    db::get_media(&conn, &id)
+                        .unwrap()
+                        .expect("imported")
+                        .storage_path,
+                );
+                assert_eq!(fs::read(&imported).unwrap(), blob, "upper={upper}");
+                // Deleting one attachment must not take the other's file.
+                fs::remove_file(&imported).unwrap();
+                assert!(live.exists(), "one file for two rows, upper={upper}");
+                db::delete_media(&conn, &id).unwrap();
+                conn.execute("DELETE FROM entries WHERE id = 'crafted-entry'", [])
+                    .unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn archive_brings_back_only_a_file_the_os_deleted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let old_import_file = std::env::temp_dir()
+            .join("memlore-import-media")
+            .join(format!("{}.mov", uuid::Uuid::new_v4()));
+        for (lost, expected) in [(true, b"from the archive" as &[u8]), (false, b"live bytes")] {
+            let root = tempfile::tempdir().unwrap();
+            let (state, id, live) = vault_with_attachment(root.path());
+            if lost {
+                fs::remove_file(live).unwrap();
+                db::update_media_storage_path(
+                    &state.lock().unwrap(),
+                    &id,
+                    old_import_file.to_str().unwrap(),
+                )
+                .unwrap();
+            }
+            let zip = tmp.path().join("backup.zip");
+            write_crafted_zip(&zip, &id, "clip.mov", None, b"from the archive");
+
+            import_zip(&state, root.path(), &zip, ImportMode::MergeNewer);
+
+            let conn = state.lock().unwrap();
+            let row = db::get_media(&conn, &id).unwrap().unwrap();
+            assert_eq!(fs::read(&row.storage_path).unwrap(), expected);
+            assert_eq!(file_names(root.path()).len(), 1);
+            assert_eq!(db::count_media(&conn).unwrap(), 1);
+        }
+    }
+
+    fn export_zip(state: &AppState, zip: &Path, scope: ExportScope) {
+        export_data_inner(
+            None,
+            state,
+            &make_key_state(),
+            zip.to_string_lossy().to_string(),
+            ExportFormat::MemloreJson,
+            scope,
+        )
+        .unwrap();
+    }
+
+    /// Copies the backup `src` to `dst` without its media files, or with
+    /// `b"live bytes"` damaged in a way that only the checksum tells.
+    fn spoil_media(src: &Path, dst: &Path, keep_damaged: bool) {
+        use std::io::Write as _;
+        let mut backup = ZipArchive::new(fs::File::open(src).unwrap()).unwrap();
+        let mut zw = zip::ZipWriter::new(fs::File::create(dst).unwrap());
+        let stored = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for i in 0..backup.len() {
+            let mut file = backup.by_index(i).unwrap();
+            if file.name().starts_with("media/") && !keep_damaged {
+                continue;
+            }
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut file, &mut bytes).unwrap();
+            zw.start_file(file.name(), stored).unwrap();
+            zw.write_all(&bytes).unwrap();
+        }
+        zw.finish().unwrap();
+        if keep_damaged {
+            let mut raw = fs::read(dst).unwrap();
+            let at = raw.windows(10).position(|w| w == b"live bytes").unwrap();
+            raw[at] = b'L';
+            fs::write(dst, raw).unwrap();
+        }
+    }
+
+    /// The user's file is still there: a backup that cannot supply it again must
+    /// not take it out of the vault.
+    #[test]
+    fn full_restore_keeps_the_file_the_backup_cannot_supply() {
+        let tmp = tempfile::tempdir().unwrap();
+        for damaged in [true, false] {
+            // The file as the editor names it, or named after the row (an
+            // import, a download, the temp-folder rescue) while the backup still
+            // has the path from before.
+            for renamed_since in [false, true] {
+                let case = format!("damaged={damaged} renamed_since={renamed_since}");
+                let root = tempfile::tempdir().unwrap();
+                let (state, id, mut live) = vault_with_attachment(root.path());
+                let backup = tmp.path().join("backup.zip");
+                export_zip(&state, &backup, ExportScope::All);
+                let spoiled = tmp.path().join("spoiled.zip");
+                spoil_media(&backup, &spoiled, damaged);
+                if renamed_since {
+                    let new = root.path().join(format!("{id}.mov"));
+                    fs::rename(&live, &new).unwrap();
+                    live = new;
+                }
+
+                let summary = import_zip(&state, root.path(), &spoiled, ImportMode::ReplaceAll);
+
+                assert!(summary.errors.is_empty(), "{case}: {:?}", summary.errors);
+                let row = db::get_media(&state.lock().unwrap(), &id).unwrap().unwrap();
+                assert_eq!(Path::new(&row.storage_path), live, "{case}");
+                assert_eq!(fs::read(&live).unwrap(), b"live bytes", "{case}");
+                assert_eq!(file_names(root.path()).len(), 1, "{case}");
+            }
+        }
+    }
+
+    /// A crafted backup chooses the paths of its rows.
+    #[test]
+    fn full_restore_takes_over_only_an_unused_file_of_the_media_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tmp.path().join("private.mov");
+        fs::write(&outside, b"private").unwrap();
+        for case in ["outside", "other spelling", "folder", "link", "shared"] {
+            let root = tempfile::tempdir().unwrap();
+            let (state, id, live) = vault_with_attachment(root.path());
+            let name = live.file_name().unwrap().to_str().unwrap();
+            let path = match case {
+                "outside" => outside.clone(),
+                "other spelling" => PathBuf::from(format!("{}/./{name}", root.path().display())),
+                "shared" => live.clone(),
+                _ => root.path().join("other.mov"),
+            };
+            {
+                let conn = state.lock().unwrap();
+                let entry_id = db::list_all_entries(&conn).unwrap()[0].id.clone();
+                db::insert_imported_media(
+                    &conn,
+                    "second",
+                    &entry_id,
+                    "clip.mov",
+                    "video/quicktime",
+                    path.to_str().unwrap(),
+                    None,
+                    "inline",
+                )
+                .unwrap();
+            }
+            let backup = tmp.path().join("backup.zip");
+            export_zip(&state, &backup, ExportScope::All);
+            let spoiled = tmp.path().join("spoiled.zip");
+            spoil_media(&backup, &spoiled, false);
+            if case == "folder" {
+                fs::create_dir(&path).unwrap();
+            }
+            #[cfg(unix)]
+            if case == "link" {
+                std::os::unix::fs::symlink(&outside, &path).unwrap();
+            }
+
+            import_zip(&state, root.path(), &spoiled, ImportMode::ReplaceAll);
+
+            let conn = state.lock().unwrap();
+            let rows = [id.as_str(), "second"]
+                .map(|id| PathBuf::from(db::get_media(&conn, id).unwrap().unwrap().storage_path));
+            let with_file: Vec<&PathBuf> = rows.iter().filter(|p| p.exists()).collect();
+            assert_eq!(with_file, [&live], "{case}");
+        }
+    }
+
+    /// A "replace all" with the vault's own backup must not add a copy of every
+    /// file each time, and must not take a file that has changed since.
+    #[test]
+    fn replace_all_reuses_a_file_only_when_it_is_the_same() {
+        let tmp = tempfile::tempdir().unwrap();
+        for full_snapshot in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let (state, id, mut live) = vault_with_attachment(root.path());
+            let thumbnail = root.path().join(format!("{id}.thumb.jpg"));
+            fs::write(&thumbnail, b"thumb").unwrap();
+            let scope = {
+                let conn = state.lock().unwrap();
+                db::update_media_thumbnail_path(&conn, &id, thumbnail.to_str()).unwrap();
+                if full_snapshot {
+                    ExportScope::All
+                } else {
+                    // Without the row's path in it, only the name after the id
+                    // can be recognised.
+                    let named_after_id = root.path().join(format!("{id}.mov"));
+                    fs::rename(&live, &named_after_id).unwrap();
+                    live = named_after_id;
+                    db::update_media_storage_path(&conn, &id, live.to_str().unwrap()).unwrap();
+                    ExportScope::Journal {
+                        journal_id: db::list_journals(&conn, None).unwrap()[0].id.clone(),
+                    }
+                }
+            };
+            let zip = tmp.path().join("backup.zip");
+            export_zip(&state, &zip, scope);
+            let restore = || {
+                import_zip(&state, root.path(), &zip, ImportMode::ReplaceAll);
+                db::get_media(&state.lock().unwrap(), &id).unwrap().unwrap()
+            };
+            let case = format!("full_snapshot={full_snapshot}");
+
+            let row = restore();
+            assert_eq!(Path::new(&row.storage_path), live, "{case}");
+            assert_eq!(file_names(root.path()).len(), 2, "{case}");
+            if full_snapshot {
+                assert_eq!(row.thumbnail_path.as_deref(), thumbnail.to_str());
+            }
+
+            // Same length, so only the content tells them apart.
+            fs::write(&live, b"LIVE BYTES").unwrap();
+            fs::remove_file(&thumbnail).unwrap();
+            let row = restore();
+            assert_eq!(
+                fs::read(&row.storage_path).unwrap(),
+                b"live bytes",
+                "{case}"
+            );
+            assert_eq!(fs::read(&live).unwrap(), b"LIVE BYTES", "{case}");
+            assert_eq!(row.thumbnail_path, None, "so that a video gets a new one");
+        }
+    }
+
+    #[test]
+    fn failed_import_copy_leaves_no_file() {
+        struct CutOff;
+        impl std::io::Read for CutOff {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("damaged archive"))
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let state = make_state();
+        let mut files = ImportedFiles::new(root.path(), &state.lock().unwrap()).unwrap();
+
+        let mut src = std::io::Read::chain(&b"half"[..], CutOff);
+        assert!(files.store("photo.jpg", &mut src).is_err());
+
+        assert_eq!(file_names(root.path()), Vec::<String>::new());
     }
 
     // ─── Day One importer tests ───────────────────────────────────────────────
@@ -6404,7 +7325,7 @@ mod tests {
 
         copy_blob_from_zip(
             &mut archive,
-            media_root.path(),
+            &mut ImportedFiles::new(media_root.path(), &conn).unwrap(),
             &conn,
             &entry_id,
             &media_id,
@@ -7137,11 +8058,6 @@ mod tests {
         out
     }
 
-    fn set_media_root(state: &AppState, path: &Path) {
-        let conn = state.lock().unwrap();
-        db::set_setting(&conn, "media_root_path", path.to_str().unwrap()).unwrap();
-    }
-
     fn default_journal_id(state: &AppState) -> String {
         let conn = state.lock().unwrap();
         db::list_journals(&conn, None).unwrap()[0].id.clone()
@@ -7761,7 +8677,7 @@ span.sPaint {{color: #c41e3a}}
         };
         fs::write(&manifest, serde_json::to_vec(&payload).unwrap()).unwrap();
 
-        reap_stale_apple_import_manifests(&make_state(), media_root.path());
+        reap_stale_apple_import_manifests(&make_state(), media_root.path(), |_| true);
 
         assert!(
             !safe.exists(),
@@ -7887,6 +8803,7 @@ span.sPaint {{color: #c41e3a}}
         reap_stale_apple_import_manifests(
             &AppState::new(Connection::open_in_memory().unwrap()),
             media_root.path(),
+            |_| true,
         );
         assert!(committed.iter().all(|p| p.exists()));
         assert!(leftover.exists(), "a failed DB check must not delete files");
@@ -7901,7 +8818,7 @@ span.sPaint {{color: #c41e3a}}
         // gate (parallel tests do), so retry until it actually ran.
         let (manifest, leftover) = leave_manifest("leftover-unlock.bin");
         for _ in 0..500 {
-            reap_stale_apple_import_manifests_on_unlock(&state);
+            reap_stale_apple_import_manifests_on_unlock(&state, media_root.path(), |_| true);
             if !manifest.exists() {
                 break;
             }
@@ -9729,15 +10646,6 @@ mod apple_journal_import_tests {
             )
             .unwrap();
         let media_root = tempfile::tempdir().unwrap();
-        {
-            let conn = state.lock().unwrap();
-            crate::db::set_setting(
-                &conn,
-                "media_root_path",
-                media_root.path().to_str().unwrap(),
-            )
-            .unwrap();
-        }
         let journal_id = {
             let conn = state.lock().unwrap();
             crate::db::list_journals(&conn, None).unwrap()[0].id.clone()
@@ -9747,6 +10655,7 @@ mod apple_journal_import_tests {
             None,
             &state,
             &key_state,
+            media_root.path(),
             export_dir.to_string_lossy().to_string(),
             crate::commands::import::ImportFormat::AppleJournalFolder,
             crate::commands::import::ImportMode::MergeNewer,
@@ -9892,6 +10801,7 @@ mod apple_journal_import_tests {
             None,
             &state,
             &key_state,
+            media_root.path(),
             export_dir.to_string_lossy().to_string(),
             crate::commands::import::ImportFormat::AppleJournalFolder,
             crate::commands::import::ImportMode::MergeNewer,
