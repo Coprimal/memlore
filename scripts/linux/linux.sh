@@ -1108,6 +1108,12 @@ EOF
 [ "$(head -n 1 "$tmp/repack/squashfs-root/$xdg_open")" = "#!/bin/sh" ] ||
   fail "the AppImage has no $xdg_open that starts with #!/bin/sh"
 sed -i "1r $tmp/xdg-open-prologue" "$tmp/repack/squashfs-root/$xdg_open"
+# The GStreamer hook of AppRun needs APPDIR, which only the AppImage runtime
+# sets: an extracted AppImage would look for gst-plugin-scanner in /usr/lib,
+# and GStreamer would then load every plugin inside the app process.
+apprun="$tmp/repack/squashfs-root/AppRun"
+grep -q "^this_dir=" "$apprun" || fail "the AppRun of the AppImage sets no this_dir"
+sed -i "/^this_dir=/a export APPDIR=\"\${APPDIR:-\$this_dir}\"" "$apprun"
 chmod -R a+rX "$tmp/repack/squashfs-root"
 rm -f "$appimage"
 (
@@ -1163,7 +1169,8 @@ MEMLORE_GUARD_VERSION="$version" MEMLORE_GUARD_DEB_DEPENDS="$deb_depends" MEMLOR
 
 # Headless launch smoke of a guarded dev AppImage ($1), x86_64 only (Linux plan
 # 1.4): only the dev identity is ever launched in a build VM. Up at 10 s with no
-# "panicked at" passes; anything else fails and prints the output tail.
+# "panicked at" and no "External plugin loader failed" passes; anything else
+# fails and prints the output tail.
 # shellcheck disable=SC2016 # expanded inside the VM
 HEADLESS_SCRIPT='
 appimage="$1"
@@ -1192,11 +1199,16 @@ done
 wait "$pid" 2>/dev/null || true
 left="$(ps -o pid=,args= -s "$pid" || true; pgrep -af "$smoke/squashfs-root" || true)"
 # No `exit 0` on success: the status of the if below is the status of the script.
-if [ "$up" = 1 ] && [ -z "$left" ] && ! grep -q "panicked at" "$smoke/out.log"; then
+# "External plugin loader failed": gst-plugin-scanner did not start, so the
+# plugins were loaded inside the app process (the AppRun lost its APPDIR line).
+if [ "$up" = 1 ] && [ -z "$left" ] &&
+  ! grep -q -e "panicked at" -e "External plugin loader failed" "$smoke/out.log"; then
   echo "headless launch: up after 10 s, no panic"
 else
   [ "$up" = 1 ] || echo "headless launch: FAILED, the app was not running at 10 s"
   ! grep -q "panicked at" "$smoke/out.log" || echo "headless launch: FAILED, its output has \"panicked at\""
+  ! grep -q "External plugin loader failed" "$smoke/out.log" ||
+    echo "headless launch: FAILED, gst-plugin-scanner did not start (\"External plugin loader failed\")"
   [ -z "$left" ] || echo "headless launch: FAILED, processes left after the kill: $left"
   echo "headless launch: output tail:"
   tail -n 40 "$smoke/out.log" | sed "s/^/headless launch: | /"

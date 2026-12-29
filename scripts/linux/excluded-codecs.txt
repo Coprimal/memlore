@@ -46,3 +46,4 @@ libgstcacasink.so
 libgstresindvd.so
 libgstmpeg2enc.so
 libgstmplex.so
+libgstwebrtc.so

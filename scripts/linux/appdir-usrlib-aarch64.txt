@@ -289,7 +289,6 @@ usr/lib/gstreamer-1.0/libgstwavpack.so
 usr/lib/gstreamer-1.0/libgstwavparse.so
 usr/lib/gstreamer-1.0/libgstwaylandsink.so
 usr/lib/gstreamer-1.0/libgstwebp.so
-usr/lib/gstreamer-1.0/libgstwebrtc.so
 usr/lib/gstreamer-1.0/libgstwebrtcdsp.so
 usr/lib/gstreamer-1.0/libgstwildmidi.so
 usr/lib/gstreamer-1.0/libgstximagesink.so
@@ -418,7 +417,6 @@ usr/lib/libgraphene-1.0.so.0
 usr/lib/libgraphite2.so.3
 usr/lib/libgsm.so.1
 usr/lib/libgssapi_krb5.so.2
-usr/lib/libgssdp-1.2.so.0
 usr/lib/libgstadaptivedemux-1.0.so.0
 usr/lib/libgstallocators-1.0.so.0
 usr/lib/libgstapp-1.0.so.0
@@ -446,11 +444,8 @@ usr/lib/libgsttag-1.0.so.0
 usr/lib/libgsturidownloader-1.0.so.0
 usr/lib/libgstvideo-1.0.so.0
 usr/lib/libgstwayland-1.0.so.0
-usr/lib/libgstwebrtc-1.0.so.0
 usr/lib/libgtk-3.so.0
 usr/lib/libgudev-1.0.so.0
-usr/lib/libgupnp-1.2.so.1
-usr/lib/libgupnp-igd-1.0.so.4
 usr/lib/libharfbuzz-icu.so.0
 usr/lib/libhogweed.so.6
 usr/lib/libhyphen.so.0
@@ -485,7 +480,6 @@ usr/lib/libmpcdec.so.6
 usr/lib/libmpg123.so.0
 usr/lib/libnettle.so.8
 usr/lib/libnghttp2.so.14
-usr/lib/libnice.so.10
 usr/lib/libnspr4.so
 usr/lib/libnss3.so
 usr/lib/libnssutil3.so
@@ -547,7 +541,6 @@ usr/lib/libshout.so.3
 usr/lib/libsndfile.so.1
 usr/lib/libsndio.so.7
 usr/lib/libsord-0.so.0
-usr/lib/libsoup-2.4.so.1
 usr/lib/libsoup-3.0.so.0
 usr/lib/libspandsp.so.2
 usr/lib/libspeex.so.1
