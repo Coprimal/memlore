@@ -1,5 +1,12 @@
 import { createContext, type ReactNode, useContext, useEffect, useRef } from 'react';
-import { Keyboard, ScrollView, type ScrollViewInstance, View, type ViewInstance } from 'react-native';
+import {
+  Keyboard,
+  ScrollView,
+  type ScrollViewInstance,
+  type ScrollViewProps,
+  View,
+  type ViewInstance,
+} from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { ErrorText } from '@/src/components/ErrorText';
@@ -16,6 +23,28 @@ const ScrollUp = createContext<(by: number) => void>(() => {});
  * the keyboard. `centered` is for screens with no field.
  */
 export function FormScreen(props: { centered?: boolean; children: ReactNode }) {
+  return (
+    <FormScroll
+      style={styles.screen}
+      contentContainerStyle={[styles.content, props.centered && styles.centered]}
+      automaticallyAdjustKeyboardInsets
+    >
+      {props.children}
+    </FormScroll>
+  );
+}
+
+/**
+ * The scroll view of a form: a tap acts at once with the keyboard up, and a
+ * `FormError` in it scrolls into view.
+ */
+export function FormScroll({
+  children,
+  ...props
+}: Pick<
+  ScrollViewProps,
+  'style' | 'contentContainerStyle' | 'automaticallyAdjustKeyboardInsets' | 'children'
+>) {
   const reduceMotion = useReduceMotion();
   const scroll = useRef<ScrollViewInstance>(null);
   const offset = useRef(0);
@@ -26,17 +55,15 @@ export function FormScreen(props: { centered?: boolean; children: ReactNode }) {
 
   return (
     <ScrollView
+      {...props}
       ref={scroll}
-      style={styles.screen}
-      contentContainerStyle={[styles.content, props.centered && styles.centered]}
-      automaticallyAdjustKeyboardInsets
       keyboardShouldPersistTaps="handled"
       scrollEventThrottle={16}
       onScroll={(event) => {
         offset.current = event.nativeEvent.contentOffset.y;
       }}
     >
-      <ScrollUp.Provider value={scrollUp}>{props.children}</ScrollUp.Provider>
+      <ScrollUp.Provider value={scrollUp}>{children}</ScrollUp.Provider>
     </ScrollView>
   );
 }

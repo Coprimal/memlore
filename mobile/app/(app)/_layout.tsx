@@ -16,12 +16,15 @@ function goBack() {
 
 /**
  * Everything behind the unlocked guard: the tabs, and the routes pushed over
- * them, which keep the native header (an entry's has clay buttons).
+ * them, which share one native header: a clay back button and a centred title.
  * The lock session lives here, so a vault lock ends it with the tree; every
  * touch (capture phase, never claiming it) counts as activity for its re-lock.
  */
 export default function AppLayout() {
   const { theme } = useUnistyles();
+  // UIKit draws the title: it takes these three, not a line height.
+  const { fontFamily, fontSize, fontWeight } = theme.type.bodyStrong;
+  const headerTitle = { fontFamily, fontSize, fontWeight, color: theme.colors.fg };
   return (
     <LockSessionProvider>
       <View style={styles.root} onTouchStartCapture={noteActivity}>
@@ -31,33 +34,27 @@ export default function AppLayout() {
             // The same header as the tabs' (tabs/_layout.tsx).
             headerStyle: { backgroundColor: theme.colors.panel1 },
             headerTintColor: theme.colors.fg,
+            headerTitleStyle: headerTitle,
             headerShadowVisible: false,
-            // A bare chevron: the tabs' group name would otherwise show as "(tabs)".
-            headerBackButtonDisplayMode: 'minimal',
+            // Here and not in the screens, so a push's first frame has its back button.
+            unstable_headerLeftItems: () => [
+              {
+                type: 'custom',
+                // iOS 26 would draw its glass disc behind the button.
+                hidesSharedBackground: true,
+                element: (
+                  <IconButton
+                    symbol="chevron.left"
+                    accessibilityLabel={t('onboard.back')}
+                    onPress={goBack}
+                  />
+                ),
+              },
+            ],
           }}
         >
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-          {/* Here and not in the screen, so the push's first frame has its back button. */}
-          <Stack.Screen
-            name="entry/[id]"
-            options={{
-              headerTitle: '',
-              unstable_headerLeftItems: () => [
-                {
-                  type: 'custom',
-                  // iOS 26 would draw its glass disc behind the button.
-                  hidesSharedBackground: true,
-                  element: (
-                    <IconButton
-                      symbol="chevron.left"
-                      accessibilityLabel={t('onboard.back')}
-                      onPress={goBack}
-                    />
-                  ),
-                },
-              ],
-            }}
-          />
+          <Stack.Screen name="entry/[id]" options={{ headerTitle: '' }} />
         </Stack>
       </View>
     </LockSessionProvider>

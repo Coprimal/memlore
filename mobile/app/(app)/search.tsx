@@ -1,29 +1,23 @@
 import { Stack, useRouter } from 'expo-router';
-import { SymbolView } from 'expo-symbols';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Animated,
-  FlatList,
-  Pressable,
-  ScrollView,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useHeaderHeight } from 'expo-router/react-navigation';
+import { useState } from 'react';
+import { FlatList, KeyboardAvoidingView, Pressable, ScrollView, Text, View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 
 import type { Emotion, SearchResult } from '@/modules/memlore-core';
 import { ErrorText } from '@/src/components/ErrorText';
 import { JournalPicker } from '@/src/components/JournalPicker';
 import { TagPicker } from '@/src/components/TagPicker';
+import { CardSlice } from '@/src/components/ui/CardSlice';
+import { EmptyState } from '@/src/components/ui/EmptyState';
+import { FadeIn } from '@/src/components/ui/FadeIn';
+import { Pill } from '@/src/components/ui/Pill';
+import { TextField } from '@/src/components/ui/TextField';
+import { useDelayed } from '@/src/hooks/useDelayed';
 import { useJournals } from '@/src/hooks/useOrganize';
 import { type SearchUiFilters, useSearch } from '@/src/hooks/useSearch';
 import { activeLocale, t } from '@/src/i18n';
 import { highlightParts, RANGE_PRESETS } from '@/src/lib/searchText';
-
-/** How long a load runs before its spinner shows (fast loads never flash it). */
-const SPINNER_DELAY_MS = 150;
 
 const EMOTIONS: readonly Emotion[] = ['bad', 'neutral', 'good'];
 
@@ -42,14 +36,15 @@ const dateFormat = new Intl.DateTimeFormat(activeLocale, {
  */
 export default function SearchScreen() {
   const router = useRouter();
-  const { theme } = useUnistyles();
+  // The keyboard's frame is in window coordinates; this screen starts below the header.
+  const headerHeight = useHeaderHeight();
   const [query, setQuery] = useState('');
   const [filters, setFilters] = useState<SearchUiFilters>(NO_FILTERS);
   const [journalPickerOpen, setJournalPickerOpen] = useState(false);
   const [tagPickerOpen, setTagPickerOpen] = useState(false);
   const search = useSearch(query, filters);
   const { journals } = useJournals();
-  const showSpinner = useDelayed(search.loading && search.results.length === 0, SPINNER_DELAY_MS);
+  const showSpinner = useDelayed(search.loading && search.results.length === 0);
   const trimmed = query.trim();
 
   const journalName = journals.find((journal) => journal.id === filters.journalId)?.name;
@@ -77,20 +72,21 @@ export default function SearchScreen() {
   return (
     <View style={styles.screen}>
       <Stack.Screen options={{ title: t('mobile.search.title') }} />
-      <TextInput
-        testID="search-input"
-        style={styles.input}
-        value={query}
-        onChangeText={setQuery}
-        autoFocus
-        placeholder={t('mobile.search.input_placeholder')}
-        placeholderTextColor={theme.colors.fgMuted}
-        accessibilityLabel={t('mobile.search.input_aria')}
-        autoCapitalize="none"
-        autoCorrect={false}
-        clearButtonMode="while-editing"
-        returnKeyType="search"
-      />
+      <View style={styles.field}>
+        <TextField
+          testID="search-input"
+          symbol="magnifyingglass"
+          value={query}
+          onChangeText={setQuery}
+          autoFocus
+          placeholder={t('mobile.search.input_placeholder')}
+          accessibilityLabel={t('mobile.search.input_aria')}
+          autoCapitalize="none"
+          autoCorrect={false}
+          clearButtonMode="while-editing"
+          returnKeyType="search"
+        />
+      </View>
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
@@ -100,110 +96,122 @@ export default function SearchScreen() {
       >
         <Pill
           testID="search-journal-filter"
-          role="button"
-          on={filters.journalId !== null}
+          label={journalName ?? t('mobile.search.filter.journal')}
+          symbol="chevron.down"
+          selected={filters.journalId !== null}
           onPress={() => setJournalPickerOpen(true)}
-        >
-          <PillText on={filters.journalId !== null}>
-            {journalName ?? t('mobile.search.filter.journal')}
-          </PillText>
-          <SymbolView name="chevron.down" tintColor={theme.colors.fgMuted} size={11} />
-        </Pill>
+        />
         <Pill
           testID="search-tag-filter"
-          role="button"
-          on={tagCount > 0}
-          onPress={() => setTagPickerOpen(true)}
-        >
-          <PillText on={tagCount > 0}>
-            {tagCount > 0
+          label={
+            tagCount > 0
               ? t('mobile.search.filter.tags_count', { count: tagCount })
-              : t('mobile.search.filter.tags')}
-          </PillText>
-          <SymbolView name="chevron.down" tintColor={theme.colors.fgMuted} size={11} />
-        </Pill>
+              : t('mobile.search.filter.tags')
+          }
+          symbol="chevron.down"
+          selected={tagCount > 0}
+          onPress={() => setTagPickerOpen(true)}
+        />
+        <View style={styles.pillDivider} />
         {EMOTIONS.map((emotion) => {
           const on = filters.emotions.includes(emotion);
           return (
             <Pill
               key={emotion}
               testID={`search-emotion-${emotion}`}
+              label={t(`editor:emotion.${emotion}`)}
+              leading={
+                <View
+                  style={[
+                    styles.dot,
+                    emotion === 'good'
+                      ? styles.dotGood
+                      : emotion === 'neutral'
+                        ? styles.dotNeutral
+                        : styles.dotBad,
+                    on && styles.dotOn,
+                  ]}
+                />
+              }
               role="checkbox"
-              on={on}
+              accessibilityState={{ checked: on }}
+              selected={on}
               onPress={() => toggleEmotion(emotion)}
-            >
-              <View
-                style={[
-                  styles.dot,
-                  emotion === 'good'
-                    ? styles.dotGood
-                    : emotion === 'neutral'
-                      ? styles.dotNeutral
-                      : styles.dotBad,
-                ]}
+            />
+          );
+        })}
+        <View style={styles.pillDivider} />
+        <View
+          style={styles.ranges}
+          accessibilityLabel={t('nav:entry_list.filter.range_menu_label')}
+        >
+          {RANGE_PRESETS.map((range) => {
+            const on = filters.range === range;
+            return (
+              <Pill
+                key={range}
+                testID={`search-range-${range}`}
+                label={t(`nav:entry_list.filter.range.${range}`)}
+                role="radio"
+                accessibilityState={{ selected: on }}
+                selected={on}
+                onPress={() => setFilters((f) => ({ ...f, range }))}
               />
-              <PillText on={on}>{t(`editor:emotion.${emotion}`)}</PillText>
-            </Pill>
-          );
-        })}
+            );
+          })}
+        </View>
       </ScrollView>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
-        style={styles.pillRow}
-        contentContainerStyle={styles.pills}
-        accessibilityLabel={t('nav:entry_list.filter.range_menu_label')}
+      {search.error ? (
+        <View style={styles.error}>
+          <ErrorText message={t('mobile.error')} />
+        </View>
+      ) : null}
+      {/* The list ends at the keyboard, so an empty state is centred above it. */}
+      <KeyboardAvoidingView
+        style={styles.screen}
+        behavior="padding"
+        keyboardVerticalOffset={headerHeight}
       >
-        {RANGE_PRESETS.map((range) => {
-          const on = filters.range === range;
-          return (
-            <Pill
-              key={range}
-              testID={`search-range-${range}`}
-              role="radio"
-              on={on}
-              onPress={() => setFilters((f) => ({ ...f, range }))}
-            >
-              <PillText on={on}>{t(`nav:entry_list.filter.range.${range}`)}</PillText>
-            </Pill>
-          );
-        })}
-      </ScrollView>
-      <ErrorText message={search.error ? t('mobile.error') : null} />
-      <FlatList
-        data={search.results}
-        keyExtractor={(result) => result.id}
-        keyboardShouldPersistTaps="handled"
-        keyboardDismissMode="on-drag"
-        automaticallyAdjustKeyboardInsets
-        renderItem={({ item, index }) => (
-          <ResultRow
-            result={item}
-            index={index}
-            query={trimmed}
-            onPress={() => open(item.id)}
-          />
-        )}
-        ListEmptyComponent={
-          !search.active ? (
-            <View testID="search-hint" style={styles.message}>
-              <Text style={styles.messageTitle}>{t('mobile.search.placeholder_title')}</Text>
-              <Text style={styles.messageHint}>{t('mobile.search.placeholder_hint')}</Text>
-            </View>
-          ) : search.loading ? (
-            <FadeIn visible={showSpinner} />
-          ) : search.error ? undefined : (
-            <View testID="search-empty" style={styles.message}>
-              <Text style={styles.messageTitle}>
-                {trimmed
-                  ? t('mobile.search.empty_keyword', { query: trimmed })
-                  : t('mobile.search.empty_filtered_no_query')}
-              </Text>
-            </View>
-          )
-        }
-      />
+        <FlatList
+          data={search.results}
+          keyExtractor={(result) => result.id}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          contentContainerStyle={[styles.list, search.results.length === 0 && styles.listEmpty]}
+          renderItem={({ item, index }) => (
+            <CardSlice first={index === 0} last={index === search.results.length - 1}>
+              <ResultRow
+                result={item}
+                index={index}
+                query={trimmed}
+                onPress={() => open(item.id)}
+              />
+            </CardSlice>
+          )}
+          ListEmptyComponent={
+            !search.active ? (
+              <EmptyState
+                testID="search-hint"
+                symbol="magnifyingglass"
+                title={t('mobile.search.placeholder_title')}
+                hint={t('mobile.search.placeholder_hint')}
+              />
+            ) : search.loading ? (
+              <FadeIn visible={showSpinner} />
+            ) : search.error ? undefined : (
+              <EmptyState
+                testID="search-empty"
+                symbol="text.magnifyingglass"
+                title={
+                  trimmed
+                    ? t('mobile.search.empty_keyword', { query: trimmed })
+                    : t('mobile.search.empty_filtered_no_query')
+                }
+              />
+            )
+          }
+        />
+      </KeyboardAvoidingView>
       <JournalPicker
         visible={journalPickerOpen}
         title={t('mobile.search.filter.journal')}
@@ -227,40 +235,6 @@ export default function SearchScreen() {
         allowCreate={false}
       />
     </View>
-  );
-}
-
-function Pill(props: {
-  testID: string;
-  role: 'button' | 'checkbox' | 'radio';
-  on: boolean;
-  onPress: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <Pressable
-      testID={props.testID}
-      accessibilityRole={props.role}
-      accessibilityState={
-        props.role === 'checkbox'
-          ? { checked: props.on }
-          : props.role === 'radio'
-            ? { selected: props.on }
-            : undefined
-      }
-      onPress={props.onPress}
-      style={[styles.pill, props.on && styles.pillOn]}
-    >
-      {props.children}
-    </Pressable>
-  );
-}
-
-function PillText(props: { on: boolean; children: ReactNode }) {
-  return (
-    <Text style={props.on ? styles.pillTextOn : styles.pillText} numberOfLines={1}>
-      {props.children}
-    </Text>
   );
 }
 
@@ -290,76 +264,37 @@ function ResultRow(props: {
       testID={`search-result-${props.index}`}
       accessibilityRole="button"
       onPress={props.onPress}
-      style={styles.row}
+      style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
     >
-      <View style={styles.rowTop}>
-        <Text style={styles.title} numberOfLines={1}>
-          {title ? (
-            <Highlighted text={title} query={props.query} />
-          ) : (
-            t('nav:media_gallery.untitled')
-          )}
-        </Text>
-        <Text style={styles.date}>{dateFormat.format(result.entryDate * 1000)}</Text>
+      <View style={[styles.rowBody, props.index > 0 && styles.divider]}>
+        <View style={styles.rowTop}>
+          <Text style={styles.title} numberOfLines={1}>
+            {title ? (
+              <Highlighted text={title} query={props.query} />
+            ) : (
+              t('nav:media_gallery.untitled')
+            )}
+          </Text>
+          <Text style={styles.date}>{dateFormat.format(result.entryDate * 1000)}</Text>
+        </View>
+        {result.previewText ? (
+          <Text style={styles.preview} numberOfLines={2}>
+            <Highlighted text={result.previewText} query={props.query} />
+          </Text>
+        ) : null}
       </View>
-      {result.previewText ? (
-        <Text style={styles.preview} numberOfLines={2}>
-          <Highlighted text={result.previewText} query={props.query} />
-        </Text>
-      ) : null}
     </Pressable>
   );
 }
 
-/** A spinner that fades in once `visible` turns true. */
-function FadeIn({ visible }: { visible: boolean }) {
-  const { theme } = useUnistyles();
-  const opacity = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    if (!visible) {
-      opacity.setValue(0);
-      return;
-    }
-    const fade = Animated.timing(opacity, { toValue: 1, duration: 200, useNativeDriver: true });
-    fade.start();
-    return () => fade.stop();
-  }, [visible, opacity]);
-  if (!visible) return null;
-  return (
-    <Animated.View style={[styles.spinner, { opacity }]}>
-      <ActivityIndicator color={theme.colors.fgMuted} />
-    </Animated.View>
-  );
-}
-
-/** `on`, but only once it has stayed true for `ms`. */
-function useDelayed(on: boolean, ms: number): boolean {
-  const [shown, setShown] = useState(false);
-  useEffect(() => {
-    if (!on) {
-      setShown(false);
-      return;
-    }
-    const timer = setTimeout(() => setShown(true), ms);
-    return () => clearTimeout(timer);
-  }, [on, ms]);
-  return on && shown;
-}
-
-const styles = StyleSheet.create((theme) => ({
+const styles = StyleSheet.create((theme, rt) => ({
   screen: {
     flex: 1,
   },
-  input: {
-    marginHorizontal: theme.space(4),
-    marginTop: theme.space(2),
-    marginBottom: theme.space(2),
-    paddingVertical: theme.space(2.5),
-    paddingHorizontal: theme.space(3),
-    borderRadius: theme.radii.sm,
-    backgroundColor: theme.colors.surfaceControl,
-    fontSize: 17,
-    color: theme.colors.fg,
+  field: {
+    paddingTop: theme.space(1),
+    paddingBottom: theme.space(2),
+    paddingHorizontal: theme.space(5),
   },
   pillRow: {
     flexGrow: 0,
@@ -367,34 +302,38 @@ const styles = StyleSheet.create((theme) => ({
   pills: {
     alignItems: 'center',
     gap: theme.space(2),
-    paddingHorizontal: theme.space(4),
+    // Vertical room for the pills' touch area.
+    paddingTop: theme.space(1),
     paddingBottom: theme.space(2),
+    paddingHorizontal: theme.space(5),
   },
-  pill: {
+  // Between what filters by group, by mood and by time.
+  pillDivider: {
+    width: StyleSheet.hairlineWidth,
+    height: theme.space(5),
+    backgroundColor: theme.colors.borderStrong,
+  },
+  ranges: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space(1.5),
-    height: 30,
-    paddingHorizontal: theme.space(3),
-    borderRadius: theme.radii.xl,
-    backgroundColor: theme.colors.surfaceControl,
+    gap: theme.space(2),
   },
-  pillOn: {
-    backgroundColor: theme.colors.accentSoft,
+  error: {
+    paddingTop: theme.space(1),
+    paddingBottom: theme.space(2),
+    paddingHorizontal: theme.space(5),
   },
-  pillText: {
-    fontSize: 14,
-    color: theme.colors.fgSecondary,
+  list: {
+    paddingBottom: rt.insets.bottom,
   },
-  pillTextOn: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: theme.colors.accentText,
+  // An empty state sits in the middle of the free space.
+  listEmpty: {
+    flexGrow: 1,
+    justifyContent: 'center',
   },
   dot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
+    width: theme.space(2.5),
+    height: theme.space(2.5),
+    borderRadius: theme.space(1.25),
   },
   dotGood: {
     backgroundColor: theme.colors.emotionGood,
@@ -405,12 +344,25 @@ const styles = StyleSheet.create((theme) => ({
   dotBad: {
     backgroundColor: theme.colors.emotionBad,
   },
+  // The mood colours vanish on the accent without a ring.
+  dotOn: {
+    borderWidth: 1.5,
+    borderColor: theme.colors.fgInverse,
+  },
+  // The same row as in the Entries list ((tabs)/index.tsx).
   row: {
+    paddingHorizontal: theme.space(4),
+  },
+  rowPressed: {
+    backgroundColor: theme.colors.surfaceRowHover,
+  },
+  rowBody: {
     gap: theme.space(1),
     paddingVertical: theme.space(3),
-    paddingHorizontal: theme.space(4),
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: theme.colors.borderSubtle,
+  },
+  divider: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: theme.colors.borderSubtle,
   },
   rowTop: {
     flexDirection: 'row',
@@ -419,41 +371,20 @@ const styles = StyleSheet.create((theme) => ({
   },
   title: {
     flex: 1,
-    fontSize: 17,
-    fontWeight: '600',
+    ...theme.type.rowTitle,
     color: theme.colors.fg,
   },
   date: {
-    fontSize: 13,
+    ...theme.type.caption,
+    top: theme.space(0.5),
     color: theme.colors.fgMuted,
   },
   preview: {
-    fontSize: 15,
-    lineHeight: 20,
+    ...theme.type.preview,
     color: theme.colors.fgSecondary,
   },
   match: {
     backgroundColor: theme.colors.accentSoft,
     color: theme.colors.accentText,
-  },
-  message: {
-    gap: theme.space(1),
-    paddingVertical: theme.space(10),
-    paddingHorizontal: theme.space(6),
-    alignItems: 'center',
-  },
-  messageTitle: {
-    textAlign: 'center',
-    fontSize: 15,
-    color: theme.colors.fgSecondary,
-  },
-  messageHint: {
-    textAlign: 'center',
-    fontSize: 13,
-    color: theme.colors.fgMuted,
-  },
-  spinner: {
-    paddingVertical: theme.space(6),
-    alignItems: 'center',
   },
 }));

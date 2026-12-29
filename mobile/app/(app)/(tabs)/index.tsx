@@ -1,6 +1,6 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Platform, Pressable, RefreshControl, SectionList, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -10,7 +10,7 @@ import { ErrorText } from '@/src/components/ErrorText';
 import { JournalPicker } from '@/src/components/JournalPicker';
 import { PasswordSheet } from '@/src/components/PasswordSheet';
 import { TemplatePicker } from '@/src/components/TemplatePicker';
-import { Card } from '@/src/components/ui/Card';
+import { CardSlice } from '@/src/components/ui/CardSlice';
 import { EmptyState } from '@/src/components/ui/EmptyState';
 import { FadeIn } from '@/src/components/ui/FadeIn';
 import { IconButton } from '@/src/components/ui/IconButton';
@@ -263,7 +263,7 @@ export default function EntriesScreen() {
         renderItem={({ item }) => {
           const { row } = item;
           return (
-            <DayCardSlice first={item.first} last={item.last}>
+            <CardSlice first={item.first} last={item.last}>
               {row.isLocked && !session.revealed ? (
                 // The tap shows the reveal sheet at once (no data needed).
                 <CoveredRow row={row} divided={!item.first} onPress={() => askReveal(row.id)} />
@@ -276,7 +276,7 @@ export default function EntriesScreen() {
                   onPress={() => open(row.id)}
                 />
               )}
-            </DayCardSlice>
+            </CardSlice>
           );
         }}
         renderSectionHeader={({ section }) => (
@@ -361,21 +361,6 @@ export default function EntriesScreen() {
 function FilterChevron() {
   const { theme } = useUnistyles();
   return <SymbolView name="chevron.down" tintColor={theme.colors.fgSecondary} size={16} />;
-}
-
-/**
- * One row's slice of its day's card. Each row stays its own list cell (a day
- * may hold hundreds), so the card of a row that is not the first or last runs
- * past the slice, which clips it: the slices join into one card.
- */
-function DayCardSlice(props: { first: boolean; last: boolean; children: ReactNode }) {
-  return (
-    <View style={[styles.slice, props.first && styles.sliceFirst, props.last && styles.sliceLast]}>
-      <Card style={[!props.first && styles.joinAbove, !props.last && styles.joinBelow]}>
-        {props.children}
-      </Card>
-    </View>
-  );
 }
 
 function EntryListRow(props: {
@@ -515,26 +500,6 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.fgMuted,
     // Opaque: the cards scroll under the sticky label.
     backgroundColor: theme.colors.panel1,
-  },
-  slice: {
-    overflow: 'hidden',
-    paddingHorizontal: theme.space(5),
-  },
-  // Room for the card's shadow, above and below.
-  sliceFirst: {
-    paddingTop: theme.space(2),
-  },
-  sliceLast: {
-    paddingBottom: theme.space(4),
-  },
-  // Longer than the card's corner radius plus its shadow, so neither shows at a joint.
-  joinAbove: {
-    marginTop: -theme.space(9),
-    paddingTop: theme.space(9),
-  },
-  joinBelow: {
-    marginBottom: -theme.space(9),
-    paddingBottom: theme.space(9),
   },
   row: {
     paddingHorizontal: theme.space(4),

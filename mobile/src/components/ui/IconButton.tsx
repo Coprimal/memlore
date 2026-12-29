@@ -6,19 +6,27 @@ import { useReduceMotion } from '@/src/hooks/useReduceMotion';
 
 import { raised } from './raised';
 
-/** A round clay button with an SF Symbol. `accent` is the screen's primary action. */
+/**
+ * A round clay button with an SF Symbol. `accent` is the screen's primary
+ * action; `danger` is `control` with a red symbol.
+ */
 export function IconButton(props: {
   symbol: SFSymbol;
   accessibilityLabel: string;
   onPress: () => void;
   testID?: string;
-  variant?: 'control' | 'accent';
+  variant?: 'control' | 'accent' | 'danger';
   size?: 44 | 56;
   disabled?: boolean;
 }) {
   const { theme } = useUnistyles();
   const reduceMotion = useReduceMotion();
   const accent = props.variant === 'accent';
+  const tint = {
+    control: theme.colors.fgSecondary,
+    accent: theme.colors.fgInverse,
+    danger: theme.colors.dangerText,
+  }[props.variant ?? 'control'];
   const large = props.size === 56;
   return (
     <Pressable
@@ -38,7 +46,7 @@ export function IconButton(props: {
     >
       <SymbolView
         name={props.symbol}
-        tintColor={accent ? theme.colors.fgInverse : theme.colors.fgSecondary}
+        tintColor={tint}
         size={large ? 24 : 20}
       />
     </Pressable>

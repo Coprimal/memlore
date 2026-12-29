@@ -14,6 +14,8 @@ export function ActionButton(props: {
   label: string;
   variant?: 'primary' | 'secondary' | 'danger' | 'ghost' | 'ghostDanger';
   symbol?: SFSymbol;
+  /** A smaller button for a list row or a header. */
+  compact?: boolean;
   disabled?: boolean;
   onPress: () => void;
 }) {
@@ -33,9 +35,12 @@ export function ActionButton(props: {
       testID={props.testID}
       accessibilityRole="button"
       disabled={props.disabled}
+      // 36 pt when compact, 44 pt to touch.
+      hitSlop={props.compact ? 4 : undefined}
       onPress={props.onPress}
       style={({ pressed }) => [
         styles.button,
+        props.compact && styles.compact,
         styles[variant],
         pressed && styles[`${variant}Pressed`],
         pressed && !reduceMotion && styles.scaled,
@@ -46,11 +51,15 @@ export function ActionButton(props: {
         <SymbolView
           name={props.symbol}
           tintColor={tint}
-          size={20}
+          size={props.compact ? 16 : 20}
           style={styles.symbol}
         />
       ) : null}
-      <Text style={[styles.label, styles[`${variant}Label`]]}>{props.label}</Text>
+      <Text
+        style={[styles.label, props.compact && styles.compactLabel, styles[`${variant}Label`]]}
+      >
+        {props.label}
+      </Text>
     </Pressable>
   );
 }
@@ -66,6 +75,12 @@ const styles = StyleSheet.create((theme) => ({
     paddingBottom: theme.space(2.5),
     paddingHorizontal: theme.space(4),
     borderRadius: theme.radii.button,
+  },
+  compact: {
+    gap: theme.space(1.5),
+    paddingTop: theme.space(2.5),
+    paddingBottom: theme.space(1.5),
+    paddingHorizontal: theme.space(3),
   },
   primary: {
     backgroundColor: theme.colors.accentFill,
@@ -117,6 +132,9 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     textAlign: 'center',
     ...theme.type.bodyStrong,
+  },
+  compactLabel: {
+    ...theme.type.label,
   },
   primaryLabel: {
     color: theme.colors.fgInverse,

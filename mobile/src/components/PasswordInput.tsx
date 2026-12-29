@@ -1,6 +1,6 @@
 import { TextField } from '@/src/components/ui/TextField';
 
-/** A password field of the vault and onboarding screens; its placeholder is also its label. */
+/** Every password field of the app; its placeholder is also its label. */
 export function PasswordInput(props: {
   testID: string;
   placeholder: string;
@@ -16,7 +16,7 @@ export function PasswordInput(props: {
       secureTextEntry
       autoCapitalize="none"
       autoCorrect={false}
-      // No iCloud Keychain prompts: the vault password never goes to the OS.
+      // No iCloud Keychain prompts: these passwords never go to the OS.
       autoComplete="off"
       textContentType="none"
     />

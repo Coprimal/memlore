@@ -1,10 +1,11 @@
 import { useEffect, useMemo } from 'react';
-import { FlatList, Modal, Pressable, Text, View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
 
 import { isPredefinedSlug } from '@/editor/templateBody';
 import type { Template } from '@/modules/memlore-core';
 import { ErrorText } from '@/src/components/ErrorText';
+import { Card } from '@/src/components/ui/Card';
+import { ListRow } from '@/src/components/ui/ListRow';
+import { Sheet } from '@/src/components/ui/Sheet';
 import { useTemplateOptions } from '@/src/hooks/useTemplates';
 import { t } from '@/src/i18n';
 
@@ -12,7 +13,7 @@ type Props = {
   visible: boolean;
   /** A row was tapped; the picker stays open until the caller hides it. */
   onSelect: (template: Template) => void;
-  /** Done, or the sheet swiped down. */
+  /** Done, or a tap beside the sheet. */
   onClose: () => void;
 };
 
@@ -28,7 +29,7 @@ export function templateLabel(template: Template): { label: string; description:
 }
 
 /**
- * A page sheet listing the templates for a new entry: the built-ins by their
+ * A sheet listing the templates for a new entry: the built-ins by their
  * order, then the user's own. The list reloads each time the sheet opens.
  */
 export function TemplatePicker(props: Props) {
@@ -48,87 +49,34 @@ export function TemplatePicker(props: Props) {
   );
 
   return (
-    <Modal
+    <Sheet
+      testID="template-picker"
       visible={props.visible}
-      animationType="slide"
-      presentationStyle="pageSheet"
-      onRequestClose={props.onClose}
+      title={t('editor:templates.modal_title')}
+      right={{ label: t('mobile.done'), onPress: props.onClose }}
+      onClose={props.onClose}
     >
-      <View testID="template-picker" style={styles.sheet}>
-        <View style={styles.header}>
-          <Text style={styles.title} numberOfLines={1}>
-            {t('editor:templates.modal_title')}
-          </Text>
-          <Pressable accessibilityRole="button" hitSlop={8} onPress={props.onClose}>
-            <Text style={styles.done}>{t('mobile.done')}</Text>
-          </Pressable>
-        </View>
-        <ErrorText message={error ? t('mobile.error') : null} />
-        <FlatList
-          data={options}
-          keyExtractor={(tpl) => tpl.id}
-          renderItem={({ item, index }) => {
-            const { label, description } = templateLabel(item);
+      <ErrorText message={error ? t('mobile.error') : null} />
+      {options.length > 0 ? (
+        <Card>
+          {options.map((tpl, index) => {
+            const { label, description } = templateLabel(tpl);
             return (
-              <Pressable
+              <ListRow
+                key={tpl.id}
                 testID={`template-option-${index}`}
-                accessibilityRole="button"
-                onPress={() => props.onSelect(item)}
-                style={styles.row}
-              >
-                <Text style={styles.label} numberOfLines={1}>
-                  {label}
-                </Text>
-                {description ? (
-                  <Text style={styles.description} numberOfLines={2}>
-                    {description}
-                  </Text>
-                ) : null}
-              </Pressable>
+                label={label}
+                hint={description ?? undefined}
+                clamped
+                first={index === 0}
+                // An option, but a tap uses it at once: none is ever the current one.
+                checked={false}
+                onPress={() => props.onSelect(tpl)}
+              />
             );
-          }}
-        />
-      </View>
-    </Modal>
+          })}
+        </Card>
+      ) : null}
+    </Sheet>
   );
 }
-
-const styles = StyleSheet.create((theme) => ({
-  sheet: {
-    flex: 1,
-    backgroundColor: theme.colors.panel1,
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space(3),
-    paddingVertical: theme.space(4),
-    paddingHorizontal: theme.space(4),
-  },
-  title: {
-    flex: 1,
-    fontSize: 17,
-    fontWeight: '600',
-    color: theme.colors.fg,
-  },
-  done: {
-    fontSize: 17,
-    fontWeight: '600',
-    color: theme.colors.accentText,
-  },
-  row: {
-    gap: theme.space(1),
-    paddingVertical: theme.space(3),
-    paddingHorizontal: theme.space(4),
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: theme.colors.borderSubtle,
-  },
-  label: {
-    fontSize: 17,
-    color: theme.colors.fg,
-  },
-  description: {
-    fontSize: 15,
-    color: theme.colors.fgSecondary,
-  },
-}));

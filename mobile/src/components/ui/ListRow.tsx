@@ -1,13 +1,22 @@
 import { type SFSymbol, SymbolView } from 'expo-symbols';
 import type { ReactNode } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import {
+  type AccessibilityActionEvent,
+  type AccessibilityActionInfo,
+  type AccessibilityValue,
+  Pressable,
+  Text,
+  View,
+} from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 /**
  * A row inside a `Card`: a tinted symbol, a label (with a hint under it), a
  * value and what ends the row. With `onPress` it is one button that ends in a
- * chevron. A row with a control in `trailing` stays a plain view, so the
- * control keeps its own place in the accessibility tree.
+ * chevron, or, as a picker's option (`checked`), in a check mark; with
+ * `onLongPress` alone it ends in neither. A row with a control in `trailing`
+ * stays a plain view, so the control keeps its own place in the accessibility
+ * tree.
  */
 export function ListRow(props: {
   testID?: string;
@@ -20,7 +29,19 @@ export function ListRow(props: {
   trailing?: ReactNode;
   /** The card's first row: no separator above it. */
   first?: boolean;
+  /** Cuts a label the user typed to one line and its hint to two. */
+  clamped?: boolean;
+  /** An option of a picker: a check mark while true, and never a chevron. */
+  checked?: boolean;
+  /** `checkbox` for an option that others can be on with. */
+  role?: 'button' | 'checkbox';
+  accessibilityValue?: AccessibilityValue;
+  disabled?: boolean;
   onPress?: () => void;
+  onLongPress?: () => void;
+  /** What a long press offers, for VoiceOver. */
+  accessibilityActions?: readonly AccessibilityActionInfo[];
+  onAccessibilityAction?: (event: AccessibilityActionEvent) => void;
 }) {
   const { theme } = useUnistyles();
   const content = (
@@ -33,6 +54,7 @@ export function ListRow(props: {
       ) : null}
       <View style={[styles.text, (props.value === undefined || props.stacked) && styles.textAlone]}>
         <Text
+          numberOfLines={props.clamped ? 1 : undefined}
           style={[
             styles.label,
             props.hint ? styles.labelOverHint : null,
@@ -41,7 +63,11 @@ export function ListRow(props: {
         >
           {props.label}
         </Text>
-        {props.hint ? <Text style={styles.hint}>{props.hint}</Text> : null}
+        {props.hint ? (
+          <Text style={styles.hint} numberOfLines={props.clamped ? 2 : undefined}>
+            {props.hint}
+          </Text>
+        ) : null}
         {props.stacked && props.value !== undefined ? (
           <Text style={styles.label} numberOfLines={1} ellipsizeMode="tail">
             {props.value}
@@ -54,12 +80,15 @@ export function ListRow(props: {
         </Text>
       ) : null}
       {props.trailing ? <View style={styles.trailing}>{props.trailing}</View> : null}
-      {props.onPress ? (
+      {props.checked ? (
+        <SymbolView name="checkmark" tintColor={theme.colors.accentText} size={17} />
+      ) : null}
+      {props.onPress && props.checked === undefined ? (
         <SymbolView name="chevron.right" tintColor={theme.colors.fgMuted} size={14} />
       ) : null}
     </>
   );
-  if (!props.onPress) {
+  if (!props.onPress && !props.onLongPress) {
     return (
       <View
         testID={props.testID}
@@ -73,12 +102,22 @@ export function ListRow(props: {
   return (
     <Pressable
       testID={props.testID}
-      accessibilityRole="button"
+      accessibilityRole={props.role ?? 'button'}
+      accessibilityState={{
+        disabled: props.disabled,
+        ...(props.role === 'checkbox' ? { checked: props.checked } : { selected: props.checked }),
+      }}
+      accessibilityValue={props.accessibilityValue}
+      disabled={props.disabled}
+      accessibilityActions={props.accessibilityActions}
+      onAccessibilityAction={props.onAccessibilityAction}
       onPress={props.onPress}
+      onLongPress={props.onLongPress}
       style={({ pressed }) => [
         styles.row,
         !props.first && styles.separated,
         pressed && styles.pressed,
+        props.disabled && styles.disabled,
       ]}
     >
       {content}
@@ -101,6 +140,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   pressed: {
     backgroundColor: theme.colors.surfaceRowHover,
+  },
+  disabled: {
+    opacity: 0.48,
   },
   mark: {
     width: theme.space(7.5),

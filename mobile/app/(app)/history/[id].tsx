@@ -1,29 +1,25 @@
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Alert,
-  Animated,
-  FlatList,
-  Modal,
-  Pressable,
-  Text,
-  View,
-} from 'react-native';
+import { Alert, FlatList, Modal, Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import EntryEditorDom from '@/editor/EntryEditorDom';
 import type { Version } from '@/modules/memlore-core';
+import { ActionButton } from '@/src/components/ActionButton';
 import { useEditorMedia } from '@/src/components/AttachmentStrip';
 import { ErrorText } from '@/src/components/ErrorText';
+import { Card } from '@/src/components/ui/Card';
+import { CardSlice } from '@/src/components/ui/CardSlice';
+import { EmptyState } from '@/src/components/ui/EmptyState';
+import { FadeIn } from '@/src/components/ui/FadeIn';
+import { SheetHeader } from '@/src/components/ui/SheetHeader';
+import { useDelayed } from '@/src/hooks/useDelayed';
 import { useEntryMedia } from '@/src/hooks/useEntryMedia';
 import { useLockSession } from '@/src/hooks/useLockSession';
 import { setPendingRestore, useVersions } from '@/src/hooks/useVersions';
 import { activeLocale, t } from '@/src/i18n';
 import { useEditorTheme } from '@/src/theme/editorTheme';
 
-/** How long a load runs before its spinner shows (fast loads never flash it). */
-const SPINNER_DELAY_MS = 150;
 /** How long "Entry not found" shows before the screen goes back. */
 const NOT_FOUND_BACK_MS = 1000;
 /** The entry screen saves while this one opens: the list reads again after this. */
@@ -101,10 +97,7 @@ export default function VersionHistoryScreen() {
     null,
   );
   const previewed = selected?.generation === session.generation ? selected.version : null;
-  const showSpinner = useDelayed(
-    history.loading && history.versions.length === 0,
-    SPINNER_DELAY_MS,
-  );
+  const showSpinner = useDelayed(history.loading && history.versions.length === 0);
   const now = new Date();
 
   // The save's session snapshot may land after the first read.
@@ -165,7 +158,7 @@ export default function VersionHistoryScreen() {
     return (
       <View style={styles.screen}>
         <Stack.Screen options={{ title: '' }} />
-        <View style={styles.message}>
+        <View style={styles.error}>
           <ErrorText message={t('editor:panel.not_found')} />
         </View>
       </View>
@@ -175,32 +168,43 @@ export default function VersionHistoryScreen() {
   return (
     <View style={styles.screen}>
       <Stack.Screen options={{ title: t('editor:entry_context.version_history') }} />
-      <ErrorText message={history.error ? t('mobile.error') : null} />
+      {history.error ? (
+        <View style={styles.error}>
+          <ErrorText message={t('mobile.error')} />
+        </View>
+      ) : null}
       <FlatList
         data={history.versions}
         keyExtractor={(version) => version.id}
+        contentContainerStyle={[styles.list, history.versions.length === 0 && styles.listEmpty]}
         renderItem={({ item, index }) => (
-          <Pressable
-            testID={`version-row-${index}`}
-            accessibilityRole="button"
-            onPress={() => setSelected({ version: item, generation: session.generation })}
-            style={styles.row}
-          >
-            <Text style={styles.rowLabel}>{versionLabel(item, now)}</Text>
-            {item.previewText ? (
-              <Text style={styles.rowPreview} numberOfLines={2}>
-                {item.previewText}
-              </Text>
-            ) : null}
-          </Pressable>
+          <CardSlice first={index === 0} last={index === history.versions.length - 1}>
+            <Pressable
+              testID={`version-row-${index}`}
+              accessibilityRole="button"
+              onPress={() => setSelected({ version: item, generation: session.generation })}
+              style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
+            >
+              <View style={[styles.rowBody, index > 0 && styles.divider]}>
+                <Text style={styles.rowLabel}>{versionLabel(item, now)}</Text>
+                {item.previewText ? (
+                  <Text style={styles.rowPreview} numberOfLines={2}>
+                    {item.previewText}
+                  </Text>
+                ) : null}
+              </View>
+            </Pressable>
+          </CardSlice>
         )}
         ListEmptyComponent={
           history.loading ? (
             <FadeIn visible={showSpinner} />
           ) : history.error ? undefined : (
-            <View testID="version-empty" style={styles.empty}>
-              <Text style={styles.emptyText}>{t('editor:versionHistory.empty')}</Text>
-            </View>
+            <EmptyState
+              testID="version-empty"
+              symbol="clock.arrow.circlepath"
+              title={t('editor:versionHistory.empty')}
+            />
           )
         }
       />
@@ -240,12 +244,14 @@ function VersionPreview(props: {
   onClose: () => void;
 }) {
   const { version, content } = props;
-  const editorTheme = useEditorTheme();
+  const { theme } = useUnistyles();
+  // On the card, not on the page.
+  const editorTheme = { ...useEditorTheme(), page: theme.colors.elevated };
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [readyId, setReadyId] = useState<string | null>(null);
   const versionId = version?.id ?? null;
   const current = loaded && loaded.versionId === versionId ? loaded : null;
-  const showSpinner = useDelayed(versionId !== null && current === null, SPINNER_DELAY_MS);
+  const showSpinner = useDelayed(versionId !== null && current === null);
 
   useEffect(() => {
     if (versionId === null) return;
@@ -273,26 +279,16 @@ function VersionPreview(props: {
       onRequestClose={props.onClose}
     >
       <View testID="version-preview" style={styles.sheet}>
-        <View style={styles.sheetHeader}>
-          <Pressable accessibilityRole="button" hitSlop={8} onPress={props.onClose}>
-            <Text style={styles.close}>{t('editor:versionHistory.close')}</Text>
-          </Pressable>
-          <Text style={styles.sheetTitle} numberOfLines={1}>
-            {props.label}
-          </Text>
-          {props.canRestore && version ? (
-            <Pressable
-              testID="version-restore-button"
-              accessibilityRole="button"
-              hitSlop={8}
-              onPress={() => props.onRestore(version)}
-            >
-              <Text style={styles.restore}>{t('editor:versionHistory.restore')}</Text>
-            </Pressable>
-          ) : null}
-        </View>
-        <ErrorText message={failed ? t('mobile.error') : null} />
-        <View style={styles.preview}>
+        <SheetHeader
+          title={props.label}
+          left={{ label: t('editor:versionHistory.close'), onPress: props.onClose }}
+        />
+        {failed ? (
+          <View style={styles.error}>
+            <ErrorText message={t('mobile.error')} />
+          </View>
+        ) : null}
+        <Card style={styles.preview}>
           {current?.b64 != null ? (
             <EntryEditorDom
               key={current.versionId}
@@ -317,118 +313,79 @@ function VersionPreview(props: {
               <FadeIn visible={showSpinner} />
             </View>
           ) : null}
-        </View>
+        </Card>
+        {props.canRestore && version ? (
+          <View style={styles.footer}>
+            <ActionButton
+              testID="version-restore-button"
+              label={t('editor:versionHistory.restore')}
+              onPress={() => props.onRestore(version)}
+            />
+          </View>
+        ) : null}
       </View>
     </Modal>
   );
 }
 
-/** A spinner that fades in once `visible` turns true. */
-function FadeIn({ visible }: { visible: boolean }) {
-  const { theme } = useUnistyles();
-  const opacity = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    if (!visible) {
-      opacity.setValue(0);
-      return;
-    }
-    const fade = Animated.timing(opacity, { toValue: 1, duration: 200, useNativeDriver: true });
-    fade.start();
-    return () => fade.stop();
-  }, [visible, opacity]);
-  if (!visible) return null;
-  return (
-    <Animated.View style={[styles.spinner, { opacity }]}>
-      <ActivityIndicator color={theme.colors.fgMuted} />
-    </Animated.View>
-  );
-}
-
-/** `on`, but only once it has stayed true for `ms`. */
-function useDelayed(on: boolean, ms: number): boolean {
-  const [shown, setShown] = useState(false);
-  useEffect(() => {
-    if (!on) {
-      setShown(false);
-      return;
-    }
-    const timer = setTimeout(() => setShown(true), ms);
-    return () => clearTimeout(timer);
-  }, [on, ms]);
-  return on && shown;
-}
-
-const styles = StyleSheet.create((theme) => ({
+const styles = StyleSheet.create((theme, rt) => ({
   screen: {
     flex: 1,
   },
-  message: {
-    padding: theme.space(4),
+  error: {
+    paddingTop: theme.space(1),
+    paddingBottom: theme.space(2),
+    paddingHorizontal: theme.space(5),
+  },
+  list: {
+    paddingBottom: rt.insets.bottom,
+  },
+  // An empty state sits in the middle of the free space.
+  listEmpty: {
+    flexGrow: 1,
+    justifyContent: 'center',
   },
   row: {
+    paddingHorizontal: theme.space(4),
+  },
+  rowPressed: {
+    backgroundColor: theme.colors.surfaceRowHover,
+  },
+  rowBody: {
     gap: theme.space(1),
     paddingVertical: theme.space(3),
-    paddingHorizontal: theme.space(4),
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: theme.colors.borderSubtle,
+  },
+  divider: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: theme.colors.borderSubtle,
   },
   rowLabel: {
-    fontSize: 15,
-    fontWeight: '600',
+    ...theme.type.bodyStrong,
+    top: theme.space(0.5),
     color: theme.colors.fg,
   },
   rowPreview: {
-    fontSize: 13,
-    color: theme.colors.fgMuted,
-  },
-  empty: {
-    paddingVertical: theme.space(10),
-    paddingHorizontal: theme.space(6),
-  },
-  emptyText: {
-    textAlign: 'center',
-    fontSize: 15,
+    ...theme.type.preview,
     color: theme.colors.fgSecondary,
-  },
-  spinner: {
-    paddingVertical: theme.space(6),
-    alignItems: 'center',
   },
   sheet: {
     flex: 1,
     backgroundColor: theme.colors.panel1,
   },
-  sheetHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space(3),
-    paddingVertical: theme.space(4),
-    paddingHorizontal: theme.space(4),
-  },
-  sheetTitle: {
-    flex: 1,
-    textAlign: 'center',
-    fontSize: 17,
-    fontWeight: '600',
-    color: theme.colors.fg,
-  },
-  close: {
-    fontSize: 17,
-    color: theme.colors.accentText,
-  },
-  restore: {
-    fontSize: 17,
-    fontWeight: '600',
-    color: theme.colors.accentText,
-  },
   preview: {
     flex: 1,
+    marginHorizontal: theme.space(5),
+  },
+  footer: {
+    paddingTop: theme.space(4),
+    paddingBottom: rt.insets.bottom + theme.space(2),
+    paddingHorizontal: theme.space(5),
   },
   // The editor's metrics (mobile/editor/editorCss.ts).
   standIn: {
     paddingVertical: 12,
     paddingHorizontal: theme.space(5),
-    backgroundColor: theme.colors.panel1,
+    backgroundColor: theme.colors.elevated,
   },
   standInText: {
     ...theme.type.prose,

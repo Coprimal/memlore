@@ -1,23 +1,18 @@
-import { SymbolView } from 'expo-symbols';
-import { useEffect, useMemo, useState } from 'react';
-import {
-  ActivityIndicator,
-  FlatList,
-  Modal,
-  Pressable,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useMemo, useState } from 'react';
+import { FlatList, View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 
 import type { Tag } from '@/modules/memlore-core';
 import { ErrorText } from '@/src/components/ErrorText';
+import { CardSlice } from '@/src/components/ui/CardSlice';
+import { EmptyState } from '@/src/components/ui/EmptyState';
+import { FadeIn } from '@/src/components/ui/FadeIn';
+import { ListRow } from '@/src/components/ui/ListRow';
+import { Sheet } from '@/src/components/ui/Sheet';
+import { TextField } from '@/src/components/ui/TextField';
+import { useDelayed } from '@/src/hooks/useDelayed';
 import { useTags } from '@/src/hooks/useOrganize';
 import { t } from '@/src/i18n';
-
-/** How long a load runs before its spinner shows (fast loads never flash it). */
-const SPINNER_DELAY_MS = 150;
 
 /** Case- and diacritic-blind form for search ("viec" finds "Việc"). */
 function fold(value: string): string {
@@ -43,24 +38,25 @@ type Props = {
  */
 export function TagPicker(props: Props) {
   return (
-    <Modal
+    <Sheet
       testID="tag-picker"
       visible={props.visible}
-      animationType="slide"
-      presentationStyle="pageSheet"
-      onRequestClose={props.onClose}
+      title={t('editor:tags_popover.dialog_aria')}
+      right={{ label: t('mobile.done'), onPress: props.onClose, testID: 'tag-picker-done' }}
+      onClose={props.onClose}
+      tall
+      ownScroll
     >
       <TagPickerContent {...props} />
-    </Modal>
+    </Sheet>
   );
 }
 
 function TagPickerContent(props: Props) {
-  const { theme } = useUnistyles();
   const { tags, loading, error, createTag } = useTags();
   const [query, setQuery] = useState('');
   const [creating, setCreating] = useState(false);
-  const showSpinner = useDelayed(loading && tags.length === 0, SPINNER_DELAY_MS);
+  const showSpinner = useDelayed(loading && tags.length === 0);
 
   const trimmed = query.trim();
   const shown = useMemo(() => {
@@ -94,184 +90,83 @@ function TagPickerContent(props: Props) {
   }
 
   return (
-    <View style={styles.sheet}>
-      <View style={styles.header}>
-        <Text style={styles.heading} accessibilityRole="header">
-          {t('editor:tags_popover.dialog_aria')}
-        </Text>
-        <Pressable
-          testID="tag-picker-done"
-          accessibilityRole="button"
-          onPress={props.onClose}
-          hitSlop={8}
-        >
-          <Text style={styles.done}>{t('mobile.done')}</Text>
-        </Pressable>
+    <>
+      <View style={styles.search}>
+        <TextField
+          testID="tag-search-input"
+          symbol="magnifyingglass"
+          value={query}
+          onChangeText={setQuery}
+          onSubmitEditing={() => void create()}
+          placeholder={t('editor:tags_popover.search_placeholder')}
+          accessibilityLabel={t('editor:tags_popover.search_aria')}
+          autoCapitalize="none"
+          autoCorrect={false}
+          clearButtonMode="while-editing"
+          returnKeyType="done"
+        />
       </View>
-      <TextInput
-        testID="tag-search-input"
-        style={styles.search}
-        value={query}
-        onChangeText={setQuery}
-        onSubmitEditing={() => void create()}
-        placeholder={t('editor:tags_popover.search_placeholder')}
-        placeholderTextColor={theme.colors.fgMuted}
-        accessibilityLabel={t('editor:tags_popover.search_aria')}
-        autoCapitalize="none"
-        autoCorrect={false}
-        clearButtonMode="while-editing"
-        returnKeyType="done"
-      />
       <FlatList
         data={shown}
         keyExtractor={(tag) => tag.id}
+        contentContainerStyle={styles.list}
         keyboardShouldPersistTaps="handled"
-        automaticallyAdjustKeyboardInsets
         renderItem={({ item, index }) => (
-          <TagRow
-            tag={item}
-            index={index}
-            checked={selected.has(item.id)}
-            onPress={() => toggle(item)}
-          />
+          <CardSlice first={index === 0} last={index === shown.length - 1}>
+            <ListRow
+              testID={`tag-option-${index}`}
+              label={item.name}
+              clamped
+              first={index === 0}
+              role="checkbox"
+              checked={selected.has(item.id)}
+              onPress={() => toggle(item)}
+            />
+          </CardSlice>
         )}
         ListHeaderComponent={
           canCreate ? (
-            <Pressable
-              testID="tag-create-row"
-              accessibilityRole="button"
-              disabled={creating}
-              onPress={() => void create()}
-              style={[styles.row, creating && styles.busy]}
-            >
-              <SymbolView name="plus" tintColor={theme.colors.accentText} size={16} />
-              <Text style={styles.createLabel} numberOfLines={1}>
-                {t('editor:tags_popover.create', { name: trimmed })}
-              </Text>
-            </Pressable>
+            <CardSlice first last>
+              <ListRow
+                testID="tag-create-row"
+                symbol="plus"
+                label={t('editor:tags_popover.create', { name: trimmed })}
+                clamped
+                first
+                // No chevron: it acts here.
+                checked={false}
+                disabled={creating}
+                onPress={() => void create()}
+              />
+            </CardSlice>
           ) : undefined
         }
         ListEmptyComponent={
           loading ? (
-            showSpinner ? (
-              <View style={styles.spinner}>
-                <ActivityIndicator color={theme.colors.fgMuted} />
-              </View>
-            ) : undefined
+            <FadeIn visible={showSpinner} />
           ) : error ? (
-            <View style={styles.message}>
+            <View style={styles.error}>
               <ErrorText message={t('mobile.error')} />
             </View>
           ) : tags.length === 0 && trimmed === '' ? (
-            <Text style={styles.empty}>{t('editor:tags_popover.empty')}</Text>
+            <EmptyState symbol="tag" title={t('editor:tags_popover.empty')} />
           ) : undefined
         }
       />
-    </View>
+    </>
   );
 }
 
-function TagRow(props: { tag: Tag; index: number; checked: boolean; onPress: () => void }) {
-  const { theme } = useUnistyles();
-  return (
-    <Pressable
-      testID={`tag-option-${props.index}`}
-      accessibilityRole="checkbox"
-      accessibilityState={{ checked: props.checked }}
-      onPress={props.onPress}
-      style={styles.row}
-    >
-      <Text style={styles.name} numberOfLines={1}>
-        {props.tag.name}
-      </Text>
-      {props.checked ? (
-        <SymbolView name="checkmark" tintColor={theme.colors.accentText} size={16} />
-      ) : null}
-    </Pressable>
-  );
-}
-
-/** `on`, but only once it has stayed true for `ms`. */
-function useDelayed(on: boolean, ms: number): boolean {
-  const [shown, setShown] = useState(false);
-  useEffect(() => {
-    if (!on) {
-      setShown(false);
-      return;
-    }
-    const timer = setTimeout(() => setShown(true), ms);
-    return () => clearTimeout(timer);
-  }, [on, ms]);
-  return on && shown;
-}
-
-const styles = StyleSheet.create((theme) => ({
-  sheet: {
-    flex: 1,
-    backgroundColor: theme.colors.panel1,
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingTop: theme.space(4),
-    paddingBottom: theme.space(2),
-    paddingHorizontal: theme.space(4),
-  },
-  heading: {
-    fontSize: 17,
-    fontWeight: '600',
-    color: theme.colors.fg,
-  },
-  done: {
-    fontSize: 17,
-    fontWeight: '600',
-    color: theme.colors.accentText,
-  },
+const styles = StyleSheet.create((theme, rt) => ({
   search: {
-    marginHorizontal: theme.space(4),
-    marginBottom: theme.space(2),
-    paddingVertical: theme.space(2.5),
-    paddingHorizontal: theme.space(3),
-    borderRadius: theme.radii.sm,
-    backgroundColor: theme.colors.surfaceControl,
-    fontSize: 17,
-    color: theme.colors.fg,
+    paddingBottom: theme.space(2),
+    paddingHorizontal: theme.space(5),
   },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space(2),
-    paddingVertical: theme.space(3),
-    paddingHorizontal: theme.space(4),
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: theme.colors.borderSubtle,
+  list: {
+    paddingBottom: rt.insets.bottom,
   },
-  busy: {
-    opacity: 0.4,
-  },
-  name: {
-    flex: 1,
-    fontSize: 17,
-    color: theme.colors.fg,
-  },
-  createLabel: {
-    flex: 1,
-    fontSize: 17,
-    color: theme.colors.accentText,
-  },
-  message: {
-    padding: theme.space(4),
-  },
-  empty: {
-    paddingVertical: theme.space(10),
-    paddingHorizontal: theme.space(4),
-    textAlign: 'center',
-    fontSize: 15,
-    color: theme.colors.fgMuted,
-  },
-  spinner: {
-    paddingVertical: theme.space(6),
-    alignItems: 'center',
+  error: {
+    paddingTop: theme.space(2),
+    paddingHorizontal: theme.space(5),
   },
 }));
