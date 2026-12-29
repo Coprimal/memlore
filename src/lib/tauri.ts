@@ -1063,6 +1063,11 @@ export const readMediaThumbnailBytes = (mediaId: string): Promise<number[]> =>
 export const readDisplayMediaBytes = (mediaId: string, thumbnail: boolean): Promise<number[]> =>
   invoke('read_display_media_bytes', { mediaId, thumbnail })
 
+/** Open a HEIC photo in the system's image viewer (Linux only). Rejects for any
+ * other media, and while the vault is locked. */
+export const openMediaExternally = (mediaId: string): Promise<void> =>
+  invoke('open_media_externally', { mediaId })
+
 export interface MediaRow {
   id: string
   entry_id: string
@@ -2692,8 +2697,8 @@ export const setEmotionSuggestionLanguage = (language: string): Promise<void> =>
 export const setMcpDefaultJournal = (journalId: string | null): Promise<void> =>
   invoke('set_mcp_default_journal', { journalId })
 
-/** MCP Unix-socket snapshot. `binaryPath` is `std::env::current_exe()`
- *  on the backend — never a hardcoded `/Applications/…` path. */
+/** MCP Unix-socket snapshot. `binaryPath` is the running executable, or the
+ *  AppImage file on Linux — never a hardcoded `/Applications/…` path. */
 export interface McpStatus {
   running: boolean
   socketPath: string

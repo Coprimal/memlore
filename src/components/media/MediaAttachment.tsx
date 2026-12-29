@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next'
 import { ArrowDown, Cloud, ImageIcon, ImageOff, Loader2, Music } from 'lucide-react'
 import { getMediaStatus, resolveMedia, type MediaStatus } from '../../lib/tauri'
 import { AudioPlayer } from './AudioPlayer'
+import { Button } from '../common/Button'
+import { useOpenMediaExternally } from '../../hooks/useOpenMediaExternally'
 import { cn } from '../../lib/cn'
 import { formatBytes } from '../../lib/numbers'
 import { osTraits } from '../../lib/platform'
@@ -154,6 +156,30 @@ function SkeletonContent({ icon, iconSize }: { icon: boolean; iconSize: string }
   )
 }
 
+/** The action of the HEIC placeholder. */
+function OpenInViewer({ mediaId }: { mediaId: string }) {
+  const { t } = useTranslation('editor')
+  const { open, opening, failed } = useOpenMediaExternally(mediaId)
+  return (
+    <>
+      <Button
+        variant="secondary"
+        size="sm"
+        className="mt-1"
+        disabled={opening}
+        onClick={() => void open()}
+      >
+        {t('media_attachment.heic_open')}
+      </Button>
+      {failed && (
+        <span role="alert" className="text-danger-text text-xs">
+          {t('media_attachment.heic_open_failed')}
+        </span>
+      )}
+    </>
+  )
+}
+
 /**
  * Renders a media attachment by resolving its `mediaId` to a blob URL.
  *
@@ -300,25 +326,30 @@ export function MediaAttachment({
     }
   }, [mediaId, downloading])
 
-  // TODO(later): "Open in image viewer" comes with Linux plan task 7.3
-  // (docs/LATER.md → "Linux plan — Phase 6 notes").
   if (error instanceof HeicPreviewError) {
     const { fileName, width, height } = error.status
     const name = [fileName, alt].find((n) => n && !GENERATED_NAME.test(n))
     const message = t('media_attachment.heic_no_preview')
     const isCompact = placeholderVariant === 'compact'
+    // A thumbnail is itself something to click, or has no room for a button.
+    const canOpen = !useThumbnail && !isCompact
+    const hasSize = !!(width && height)
     // Without a size, the full view would make the card as narrow as its text.
     const fallbackShape = placeholderVariant === 'fill' ? '4 / 3' : undefined
     return (
       <div
-        role="img"
+        role={canOpen ? 'group' : 'img'}
         aria-label={name ? `${name}: ${message}` : message}
-        style={{ aspectRatio: width && height ? `${width} / ${height}` : fallbackShape }}
+        style={{ aspectRatio: hasSize ? `${width} / ${height}` : fallbackShape }}
         className={cn(
-          'flex max-w-full flex-col items-center justify-center gap-1 overflow-hidden rounded-xl',
+          'flex max-w-full flex-col items-center justify-center gap-1 rounded-xl',
           'border-border-default bg-panel-2 text-fg-secondary border text-center',
+          // With a button, a card with a ratio must grow to hold its content.
+          // `overflow-hidden` turns that off, and so does a `min-h-*`: the one
+          // of `fill` has room for all of it.
+          !canOpen && 'overflow-hidden',
           placeholderVariant === 'fill' ? 'h-full min-h-50 w-full min-w-50' : 'w-148',
-          placeholderVariant === 'inline' && !(width && height) && 'h-40',
+          placeholderVariant === 'inline' && !hasSize && 'min-h-40',
           !isCompact && 'p-3',
           className,
         )}
@@ -328,6 +359,7 @@ export function MediaAttachment({
           <span className="text-fg max-w-full truncate text-sm font-medium">{name}</span>
         )}
         {!isCompact && <span className="text-xs">{message}</span>}
+        {canOpen && <OpenInViewer key={mediaId} mediaId={mediaId} />}
       </div>
     )
   }

@@ -824,6 +824,7 @@ pub fn run() {
             commands::media::read_media_bytes,
             commands::media::read_media_thumbnail_bytes,
             commands::heic_preview::read_display_media_bytes,
+            commands::media::open_media_externally,
             commands::media::export_media_to_path,
             commands::media::list_media_for_entry,
             commands::media::delete_media,

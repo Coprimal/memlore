@@ -472,6 +472,8 @@
     "tap_to_download": "bấm để ↓",
     "unavailable": "Không có sẵn ảnh",
     "heic_no_preview": "Không xem trước được ảnh HEIC này",
+    "heic_open": "Mở bằng trình xem ảnh",
+    "heic_open_failed": "Không mở được ảnh này",
     "not_found": "Không tìm thấy phương tiện"
   },
   "metadata_suggestion": {

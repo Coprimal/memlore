@@ -273,6 +273,7 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   'download_openh264',
   'remove_openh264',
   // The Linux desktop app's HEIC previews.
+  'open_media_externally',
   'read_display_media_bytes',
   // TODO(later): see docs/LATER.md - Reminders and notifications
   'create_reminder',

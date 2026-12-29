@@ -132,6 +132,16 @@ export function photoLibraryLabelKeys(kind: OsTraits['photoLibrary']): PhotoLibr
       }
 }
 
+/** i18n keys (namespace `ai`) of the MCP copy that names the machine: "this Mac" or "this computer". */
+export function mcpLabelKeys(os: OsTraits['os']): { description: string; privacyBody: string } {
+  return os === 'macos'
+    ? { description: 'feature.mcp_server.description', privacyBody: 'mcp.privacy_body' }
+    : {
+        description: 'feature.mcp_server.description_computer',
+        privacyBody: 'mcp.privacy_body_computer',
+      }
+}
+
 /**
  * i18n keys of the OS-unlock copy. The `settings*` keys are in the `settings`
  * namespace; every other key is in `auth`.
