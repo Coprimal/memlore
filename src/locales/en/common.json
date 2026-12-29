@@ -58,6 +58,7 @@
     "footer_downloading_percent": "Downloading update… {{percent}}%",
     "footer_installing": "Installing update…",
     "footer_restart": "Restart to update",
-    "footer_restart_tooltip": "Memlore {{version}} is installed. Restart to start using it."
+    "footer_restart_tooltip": "Memlore {{version}} is installed. Restart to start using it.",
+    "restart_unsaved": "Memlore could not save your latest changes, so it did not restart. Please try again."
   }
 }

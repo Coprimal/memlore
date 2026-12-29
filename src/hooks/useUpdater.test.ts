@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { renderHook, waitFor, act } from '@testing-library/react'
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -13,8 +13,12 @@ vi.mock('./useTabSessionRestore', () => ({
   flushTabSession: vi.fn(),
 }))
 
+vi.mock('../lib/toast', () => ({ toast: vi.fn() }))
+
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import { registerEditorFlush } from '../lib/editorFlush'
+import { toast } from '../lib/toast'
 import { useUiStore } from '../stores/uiStore'
 import { flushTabSession } from './useTabSessionRestore'
 import {
@@ -377,6 +381,58 @@ describe('useUpdater', () => {
       await installUpdate()
 
       expect(mockedInvoke).not.toHaveBeenCalled()
+    })
+  })
+
+  // The process ends without unmounting React, so nothing else stores the text.
+  describe('restart with unsaved text', () => {
+    let unregister = () => {}
+
+    afterEach(() => {
+      vi.useRealTimers()
+      unregister()
+    })
+
+    it('waits for the editor flush, and a second click does not restart twice', async () => {
+      const save = deferred<void>()
+      const restart = deferred<null>()
+      mockedInvoke.mockReturnValue(restart.promise)
+      unregister = registerEditorFlush(() => save.promise)
+
+      const restarting = restartApp()
+      void restartApp()
+      await new Promise((resolve) => setTimeout(resolve))
+      expect(mockedInvoke).not.toHaveBeenCalled()
+
+      save.resolve()
+      await vi.waitFor(() => expect(mockedInvoke).toHaveBeenCalled())
+      // Windows writes the installer to disk before the process ends.
+      await restartApp()
+      restart.resolve(null)
+      await restarting
+      expect(mockedInvoke.mock.calls).toEqual([['restart_app']])
+      expect(toast).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['fails', () => Promise.reject(new Error('disk full'))],
+      ['never settles', () => new Promise<void>(() => {})],
+    ])('stays open and says so when a save %s, then lets the user retry', async (_, flush) => {
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+      vi.useFakeTimers()
+      unregister = registerEditorFlush(flush)
+
+      const restarting = restartApp()
+      await vi.advanceTimersByTimeAsync(10_000)
+      await restarting
+
+      expect(mockedInvoke).not.toHaveBeenCalled()
+      expect(toast).toHaveBeenCalledTimes(1)
+
+      unregister()
+      await restartApp()
+      expect(mockedInvoke).toHaveBeenCalledWith('restart_app')
+      logged.mockRestore()
     })
   })
 
