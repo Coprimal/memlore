@@ -46,6 +46,7 @@ import { bumpSaveGeneration, isLatestSaveGenerationForEntry } from '../../lib/sa
 import type { RestoreEntryVersionDetail } from '../../lib/versionEvents'
 import { setPendingRestore, getPendingRestore } from '../../lib/pendingRestore'
 import { registerEditorFlush } from '../../lib/editorFlush'
+import { autosaveDelay } from '../../lib/autosaveDelay'
 import { toast } from '../../lib/toast'
 import { consumeTitleFocus } from '../../lib/newEntry'
 import { useTabStore } from '../../stores/tabStore'
@@ -93,6 +94,8 @@ import { useSyncStore } from '../../stores/syncStore'
 import type { Template } from '../../types/template'
 
 const AUTO_SAVE_DEBOUNCE_MS = 1500
+// Typing without a pause still saves this long after the first unsaved edit.
+const AUTO_SAVE_MAX_WAIT_MS = 5000
 // Version history (Phase 3): a session = one open of the entry, or
 // resumption of editing after this long an idle gap. See the
 // session-snapshot refs below.
@@ -689,7 +692,8 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
         // the open entry's status or baselines: A's bytes as B's baseline
         // would snapshot A's content into B's version history.
         if (mountedRef.current && currentEntryId === entryIdRef.current) {
-          setSaveStatus('saved')
+          // Text typed while this save ran is not stored yet: "saved" would let a lock drop it.
+          setSaveStatus(localEditGenRef.current === editGen ? 'saved' : 'unsaved')
           setSaveError(null)
           lastPersistedTextRef.current = contentText
           lastPersistedYjsStateRef.current = savedKey
@@ -859,6 +863,10 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
     }
   }, [entryId, activeVaultId])
 
+  // Time of the first edit of the current autosave window; null once the timer
+  // fired, and reset by the first edit after a cancel.
+  const firstUnsavedEditAtRef = useRef<number | null>(null)
+
   // Called by Editor on every content update — schedules debounced auto-save
   // AND publishes a live word/char count so the FooterBar updates on every
   // keystroke instead of only after the 1500ms save debounce.
@@ -924,12 +932,23 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
     localEditGenRef.current += 1
     if (autoSaveTimer.current) {
       clearTimeout(autoSaveTimer.current)
+    } else {
+      // A save or an entry switch cancelled the timer: a new window starts.
+      firstUnsavedEditAtRef.current = null
     }
+    const delay = autosaveDelay(
+      now,
+      firstUnsavedEditAtRef.current,
+      AUTO_SAVE_DEBOUNCE_MS,
+      AUTO_SAVE_MAX_WAIT_MS,
+    )
+    firstUnsavedEditAtRef.current ??= now
     autoSaveTimer.current = setTimeout(() => {
+      firstUnsavedEditAtRef.current = null
       if (docRef.current && entryIdRef.current) {
         triggerAutoSave(docRef.current, entryIdRef.current)
       }
-    }, AUTO_SAVE_DEBOUNCE_MS)
+    }, delay)
   }, [triggerAutoSave, versions])
 
   // Web only: another tab saved this entry's draft (the read session's reload emits
