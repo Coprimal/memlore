@@ -1471,6 +1471,23 @@
       "off": "Tắt",
       "standard": "Tiêu chuẩn"
     },
+    "openh264": {
+      "attribution": "OpenH264 Video Codec provided by Cisco Systems, Inc.",
+      "consent_hint": "Máy tính này không có bộ mã hóa H.264. Memlore có thể tải một bộ từ Cisco để nén video mới và tạo ảnh xem trước cho chúng. Cho đến lúc đó, video được giữ nguyên.",
+      "download": "Tải xuống",
+      "error": {
+        "network": "Tải xuống thất bại. Hãy kiểm tra kết nối mạng rồi thử lại.",
+        "remove": "Memlore không gỡ được bộ mã hóa. Hãy thử lại.",
+        "storage": "Memlore không lưu được bộ mã hóa. Hãy kiểm tra dung lượng đĩa trống rồi thử lại.",
+        "unusable": "Bộ mã hóa trên máy tính này bị hỏng hoặc không tải được. Hãy tải lại hoặc gỡ bỏ.",
+        "verification": "Tệp tải về không đúng với tệp Memlore cần nên đã bị loại bỏ."
+      },
+      "installed_hint": "Giúp Memlore nén video H.264 và tạo ảnh xem trước cho chúng. Video HEVC được giữ nguyên.",
+      "remove": "Gỡ bỏ",
+      "retry": "Thử lại",
+      "source": "Từ Cisco, phiên bản {{version}} (dung lượng tải: {{size}}).",
+      "title": "Bộ mã hóa video H.264"
+    },
     "photo_desc": {
       "aggressive": "Đổi kích thước về 1600 px và mã hóa lại ở chất lượng JPEG 75. Tệp nhỏ hơn, nén thấy rõ hơn một chút — phù hợp khi băng thông đồng bộ hạn chế.",
       "custom": "Tự đặt cạnh dài tối đa và chất lượng JPEG bên dưới.",

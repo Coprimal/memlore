@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "linux")]
+mod openh264;
 
 /// Whether this machine can transcode videos. Serialised for the frontend as
 /// `"available" | "needs_codec_download" | "unavailable"`.
@@ -87,12 +89,80 @@ pub(crate) async fn transcode(src: PathBuf, out: PathBuf, preset: &'static str) 
     }
 }
 
+/// The codec that `NeedsCodecDownload` asks for: Cisco's OpenH264 on Linux.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CodecDownload {
+    #[serde(flatten)]
+    pub state: CodecDownloadState,
+    pub version: String,
+    pub download_bytes: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub enum CodecDownloadState {
+    NotInstalled,
+    /// Also while a removal runs.
+    Downloading,
+    Installed,
+    /// The last download failed, or the installed file is unusable.
+    Failed {
+        reason: &'static str,
+    },
+}
+
+/// State of the codec download, or `None` where there is none to offer. Reads
+/// files, so do not call this on the main thread.
+pub(crate) fn codec_download_status() -> Option<CodecDownload> {
+    #[cfg(target_os = "linux")]
+    {
+        openh264::status()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// Downloads and installs the codec. Call it only when the user asked for it.
+/// `progress` gets whole percents; an error is a short code for the frontend.
+pub(crate) async fn download_codec(progress: impl Fn(u8)) -> Result<(), &'static str> {
+    #[cfg(target_os = "linux")]
+    {
+        openh264::download(progress).await.map_err(|e| e.code())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = progress;
+        Err("unsupported")
+    }
+}
+
+/// Deletes the downloaded codec.
+pub(crate) async fn remove_codec() -> Result<(), &'static str> {
+    #[cfg(target_os = "linux")]
+    {
+        openh264::remove().await.map_err(|e| e.code())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err("unsupported")
+    }
+}
+
 /// Starts the video backend on a background thread and returns at once, so its
 /// slow first use (Linux scans the GStreamer plugins) does not fall into an
-/// import that holds the database lock.
-pub(crate) fn warm_up() {
+/// import that holds the database lock. A downloaded codec is looked for in
+/// `data_dir`, so call this before anything else here.
+pub(crate) fn warm_up(data_dir: &Path) {
     #[cfg(target_os = "linux")]
-    linux::warm_up();
+    {
+        openh264::set_data_dir(data_dir);
+        linux::warm_up();
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = data_dir;
 }
 
 /// Makes the folder for transcode output ready, and deletes what an earlier run

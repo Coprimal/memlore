@@ -78,7 +78,7 @@ usage() {
   cat >&2 <<EOF
 usage:
   bash scripts/linux/linux.sh <aarch64|x86_64> setup            # apt deps, rustup, tauri-cli, cargo-sweep in the existing build VM (idempotent)
-  bash scripts/linux/linux.sh <aarch64|x86_64> check            # cargo check --locked --all-targets, then clippy (report-only)
+  bash scripts/linux/linux.sh <aarch64|x86_64> check            # only libloading for openh264-sys2, cargo check --locked --all-targets, then clippy (report-only)
   bash scripts/linux/linux.sh <aarch64|x86_64> test [filter]    # cargo test --locked --workspace
   bash scripts/linux/linux.sh aarch64 test-keyring             # the ignored Secret Service tests, each session on a throwaway gnome-keyring
   bash scripts/linux/linux.sh <aarch64|x86_64> test-media      # the video_backend tests with real codecs; a missing codec fails
@@ -547,6 +547,20 @@ require_setup() {
   ' "$arch" "$VM_BASE" "$VM_USER" "$@" || die "$role_name is not set up"
 }
 
+# Fails unless the openh264 crate only loads Cisco's library at run time: its
+# `source` feature would compile the codec into the binary. Runs on the Mac, as
+# cargo resolves the Linux target without building. The output is captured first,
+# so a failing `cargo tree` fails the check.
+check_openh264_features() {
+  local target="$arch-unknown-linux-gnu" tree features
+  tree="$(cd "$root/src-tauri" && cargo tree --locked -e features -i openh264-sys2 --target "$target")" ||
+    die "cargo tree failed for $target"
+  features="$(sed -n 's/.*openh264-sys2 feature "\([^"]*\)".*/\1/p' <<<"$tree" | sort -u)"
+  [ "$features" = libloading ] ||
+    die "openh264-sys2 must have only the feature libloading for $target, found: ${features:-none}"
+  say "==> openh264-sys2 for $target: only the feature libloading"
+}
+
 # Starts the subcommand's log (on the Mac; the VM's output streams into it).
 # Until the lock is taken, lines go to this run's own pre-log: the shared log
 # may be another run's live log. vm_preflight moves them over once it holds the
@@ -593,6 +607,7 @@ forward_secrets() {
 # --- check -------------------------------------------------------------------
 do_check() {
   start_log check
+  check_openh264_features
   vm_preflight
   require_setup cargo-clippy
   sync_src
@@ -740,7 +755,8 @@ do_test_media() {
   ' || rc=$?
   [ "$rc" -eq 0 ] || die "test-media failed in $role_name (exit $rc); full log: \"$log\""
   for name in gstreamer_poster_from_fixture gstreamer_poster_marker_stops_a_retry \
-    gstreamer_transcode_refuses_truncated_source gstreamer_transcode_shrinks_fixture; do
+    gstreamer_transcode_refuses_truncated_source gstreamer_transcode_shrinks_fixture \
+    openh264_pinned_cisco_build_loads openh264_codec_decodes_and_encodes; do
     grep -q "$name \.\.\. ok" "$log" || die "test-media did not run $name; full log: \"$log\""
   done
   vm_finish

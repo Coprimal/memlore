@@ -487,7 +487,7 @@ pub fn run() {
                 reminders::scheduler::ReminderScheduler::start(app.handle().clone());
             app.manage(reminder_scheduler);
 
-            video_backend::warm_up();
+            video_backend::warm_up(&data_dir);
 
             // Start the background video-compression queue. Videos are
             // inserted immediately and transcoded off the UI path by this
@@ -816,6 +816,9 @@ pub fn run() {
             commands::media::debug_retry_failed_uploads,
             // Video compression
             commands::compression::get_video_transcode_availability,
+            commands::compression::get_openh264_status,
+            commands::compression::download_openh264,
+            commands::compression::remove_openh264,
             // Streaks
             commands::streaks::get_streak,
             commands::streaks::recalculate_streak,

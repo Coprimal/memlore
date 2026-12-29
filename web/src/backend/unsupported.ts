@@ -112,6 +112,8 @@ export const QUERY_DEFAULTS: Record<string, DefaultValue> = {
   find_nearby_aliases: [],
   // TODO(later): see docs/LATER.md - basemap
   basemap_status: { status: 'not_downloaded', path: null, size_bytes: null },
+  // The Linux desktop app's codec download; its Settings row is never mounted here.
+  get_openh264_status: null,
   // TODO(later): see docs/LATER.md - reminders and notifications
   list_reminders: [],
   // Version retention is a desktop setting; the web reads history read-only (commands/versions.ts).
@@ -265,6 +267,9 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   'delete_basemap',
   'download_basemap',
   'read_basemap_range',
+  // The Linux desktop app's codec download.
+  'download_openh264',
+  'remove_openh264',
   // TODO(later): see docs/LATER.md - Reminders and notifications
   'create_reminder',
   'delete_reminder',

@@ -7,10 +7,14 @@ import {
   setMediaUploadLimits,
   setSetting,
   type MediaUploadLimits,
+  type VideoTranscodeAvailability,
 } from '../../lib/tauri'
+import { formatBytes } from '../../lib/numbers'
+import { osTraits } from '../../lib/platform'
 import { Button } from '../common/Button'
 import { Modal } from '../common/Modal'
 import { SegmentedControl } from '../common/SegmentedControl'
+import { useVideoCodecDownload } from '../../hooks/useVideoCodecDownload'
 import { useVideoTranscodeAvailability } from '../../hooks/useVideoTranscodeAvailability'
 import { SettingsRow } from './SettingsRow'
 import { SettingsGroup } from './SettingsSurfaceCard'
@@ -72,7 +76,10 @@ export function MediaCompressionSettings() {
   const [customEdge, setCustomEdge] = useState<number>(2000)
   const [customQuality, setCustomQuality] = useState<number>(80)
   const [videoMode, setVideoMode] = useState<CompressionMode>('standard')
-  const videoTranscode = useVideoTranscodeAvailability()
+  const initialTranscode = useVideoTranscodeAvailability()
+  // Set once the user has downloaded or removed the codec below.
+  const [changedTranscode, setChangedTranscode] = useState<VideoTranscodeAvailability | null>(null)
+  const videoTranscode = changedTranscode ?? initialTranscode
   // No codec on this computer: the mode cannot apply, videos are kept as they are.
   const videoPickerDisabled =
     videoTranscode === 'unavailable' || videoTranscode === 'needs_codec_download'
@@ -323,14 +330,19 @@ export function MediaCompressionSettings() {
               }))}
             />
           </SettingsRow>
-          {/* TODO(later): docs/LATER.md (OpenH264 consent row) — the Linux plan
-              fills the 'needs_codec_download' slot with the codec download consent. */}
           {videoTranscode !== 'needs_codec_download' && (
             <p className="text-fg-muted pb-3.5 text-xs leading-relaxed">
               {videoTranscode === 'unavailable'
                 ? t('media_compression.video_unavailable_note')
                 : t(`media_compression.video_desc.${videoMode}`)}
             </p>
+          )}
+          {osTraits.os === 'linux' && (
+            <OpenH264Row
+              isNeeded={videoTranscode === 'needs_codec_download'}
+              onAvailability={setChangedTranscode}
+              t={t}
+            />
           )}
         </div>
 
@@ -392,6 +404,90 @@ export function MediaCompressionSettings() {
           </Modal.Footer>
         </Modal>
       )}
+    </div>
+  )
+}
+
+/// Consent to download Cisco's OpenH264, and its removal later. Cisco's licence
+/// asks for both controls, and for the attribution beside them.
+function OpenH264Row({
+  isNeeded,
+  onAvailability,
+  t,
+}: {
+  isNeeded: boolean
+  onAvailability: (availability: VideoTranscodeAvailability) => void
+  t: TFunction<'settings'>
+}) {
+  const { status, percent, removing, removeFailed, download, remove } =
+    useVideoCodecDownload(onAvailability)
+  if (!status || (status.state === 'not_installed' && !isNeeded)) return null
+
+  const { state } = status
+  const failure = state === 'failed' ? (status.reason ?? 'network') : removeFailed ? 'remove' : null
+  return (
+    <div className="pb-3.5" data-testid="openh264-row">
+      <SettingsRow
+        divider={false}
+        className="py-0"
+        title={t('media_compression.openh264.title')}
+        hint={t(
+          state === 'installed'
+            ? 'media_compression.openh264.installed_hint'
+            : 'media_compression.openh264.consent_hint',
+        )}
+      >
+        <div className="flex shrink-0 gap-2">
+          {(state === 'installed' || state === 'failed') && (
+            <Button variant="outline" size="sm" loading={removing} onClick={() => void remove()}>
+              {t('media_compression.openh264.remove')}
+            </Button>
+          )}
+          {state !== 'installed' && (
+            <Button
+              variant="primary"
+              size="sm"
+              loading={state === 'downloading' && !removing}
+              disabled={removing || state === 'downloading'}
+              onClick={() => void download()}
+            >
+              {t(
+                state === 'failed'
+                  ? 'media_compression.openh264.retry'
+                  : 'media_compression.openh264.download',
+              )}
+            </Button>
+          )}
+        </div>
+      </SettingsRow>
+      {state === 'downloading' && (
+        <div
+          role="progressbar"
+          aria-label={t('media_compression.openh264.title')}
+          aria-valuenow={percent}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          className="bg-border-default mt-2 h-2 w-full overflow-hidden rounded-full"
+        >
+          <div
+            className="bg-accent h-full rounded-full transition-[width] duration-300 motion-reduce:transition-none"
+            style={{ width: `${percent}%` }}
+          />
+        </div>
+      )}
+      {failure && (
+        <p role="alert" className="text-danger-text mt-2 text-xs leading-relaxed">
+          {t(`media_compression.openh264.error.${failure}`)}
+        </p>
+      )}
+      <p className="text-fg-muted mt-2 text-xs leading-relaxed">
+        {t('media_compression.openh264.source', {
+          version: status.version,
+          size: formatBytes(status.download_bytes),
+        })}
+        <br />
+        {t('media_compression.openh264.attribution')}
+      </p>
     </div>
   )
 }

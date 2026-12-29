@@ -1269,6 +1269,19 @@ export type VideoTranscodeAvailability = 'available' | 'needs_codec_download' | 
 export const getVideoTranscodeAvailability = (): Promise<VideoTranscodeAvailability> =>
   invoke('get_video_transcode_availability')
 
+/** Cisco's OpenH264 library (`video_backend::CodecDownload`). Linux only. */
+export interface Openh264Status {
+  state: 'not_installed' | 'downloading' | 'installed' | 'failed'
+  /** With `failed`. */
+  reason?: 'network' | 'verification' | 'storage' | 'unusable'
+  version: string
+  download_bytes: number
+}
+
+export const getOpenh264Status = (): Promise<Openh264Status | null> => invoke('get_openh264_status')
+export const downloadOpenh264 = (): Promise<void> => invoke('download_openh264')
+export const removeOpenh264 = (): Promise<void> => invoke('remove_openh264')
+
 // Google Drive (Chunk 4)
 export interface GDriveStatus {
   connected: boolean

@@ -16,7 +16,7 @@ use gstreamer as gst;
 use gstreamer_app as gst_app;
 use gstreamer_video as gst_video;
 
-use super::TranscodeAvailability;
+use super::{openh264, TranscodeAvailability};
 
 /// Video bitrate per engine preset, close to what AVFoundation's presets of
 /// the same name produce. Recorded in `docs/desktop-parity.md`, so the Windows
@@ -30,10 +30,11 @@ const PRESET_VIDEO_KBPS: [(&str, u32); 4] = [
 
 /// H.264 encoders in order of preference. The first one that opens is used; if
 /// it then fails on a file, the next one gets a try. Software only: a crash in
-/// a GPU driver would take the whole app down.
+/// a GPU driver would take the whole app down. The last one is Cisco's library,
+/// once the user has downloaded it.
 // TODO(later): VA-API encoders need a test on a real GPU first, see
 // docs/LATER.md → "Linux plan — Phase 4 notes".
-const H264_ENCODERS: [&str; 2] = ["x264enc", "openh264enc"];
+const H264_ENCODERS: [&str; 3] = ["x264enc", "openh264enc", openh264::ENCODER];
 
 /// Elements a transcode cannot do without and no codec download can replace.
 const REQUIRED_ELEMENTS: [&str; 8] = [
@@ -96,6 +97,9 @@ const QUIT_GRACE: Duration = Duration::from_secs(2);
 static QUITTING: AtomicBool = AtomicBool::new(false);
 static ACTIVE_JOBS: AtomicUsize = AtomicUsize::new(0);
 
+/// The answer of `transcode_availability`, until something changes it.
+static AVAILABILITY: Mutex<Option<TranscodeAvailability>> = Mutex::new(None);
+
 /// Set once by `prepare_temp_dir`; unset when the folder could not be made.
 static TEMP_DIR: OnceLock<PathBuf> = OnceLock::new();
 
@@ -126,19 +130,23 @@ pub(super) fn stop_for_quit() {
 }
 
 /// The answer is cached: the first call scans the plugin registry, which takes
-/// seconds on a cold start, so never make it on the main thread. Nothing resets
-/// it today, so codec packages installed meanwhile count after a restart. A
-/// `Mutex` and not a `OnceLock`, because Phase 5 of the Linux plan resets it
-/// after its codec download.
+/// seconds on a cold start, so never make it on the main thread. Only the
+/// OpenH264 download and its removal reset it, so codec packages installed
+/// meanwhile count after a restart.
 ///
-/// Also starts GStreamer, so `warm_up` only has to call this once: a job that
-/// comes first or meanwhile waits for the same start, it never does a second.
+/// Also starts GStreamer and adds the OpenH264 elements to it, so `warm_up`
+/// only has to call this once: a job that comes first or meanwhile waits for
+/// the same start, it never does a second.
 // TODO(later): an Apple Journal import right after launch waits for it with the
 // database locked, see docs/LATER.md → "Linux plan — Phase 4 notes".
 pub(super) fn transcode_availability() -> TranscodeAvailability {
-    static CACHE: Mutex<Option<TranscodeAvailability>> = Mutex::new(None);
-    let mut cached = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut cached = AVAILABILITY.lock().unwrap_or_else(PoisonError::into_inner);
     *cached.get_or_insert_with(probe_availability)
+}
+
+/// The next `transcode_availability` probes again.
+pub(super) fn reset_availability() {
+    *AVAILABILITY.lock().unwrap_or_else(PoisonError::into_inner) = None;
 }
 
 /// Does that slow first call in the background.
@@ -161,14 +169,18 @@ fn probe_availability() -> TranscodeAvailability {
         log::warn!("video: GStreamer is not usable: {e}");
         return TranscodeAvailability::Unavailable;
     }
+    // Before the checks below: a poster needs the decoder alone.
+    openh264::offer_elements();
     if let Some(element) = missing_required_element() {
         log::info!("video: no compression, GStreamer element {element} is missing");
         return TranscodeAvailability::Unavailable;
     }
     if has_h264_decoder() && usable_h264_encoders().next().is_some() {
         TranscodeAvailability::Available
-    } else {
+    } else if openh264::is_offered() {
         TranscodeAvailability::NeedsCodecDownload
+    } else {
+        TranscodeAvailability::Unavailable
     }
 }
 
@@ -239,8 +251,11 @@ pub(super) async fn extract_poster_jpeg(video: PathBuf, max_edge: usize) -> Opti
     // full-size frames.
     static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _turn = ONE_AT_A_TIME.lock().await;
-    // The slow first start must not count against this file's time limit.
-    tokio::task::spawn_blocking(gst::init).await.ok()?.ok()?;
+    // The slow first start must not count against this file's time limit. Not
+    // just `gst::init`: the OpenH264 decoder is added to GStreamer here.
+    tokio::task::spawn_blocking(transcode_availability)
+        .await
+        .ok()?;
 
     let gave_up = Arc::new(AtomicBool::new(false));
     let is_late = gave_up.clone();
@@ -404,6 +419,9 @@ fn transcode_blocking(src: &Path, out: &Path, preset: &str) -> Result<(), String
         .find_map(|(name, kbps)| (*name == preset).then_some(*kbps))
         .ok_or("unknown preset")?;
     let limit = super::preset_box(preset).ok_or("unknown preset")?;
+    // Not just `gst::init`: a clip held since the last start can come before the
+    // warm-up, and the OpenH264 elements are added to GStreamer here.
+    transcode_availability();
     gst::init().map_err(|e| e.to_string())?;
     if let Some(element) = missing_required_element() {
         return Err(format!("GStreamer element {element} is missing"));
@@ -714,7 +732,7 @@ fn connect_decoder(decoder: &gst::Element, target: Arc<Target>) {
     });
 }
 
-fn fail(element: &gst::Element, reason: &str) {
+pub(super) fn fail(element: &gst::Element, reason: &str) {
     gst::element_error!(element, gst::StreamError::Failed, ("{reason}"));
 }
 
@@ -737,13 +755,16 @@ fn may_decode(caps: &gst::CapsRef) -> bool {
 
 /// A side the caps do not name counts as fine: the decoded frames are checked
 /// again.
-fn is_too_large(caps: &gst::CapsRef) -> bool {
+pub(super) fn is_too_large(caps: &gst::CapsRef) -> bool {
     let side = |name| {
         caps.structure(0)
             .and_then(|s| s.get::<i32>(name).ok())
             .unwrap_or(0)
     };
-    let (width, height) = (side("width"), side("height"));
+    is_size_too_large(side("width"), side("height"))
+}
+
+pub(super) fn is_size_too_large(width: i32, height: i32) -> bool {
     width.max(height) > MAX_FRAME_EDGE || i64::from(width) * i64::from(height) > MAX_FRAME_PIXELS
 }
 
@@ -964,6 +985,7 @@ mod tests {
     use gst::glib;
     use gst_pbutils::prelude::*;
     use gstreamer_pbutils as gst_pbutils;
+    use std::collections::BTreeMap;
     use std::io::Write;
 
     /// 1280x720, 2 s, H.264 High at about 6.5 Mbit/s plus AAC: a generated test
@@ -1076,5 +1098,201 @@ mod tests {
         assert!(size(&out) < size(&fixture()));
         // Only the result is left behind, no muxer scratch file.
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    /// Runs a pipeline to its end. Returns the times of what reaches the element
+    /// called `out`.
+    fn run(description: &str) -> Vec<gst::ClockTime> {
+        let element = gst::parse_launch(description).unwrap();
+        let pipeline = Pipeline(element.downcast().unwrap());
+        let times = Arc::new(Mutex::new(Vec::new()));
+        let seen = times.clone();
+        let out = pipeline
+            .0
+            .by_name("out")
+            .unwrap()
+            .static_pad("sink")
+            .unwrap();
+        out.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
+            if let Some(gst::PadProbeData::Buffer(buffer)) = &info.data {
+                seen.lock().unwrap().push(buffer.pts().unwrap_or_default());
+            }
+            gst::PadProbeReturn::Ok
+        });
+        pipeline.set_state(gst::State::Playing).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        pipeline
+            .wait_for(gst::MessageType::Eos, deadline, &|| Ok(()))
+            .map_err(String::from)
+            .unwrap();
+        let times = times.lock().unwrap().clone();
+        times
+    }
+
+    /// The frames of `video` (30 per second) by their place in it, decoded by
+    /// libav and scaled to 160x90 I420.
+    fn small_frames(video: &Path) -> BTreeMap<u64, Vec<u8>> {
+        let raw = video.with_extension("raw");
+        let times = run(&format!(
+            "filesrc location={} ! qtdemux ! h264parse ! avdec_h264 ! videoconvert \
+             ! videoscale ! video/x-raw,format=I420,width=160,height=90 \
+             ! filesink name=out location={}",
+            video.display(),
+            raw.display(),
+        ));
+        let info = gst_video::VideoInfo::builder(gst_video::VideoFormat::I420, 160, 90)
+            .build()
+            .unwrap();
+        let bytes = std::fs::read(raw).unwrap();
+        assert_eq!(bytes.len(), times.len() * info.size());
+        times
+            .iter()
+            .map(|time| ((*time - times[0]).mseconds() as f64 * 0.03).round() as u64)
+            .zip(bytes.chunks(info.size()).map(<[u8]>::to_vec))
+            .collect()
+    }
+
+    /// A machine without an H.264 codec, from the download to the removal, with
+    /// clips that have B-frames. Runs itself again in a process of its own,
+    /// because it takes the system's codecs away from GStreamer. Needs the
+    /// network: run by `linux.sh test-media`.
+    #[tokio::test]
+    #[ignore = "downloads Cisco's library"]
+    async fn openh264_codec_decodes_and_encodes() {
+        if skip(true) {
+            return;
+        }
+        if let Some(dir) = std::env::var_os(CHILD) {
+            return with_cisco_only(Path::new(&dir)).await;
+        }
+
+        // The fixture has B-frames only at its start, where the library's own
+        // order goes wrong later on. The others have them throughout, and a size
+        // that needs cropping; the last one also has four slices per frame.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::copy(fixture(), dir.path().join("fixture.mp4")).unwrap();
+        for (clip, profile, option) in [
+            ("high", "high", ""),
+            ("main", "main", ""),
+            ("slices", "high", "option-string=slices=4"),
+        ] {
+            run(&format!(
+                "filesrc location={} ! qtdemux ! h264parse ! avdec_h264 ! videoscale \
+                 ! video/x-raw,width=1270,height=714,pixel-aspect-ratio=1/1 \
+                 ! x264enc bitrate=8000 b-adapt=false bframes=3 b-pyramid=true {option} \
+                 ! video/x-h264,profile={profile} ! h264parse ! mp4mux \
+                 ! filesink name=out location={}/{clip}.mp4",
+                fixture().display(),
+                dir.path().display(),
+            ));
+        }
+        // x264 writes its settings into the stream.
+        let sliced = std::fs::read(dir.path().join("slices.mp4")).unwrap();
+        assert!(sliced.windows(9).any(|bytes| bytes == b" slices=4"));
+
+        run_again(dir.path());
+
+        // Each frame of the source looks like the same one of the result, and
+        // less like the ones next to that: none is lost, garbled or out of order.
+        let difference = |a: &[u8], b: &[u8]| {
+            let sum: u64 = a
+                .iter()
+                .zip(b)
+                .map(|(a, b)| u64::from(a.abs_diff(*b)))
+                .sum();
+            sum as f64 / a.len() as f64
+        };
+        for (clip, count) in CLIPS {
+            let source = small_frames(&dir.path().join(format!("{clip}.mp4")));
+            let result = small_frames(&dir.path().join(format!("{clip}-out.mp4")));
+            assert_eq!(result.len(), count, "{clip}");
+            assert!(source.len() >= 59, "{clip}");
+            for (index, frame) in &source {
+                let own = difference(frame, &result[index]);
+                assert!(own < 5.0, "{clip}: frame {index} is off by {own}");
+                for neighbour in [index.wrapping_sub(1), index + 1] {
+                    if let Some(neighbour) = result.get(&neighbour) {
+                        let other = difference(frame, neighbour);
+                        assert!(own < other, "{clip}: frame {index}: {own}, next {other}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The folder for a process started by `run_again`.
+    const CHILD: &str = "MEMLORE_TEST_OPENH264_DIR";
+
+    fn run_again(dir: &Path) {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--ignored", "--nocapture"])
+            .arg("video_backend::linux::tests::openh264_codec_decodes_and_encodes")
+            .env(CHILD, dir)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    /// The clips and how many frames they have. libav drops one of the fixture's
+    /// B-frames, as that does not say how far its frames are reordered, so the
+    /// clips made from it have one less.
+    const CLIPS: [(&str, usize); 4] = [("fixture", 60), ("high", 59), ("main", 59), ("slices", 59)];
+
+    async fn with_cisco_only(dir: &Path) {
+        let registry = gst::Registry::get();
+        for name in ["avdec_h264", "openh264dec", "x264enc", "openh264enc"] {
+            if let Some(feature) = registry.lookup_feature(name) {
+                registry.remove_feature(&feature);
+            }
+        }
+        openh264::set_data_dir(dir);
+        let src = dir.join("high.mp4");
+        let refused = dir.join("refused.mp4");
+        let preset = "AVAssetExportPreset960x540";
+        // The next start of the app, with the codec there: a clip still held is
+        // compressed before anything has asked what is available.
+        let restart = dir.join("restart");
+        if restart.exists() {
+            let result = dir.join("restart-out.mp4");
+            return transcode_blocking(&src, &result, preset).unwrap();
+        }
+        // Fails here when the system has yet another codec.
+        assert_eq!(
+            transcode_availability(),
+            TranscodeAvailability::NeedsCodecDownload
+        );
+        assert!(!transcode(src.clone(), refused.clone(), preset).await);
+
+        openh264::download(|_| {}).await.unwrap();
+        assert_eq!(transcode_availability(), TranscodeAvailability::Available);
+        let jpeg = extract_poster_jpeg(src.clone(), 480)
+            .await
+            .expect("a poster frame");
+        let poster = image::load_from_memory(&jpeg).unwrap();
+        assert_eq!((poster.width(), poster.height()), (480, 268));
+        // Not `transcode`, which only logs why it failed.
+        for (clip, _) in CLIPS {
+            let source = dir.join(format!("{clip}.mp4"));
+            let result = dir.join(format!("{clip}-out.mp4"));
+            transcode_blocking(&source, &result, preset).expect(clip);
+        }
+        std::fs::write(&restart, []).unwrap();
+        run_again(dir);
+
+        // Damage in the middle: the original must stay.
+        let mut bytes = std::fs::read(&src).unwrap();
+        let middle = bytes.len() / 2;
+        bytes[middle..middle + 64].fill(0x55);
+        let damaged = dir.join("damaged.mp4");
+        std::fs::write(&damaged, bytes).unwrap();
+        assert!(!transcode(damaged, refused.clone(), preset).await);
+
+        openh264::remove().await.unwrap();
+        assert_eq!(
+            transcode_availability(),
+            TranscodeAvailability::NeedsCodecDownload
+        );
+        assert!(!transcode(src, refused.clone(), preset).await);
+        assert!(!refused.exists());
     }
 }

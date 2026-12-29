@@ -191,6 +191,15 @@ gstreamer = { version = "0.21", features = ["v1_20"] }
 gstreamer-app = { version = "0.21", features = ["v1_20"] }
 gstreamer-video = { version = "0.21", features = ["v1_20"] }
 gstreamer-pbutils = { version = "0.21", features = ["v1_20"] }
+# Cisco's OpenH264 library, downloaded on the user's request where the system has
+# no H.264 codec (`video_backend::openh264`). `default-features = false` is
+# mandatory: the default feature `source` compiles the codec into the binary.
+# Both are pinned exactly, because their bindings and their list of accepted
+# hashes belong to the Cisco version in the catalog: change them together.
+openh264 = { version = "=0.9.10", default-features = false, features = ["libloading"] }
+openh264-sys2 = { version = "=0.9.10", default-features = false, features = ["libloading"] }
+# Unpacks that download. The default backend is pure Rust.
+bzip2 = "0.6"
 
 # Used by the CLI-provider subprocess runtime: `killpg(pgid, SIGTERM)` so
 # we reap grandchildren (e.g. `node` spawned by `claude`) on cancel.

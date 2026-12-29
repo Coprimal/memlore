@@ -447,6 +447,34 @@ pub fn get_video_transcode_availability() -> crate::video_backend::TranscodeAvai
     crate::video_backend::transcode_availability()
 }
 
+/// Frontend event with the progress of [`download_openh264`], a whole percent.
+pub const OPENH264_PROGRESS_EVENT: &str = "openh264:download-progress";
+
+/// Cisco's OpenH264 library on this computer, or `null` where Memlore does not
+/// offer it (every OS but Linux).
+#[tauri::command(async)]
+pub fn get_openh264_status() -> Option<crate::video_backend::CodecDownload> {
+    crate::video_backend::codec_download_status()
+}
+
+/// Downloads the library from Cisco. Only ever called from the button in
+/// Settings, which is the user's consent. An error is a short code.
+#[tauri::command]
+pub async fn download_openh264<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
+    crate::video_backend::download_codec(|percent| {
+        let _ = app.emit(OPENH264_PROGRESS_EVENT, percent);
+    })
+    .await
+    .map_err(String::from)
+}
+
+#[tauri::command]
+pub async fn remove_openh264() -> Result<(), String> {
+    crate::video_backend::remove_codec()
+        .await
+        .map_err(String::from)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
