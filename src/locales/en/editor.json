@@ -471,6 +471,7 @@
     "compressed_badge": "Compressed · {{size}}",
     "tap_to_download": "tap to ↓",
     "unavailable": "Image unavailable",
+    "heic_no_preview": "No preview for this HEIC photo",
     "not_found": "Media not found"
   },
   "metadata_suggestion": {

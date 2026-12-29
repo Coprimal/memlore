@@ -1016,6 +1016,8 @@ export const savePastedImage = async (
 
 export interface MediaStatus {
   mediaId: string
+  /** Only the desktop app sends it. */
+  fileName?: string
   cachedLocally: boolean
   hasCloudCopy: boolean
   localPath: string | null
@@ -1054,6 +1056,12 @@ export const exportMediaToPath = (mediaId: string, destPath: string): Promise<vo
  * for full resolution. */
 export const readMediaThumbnailBytes = (mediaId: string): Promise<number[]> =>
   invoke('read_media_thumbnail_bytes', { mediaId })
+
+/** Bytes the Linux webview can show: a JPEG preview for a HEIC photo, the
+ * stored bytes for anything else. Rejects with a `heic_…` code when there is no
+ * preview. Desktop only. */
+export const readDisplayMediaBytes = (mediaId: string, thumbnail: boolean): Promise<number[]> =>
+  invoke('read_display_media_bytes', { mediaId, thumbnail })
 
 export interface MediaRow {
   id: string

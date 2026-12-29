@@ -1544,6 +1544,7 @@ pub async fn resolve_media(
 #[serde(rename_all = "camelCase")]
 pub struct MediaStatus {
     pub media_id: String,
+    pub file_name: String,
     pub cached_locally: bool,
     pub has_cloud_copy: bool,
     pub local_path: Option<String>,
@@ -1598,6 +1599,7 @@ pub fn get_media_status(
     };
     Ok(MediaStatus {
         media_id: media.id,
+        file_name: media.file_name,
         cached_locally,
         has_cloud_copy: media.cloud_path.is_some(),
         local_path,
@@ -2005,6 +2007,7 @@ pub fn clear_media_cache(
     let stats = {
         let conn = state.lock().map_err(|e| e.to_string())?;
         crate::sync::media_cache::clear_all_cache(&conn).map_err(|e| e.to_string())?;
+        crate::commands::heic_preview::clear_previews();
         let used_bytes = crate::db::sum_evictable_cache_bytes(&conn).map_err(|e| e.to_string())?;
         let max_bytes = crate::db::get_media_cache_max_bytes(&conn).map_err(|e| e.to_string())?;
         MediaCacheStats {
@@ -2263,6 +2266,7 @@ pub fn delete_media(
     // Consistent with resolve_media, get_media_status, read_media_bytes.
     require_media_unlocked(&conn, &key_state)?;
     delete_media_inner(&conn, &media_id)?;
+    crate::commands::heic_preview::delete_preview(&media_id);
     drop(conn);
     // Re-arm the throttled own-cloud media prune so the NEXT automatic sync
     // sweeps this media's now-orphaned cloud blob, rather than waiting for a

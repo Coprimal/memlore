@@ -4154,6 +4154,7 @@ dependencies = [
  "image",
  "kamadak-exif",
  "libc",
+ "libloading 0.8.9",
  "log",
  "lopdf",
  "memlore-core",

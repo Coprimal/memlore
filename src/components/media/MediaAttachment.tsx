@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowDown, Cloud, ImageIcon, Music } from 'lucide-react'
+import { ArrowDown, Cloud, ImageIcon, ImageOff, Loader2, Music } from 'lucide-react'
 import { getMediaStatus, resolveMedia, type MediaStatus } from '../../lib/tauri'
 import { AudioPlayer } from './AudioPlayer'
 import { cn } from '../../lib/cn'
 import { formatBytes } from '../../lib/numbers'
+import { osTraits } from '../../lib/platform'
 import {
   clearEnsureFailureFor,
   ensureMediaCached,
+  HeicPreviewError,
   peekCachedMedia,
   peekCachedStatus,
   resolveCachedMedia,
@@ -117,6 +119,41 @@ function initialFromCache(mediaId: string, useThumbnail: boolean): InitialState 
   return { status, fullSrc: null }
 }
 
+/** The name the app gives a photo when it stores it: it says nothing to the user. */
+const GENERATED_NAME = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.\w+$/i
+
+/** Bytes that arrive faster than this never show the spinner. */
+const SPINNER_AFTER_MS = 150
+
+/**
+ * What the loading skeleton holds. Linux adds a spinner when loading takes a
+ * while: decoding a HEIC photo can last seconds.
+ */
+function SkeletonContent({ icon, iconSize }: { icon: boolean; iconSize: string }) {
+  const hasSpinner = osTraits.os === 'linux'
+  const [slow, setSlow] = useState(false)
+  useEffect(() => {
+    if (!hasSpinner) return
+    const timer = setTimeout(() => setSlow(true), SPINNER_AFTER_MS)
+    return () => clearTimeout(timer)
+  }, [hasSpinner])
+  if (!icon && !hasSpinner) return null
+  return (
+    <span className="flex h-full w-full flex-col items-center justify-center gap-1">
+      {icon && <ImageIcon className={cn('text-fg-muted/40', iconSize)} aria-hidden="true" />}
+      {hasSpinner && (
+        <Loader2
+          className={cn(
+            'text-fg-muted size-4 transition-opacity motion-safe:animate-spin motion-reduce:transition-none',
+            slow ? 'opacity-100' : 'opacity-0',
+          )}
+          aria-hidden="true"
+        />
+      )}
+    </span>
+  )
+}
+
 /**
  * Renders a media attachment by resolving its `mediaId` to a blob URL.
  *
@@ -130,6 +167,7 @@ function initialFromCache(mediaId: string, useThumbnail: boolean): InitialState 
  * - **Cached locally** — renders `<img>` / `<video>` / `<audio>` with a blob URL.
  * - **Cloud-only** — shows a "Tap to download" placeholder; click downloads.
  * - **Error** — shows an error placeholder with `role="alert"`.
+ * - **No HEIC preview** (Linux) — a card in the shape of the photo, with its name.
  */
 export function MediaAttachment({
   mediaId,
@@ -262,6 +300,38 @@ export function MediaAttachment({
     }
   }, [mediaId, downloading])
 
+  // TODO(later): "Open in image viewer" comes with Linux plan task 7.3
+  // (docs/LATER.md → "Linux plan — Phase 6 notes").
+  if (error instanceof HeicPreviewError) {
+    const { fileName, width, height } = error.status
+    const name = [fileName, alt].find((n) => n && !GENERATED_NAME.test(n))
+    const message = t('media_attachment.heic_no_preview')
+    const isCompact = placeholderVariant === 'compact'
+    // Without a size, the full view would make the card as narrow as its text.
+    const fallbackShape = placeholderVariant === 'fill' ? '4 / 3' : undefined
+    return (
+      <div
+        role="img"
+        aria-label={name ? `${name}: ${message}` : message}
+        style={{ aspectRatio: width && height ? `${width} / ${height}` : fallbackShape }}
+        className={cn(
+          'flex max-w-full flex-col items-center justify-center gap-1 overflow-hidden rounded-xl',
+          'border-border-default bg-panel-2 text-fg-secondary border text-center',
+          placeholderVariant === 'fill' ? 'h-full min-h-50 w-full min-w-50' : 'w-148',
+          placeholderVariant === 'inline' && !(width && height) && 'h-40',
+          !isCompact && 'p-3',
+          className,
+        )}
+      >
+        <ImageOff className={cn('shrink-0', isCompact ? 'size-6' : 'size-8')} />
+        {!isCompact && name && (
+          <span className="text-fg max-w-full truncate text-sm font-medium">{name}</span>
+        )}
+        {!isCompact && <span className="text-xs">{message}</span>}
+      </div>
+    )
+  }
+
   if (error) {
     return (
       <div
@@ -330,11 +400,7 @@ export function MediaAttachment({
   if (!status) {
     return (
       <div role="status" aria-label={t('media_attachment.loading')} className={skeletonClass}>
-        {skeletonIcon && (
-          <span className="flex h-full w-full items-center justify-center">
-            <ImageIcon className={cn('text-fg-muted/40', skeletonIconSize)} aria-hidden="true" />
-          </span>
-        )}
+        <SkeletonContent icon={skeletonIcon} iconSize={skeletonIconSize} />
       </div>
     )
   }
@@ -479,11 +545,7 @@ export function MediaAttachment({
         style={skeletonStyle}
         className={skeletonClass}
       >
-        {showIcon && (
-          <span className="flex h-full w-full items-center justify-center">
-            <ImageIcon className={cn('text-fg-muted/40', skeletonIconSize)} aria-hidden="true" />
-          </span>
-        )}
+        <SkeletonContent icon={showIcon} iconSize={skeletonIconSize} />
       </div>
     )
   }

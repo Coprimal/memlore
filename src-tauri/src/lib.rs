@@ -462,6 +462,22 @@ pub fn run() {
                 });
             });
 
+            // Delete the HEIC previews of photos that are gone. Off the unlock
+            // path: it checks one row per preview.
+            if let Ok(cache_dir) = app.path().app_cache_dir() {
+                commands::heic_preview::set_preview_dir(&cache_dir);
+            }
+            let previews_app_handle = app.handle().clone();
+            app.handle().listen("app:unlocked", move |_event| {
+                let app = previews_app_handle.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    commands::heic_preview::sweep_after_unlock(
+                        &app.state::<AppState>(),
+                        commands::import::is_vault_on_disk,
+                    );
+                });
+            });
+
             if cfg!(debug_assertions) {
                 app.handle().plugin(
                     tauri_plugin_log::Builder::default()
@@ -803,6 +819,7 @@ pub fn run() {
             commands::media::get_media_status,
             commands::media::read_media_bytes,
             commands::media::read_media_thumbnail_bytes,
+            commands::heic_preview::read_display_media_bytes,
             commands::media::export_media_to_path,
             commands::media::list_media_for_entry,
             commands::media::delete_media,

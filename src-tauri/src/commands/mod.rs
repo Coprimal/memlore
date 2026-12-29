@@ -14,6 +14,7 @@ pub mod export;
 pub mod fonts;
 pub mod gdrive;
 pub mod geocoding;
+pub mod heic_preview;
 pub mod import;
 pub(crate) mod import_media_rescue;
 pub mod invisible_lock;

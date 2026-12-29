@@ -200,6 +200,10 @@ openh264 = { version = "=0.9.10", default-features = false, features = ["libload
 openh264-sys2 = { version = "=0.9.10", default-features = false, features = ["libloading"] }
 # Unpacks that download. The default backend is pure Rust.
 bzip2 = "0.6"
+# Loads the system's libheif at run time for HEIC previews
+# (`commands::heic_preview`), so the app starts without it. Same version as the
+# `openh264` crate uses.
+libloading = "0.8"
 
 # Used by the CLI-provider subprocess runtime: `killpg(pgid, SIGTERM)` so
 # we reap grandchildren (e.g. `node` spawned by `claude`) on cancel.

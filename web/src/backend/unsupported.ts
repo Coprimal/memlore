@@ -270,6 +270,8 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   // The Linux desktop app's codec download.
   'download_openh264',
   'remove_openh264',
+  // The Linux desktop app's HEIC previews.
+  'read_display_media_bytes',
   // TODO(later): see docs/LATER.md - Reminders and notifications
   'create_reminder',
   'delete_reminder',
