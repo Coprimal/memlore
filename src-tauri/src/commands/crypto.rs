@@ -1020,10 +1020,16 @@ pub async fn confirm_first_time_setup(
 /// Matched in `RecoveryPassphraseConfirmScreen.tsx`.
 const OS_UNLOCK_SETUP_FAILED: &str = "OS_UNLOCK_SETUP_FAILED";
 
-/// Every os_kek failure of the engine names `os_kek`; a wrong word or a wrong
-/// password never does (`only_os_kek_failures_are_marked`).
+/// How the errors of the engine's `resolve_unlock_method_with_os_kek` start
+/// (`only_os_kek_failures_are_marked`).
+const OS_KEK_FAILURES: [&str; 3] = [
+    "os_kek unlock is not available",
+    "failed to generate os_kek",
+    "failed to wrap master under os_kek",
+];
+
 fn mark_os_unlock_failure(error: String) -> String {
-    if error.contains("os_kek") {
+    if OS_KEK_FAILURES.iter().any(|start| error.starts_with(start)) {
         format!("{OS_UNLOCK_SETUP_FAILED}: {error}")
     } else {
         error
@@ -5041,6 +5047,9 @@ mod tests {
         assert!(confirm(None, password).starts_with(OS_UNLOCK_SETUP_FAILED));
         assert!(!confirm(Some("not-a-word"), password).contains(OS_UNLOCK_SETUP_FAILED));
         assert!(!confirm(None, "wrong-password12").contains(OS_UNLOCK_SETUP_FAILED));
+        // Another failure that only mentions the os_kek is not this one.
+        let later = "Failed to write boot file: no os_kek_wrapped_master".to_string();
+        assert_eq!(mark_os_unlock_failure(later.clone()), later);
     }
 
     /// `confirm_first_time_setup_inner` rejects stale setup_id.

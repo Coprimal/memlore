@@ -666,7 +666,8 @@ in_session() {
   gnome-keyring-daemon --foreground $unlock --components=secrets \
     < <(printf memlore-test-keyring) >/dev/null &
   daemon=$!
-  trap '\''kill "$daemon" 2>/dev/null || true'\'' EXIT
+  # Wait for it: session 3 reuses the runtime dir of session 2.
+  trap '\''kill "$daemon" 2>/dev/null || true; wait "$daemon" 2>/dev/null || true'\'' EXIT
   i=0
   until dbus-send --session --print-reply --dest=org.freedesktop.DBus / \
     org.freedesktop.DBus.NameHasOwner string:org.freedesktop.secrets | grep -q "boolean true"; do
@@ -709,7 +710,7 @@ do_test_keyring() {
   # A filter that matches nothing also exits 0, so count what ran.
   passed="$(sed -n 's/^test result: ok\. \([0-9]*\) passed.*/\1/p' "$log" | awk '{ n += $1 } END { print n + 0 }')"
   [ "$rc" -eq 0 ] || die "test-keyring failed in $role_name (exit $rc); full log: \"$log\""
-  [ "$passed" -ge 4 ] || die "test-keyring ran only $passed test(s), expected at least 4; full log: \"$log\""
+  [ "$passed" -ge 5 ] || die "test-keyring ran only $passed test(s), expected at least 5; full log: \"$log\""
   say "==> keyring tests: $passed passed"
   vm_finish
   say "LINUX OK test-keyring $arch"

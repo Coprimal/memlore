@@ -184,16 +184,23 @@ impl SecretServiceStore {
 
     async fn retrieve_item(&self) -> Result<Zeroizing<Vec<u8>>, OsKekError> {
         let service = self.connect().await?;
-        match self.find(&service).await?.as_slice() {
-            [] => Err(self.confirm_missing(&service).await),
+        let found = self.find(&service).await?;
+        if found.is_empty() {
+            return Err(self.confirm_missing(&service).await);
+        }
+        let mut ours = Vec::new();
+        for item in found {
+            self.unlock_item(&item).await?;
+            if self.is_ours(&item).await? {
+                ours.push(item);
+            }
+        }
+        match ours.as_slice() {
+            // Not `NotFound`: that would turn keyring unlock off for good.
+            [] => Err(OsKekError::Other(
+                "the item in the system keyring has other attributes".to_string(),
+            )),
             [item] => {
-                self.unlock_item(item).await?;
-                // Not `NotFound`: that would turn keyring unlock off for good.
-                if !self.is_ours(item).await? {
-                    return Err(OsKekError::Other(
-                        "the item in the system keyring has other attributes".to_string(),
-                    ));
-                }
                 let secret = item.get_secret().await.map_err(map_error)?;
                 Ok(Zeroizing::new(secret))
             }
@@ -203,31 +210,31 @@ impl SecretServiceStore {
         }
     }
 
-    /// The only source of `NotFound`: a default keyring exists, no keyring is
-    /// locked, and a search made after that check finds nothing. A locked one
-    /// is `Cancelled` and stays locked: it shows nothing of ours, and unlocking
-    /// it would open the user's other secrets to every app.
+    /// The only source of `NotFound`: a default keyring exists, and a search
+    /// finds nothing while no keyring is locked, neither before nor after it. A
+    /// locked one is `Cancelled` and stays locked: no item in it has our service
+    /// and account (`retrieve_item` unlocks for any that has, ours or not), and
+    /// unlocking it would open the user's other secrets to every app.
     async fn confirm_missing(&self, service: &SecretService<'_>) -> OsKekError {
         // Without a default keyring the store is not set up (or did not load its
         // keyrings), so an empty search proves nothing.
-        match service.get_default_collection().await {
+        let default = match service.get_default_collection().await {
             Err(Error::NoResult) => return OsKekError::Unavailable,
             Err(e) => return map_error(e),
-            Ok(_) => {}
-        }
-        let all_unlocked = async {
-            for collection in service.get_all_collections().await? {
-                collection.ensure_unlocked().await?;
-            }
-            Ok(())
+            Ok(collection) => collection,
         };
-        if let Err(e) = all_unlocked.await {
-            return map_error(e);
+        if let Err(e) = ensure_all_unlocked(service, &default).await {
+            return e;
         }
         // Again: a keyring unlocked since the first search may have hidden it.
         match self.find(service).await {
-            Ok(items) if items.is_empty() => OsKekError::NotFound,
-            Ok(_) => OsKekError::Cancelled,
+            Ok(items) if items.is_empty() => {}
+            Ok(_) => return OsKekError::Cancelled,
+            Err(e) => return e,
+        }
+        // Again: a keyring locked during that search may have hidden it.
+        match ensure_all_unlocked(service, &default).await {
+            Ok(()) => OsKekError::NotFound,
             Err(e) => e,
         }
     }
@@ -246,8 +253,21 @@ impl SecretServiceStore {
         // Everywhere, not only here: after a change of default keyring the old
         // item would be a second match, which `retrieve` refuses.
         self.delete_matches(&service).await?;
-        self.prompted(collection.create_item(LABEL, self.attributes(), kek, true, CONTENT_TYPE))
+        let item = self
+            .prompted(collection.create_item(LABEL, self.attributes(), kek, true, CONTENT_TYPE))
             .await?;
+        // A service that drops an attribute (`xdg:schema`) would keep a key that
+        // `retrieve` refuses and `delete_matches` leaves behind.
+        let ours = self.is_ours(&item).await;
+        if !matches!(ours, Ok(true)) {
+            if let Err(e) = self.prompted(item.delete()).await {
+                log::warn!("system keyring: the unusable new item could not be deleted: {e}");
+            }
+            ours?;
+            return Err(OsKekError::Other(
+                "the system keyring did not keep the item's attributes".to_string(),
+            ));
+        }
         Ok(())
     }
 
@@ -255,6 +275,19 @@ impl SecretServiceStore {
         let service = self.connect().await?;
         self.delete_matches(&service).await
     }
+}
+
+/// Fails with `Cancelled` when a keyring is locked, without a prompt. The
+/// default one is checked on its own: the list may be empty or lack it.
+async fn ensure_all_unlocked(
+    service: &SecretService<'_>,
+    default: &Collection<'_>,
+) -> Result<(), OsKekError> {
+    default.ensure_unlocked().await.map_err(map_error)?;
+    for collection in service.get_all_collections().await.map_err(map_error)? {
+        collection.ensure_unlocked().await.map_err(map_error)?;
+    }
+    Ok(())
 }
 
 /// Runs `operation` to its end on its own thread: callers may be tokio
@@ -415,6 +448,35 @@ mod tests {
         dev.remove().unwrap();
         assert_eq!(prod.retrieve().unwrap().as_slice(), KEK);
         prod.remove().unwrap();
+    }
+
+    /// Another program's item with our service and account must not hide our
+    /// key, and must not read as "no key", which would turn the unlock off.
+    #[test]
+    #[ignore = "needs a throwaway keyring: linux.sh aarch64 test-keyring"]
+    fn foreign_items_are_neither_ours_nor_missing() {
+        let store = keyring_store("com.memlore.test.foreign");
+        run(|| async {
+            let service = store.connect().await?;
+            let collection = service.get_default_collection().await.map_err(map_error)?;
+            let attributes = HashMap::from([
+                (SERVICE_ATTRIBUTE, store.service),
+                (ACCOUNT_ATTRIBUTE, KEYCHAIN_ACCOUNT),
+                ("xdg:schema", "org.example.Other"),
+            ]);
+            collection
+                .create_item("Other", attributes, b"other", false, CONTENT_TYPE)
+                .await
+                .map(drop)
+                .map_err(map_error)
+        })
+        .unwrap();
+
+        assert!(matches!(store.retrieve(), Err(OsKekError::Other(_))));
+        store.store(&KEK).unwrap();
+        assert_eq!(store.retrieve().unwrap().as_slice(), KEK);
+        store.remove().unwrap();
+        assert!(matches!(store.retrieve(), Err(OsKekError::Other(_))));
     }
 
     /// `NotFound` here would make the engine delete the user's key.
