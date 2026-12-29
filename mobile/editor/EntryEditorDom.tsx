@@ -25,6 +25,7 @@ import {
   resetMedia,
   type MediaHost,
   type MediaLabels,
+  type MediaSize,
 } from './mediaNodeView'
 import { schemaDifferences, snapshotSchema } from './schemaSnapshot'
 
@@ -173,6 +174,8 @@ interface Props {
   openMedia?: (mediaId: string) => Promise<void>
   /** Read once, when the editor mounts; English when absent. */
   mediaLabels?: MediaLabels
+  /** The stored sizes by media id: each box has its shape before its picture comes. */
+  mediaSizes?: Record<string, MediaSize>
   /** Without it, media nodes use shades of the text colour and square corners. */
   mediaTheme?: MediaTheme
   /** Applied live: an appearance switch restyles the open entry. */
@@ -218,6 +221,7 @@ export default function EntryEditorDom({
   loadMedia,
   openMedia,
   mediaLabels,
+  mediaSizes,
   mediaTheme,
   editorTheme,
   mediaEpoch,
@@ -239,6 +243,8 @@ export default function EntryEditorDom({
   onRestoredRef.current = onRestored
   const onActivityRef = useRef(onActivity)
   onActivityRef.current = onActivity
+  const mediaSizesRef = useRef(mediaSizes)
+  mediaSizesRef.current = mediaSizes
   /** Saves now what the debounce would save later; a no-op when read-only. */
   const flushRef = useRef<() => Promise<void>>(() => Promise.resolve())
   /** Runs a toolbar command; a no-op until the editable editor exists. */
@@ -291,7 +297,12 @@ export default function EntryEditorDom({
     const onCreate = (editable: boolean) => () =>
       void fonts.then(() => onReadyRef.current(editable))
     // No refs: a native action is a proxy that finds the current prop by name.
-    const media: MediaHost = { loadMedia, openMedia, labels: mediaLabels }
+    const media: MediaHost = {
+      loadMedia,
+      openMedia,
+      labels: mediaLabels,
+      sizeOf: (mediaId) => mediaSizesRef.current?.[mediaId],
+    }
     const doc = new Y.Doc()
     let safe = schemaDifferences(desktopSchemaSnapshot(), mobileSchemaSnapshot()).length === 0
     try {

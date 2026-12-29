@@ -71,7 +71,7 @@ const NO_ROWS: EntryRow[] = [];
  * (`markEntryListsDirty`) are never returned (fail closed): `rows` is empty,
  * `total` null and `loading` true until a read in the current state succeeds,
  * or empty with `error` when it failed. The same goes for rows read for
- * another `journalId`.
+ * another `journalId`. `view` names that state: it changes with each of them.
  */
 export function useEntries(journalId: string | null) {
   const vault = useVault();
@@ -226,6 +226,7 @@ export function useEntries(journalId: string | null) {
   // Read before the last lock change, or for another journal: never shown.
   const stale = readIn !== lockState;
   return {
+    view: lockState,
     rows: stale ? NO_ROWS : rows,
     total: stale ? null : total,
     hasMore: stale ? false : hasMore,

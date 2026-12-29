@@ -6,7 +6,7 @@ import {
   useRouter,
 } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActionSheetIOS,
   Alert,
@@ -167,6 +167,11 @@ export default function EntryScreen() {
   const actions = useEntryActions(id, entry.detail);
   const media = useEntryMedia(id);
   const editorMedia = useEditorMedia(media);
+  const inlineMedia = entry.detail?.inlineMedia;
+  const mediaSizes = useMemo(
+    () => Object.fromEntries((inlineMedia ?? []).map((item) => [item.mediaId, item])),
+    [inlineMedia],
+  );
   const editorTheme = useEditorTheme();
   // The current one: a list read for an older lock state is dropped, and an
   // open can outlast a reveal or re-lock.
@@ -1041,6 +1046,7 @@ export default function EntryScreen() {
                   onRestored={onRestored}
                   onActivity={onEditorActivity}
                   {...editorMedia}
+                  mediaSizes={mediaSizes}
                   editorTheme={editorTheme}
                   openMedia={openMedia}
                   readOnly={false}
@@ -1050,6 +1056,7 @@ export default function EntryScreen() {
               {overlay ? (
                 <EntryPlaceholder
                   body={body}
+                  media={inlineMedia}
                   style={StyleSheet.absoluteFill}
                   onPress={() => {
                     pendingFocus.current = true;

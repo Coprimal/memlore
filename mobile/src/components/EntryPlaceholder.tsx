@@ -1,6 +1,10 @@
 import { Fragment } from 'react';
-import { Pressable, type StyleProp, Text, type ViewStyle } from 'react-native';
+import { Pressable, type StyleProp, Text, View, type ViewStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+
+import { mediaRatio } from '@/editor/mediaShape';
+import type { InlineMedia } from '@/modules/memlore-core';
+import { t } from '@/src/i18n';
 
 /** About how much `content_text` the placeholder shows: a screenful and then some. */
 const BODY_LIMIT = 4000;
@@ -21,13 +25,16 @@ export function placeholderBody(text: string): string {
 /**
  * The native stand-in for an entry's body: its plain text with the editor's
  * metrics (mobile/editor/editorCss.ts: its padding, its font, 1em between
- * paragraphs), so the editor can replace it without a jump. Not scrollable:
- * the text is clipped. `style` lets a screen lay it over the editor
- * (`StyleSheet.absoluteFill`); `onPress` gets a tap on it (the screen focuses
- * the editor once it is ready).
+ * paragraphs), so the editor can replace it without a jump. Its inline media
+ * are empty boxes of the shape the editor gives them (mediaNodeView.ts), so the
+ * text under them stays where it is too. Not scrollable: the text is clipped.
+ * `style` lets a screen lay it over the editor (`StyleSheet.absoluteFill`);
+ * `onPress` gets a tap on it (the screen focuses the editor once it is ready).
  */
 export function EntryPlaceholder(props: {
   body: string | null;
+  /** Where they stand between the lines of `body`, in order. */
+  media?: InlineMedia[];
   style?: StyleProp<ViewStyle>;
   onPress?: () => void;
 }) {
@@ -40,25 +47,64 @@ export function EntryPlaceholder(props: {
       onPress={props.onPress}
       style={[styles.root, props.style]}
     >
-      {props.body ? (
-        // Each line of `content_text` is a paragraph. One text for them all: a
-        // text of its own rounds its height up, which adds up down the page.
-        <Text style={styles.text}>
-          {props.body.split('\n').map((line, index) => (
-            <Fragment key={index}>
-              {index > 0 ? (
-                <>
-                  {'\n'}
-                  <Text style={styles.gap}>{'\n'}</Text>
-                </>
-              ) : null}
-              {line}
-            </Fragment>
-          ))}
-        </Text>
-      ) : null}
+      <View style={styles.page}>
+        {blocksOf(props.body ?? '', props.media ?? []).map((block, index) => {
+          const first = index === 0;
+          if (typeof block === 'string') {
+            return (
+              <Text key={index} style={[styles.text, !first && styles.textAfterMedia]}>
+                {block.split('\n').map((line, row) => (
+                  <Fragment key={row}>
+                    {row > 0 ? (
+                      <>
+                        {'\n'}
+                        <Text style={styles.gap}>{'\n'}</Text>
+                      </>
+                    ) : null}
+                    {line}
+                  </Fragment>
+                ))}
+              </Text>
+            );
+          }
+          return block.node === 'audio' ? (
+            <View key={index} style={[styles.audio, !first && styles.afterBlock]}>
+              <Text style={styles.audioLabel}>{t('nav:media_gallery.badge.audio')}</Text>
+            </View>
+          ) : (
+            <View
+              key={index}
+              style={[
+                styles.picture,
+                !first && styles.afterBlock,
+                { aspectRatio: mediaRatio(block.node, block.width, block.height) },
+              ]}
+            />
+          );
+        })}
+      </View>
     </Pressable>
   );
+}
+
+/**
+ * The body cut at its media: each line of `content_text` is a paragraph, and
+ * the lines between two media stay one text (a text of its own rounds its
+ * height up, which adds up down the page). Media past the end of a cut body
+ * are left out.
+ */
+function blocksOf(body: string, media: InlineMedia[]): (string | InlineMedia)[] {
+  const lines = body === '' ? [] : body.split('\n');
+  const blocks: (string | InlineMedia)[] = [];
+  let from = 0;
+  for (const item of media) {
+    if (item.line > lines.length) break;
+    if (item.line > from) blocks.push(lines.slice(from, item.line).join('\n'));
+    blocks.push(item);
+    from = Math.max(from, item.line);
+  }
+  if (from < lines.length) blocks.push(lines.slice(from).join('\n'));
+  return blocks;
 }
 
 const styles = StyleSheet.create((theme) => ({
@@ -69,11 +115,13 @@ const styles = StyleSheet.create((theme) => ({
   },
   // Absolute, so it can be taller than the box: laid out within it, the lines
   // at the cut lose the gaps between paragraphs.
-  text: {
+  page: {
     position: 'absolute',
     top: 12,
     left: theme.space(5),
     right: theme.space(5),
+  },
+  text: {
     ...theme.type.prose,
     // The editor has them off (TipTap's base style).
     fontVariant: ['no-common-ligatures'],
@@ -82,5 +130,30 @@ const styles = StyleSheet.create((theme) => ({
   // An empty line 1em high.
   gap: {
     lineHeight: theme.type.prose.fontSize,
+  },
+  // The editor's margins, collapsed: 1em above a paragraph, 12 px above media.
+  textAfterMedia: {
+    marginTop: theme.type.prose.fontSize,
+  },
+  afterBlock: {
+    marginTop: 12,
+  },
+  picture: {
+    width: '100%',
+    borderRadius: theme.radii.sm,
+    backgroundColor: theme.colors.surfaceControl,
+  },
+  audio: {
+    alignSelf: 'flex-start',
+    paddingVertical: 8,
+    paddingHorizontal: 16,
+    borderRadius: theme.radii.sm,
+    backgroundColor: theme.colors.surfaceControl,
+  },
+  audioLabel: {
+    ...theme.type.preview,
+    // The editor's 1.5 line.
+    lineHeight: 22.5,
+    color: theme.colors.fgSecondary,
   },
 }));

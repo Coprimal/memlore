@@ -103,6 +103,16 @@ impl From<db::Media> for EntryMediaFfi {
     }
 }
 
+/// The most ids one [`MemloreEngine::entry_thumbs`] call takes.
+const MAX_THUMB_ENTRIES: usize = 50;
+
+/// The media item that pictures an entry in the list.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EntryThumbFfi {
+    pub entry_id: String,
+    pub media_id: String,
+}
+
 /// The files of one media item that are on this device now.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct MediaPreviewFfi {
@@ -275,6 +285,36 @@ impl MemloreEngine {
             require_listed_entry(conn, scope, &entry_id)?;
             let media = db::get_media_for_entry(conn, &entry_id).map_err(|e| io(e.to_string()))?;
             Ok(media.into_iter().map(EntryMediaFfi::from).collect())
+        })
+    }
+
+    /// The first image or video of each entry in `entry_ids` (at most 50,
+    /// else `Format`), for the list's thumbnails. An entry without one is
+    /// left out, and so is every id [`Self::get_entry`] would refuse: no
+    /// error says which. An SVG counts as a file, as in the preview: it is
+    /// never drawn.
+    pub fn entry_thumbs(&self, entry_ids: Vec<String>) -> Result<Vec<EntryThumbFfi>, MemloreError> {
+        self.with_scope(|conn, scope| {
+            if entry_ids.len() > MAX_THUMB_ENTRIES {
+                return Err(format_err("too many entries in one thumbnail call"));
+            }
+            let mut thumbs = Vec::new();
+            for entry_id in entry_ids {
+                match require_listed_entry(conn, scope, &entry_id) {
+                    Ok(_) => {}
+                    Err(MemloreError::NotFound | MemloreError::SecondLockRequired) => continue,
+                    Err(e) => return Err(e),
+                }
+                let media =
+                    db::get_media_for_entry(conn, &entry_id).map_err(|e| io(e.to_string()))?;
+                if let Some(first) = media.into_iter().find(|m| is_pictured(&m.file_type)) {
+                    thumbs.push(EntryThumbFfi {
+                        entry_id,
+                        media_id: first.id,
+                    });
+                }
+            }
+            Ok(thumbs)
         })
     }
 
@@ -1028,6 +1068,13 @@ fn cache_extension(file_name: &str) -> String {
     }
 }
 
+/// An image or a video the phone can draw a picture of (`MediaBridge.kind`).
+fn is_pictured(file_type: &str) -> bool {
+    let file_type = file_type.to_ascii_lowercase();
+    file_type.starts_with("video/")
+        || (file_type.starts_with("image/") && !file_type.starts_with("image/svg"))
+}
+
 /// What kind of error `e` is: its text can hold a path.
 fn sync_error_kind(e: &SyncError) -> &'static str {
     match e {
@@ -1204,6 +1251,70 @@ pub(crate) mod tests {
         assert_eq!(read(), (true, Some(file.to_string_lossy().into_owned())));
         std::fs::remove_file(&file).unwrap();
         assert_eq!(read(), (false, None));
+    }
+
+    /// The list asks for the thumbnails of many entries at once: an entry it
+    /// does not show readably (locked while hidden or covered, invisible with
+    /// its vault closed) and an unknown id yield no row, never a media id and
+    /// never an error for the others.
+    #[test]
+    fn entry_thumbs_leaves_out_every_entry_the_list_does_not_show_readably() {
+        let (dir, engine) = unlocked_engine();
+        let add = |title: &str| entry_with_media(&engine, title, &dir.path().join(title));
+        let listed = add("listed");
+        let locked = add("locked");
+        let invisible = add("invisible");
+        engine
+            .set_second_lock_password(SECOND_LOCK_PASSWORD.to_string())
+            .unwrap();
+        engine.set_entry_locked(locked.0.clone(), true).unwrap();
+        engine
+            .open_invisible_vault("vault-a-pw".to_string())
+            .unwrap();
+        engine
+            .set_entry_invisible(invisible.0.clone(), true)
+            .unwrap();
+
+        let thumbs = || -> Vec<(String, String)> {
+            let ids = [&locked.0, &invisible.0, "no-such-entry", &listed.0];
+            engine
+                .entry_thumbs(ids.map(str::to_string).to_vec())
+                .unwrap()
+                .into_iter()
+                .map(|t| (t.entry_id, t.media_id))
+                .collect()
+        };
+        assert_eq!(
+            thumbs(),
+            [locked.clone(), invisible.clone(), listed.clone()],
+            "revealed, vault open"
+        );
+
+        engine.lock_second_lock();
+        engine.close_invisible_vault();
+        for show_existence in ["false", "true"] {
+            db::set_setting(
+                &engine.state.lock().unwrap(),
+                crate::SHOW_EXISTENCE_SETTING,
+                show_existence,
+            )
+            .unwrap();
+            assert_eq!(
+                thumbs(),
+                std::slice::from_ref(&listed),
+                "closed, show existence {show_existence}"
+            );
+        }
+
+        assert!(matches!(
+            engine.entry_thumbs(vec![listed.0.clone(); 51]),
+            Err(MemloreError::Format { .. })
+        ));
+        engine.lock().unwrap();
+        assert!(matches!(
+            engine.entry_thumbs(vec![listed.0]),
+            Err(MemloreError::Locked)
+        ));
     }
 
     /// A 6 x 4 PNG.

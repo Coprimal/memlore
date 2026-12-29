@@ -33,6 +33,46 @@ struct EntryMediaRecord: Record {
   }
 }
 
+/// `InlineMedia` in `index.ts`.
+struct InlineMediaRecord: Record {
+  @Field var mediaId: String = ""
+  /// `image` | `video` | `audio`.
+  @Field var node: String = ""
+  @Field var line: Int = 0
+  @Field var width: Int? = nil
+  @Field var height: Int? = nil
+
+  init() {}
+
+  init(_ media: InlineMediaFfi) {
+    mediaId = media.mediaId
+    node = media.node
+    line = Int(media.line)
+    width = media.width.map { Int(clamping: $0) }
+    height = media.height.map { Int(clamping: $0) }
+    // A video has no stored size: its poster has its shape.
+    if width == nil || height == nil, let path = media.thumbnailPath,
+      let size = MediaBridge.pixelSize(at: path)
+    {
+      width = size.width
+      height = size.height
+    }
+  }
+}
+
+/// `EntryThumb` in `index.ts`.
+struct EntryThumbRecord: Record {
+  @Field var entryId: String = ""
+  @Field var mediaId: String = ""
+
+  init() {}
+
+  init(_ thumb: EntryThumbFfi) {
+    entryId = thumb.entryId
+    mediaId = thumb.mediaId
+  }
+}
+
 /// `MediaPreview` in `index.ts`.
 struct MediaPreviewRecord: Record {
   @Field var dataUrl: String? = nil
@@ -71,6 +111,8 @@ enum MediaError: Error {
 enum MediaBridge {
   /// Longest edge of a picture for the editor, in pixels.
   private static let maxEdge = 1280
+  /// The same for a list thumbnail: a 56 pt square at 3x covered by a 16:9 picture.
+  private static let listMaxEdge = 300
   private static let jpegQuality = 0.8
 
   /// The extensions QuickLook may open: it picks its renderer from the
@@ -114,13 +156,44 @@ enum MediaBridge {
       result.source = "none"
       return result
     }
-    result.dataUrl = "data:image/jpeg;base64,\(picture.jpeg.base64EncodedString())"
+    result.dataUrl = dataUrl(picture)
     result.width = picture.width
     result.height = picture.height
     NSLog(
       "[MediaBridge] preview (%@): %ld x %ld, %ld bytes in %.0f ms", result.source, picture.width,
       picture.height, picture.jpeg.count, Date().timeIntervalSince(started) * 1000)
     return result
+  }
+
+  /// A small picture of an image or a video for a list row, only from the
+  /// files on this device: the list never fetches anything. The thumbnail
+  /// first, since it decodes much faster than an original.
+  static func localThumbnail(_ mediaId: String, engine: MemloreEngine) throws -> MediaPreviewRecord {
+    let media = try engine.mediaPreview(mediaId: mediaId)
+    let result = MediaPreviewRecord()
+    result.kind = kind(ofType: media.fileType)
+    guard result.kind == "image" || result.kind == "video" else { return result }
+    let original = result.kind == "image" ? media.filePath : nil
+    for (source, path) in [("thumbnail", media.thumbnailPath), ("file", original)] {
+      guard let path, let picture = picture(at: path, within: listMaxEdge) else { continue }
+      result.source = source
+      result.dataUrl = dataUrl(picture)
+      result.width = picture.width
+      result.height = picture.height
+      break
+    }
+    return result
+  }
+
+  /// The size of the image at `path`, from its header only.
+  static func pixelSize(at path: String) -> (width: Int, height: Int)? {
+    let options = [kCGImageSourceShouldCache: false] as CFDictionary
+    guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, options),
+      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, options) as? [CFString: Any],
+      let width = properties[kCGImagePropertyPixelWidth] as? Int,
+      let height = properties[kCGImagePropertyPixelHeight] as? Int
+    else { return nil }
+    return (width, height)
   }
 
   /// The full file, fetched when it is not here, if QuickLook may open it. A
@@ -158,17 +231,21 @@ enum MediaBridge {
     }
   }
 
-  /// Decodes the image at `path`, upright and at most `maxEdge` long, and
+  private static func dataUrl(_ picture: Picture) -> String {
+    "data:image/jpeg;base64,\(picture.jpeg.base64EncodedString())"
+  }
+
+  /// Decodes the image at `path`, upright and at most `longestEdge` long, and
   /// encodes it as JPEG. Nil when it is gone or is no image. A thumbnail goes
   /// through it too, so another device's bytes never reach the editor as is.
-  private static func picture(at path: String) -> Picture? {
+  private static func picture(at path: String, within longestEdge: Int = maxEdge) -> Picture? {
     let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
     let decodeOptions =
       [
         // Not the small thumbnail embedded in the file.
         kCGImageSourceCreateThumbnailFromImageAlways: true,
         kCGImageSourceCreateThumbnailWithTransform: true,
-        kCGImageSourceThumbnailMaxPixelSize: maxEdge,
+        kCGImageSourceThumbnailMaxPixelSize: longestEdge,
       ] as CFDictionary
     let encodeOptions =
       [

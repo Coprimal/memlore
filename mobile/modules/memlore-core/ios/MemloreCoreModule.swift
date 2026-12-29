@@ -513,6 +513,7 @@ struct EntryDetailRecord: Record {
   @Field var isInvisible: Bool = false
   @Field var contentText: String? = nil
   @Field var tags: [TagRecord] = []
+  @Field var inlineMedia: [InlineMediaRecord] = []
 
   init() {}
 
@@ -528,6 +529,7 @@ struct EntryDetailRecord: Record {
     isInvisible = entry.isInvisible
     contentText = entry.contentText
     tags = entry.tags.map { TagRecord($0) }
+    inlineMedia = entry.inlineMedia.map { InlineMediaRecord($0) }
   }
 }
 
@@ -1103,6 +1105,12 @@ public class MemloreCoreModule: Module {
       try withEngine { engine in try Int(clamping: engine.journalEntryCount(id: id)) }
     }.runOnQueue(engineQueue)
 
+    AsyncFunction("listedEntryCount") { (journalId: String) throws -> Int in
+      try withEngine { engine in
+        try Int(clamping: engine.listedEntryCount(journalId: journalId))
+      }
+    }.runOnQueue(engineQueue)
+
     AsyncFunction("deleteJournal") { (id: String) throws in
       try withEngine { engine in try engine.deleteJournal(id: id) }
     }.runOnQueue(engineQueue)
@@ -1154,6 +1162,28 @@ public class MemloreCoreModule: Module {
         try engine.listEntryMedia(entryId: entryId).map { EntryMediaRecord($0) }
       }
     }.runOnQueue(engineQueue)
+
+    AsyncFunction("entryThumbs") { (entryIds: [String]) throws -> [EntryThumbRecord] in
+      try withEngine { engine in
+        try engine.entryThumbs(entryIds: entryIds).map { EntryThumbRecord($0) }
+      }
+    }.runOnQueue(engineQueue)
+
+    AsyncFunction("localThumbnail") { (mediaId: String, promise: Promise) in
+      MainActor.assumeIsolated {
+        let dismissals = DeviceSecurity.dismissalCount
+        onMediaQueue(previewQueue, promise) { engine in
+          let thumbnail = try MediaBridge.localThumbnail(mediaId, engine: engine)
+          DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+              // As for `mediaPreview`.
+              if DeviceSecurity.dismissalCount != dismissals { thumbnail.removePicture() }
+              promise.resolve(thumbnail)
+            }
+          }
+        }
+      }
+    }.runOnQueue(.main)
 
     AsyncFunction("mediaPreview") { (mediaId: String, promise: Promise) in
       MainActor.assumeIsolated {

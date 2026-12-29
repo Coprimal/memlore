@@ -43,10 +43,12 @@ use crate::media::MediaFetches;
 use crate::sync::{MobileCredentialStore, MobileScheduler, SyncReport};
 
 pub use drive::{ConnectOutcomeFfi, DriveConnectStartFfi, DriveStatusFfi};
-pub use entries::{EntryDetailFfi, EntryPageFfi, EntryRowFfi, TrashRowFfi};
+pub use entries::{EntryDetailFfi, EntryPageFfi, EntryRowFfi, InlineMediaFfi, TrashRowFfi};
 pub use icloud::{FileReadyFfi, FolderAccess, FolderPrepareFfi};
 pub use locks::LockStateFfi;
-pub use media::{EntryMediaFfi, MediaFileFfi, MediaIngestPolicyFfi, MediaPreviewFfi};
+pub use media::{
+    EntryMediaFfi, EntryThumbFfi, MediaFileFfi, MediaIngestPolicyFfi, MediaPreviewFfi,
+};
 pub use organize::{JournalFfi, TagFfi};
 pub use search::{SearchFiltersFfi, SearchResultFfi};
 pub use sync::{SyncBlockedFfi, SyncObserver, SyncPhaseFfi, SyncStatusFfi};
@@ -61,6 +63,7 @@ mod locks;
 mod media;
 mod onboard;
 mod organize;
+mod outline;
 mod search;
 mod sync;
 mod templates;
@@ -2185,6 +2188,84 @@ mod tests {
             .open_invisible_vault(VAULT_B_PASSWORD.to_string())
             .unwrap();
         assert!(lists_secret(), "removing empty vaults removed a full one");
+    }
+
+    /// The Journals tab's count is what the Entries tab lists for that
+    /// journal: locked entries only while shown (Covered or Revealed, and not
+    /// Revealed any more once the verifier is gone), invisible ones only while
+    /// their vault is open, trashed ones never. A journal the list refuses is
+    /// refused the same way.
+    #[test]
+    fn listed_entry_count_follows_the_lists_view() {
+        let (_dir, engine) = unlocked_engine();
+        let f = locked_fixture(&engine);
+        let secret = engine.create_entry("Secret".to_string(), None).unwrap();
+        engine
+            .open_invisible_vault(VAULT_A_PASSWORD.to_string())
+            .unwrap();
+        engine.set_entry_invisible(secret, true).unwrap();
+        let expect = |count: u64, state: &str| {
+            assert_eq!(
+                engine.listed_entry_count(f.home.clone()).unwrap(),
+                count,
+                "{state}"
+            );
+            let listed = engine.list_entries(Some(f.home.clone()), 1).unwrap();
+            assert_eq!(listed.total, count, "{state}: the list");
+        };
+        let refusal = |journal: &str| {
+            let count = engine.listed_entry_count(journal.to_string());
+            let list = engine.list_entries(Some(journal.to_string()), 1);
+            assert_eq!(
+                format!("{:?}", count.as_ref().err()),
+                format!("{:?}", list.err()),
+                "{journal}: refused unlike the list"
+            );
+            count.err()
+        };
+
+        expect(2, "Hidden, vault open");
+        engine.close_invisible_vault();
+        expect(1, "Hidden, vault closed");
+        assert!(matches!(
+            refusal(&f.locked_journal),
+            Some(MemloreError::NotFound)
+        ));
+
+        db::set_setting(
+            &engine.state.lock().unwrap(),
+            SHOW_EXISTENCE_SETTING,
+            "true",
+        )
+        .unwrap();
+        expect(2, "Covered");
+        assert!(matches!(
+            refusal(&f.locked_journal),
+            Some(MemloreError::SecondLockRequired)
+        ));
+
+        db::set_setting(
+            &engine.state.lock().unwrap(),
+            SHOW_EXISTENCE_SETTING,
+            "false",
+        )
+        .unwrap();
+        assert!(engine
+            .unlock_second_lock(SECOND_LOCK_PASSWORD.to_string())
+            .unwrap());
+        expect(2, "Revealed");
+        assert_eq!(
+            engine.listed_entry_count(f.locked_journal.clone()).unwrap(),
+            1,
+            "Revealed: the locked journal"
+        );
+
+        db::clear_second_lock_verifier(&engine.state.lock().unwrap()).unwrap();
+        expect(1, "no verifier");
+        assert!(matches!(
+            refusal("no-such-journal"),
+            Some(MemloreError::NotFound)
+        ));
     }
 
     /// A version is only taken of a doc with text (the birth doc is blank),

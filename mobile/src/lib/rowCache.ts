@@ -1,4 +1,5 @@
 import type { EntryRow } from '@/modules/memlore-core';
+import { dropThumbs, setThumb } from './thumbCache';
 
 // Every row a list or an entry read has seen, by id: the entry screen shows its
 // title and preview at once from here, before `getEntry` answers. Cleared and
@@ -26,21 +27,24 @@ export function putCachedRow(row: EntryRow): void {
 
 export function removeCachedRow(id: string): void {
   rows.delete(id);
+  setThumb(id, null);
 }
 
 /**
- * A second-lock reveal or an invisible vault ended: drop every row, but keep
- * taking plain ones while the vault stays unlocked. Never reopens the cache,
- * so it is safe when the vault locked in the same tick.
+ * A second-lock reveal or an invisible vault ended: drop every row and
+ * thumbnail (which can be a locked or invisible entry's), but keep taking plain
+ * rows while the vault stays unlocked. Never reopens the cache, so it is safe
+ * when the vault locked in the same tick.
  */
 export function dropCachedRows(): void {
   rows.clear();
+  dropThumbs();
 }
 
-/** The vault locked: drop every row and take no new ones. */
+/** The vault locked: drop every row and thumbnail and take no new ones. */
 export function clearRowCache(): void {
   open = false;
-  rows.clear();
+  dropCachedRows();
 }
 
 /** The vault unlocked: rows can be cached again. */

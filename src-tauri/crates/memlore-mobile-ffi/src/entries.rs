@@ -5,6 +5,8 @@
 //! Covered lists them redacted by the engine (no title, preview or other
 //! content), Revealed shows them.
 
+use std::path::Path;
+
 use memlore_engine::db::{self, EntrySort, EntryTimeRange, LockFilter};
 use memlore_engine::ops::entries::{
     create_entry_impl, empty_trash_impl, list_trashed_entries_impl, move_entry_to_journal_impl,
@@ -14,11 +16,13 @@ use memlore_engine::ops::entries::{
 };
 use memlore_engine::ops::guards::validate_emotion;
 use memlore_engine::sync::engine::reset_session_own_cloud_reconciled;
+use memlore_engine::yjs_doc::extract_structure_dump;
 
 use crate::organize::TagFfi;
+use crate::outline::media_slots;
 use crate::{
     format_err, io, list_page, require_listed_entry, require_listed_journal, MemloreEngine,
-    MemloreError,
+    MemloreError, Scope,
 };
 
 /// One row of the entries list.
@@ -84,6 +88,24 @@ pub struct EntryDetailFfi {
     pub is_invisible: bool,
     pub content_text: Option<String>,
     pub tags: Vec<TagFfi>,
+    /// In the document's order.
+    pub inline_media: Vec<InlineMediaFfi>,
+}
+
+/// One of the entry's inline media, where its text shows it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct InlineMediaFfi {
+    pub media_id: String,
+    /// The editor's node: `image`, `video` or `audio`.
+    pub node: String,
+    /// How many lines of `content_text` come before it.
+    pub line: u32,
+    /// Pixels, when they are known (never for a video).
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    /// The thumbnail on this device, for the shape of a media item without a
+    /// stored size.
+    pub thumbnail_path: Option<String>,
 }
 
 /// One row of Trash.
@@ -111,22 +133,7 @@ impl MemloreEngine {
     ) -> Result<EntryPageFfi, MemloreError> {
         self.with_scope(|conn, scope| {
             let paged = match journal_id.as_deref() {
-                Some(journal_id) => {
-                    require_listed_journal(conn, scope, journal_id)?;
-                    db::list_entries_paged_with_locked_view(
-                        conn,
-                        journal_id,
-                        EntrySort::Newest,
-                        EntryTimeRange::All,
-                        None,
-                        1,
-                        page,
-                        scope.view,
-                        scope.vault.as_deref(),
-                        LockFilter::All,
-                    )
-                    .map_err(|e| io(e.to_string()))?
-                }
+                Some(journal_id) => journal_page(conn, scope, journal_id, page)?,
                 None => list_page(conn, scope, page)?,
             };
             let total = u64::from(paged.total);
@@ -138,7 +145,16 @@ impl MemloreEngine {
         })
     }
 
-    /// One listed entry with its plain text and tags; anything the list does
+    /// How many entries [`Self::list_entries`] lists for a journal now (its
+    /// `total`), refused like it. For captions; the delete confirmation has
+    /// [`Self::journal_entry_count`].
+    pub fn listed_entry_count(&self, journal_id: String) -> Result<u64, MemloreError> {
+        self.with_scope(|conn, scope| {
+            Ok(u64::from(journal_page(conn, scope, &journal_id, 1)?.total))
+        })
+    }
+
+    /// One listed entry with its plain text, tags and inline media; anything the list does
     /// not show is `NotFound`, a redacted (Covered) one `SecondLockRequired`.
     pub fn get_entry(&self, id: String) -> Result<EntryDetailFfi, MemloreError> {
         self.with_scope(|conn, scope| {
@@ -156,6 +172,7 @@ impl MemloreEngine {
                 is_invisible: e.is_invisible,
                 content_text: e.content_text,
                 tags: tags.into_iter().map(TagFfi::from).collect(),
+                inline_media: inline_media(conn, &id)?,
             })
         })
     }
@@ -315,6 +332,67 @@ impl MemloreEngine {
         }
         Ok(u32::try_from(purged).unwrap_or(u32::MAX))
     }
+}
+
+/// One page of a listed journal's entries, for the view and the open vault of
+/// `scope`.
+fn journal_page(
+    conn: &rusqlite::Connection,
+    scope: &Scope,
+    journal_id: &str,
+    page: u32,
+) -> Result<db::PagedResult<db::Entry>, MemloreError> {
+    require_listed_journal(conn, scope, journal_id)?;
+    db::list_entries_paged_with_locked_view(
+        conn,
+        journal_id,
+        EntrySort::Newest,
+        EntryTimeRange::All,
+        None,
+        1,
+        page,
+        scope.view,
+        scope.vault.as_deref(),
+        LockFilter::All,
+    )
+    .map_err(|e| io(e.to_string()))
+}
+
+/// The entry's own inline media that its document shows, in its order. The
+/// document is read only when the entry has some. Call it behind the entry's
+/// gate.
+fn inline_media(
+    conn: &rusqlite::Connection,
+    entry_id: &str,
+) -> Result<Vec<InlineMediaFfi>, MemloreError> {
+    let media = db::get_media_for_entry_filtered(conn, entry_id, Some("inline"))
+        .map_err(|e| io(e.to_string()))?;
+    if media.is_empty() {
+        return Ok(Vec::new());
+    }
+    let doc = db::get_entry_content(conn, entry_id).map_err(|e| io(e.to_string()))?;
+    let slots = doc
+        .as_deref()
+        .and_then(extract_structure_dump)
+        .map(|dump| media_slots(&dump))
+        .unwrap_or_default();
+    Ok(slots
+        .into_iter()
+        .filter_map(|slot| {
+            let item = media.iter().find(|m| m.id == slot.media_id)?;
+            Some(InlineMediaFfi {
+                media_id: slot.media_id,
+                node: slot.node,
+                line: slot.line,
+                width: item.width,
+                height: item.height,
+                thumbnail_path: item
+                    .thumbnail_path
+                    .clone()
+                    .filter(|p| Path::new(p).is_file()),
+            })
+        })
+        .collect())
 }
 
 /// The trash impls refuse an id this Trash view does not list (missing,

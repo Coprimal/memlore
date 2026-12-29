@@ -1,11 +1,12 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, RefreshControl, SectionList, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { EntryRow, Template } from '@/modules/memlore-core';
 import { ActionButton } from '@/src/components/ActionButton';
+import { EntryThumb } from '@/src/components/EntryThumb';
 import { ErrorText } from '@/src/components/ErrorText';
 import { JournalPicker } from '@/src/components/JournalPicker';
 import { PasswordSheet } from '@/src/components/PasswordSheet';
@@ -17,11 +18,16 @@ import { IconButton } from '@/src/components/ui/IconButton';
 import { ScreenHeader } from '@/src/components/ui/ScreenHeader';
 import { useDelayed } from '@/src/hooks/useDelayed';
 import { useEntries } from '@/src/hooks/useEntries';
+import { useEntryThumb, useEntryThumbs } from '@/src/hooks/useEntryThumbs';
 import { useLockSession } from '@/src/hooks/useLockSession';
 import { useSync, useSyncRefresh } from '@/src/hooks/useSync';
 import { useJournals } from '@/src/hooks/useOrganize';
 import { activeLocale, t } from '@/src/i18n';
 import { type DayKey, groupByDay } from '@/src/lib/dayGroups';
+import { notedPreviewLines, notePreviewLines } from '@/src/lib/thumbCache';
+
+/** The lines a row's preview may take. */
+const PREVIEW_LINES = 2;
 
 const timeFormat = new Intl.DateTimeFormat(activeLocale, { hour: 'numeric', minute: '2-digit' });
 // The desktop's day labels (formatGroupDateLabel in src/lib/dates.ts).
@@ -77,6 +83,13 @@ export default function EntriesScreen() {
   // frame, while the close saves the open edits first.
   const [closingVault, setClosingVault] = useState(false);
   const vaultShown = session.vaultOpen && !closingVault;
+
+  // A covered row has no picture, and is never asked about.
+  const readable = useMemo(
+    () => list.rows.filter((row) => !row.isLocked || session.revealed),
+    [list.rows, session.revealed],
+  );
+  useEntryThumbs(readable, list.view);
 
   const now = new Date();
   // A locked row while not revealed is redacted by the engine (Covered). Under
@@ -374,6 +387,8 @@ function EntryListRow(props: {
 }) {
   const { theme } = useUnistyles();
   const { row } = props;
+  const thumb = useEntryThumb(row.id);
+  const preview = row.previewText;
   return (
     <Pressable
       testID={`entry-row-${props.index}`}
@@ -381,7 +396,9 @@ function EntryListRow(props: {
       onPress={props.onPress}
       style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
     >
-      <View style={[styles.rowBody, props.divided && styles.divider]}>
+      <View
+        style={[styles.rowBody, props.divided && styles.divider, thumb && styles.rowBodyPictured]}
+      >
         <View style={styles.rowTop}>
           <Text style={styles.title} numberOfLines={1}>
             {row.title?.trim() || t('nav:media_gallery.untitled')}
@@ -411,9 +428,16 @@ function EntryListRow(props: {
           )}
           <Text style={styles.time}>{timeFormat.format(row.entryDate * 1000)}</Text>
         </View>
-        {row.previewText ? (
-          <Text style={styles.preview} numberOfLines={2}>
-            {row.previewText}
+        {preview ? (
+          <Text
+            style={styles.preview}
+            // A picture narrows the text; one more line would change the row's height.
+            numberOfLines={(thumb && notedPreviewLines(row.id, preview)) || PREVIEW_LINES}
+            onTextLayout={(event) => {
+              if (!thumb) notePreviewLines(row.id, preview, event.nativeEvent.lines.length);
+            }}
+          >
+            {preview}
           </Text>
         ) : null}
         {props.journalName ? (
@@ -421,6 +445,7 @@ function EntryListRow(props: {
             {props.journalName}
           </Text>
         ) : null}
+        {thumb ? <EntryThumb key={thumb.mediaId} thumb={thumb} /> : null}
       </View>
     </Pressable>
   );
@@ -510,6 +535,10 @@ const styles = StyleSheet.create((theme) => ({
   rowBody: {
     gap: theme.space(1),
     paddingVertical: theme.space(3),
+  },
+  // Room for the picture, which is absolute.
+  rowBodyPictured: {
+    paddingRight: theme.space(14) + theme.space(3),
   },
   divider: {
     borderTopWidth: StyleSheet.hairlineWidth,

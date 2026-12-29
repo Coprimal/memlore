@@ -133,7 +133,7 @@ const loadTags = () => MemloreCore.listTags();
  */
 async function visibleEntryCount(id: string): Promise<number | null> {
   try {
-    return (await MemloreCore.listEntries(id, 1)).total;
+    return await MemloreCore.listedEntryCount(id);
   } catch {
     return null;
   }

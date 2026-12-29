@@ -1,6 +1,7 @@
 import type { NodeViewRenderer } from '@tiptap/core'
 
 import type { MediaPreview } from '../modules/memlore-core'
+import { mediaRatio, ratioOf } from './mediaShape'
 
 /**
  * How the mobile editor draws `image`, `video` and `audio` nodes: plain DOM,
@@ -38,14 +39,21 @@ export interface MediaHost {
   loadMedia?: (mediaId: string) => Promise<MediaPreview>
   openMedia?: (mediaId: string) => Promise<void>
   labels?: MediaLabels
+  /** The stored size of a media item, before its picture is there. */
+  sizeOf?: (mediaId: string) => MediaSize | undefined
+}
+
+/** Pixels; null when not known. */
+export interface MediaSize {
+  width: number | null
+  height: number | null
 }
 
 /** `opening` is not here: it can overlap any of these (see `open`). */
 type State = 'idle' | 'loading' | 'picture' | 'none' | 'error' | 'missing'
 
-/** The box's width / height, kept sane: the numbers come from another device. */
-const MIN_RATIO = 0.25
-const MAX_RATIO = 8
+/** A picture this close to the shape already reserved for it does not change it. */
+const SAME_SHAPE = 0.01
 /** A click this soon after a handled tap is that tap's synthetic click. */
 const TAP_CLICK_DEDUPE_MS = 1000
 
@@ -136,13 +144,24 @@ export function mediaNodeView(host: MediaHost): NodeViewRenderer {
     }
 
     let sized = false
+    let ratio = mediaRatio(type, null, null)
+    const setRatio = (next: number) => {
+      if (Math.abs(next / ratio - 1) < SAME_SHAPE) return
+      ratio = next
+      dom.style.aspectRatio = String(next)
+    }
     /** Reserves the media's shape, once. Not its width: a thumbnail reports its own, smaller one. */
     const reserve = (width: unknown, height: unknown) => {
-      const [w, h] = [Number(width), Number(height)]
-      if (sized || type === 'audio' || !(w > 0 && h > 0 && Number.isFinite(w / h))) return
+      const next = ratioOf(width, height)
+      if (sized || type === 'audio' || next === null) return
       sized = true
-      dom.style.aspectRatio = String(Math.min(MAX_RATIO, Math.max(MIN_RATIO, w / h)))
+      setRatio(next)
     }
+    // The stored size is only a first guess: a photo's can be its size before
+    // its rotation, and the picture then corrects it.
+    const stored = mediaId && type !== 'audio' ? host.sizeOf?.(mediaId) : undefined
+    const guess = stored && ratioOf(stored.width, stored.height)
+    if (guess) setRatio(guess)
     reserve(node.attrs.width, node.attrs.height)
 
     const showPicture = (url: string) => {

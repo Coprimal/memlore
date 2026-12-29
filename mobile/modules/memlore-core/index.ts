@@ -128,6 +128,20 @@ export interface Tag {
 export interface EntryDetail extends EntryRow {
   contentText: string | null;
   tags: Tag[];
+  /** In the document's order; only this entry's own media. */
+  inlineMedia: InlineMedia[];
+}
+
+/** One of an entry's inline media, where its text shows it. */
+export interface InlineMedia {
+  mediaId: string;
+  /** The editor's node. */
+  node: 'image' | 'video' | 'audio';
+  /** How many lines of `contentText` come before it. */
+  line: number;
+  /** Pixels (a video's are its poster's); null when not known. */
+  width: number | null;
+  height: number | null;
 }
 
 export interface Journal {
@@ -207,6 +221,12 @@ export interface MediaPreview {
   /** Pixels of the picture; null with source `none`. */
   width: number | null;
   height: number | null;
+}
+
+/** The media item that pictures an entry in the list. */
+export interface EntryThumb {
+  entryId: string;
+  mediaId: string;
 }
 
 export interface Template {
@@ -436,6 +456,11 @@ declare class MemloreCoreModule extends NativeModule<MemloreCoreEvents> {
    */
   journalEntryCount(id: string): Promise<number>;
   /**
+   * How many entries `listEntries` lists for the journal now (its `total`),
+   * refused like it.
+   */
+  listedEntryCount(journalId: string): Promise<number>;
+  /**
    * Deletes the journal and every entry in it, locked ones included
    * (irreversible). Rejects with ERR_LAST_JOURNAL for the last listed one,
    * ERR_SECOND_LOCK_REQUIRED for a locked journal listed redacted.
@@ -490,6 +515,17 @@ declare class MemloreCoreModule extends NativeModule<MemloreCoreEvents> {
    * ERR_SECOND_LOCK_REQUIRED for a locked one listed redacted.
    */
   listEntryMedia(entryId: string): Promise<EntryMedia[]>;
+  /**
+   * The first photo or video of each entry (at most 50 ids, else ERR_FORMAT).
+   * An entry without one, or one the list does not show readably, is left out.
+   */
+  entryThumbs(entryIds: string[]): Promise<EntryThumb[]>;
+  /**
+   * A small picture of a photo or a video for a list row, only from the files
+   * on this device: source `none` when there is none, and after a lock or a
+   * re-lock meanwhile. Never downloads. Refused like `listEntryMedia`.
+   */
+  localThumbnail(mediaId: string): Promise<MediaPreview>;
   /**
    * One media item's picture, fetched from the cloud when it is not on this
    * device (can take over a minute). Refused like `listEntryMedia`, but never
