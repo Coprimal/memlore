@@ -1101,7 +1101,8 @@ if [ -n "$memlore_appdir" ]; then
   case "${GST_REGISTRY_1_0-}" in
     */gstreamer-registry.*) unset GST_REGISTRY_1_0 ;;
   esac
-  unset APPIMAGE APPDIR ARGV0 OWD GDK_BACKEND GTK_THEME
+  unset APPIMAGE APPDIR ARGV0 OWD GDK_BACKEND GTK_THEME \
+    GST_REGISTRY_REUSE_PLUGIN_SCANNER PYTHONDONTWRITEBYTECODE
 fi
 EOF
 [ "$(head -n 1 "$tmp/repack/squashfs-root/$xdg_open")" = "#!/bin/sh" ] ||

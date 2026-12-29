@@ -20,13 +20,15 @@ use std::process::Command;
 /// `ARGV0` changes the name a program sees itself started as, in every program
 /// that zsh starts.
 #[cfg(any(target_os = "linux", all(test, unix)))]
-const APPIMAGE_ONLY: [&str; 6] = [
+const APPIMAGE_ONLY: [&str; 8] = [
     "APPIMAGE",
     "APPDIR",
     "ARGV0",
     "OWD",
     "GDK_BACKEND",
     "GTK_THEME",
+    "GST_REGISTRY_REUSE_PLUGIN_SCANNER",
+    "PYTHONDONTWRITEBYTECODE",
 ];
 
 #[cfg(any(target_os = "linux", all(test, unix)))]
@@ -215,24 +217,27 @@ fn cache_dir() -> Option<PathBuf> {
 /// Ranks the VA-API video decoders off: in a test VM they crashed WebKit's web
 /// process, which leaves a white window. The variable takes exact names only.
 /// With several GPUs, the decoders of all but the first carry the name of their
-/// device, for example `varenderD129h264dec`.
+/// device, for example `varenderD129h264dec`, and `vavp9renderD129alphadecodebin`
+/// for video with transparency.
 #[cfg(target_os = "linux")]
 fn va_decoders_off() -> String {
-    let mut prefixes = vec!["va".to_string()];
-    if let Ok(devices) = std::fs::read_dir("/dev/dri") {
-        prefixes.extend(
-            devices
+    let mut devices = vec![String::new()];
+    if let Ok(entries) = std::fs::read_dir("/dev/dri") {
+        devices.extend(
+            entries
                 .flatten()
                 .filter_map(|d| d.file_name().into_string().ok())
-                .filter(|name| name.starts_with("renderD"))
-                .map(|name| format!("va{name}")),
+                .filter(|name| name.starts_with("renderD")),
         );
     }
-    let ranks: Vec<String> = prefixes
+    let ranks: Vec<String> = devices
         .iter()
-        .flat_map(|prefix| {
-            ["h264", "h265", "vp8", "vp9", "av1", "mpeg2"]
-                .map(|codec| format!("{prefix}{codec}dec:NONE"))
+        .flat_map(|device| {
+            let decoders = ["h264", "h265", "h266", "vp8", "vp9", "av1", "mpeg2", "jpeg"]
+                .map(|codec| format!("va{device}{codec}dec:NONE"));
+            let with_alpha =
+                ["vp8", "vp9"].map(|codec| format!("va{codec}{device}alphadecodebin:NONE"));
+            decoders.into_iter().chain(with_alpha)
         })
         .collect();
     ranks.join(",")
