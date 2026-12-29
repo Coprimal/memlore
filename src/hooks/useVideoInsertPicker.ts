@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from 'react'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import type { Editor } from '@tiptap/react'
+import { insertMediaNodes } from '../lib/insertMediaNodes'
 import { pickVideosFromLibrary } from '../lib/tauri'
 import { isWeb } from '../lib/platform'
 import { useVideoPicker } from './useVideoPicker'
@@ -100,17 +101,14 @@ export function useVideoInsertPicker() {
         if (saved.length === 0) {
           return { saved: 0, insertedInline: false, rejected, error: null }
         }
-        let first = true
-        for (const result of saved) {
-          const src = convertFileSrc(result.localPath)
-          const chain = first ? editor.chain().focus() : editor.chain()
-          chain
-            .setVideo({ src, 'data-media-id': result.mediaId } as Parameters<
-              ReturnType<typeof editor.chain>['setVideo']
-            >[0])
-            .run()
-          first = false
-        }
+        insertMediaNodes(
+          editor,
+          saved.map((r) => ({
+            type: 'video',
+            src: convertFileSrc(r.localPath),
+            mediaId: r.mediaId,
+          })),
+        )
         return { saved: saved.length, insertedInline: true, rejected, error: null }
       } catch (err) {
         const message =

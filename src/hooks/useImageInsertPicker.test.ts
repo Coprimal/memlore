@@ -15,11 +15,15 @@ vi.mock('../lib/platform', () => ({
   detectPlatform: vi.fn(() => 'macos' as const),
 }))
 
+vi.mock('../lib/insertMediaNodes', () => ({ insertMediaNodes: vi.fn() }))
+
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(),
   convertFileSrc: (p: string) => `asset://localhost/${p}`,
 }))
 
+import type { Editor } from '@tiptap/react'
+import { insertMediaNodes } from '../lib/insertMediaNodes'
 import { useImageInsertPicker, parseImageError } from './useImageInsertPicker'
 import type { ImageActionResult } from './useImageInsertPicker'
 import * as tauri from '../lib/tauri'
@@ -27,24 +31,7 @@ import * as tauri from '../lib/tauri'
 const mockPickImagesFromLibrary = vi.mocked(tauri.pickImagesFromLibrary)
 const mockPickImage = vi.mocked(tauri.pickImage)
 
-type EditorStub = {
-  chain: () => {
-    focus: () => { setImage: (opts: unknown) => { run: () => boolean } }
-    setImage: (opts: unknown) => { run: () => boolean }
-  }
-}
-
-function makeEditorStub(): { editor: EditorStub; setImage: ReturnType<typeof vi.fn> } {
-  const setImage = vi.fn(() => ({ run: () => true }))
-  const chainObj = {
-    focus: () => ({ setImage }),
-    setImage,
-  }
-  return {
-    editor: { chain: () => chainObj },
-    setImage,
-  }
-}
+const editor = {} as Editor
 
 // `parseImageError` is the mirror of `parseVideoError`. The left-split-on-2
 // contract exists because the trailing prose restates byte counts AND
@@ -81,23 +68,27 @@ describe('useImageInsertPicker', () => {
     vi.clearAllMocks()
   })
 
-  it('insertInlineFromPhotoLibrary inserts and returns saved=1 on a one-photo result', async () => {
-    mockPickImagesFromLibrary.mockResolvedValueOnce([{ mediaId: 'm1', localPath: '/tmp/a.jpg' }])
-    const { editor, setImage } = makeEditorStub()
+  it('insertInlineFromPhotoLibrary inserts every photo in one step, in pick order', async () => {
+    mockPickImagesFromLibrary.mockResolvedValueOnce([
+      { mediaId: 'm1', localPath: '/tmp/a.jpg' },
+      { mediaId: 'm2', localPath: '/tmp/b.jpg' },
+    ])
     const { result } = renderHook(() => useImageInsertPicker())
 
     let out: ImageActionResult = { saved: -1, insertedInline: false, error: null }
     await act(async () => {
-      out = await result.current.insertInlineFromPhotoLibrary(editor as never, 'e1')
+      out = await result.current.insertInlineFromPhotoLibrary(editor, 'e1')
     })
-    expect(out).toEqual({ saved: 1, insertedInline: true, error: null })
-    expect(setImage).toHaveBeenCalledTimes(1)
-    expect(setImage).toHaveBeenCalledWith(
-      expect.objectContaining({
-        'data-media-id': 'm1',
-        src: 'asset://localhost//tmp/a.jpg',
-      }),
-    )
+    expect(out).toEqual({ saved: 2, insertedInline: true, error: null })
+    expect(vi.mocked(insertMediaNodes).mock.calls).toEqual([
+      [
+        editor,
+        [
+          { type: 'image', src: 'asset://localhost//tmp/a.jpg', mediaId: 'm1' },
+          { type: 'image', src: 'asset://localhost//tmp/b.jpg', mediaId: 'm2' },
+        ],
+      ],
+    ])
   })
 
   it('insertInlineRfd surfaces a typed IMAGE_TOO_LARGE error from the rfd path', async () => {
@@ -107,18 +98,17 @@ describe('useImageInsertPicker', () => {
     mockPickImage.mockRejectedValueOnce(
       'IMAGE_TOO_LARGE:5000000:1048576:format cannot be compressed',
     )
-    const { editor, setImage } = makeEditorStub()
     const { result } = renderHook(() => useImageInsertPicker())
 
     let out: ImageActionResult = { saved: -1, insertedInline: false, error: null }
     await act(async () => {
-      out = await result.current.insertInlineRfd(editor as never, 'e1')
+      out = await result.current.insertInlineRfd(editor, 'e1')
     })
     expect(out).toEqual({
       saved: 0,
       insertedInline: false,
       error: { kind: 'image-too-large', actualBytes: 5000000, limitBytes: 1048576 },
     })
-    expect(setImage).not.toHaveBeenCalled()
+    expect(insertMediaNodes).not.toHaveBeenCalled()
   })
 })
