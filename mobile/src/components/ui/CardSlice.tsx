@@ -4,6 +4,9 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { Card } from './Card';
 
+/** Longer than the card's corner radius plus its shadow, so neither shows at a joint. */
+const JOINT = 64;
+
 /**
  * One list cell's slice of a `Card`, with the screen gutter around it. Each
  * row stays its own cell (a list may hold hundreds), so the card of a row that
@@ -23,22 +26,21 @@ export function CardSlice(props: { first: boolean; last: boolean; children: Reac
 const styles = StyleSheet.create((theme) => ({
   slice: {
     overflow: 'hidden',
-    paddingHorizontal: theme.space(5),
+    paddingHorizontal: theme.layout.gutter,
   },
   // Room for the card's shadow, above and below.
   first: {
-    paddingTop: theme.space(2),
+    paddingTop: theme.space(3),
   },
   last: {
-    paddingBottom: theme.space(4),
+    paddingBottom: theme.space(7),
   },
-  // Longer than the card's corner radius plus its shadow, so neither shows at a joint.
   joinAbove: {
-    marginTop: -theme.space(9),
-    paddingTop: theme.space(9),
+    marginTop: -JOINT,
+    paddingTop: JOINT,
   },
   joinBelow: {
-    marginBottom: -theme.space(9),
-    paddingBottom: theme.space(9),
+    marginBottom: -JOINT,
+    paddingBottom: JOINT,
   },
 }));

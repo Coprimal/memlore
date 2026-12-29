@@ -47,8 +47,8 @@ type Props = {
 };
 
 /**
- * The frame of the app's bottom sheets: a card over the dimmed screen, with a
- * grabber and a title row. The children mount while it is open. It opens with
+ * The frame of the app's bottom sheets: a panel over the dimmed screen, with a
+ * title row, and a grabber unless it is `locked`. The children mount while it is open. It opens with
  * a short slide and closes with the system's fade; with Reduce Motion both fade.
  */
 export function Sheet(props: Props) {
@@ -96,11 +96,7 @@ function SheetFrame(props: Props & { slides: boolean }) {
       <Animated.View
         testID={props.testID}
         accessibilityViewIsModal
-        style={[
-          styles.card,
-          props.tall && styles.tall,
-          { transform: [{ translateY: offset }] },
-        ]}
+        style={[styles.card, props.tall && styles.tall, { transform: [{ translateY: offset }] }]}
       >
         {/*
           Inside the card, which stays put and reaches under the keyboard. The
@@ -115,7 +111,7 @@ function SheetFrame(props: Props & { slides: boolean }) {
           keyboardVerticalOffset={rt.insets.top + theme.space(2)}
           style={props.tall ? styles.fill : styles.fit}
         >
-          <View style={styles.grabber} />
+          {props.locked ? null : <View style={styles.grabber} />}
           <SheetHeader
             title={props.title}
             left={props.left}
@@ -152,13 +148,9 @@ const styles = StyleSheet.create((theme, rt) => ({
     flexShrink: 1,
     marginTop: rt.insets.top + theme.space(2),
     overflow: 'hidden',
-    // As on `Card`: what sets it off on a dark page.
-    borderWidth: StyleSheet.hairlineWidth,
-    borderBottomWidth: 0,
-    borderColor: theme.colors.borderCard,
-    borderTopLeftRadius: theme.radii['2xl'],
-    borderTopRightRadius: theme.radii['2xl'],
-    backgroundColor: theme.colors.elevated,
+    ...theme.clay.panel,
+    borderTopLeftRadius: theme.shape.sheet,
+    borderTopRightRadius: theme.shape.sheet,
   },
   tall: {
     flex: 1,
@@ -180,8 +172,10 @@ const styles = StyleSheet.create((theme, rt) => ({
     flexShrink: 1,
   },
   content: {
-    gap: theme.space(3),
-    paddingBottom: rt.insets.bottom + theme.space(4),
-    paddingHorizontal: theme.space(5),
+    gap: theme.space(4),
+    // Above, room for a card's shadow; below, for a button's.
+    paddingTop: theme.space(3),
+    paddingBottom: rt.insets.bottom + theme.space(6),
+    paddingHorizontal: theme.layout.gutter,
   },
 }));

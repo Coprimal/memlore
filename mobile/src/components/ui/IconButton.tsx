@@ -1,13 +1,13 @@
 import { type SFSymbol, SymbolView } from 'expo-symbols';
-import { Pressable } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useUnistyles } from 'react-native-unistyles';
 
-import { useReduceMotion } from '@/src/hooks/useReduceMotion';
+import { Slab } from './Slab';
 
-import { raised } from './raised';
+const SYMBOL_SIZE = { 40: 18, 48: 22, 64: 26 } as const;
 
 /**
- * A round clay button with an SF Symbol. `accent` is the screen's primary
+ * A clay button with an SF Symbol: round, or at 64 pt (a screen's floating
+ * action) a squircle. 40 pt is for a row. `accent` is the screen's primary
  * action; `danger` is `control` with a red symbol.
  */
 export function IconButton(props: {
@@ -16,78 +16,37 @@ export function IconButton(props: {
   onPress: () => void;
   testID?: string;
   variant?: 'control' | 'accent' | 'danger';
-  size?: 44 | 56;
+  size?: 40 | 48 | 64;
+  /** On or off: a favourite. `tint` then colours its symbol. */
+  selected?: boolean;
+  tint?: string;
   disabled?: boolean;
 }) {
   const { theme } = useUnistyles();
-  const reduceMotion = useReduceMotion();
-  const accent = props.variant === 'accent';
-  const tint = {
-    control: theme.colors.fgSecondary,
-    accent: theme.colors.fgInverse,
-    danger: theme.colors.dangerText,
-  }[props.variant ?? 'control'];
-  const large = props.size === 56;
+  const size = props.size ?? theme.control.icon;
+  const slab = props.variant === 'accent' ? 'primary' : 'secondary';
   return (
-    <Pressable
+    <Slab
+      variant={slab}
+      small={size === 40}
+      shape={size === 64 ? 'control' : 'chip'}
       testID={props.testID}
-      accessibilityRole="button"
       accessibilityLabel={props.accessibilityLabel}
+      accessibilityState={{ selected: props.selected, disabled: props.disabled }}
       disabled={props.disabled}
+      // 40 pt, 44 pt to touch.
+      hitSlop={size === 40 ? 4 : undefined}
       onPress={props.onPress}
-      style={({ pressed }) => [
-        styles.button,
-        large ? styles.large : styles.regular,
-        accent ? styles.accent : styles.control,
-        pressed && (accent ? styles.accentPressed : styles.controlPressed),
-        pressed && !reduceMotion && styles.scaled,
-        props.disabled && styles.disabled,
-      ]}
+      faceStyle={{ width: size, height: size }}
     >
       <SymbolView
         name={props.symbol}
-        tintColor={tint}
-        size={large ? 24 : 20}
+        tintColor={
+          props.tint ??
+          (props.variant === 'danger' ? theme.colors.dangerText : theme.clay.slab[slab].label)
+        }
+        size={SYMBOL_SIZE[size]}
       />
-    </Pressable>
+    </Slab>
   );
 }
-
-const styles = StyleSheet.create((theme) => ({
-  button: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    boxShadow: raised(theme.elevation[1]),
-  },
-  regular: {
-    width: theme.space(11),
-    height: theme.space(11),
-    borderRadius: theme.space(5.5),
-  },
-  large: {
-    width: theme.space(14),
-    height: theme.space(14),
-    borderRadius: theme.space(7),
-  },
-  control: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: theme.colors.borderCard,
-    backgroundColor: theme.colors.surfaceControl,
-  },
-  controlPressed: {
-    backgroundColor: theme.colors.surfaceControlHover,
-  },
-  accent: {
-    backgroundColor: theme.colors.accentFill,
-  },
-  // Not `accentHover`: on Clay dark it is a light blue that the white symbol vanishes on.
-  accentPressed: {
-    opacity: 0.85,
-  },
-  scaled: {
-    transform: [{ scale: 0.97 }],
-  },
-  disabled: {
-    opacity: 0.48,
-  },
-}));

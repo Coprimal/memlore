@@ -1,29 +1,57 @@
-import { View } from 'react-native';
+import { useState } from 'react';
+import { useWindowDimensions, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { Pill } from './Pill';
+import { type ChoiceOption, Segmented } from './Segmented';
 
-/** One choice out of a few, as pills in a wrapping line. */
+/**
+ * One choice out of a few: a segmented control when every label fits its
+ * segment, chips in a wrapping line when one does not. The caller switches
+ * `selected` at once, before the choice is stored.
+ */
 export function PillGroup<T extends number>(props: {
-  options: readonly { value: T; label: string; testID: string }[];
+  options: readonly ChoiceOption<T>[];
   selected: T | null;
+  /** Ignores presses. It looks the same: callers set it for the moment a choice takes to store. */
   disabled?: boolean;
-  /** Also called for the pill that is already selected. */
+  /** Also called for the option that is already selected. */
   onSelect: (value: T) => void;
 }) {
+  const { width, fontScale } = useWindowDimensions();
+  // The labels that did not fit; other ones, or another text size, are tried again.
+  const [tooWide, setTooWide] = useState<string | null>(null);
+  const labels = [width, fontScale, ...props.options.map(({ label }) => label)].join('|');
+
+  function select(value: T) {
+    if (!props.disabled) props.onSelect(value);
+  }
+
+  if (tooWide !== labels) {
+    return (
+      <Segmented
+        key={labels}
+        options={props.options}
+        selected={props.selected}
+        disabled={props.disabled}
+        onSelect={select}
+        onTooWide={() => setTooWide(labels)}
+      />
+    );
+  }
   return (
     <View style={styles.pills}>
-      {props.options.map(({ value, label, testID }) => {
+      {props.options.map(({ value, label, spoken, testID }) => {
         const selected = props.selected === value;
         return (
           <Pill
             key={value}
             testID={testID}
             label={label}
+            accessibilityLabel={spoken}
             selected={selected}
             accessibilityState={{ selected, disabled: props.disabled }}
-            disabled={props.disabled}
-            onPress={() => props.onSelect(value)}
+            onPress={() => select(value)}
           />
         );
       })}
@@ -35,6 +63,6 @@ const styles = StyleSheet.create((theme) => ({
   pills: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: theme.space(2),
+    gap: theme.space(2.5),
   },
 }));

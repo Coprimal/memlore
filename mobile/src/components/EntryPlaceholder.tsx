@@ -35,6 +35,8 @@ export function EntryPlaceholder(props: {
   body: string | null;
   /** Where they stand between the lines of `body`, in order. */
   media?: InlineMedia[];
+  /** `body` is only the start of the entry's text (`placeholderBody` cut it). */
+  cut?: boolean;
   style?: StyleProp<ViewStyle>;
   onPress?: () => void;
 }) {
@@ -48,7 +50,7 @@ export function EntryPlaceholder(props: {
       style={[styles.root, props.style]}
     >
       <View style={styles.page}>
-        {blocksOf(props.body ?? '', props.media ?? []).map((block, index) => {
+        {blocksOf(props.body ?? '', props.media ?? [], props.cut ?? false).map((block, index) => {
           const first = index === 0;
           if (typeof block === 'string') {
             return (
@@ -91,17 +93,19 @@ export function EntryPlaceholder(props: {
  * The body cut at its media: each line of `content_text` is a paragraph, and
  * the lines between two media stay one text (a text of its own rounds its
  * height up, which adds up down the page). Media past the end of a cut body
- * are left out.
+ * are left out; past the end of a whole one, where `content_text` lost its last
+ * empty paragraphs, they come after the text.
  */
-function blocksOf(body: string, media: InlineMedia[]): (string | InlineMedia)[] {
+function blocksOf(body: string, media: InlineMedia[], cut: boolean): (string | InlineMedia)[] {
   const lines = body === '' ? [] : body.split('\n');
   const blocks: (string | InlineMedia)[] = [];
   let from = 0;
   for (const item of media) {
-    if (item.line > lines.length) break;
-    if (item.line > from) blocks.push(lines.slice(from, item.line).join('\n'));
+    if (cut && item.line > lines.length) break;
+    const line = Math.min(item.line, lines.length);
+    if (line > from) blocks.push(lines.slice(from, line).join('\n'));
     blocks.push(item);
-    from = Math.max(from, item.line);
+    from = Math.max(from, line);
   }
   if (from < lines.length) blocks.push(lines.slice(from).join('\n'));
   return blocks;
@@ -152,7 +156,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   audioLabel: {
     ...theme.type.preview,
-    // The editor's 1.5 line.
+    // The editor's own size (mediaNodeView.ts), not a list preview's.
+    fontSize: 15,
     lineHeight: 22.5,
     color: theme.colors.fgSecondary,
   },

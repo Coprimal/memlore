@@ -1,3 +1,4 @@
+import type { SFSymbol } from 'expo-symbols';
 import { useEffect, useMemo } from 'react';
 
 import { isPredefinedSlug } from '@/editor/templateBody';
@@ -26,6 +27,16 @@ export function templateLabel(template: Template): { label: string; description:
     };
   }
   return { label: template.name, description: template.description };
+}
+
+/** Of a template's disc: a built-in's own, else a page. */
+export function templateSymbol(template: Template): SFSymbol {
+  if (template.isPredefined) {
+    if (template.name === 'blank') return 'doc';
+    if (template.name === 'daily-reflection') return 'sun.max.fill';
+    if (template.name === 'morning-pages') return 'cup.and.saucer.fill';
+  }
+  return 'doc.text';
 }
 
 /**
@@ -65,7 +76,9 @@ export function TemplatePicker(props: Props) {
               <ListRow
                 key={tpl.id}
                 testID={`template-option-${index}`}
+                symbol={templateSymbol(tpl)}
                 label={label}
+                named
                 hint={description ?? undefined}
                 clamped
                 first={index === 0}

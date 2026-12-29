@@ -3,6 +3,8 @@ import { datePickerStyle } from '@expo/ui/swift-ui/modifiers';
 import { useEffect, useState } from 'react';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { ActionButton } from '@/src/components/ActionButton';
+import { Card } from '@/src/components/ui/Card';
 import { Sheet } from '@/src/components/ui/Sheet';
 import { t } from '@/src/i18n';
 
@@ -38,28 +40,39 @@ export function DateSheet(props: DateSheetProps) {
         onPress: props.onClose,
         testID: 'date-sheet-cancel',
       }}
-      right={{
-        label: t('common:mini_date_picker.apply'),
-        onPress: () => props.onApply(Math.floor(draft.getTime() / 1000)),
-        testID: 'date-sheet-apply',
-      }}
       onClose={props.onClose}
     >
-      <Host matchContents={{ vertical: true }} seedColor={theme.colors.accent} style={styles.host}>
-        <DatePicker
-          title={t('editor:pills.date_aria')}
-          selection={draft}
-          displayedComponents={['date', 'hourAndMinute']}
-          onDateChange={setDraft}
-          modifiers={[datePickerStyle('graphical')]}
-        />
-      </Host>
+      <Card style={styles.card}>
+        <Host
+          matchContents={{ vertical: true }}
+          seedColor={theme.colors.accent}
+          style={styles.host}
+        >
+          <DatePicker
+            title={t('editor:pills.date_aria')}
+            selection={draft}
+            displayedComponents={['date', 'hourAndMinute']}
+            onDateChange={setDraft}
+            modifiers={[datePickerStyle('graphical')]}
+          />
+        </Host>
+      </Card>
+      <ActionButton
+        testID="date-sheet-apply"
+        size="lg"
+        label={t('common:mini_date_picker.apply')}
+        onPress={() => props.onApply(Math.floor(draft.getTime() / 1000))}
+      />
     </Sheet>
   );
 }
 
-const styles = StyleSheet.create({
+const styles = StyleSheet.create((theme) => ({
+  card: {
+    paddingVertical: theme.space(2),
+    paddingHorizontal: theme.space(3),
+  },
   host: {
     alignSelf: 'stretch',
   },
-});
+}));

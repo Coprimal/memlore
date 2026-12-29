@@ -1,0 +1,60 @@
+import type { SFSymbol } from 'expo-symbols';
+
+/** The keys of `theme.clay.hues`. */
+export type DiscHue =
+  | 'ochre'
+  | 'violet'
+  | 'teal'
+  | 'green'
+  | 'rose'
+  | 'blue'
+  | 'accent'
+  | 'danger'
+  | 'success'
+  | 'warning';
+
+/**
+ * One hue per meaning, wherever its symbol shows in a disc (`ui/Disc.tsx`).
+ * A symbol that is not here is in the accent.
+ */
+const HUES: Partial<Record<SFSymbol, DiscHue>> = {
+  // Security: this phone's lock, the second one, the invisible one.
+  faceid: 'violet',
+  touchid: 'violet',
+  lock: 'violet',
+  'lock.fill': 'violet',
+  'lock.shield': 'rose',
+  'lock.shield.fill': 'rose',
+  'lock.open': 'rose',
+  eye: 'teal',
+  'eye.slash': 'teal',
+  'eye.slash.fill': 'teal',
+  // Sync.
+  icloud: 'blue',
+  'icloud.fill': 'blue',
+  'arrow.triangle.2.circlepath': 'blue',
+  'externaldrive.badge.icloud': 'blue',
+  // The library.
+  'books.vertical': 'ochre',
+  'books.vertical.fill': 'ochre',
+  'book.closed': 'ochre',
+  'book.closed.fill': 'ochre',
+  tag: 'green',
+  'tag.fill': 'green',
+  'doc.text': 'rose',
+  'doc.text.fill': 'rose',
+  doc: 'rose',
+  // The built-in templates that belong to a time of day.
+  'sun.max.fill': 'ochre',
+  'cup.and.saucer.fill': 'teal',
+  'clock.arrow.circlepath': 'teal',
+  // What was deleted, and what deletes.
+  trash: 'warning',
+  'trash.fill': 'warning',
+  'exclamationmark.triangle': 'danger',
+  'exclamationmark.triangle.fill': 'danger',
+};
+
+export function discHue(symbol: SFSymbol): DiscHue {
+  return HUES[symbol] ?? 'accent';
+}

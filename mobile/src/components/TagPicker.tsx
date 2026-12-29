@@ -41,7 +41,7 @@ export function TagPicker(props: Props) {
     <Sheet
       testID="tag-picker"
       visible={props.visible}
-      title={t('editor:tags_popover.dialog_aria')}
+      title={t('nav:tags')}
       right={{ label: t('mobile.done'), onPress: props.onClose, testID: 'tag-picker-done' }}
       onClose={props.onClose}
       tall
@@ -115,7 +115,9 @@ function TagPickerContent(props: Props) {
           <CardSlice first={index === 0} last={index === shown.length - 1}>
             <ListRow
               testID={`tag-option-${index}`}
+              symbol="tag"
               label={item.name}
+              named
               clamped
               first={index === 0}
               role="checkbox"
@@ -159,14 +161,15 @@ function TagPickerContent(props: Props) {
 
 const styles = StyleSheet.create((theme, rt) => ({
   search: {
+    paddingTop: theme.space(1),
     paddingBottom: theme.space(2),
-    paddingHorizontal: theme.space(5),
+    paddingHorizontal: theme.layout.gutter,
   },
   list: {
     paddingBottom: rt.insets.bottom,
   },
   error: {
     paddingTop: theme.space(2),
-    paddingHorizontal: theme.space(5),
+    paddingHorizontal: theme.layout.gutter,
   },
 }));

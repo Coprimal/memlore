@@ -1,4 +1,4 @@
-import { SymbolView } from 'expo-symbols';
+import { type SFSymbol, SymbolView } from 'expo-symbols';
 import { useEffect, useRef, useState } from 'react';
 import { Platform, ScrollView, type ScrollViewInstance, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -11,6 +11,7 @@ import { Sheet } from '@/src/components/ui/Sheet';
 import { useLockSession } from '@/src/hooks/useLockSession';
 import { useJournals } from '@/src/hooks/useOrganize';
 import { t } from '@/src/i18n';
+import { journalColors } from '@/src/lib/journalColors';
 
 type Props = {
   visible: boolean;
@@ -35,6 +36,7 @@ type Props = {
 export function JournalPicker(props: Props) {
   const { journals, error, refresh } = useJournals();
   const session = useLockSession();
+  const { theme } = useUnistyles();
   // The covered journal whose reveal sheet is open; the one selected once revealed.
   const [revealFor, setRevealFor] = useState<string | null>(null);
   const selectAfterReveal = useRef<string | null>(null);
@@ -73,10 +75,13 @@ export function JournalPicker(props: Props) {
     if (id !== null) props.onSelect(id);
   }
 
+  const colors = journalColors(shown, theme.colors);
   const options: Option[] = shown.map((journal, index) => ({
     id: journal.id,
     testID: `journal-option-${index}`,
     label: journal.name,
+    symbol: 'book.closed.fill',
+    color: colors.get(journal.id),
     locked: journal.isLocked,
     checked: props.selectedId === journal.id,
     // The reveal sheet shows at once (no data needed).
@@ -88,6 +93,7 @@ export function JournalPicker(props: Props) {
       id: 'all',
       testID: 'journal-option-all',
       label: t('nav:entry_list.filter.journal.all'),
+      symbol: 'books.vertical.fill',
       locked: false,
       checked: props.selectedId === null,
       onPress: () => props.onSelect(null),
@@ -132,6 +138,9 @@ type Option = {
   id: string;
   testID: string;
   label: string;
+  symbol: SFSymbol;
+  /** The journal's own. */
+  color?: string;
   /** Second-locked: a lock shows after the name. */
   locked: boolean;
   checked: boolean;
@@ -180,7 +189,10 @@ function Options(props: { options: Option[] }) {
           >
             <ListRow
               testID={option.testID}
+              symbol={option.symbol}
+              color={option.color}
               label={option.label}
+              named
               clamped
               first={index === 0}
               checked={option.checked}
@@ -204,14 +216,16 @@ function Options(props: { options: Option[] }) {
 const styles = StyleSheet.create((theme, rt) => ({
   error: {
     paddingBottom: theme.space(3),
-    paddingHorizontal: theme.space(5),
+    paddingHorizontal: theme.layout.gutter,
   },
   // As high as its rows, up to the sheet's room.
   list: {
     flexGrow: 0,
   },
   content: {
+    // Room for the card's shadow.
+    paddingTop: theme.space(3),
     paddingBottom: rt.insets.bottom + theme.space(4),
-    paddingHorizontal: theme.space(5),
+    paddingHorizontal: theme.layout.gutter,
   },
 }));

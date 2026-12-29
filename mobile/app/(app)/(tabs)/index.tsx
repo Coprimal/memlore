@@ -6,6 +6,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { EntryRow, Template } from '@/modules/memlore-core';
 import { ActionButton } from '@/src/components/ActionButton';
+import { EntryRowTop } from '@/src/components/EntryRowTop';
 import { EntryThumb } from '@/src/components/EntryThumb';
 import { ErrorText } from '@/src/components/ErrorText';
 import { JournalPicker } from '@/src/components/JournalPicker';
@@ -22,32 +23,40 @@ import { useEntryThumb, useEntryThumbs } from '@/src/hooks/useEntryThumbs';
 import { useLockSession } from '@/src/hooks/useLockSession';
 import { useSync, useSyncRefresh } from '@/src/hooks/useSync';
 import { useJournals } from '@/src/hooks/useOrganize';
+import { useReduceMotion } from '@/src/hooks/useReduceMotion';
 import { activeLocale, t } from '@/src/i18n';
 import { type DayKey, groupByDay } from '@/src/lib/dayGroups';
+import { journalColors } from '@/src/lib/journalColors';
 import { notedPreviewLines, notePreviewLines } from '@/src/lib/thumbCache';
 
 /** The lines a row's preview may take. */
 const PREVIEW_LINES = 2;
 
 const timeFormat = new Intl.DateTimeFormat(activeLocale, { hour: 'numeric', minute: '2-digit' });
-// The desktop's day labels (formatGroupDateLabel in src/lib/dates.ts).
 const dayFormat = new Intl.DateTimeFormat(activeLocale, {
   weekday: 'short',
   month: 'short',
   day: 'numeric',
 });
-const dayYearFormat = new Intl.DateTimeFormat(activeLocale, {
+const monthDayFormat = new Intl.DateTimeFormat(activeLocale, { month: 'long', day: 'numeric' });
+const monthDayYearFormat = new Intl.DateTimeFormat(activeLocale, {
   year: 'numeric',
-  month: 'short',
+  month: 'long',
   day: 'numeric',
 });
+const weekdayFormat = new Intl.DateTimeFormat(activeLocale, { weekday: 'long' });
 
-function dayLabel(key: DayKey, now: Date): string {
-  if (key === 'today') return t('nav:entry_list.today');
-  if (key === 'yesterday') return t('nav:entry_list.yesterday');
+/** A day's heading and what stands small beside it: "Today" + the date, else the date + its weekday. */
+function dayTitle(key: DayKey, now: Date): { title: string; caption: string } {
+  if (key === 'today') return { title: t('nav:entry_list.today'), caption: dayFormat.format(now) };
+  if (key === 'yesterday') {
+    const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    return { title: t('nav:entry_list.yesterday'), caption: dayFormat.format(date) };
+  }
   const [year, month, day] = key.split('-').map(Number);
   const date = new Date(year, month - 1, day);
-  return (year === now.getFullYear() ? dayFormat : dayYearFormat).format(date);
+  const format = year === now.getFullYear() ? monthDayFormat : monthDayYearFormat;
+  return { title: format.format(date), caption: weekdayFormat.format(date) };
 }
 
 /**
@@ -66,6 +75,8 @@ export default function EntriesScreen() {
   const session = useLockSession();
   const sync = useSync();
   const pull = useSyncRefresh();
+  // Once for the list: every row that asked would listen for itself.
+  const reduceMotion = useReduceMotion();
   const { theme } = useUnistyles();
   const [pickerOpen, setPickerOpen] = useState(false);
   const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
@@ -102,7 +113,7 @@ export default function EntriesScreen() {
   let index = 0;
   const sections = groupByDay(shown, now).map((group) => ({
     key: group.key,
-    title: dayLabel(group.key, now),
+    ...dayTitle(group.key, now),
     // The flat index across sections, for `entry-row-<index>`.
     data: group.items.map((row, i) => ({
       row,
@@ -141,9 +152,10 @@ export default function EntriesScreen() {
     listedJournals.find((journal) => journal.id === journalId)?.name ??
     t('nav:entry_list.filter.journal.all');
   // Rows name their journal only where the list mixes several.
-  const journalNames =
+  const colors = journalColors(listedJournals, theme.colors);
+  const rowJournals =
     journalId === null && listedJournals.length > 1
-      ? new Map(listedJournals.map((journal) => [journal.id, journal.name]))
+      ? new Map(listedJournals.map(({ id, name }) => [id, { name, color: colors.get(id) ?? '' }]))
       : null;
 
   function selectJournal(id: string | null) {
@@ -284,7 +296,8 @@ export default function EntriesScreen() {
                 <EntryListRow
                   row={row}
                   index={item.index}
-                  journalName={journalNames?.get(row.journalId)}
+                  journal={rowJournals?.get(row.journalId)}
+                  reduceMotion={reduceMotion}
                   divided={!item.first}
                   onPress={() => open(row.id)}
                 />
@@ -293,7 +306,12 @@ export default function EntriesScreen() {
           );
         }}
         renderSectionHeader={({ section }) => (
-          <Text style={styles.sectionHeader}>{section.title}</Text>
+          <View accessible accessibilityRole="header" style={styles.sectionHeader}>
+            <Text style={[styles.dayTitle, section.key === 'today' && styles.today]}>
+              {section.title}
+            </Text>
+            <Text style={styles.dayCaption}>{section.caption}</Text>
+          </View>
         )}
         stickySectionHeadersEnabled
         contentContainerStyle={styles.listContent}
@@ -317,6 +335,8 @@ export default function EntriesScreen() {
               action={
                 <ActionButton
                   testID="entries-empty-create"
+                  size="lg"
+                  symbol="square.and.pencil"
                   label={t('nav:new_entry')}
                   disabled={creating}
                   onPress={() => void newEntry()}
@@ -327,13 +347,12 @@ export default function EntriesScreen() {
         }
         ListFooterComponent={list.loadingMore ? <DelayedFooterSpinner /> : undefined}
       />
-      {/* The screen ends at the tab bar's top: no safe-area inset to add. */}
       <View style={styles.compose}>
         <IconButton
           testID="new-entry-button"
           symbol="square.and.pencil"
           variant="accent"
-          size={56}
+          size={64}
           accessibilityLabel={t('nav:new_entry')}
           disabled={creating}
           onPress={() => void newEntry()}
@@ -373,20 +392,22 @@ export default function EntriesScreen() {
 
 function FilterChevron() {
   const { theme } = useUnistyles();
-  return <SymbolView name="chevron.down" tintColor={theme.colors.fgSecondary} size={16} />;
+  return (
+    <SymbolView name="chevron.down" tintColor={theme.colors.fgSecondary} size={theme.symbol.sm} />
+  );
 }
 
 function EntryListRow(props: {
   row: EntryRow;
   index: number;
-  /** Shown under the preview when given. */
-  journalName?: string;
+  /** Named after the time when given. */
+  journal?: { name: string; color: string };
+  reduceMotion: boolean;
   /** A line above, for every row but the day's first. */
   divided: boolean;
   onPress: () => void;
 }) {
-  const { theme } = useUnistyles();
-  const { row } = props;
+  const { row, journal } = props;
   const thumb = useEntryThumb(row.id);
   const preview = row.previewText;
   return (
@@ -399,35 +420,15 @@ function EntryListRow(props: {
       <View
         style={[styles.rowBody, props.divided && styles.divider, thumb && styles.rowBodyPictured]}
       >
-        <View style={styles.rowTop}>
-          <Text style={styles.title} numberOfLines={1}>
-            {row.title?.trim() || t('nav:media_gallery.untitled')}
-          </Text>
-          {row.emotion ? (
-            <View
-              accessibilityLabel={t('editor:entry_card.mood_aria', {
-                mood: t(`editor:emotion.${row.emotion}`),
-              })}
-              style={[
-                styles.dot,
-                row.emotion === 'good'
-                  ? styles.dotGood
-                  : row.emotion === 'neutral'
-                    ? styles.dotNeutral
-                    : styles.dotBad,
-              ]}
-            />
-          ) : null}
-          {row.isFavorite && (
-            <SymbolView
-              accessibilityLabel={t('editor:entry_card.favorite_aria')}
-              name="star.fill"
-              tintColor={theme.colors.warning}
-              size={14}
-            />
-          )}
-          <Text style={styles.time}>{timeFormat.format(row.entryDate * 1000)}</Text>
-        </View>
+        <EntryRowTop
+          when={timeFormat.format(row.entryDate * 1000)}
+          journal={journal}
+          favorite={row.isFavorite}
+          emotion={row.emotion}
+        />
+        <Text style={styles.title} numberOfLines={1}>
+          {row.title?.trim() || t('nav:media_gallery.untitled')}
+        </Text>
         {preview ? (
           <Text
             style={styles.preview}
@@ -440,12 +441,9 @@ function EntryListRow(props: {
             {preview}
           </Text>
         ) : null}
-        {props.journalName ? (
-          <Text style={styles.journalName} numberOfLines={1}>
-            {props.journalName}
-          </Text>
+        {thumb ? (
+          <EntryThumb key={thumb.mediaId} thumb={thumb} reduceMotion={props.reduceMotion} />
         ) : null}
-        {thumb ? <EntryThumb key={thumb.mediaId} thumb={thumb} /> : null}
       </View>
     </Pressable>
   );
@@ -479,7 +477,7 @@ function DelayedFooterSpinner() {
   return <FadeIn visible={visible} />;
 }
 
-const styles = StyleSheet.create((theme) => ({
+const styles = StyleSheet.create((theme, rt) => ({
   screen: {
     flex: 1,
   },
@@ -495,50 +493,58 @@ const styles = StyleSheet.create((theme) => ({
   filterLabel: {
     flexShrink: 1,
     ...theme.type.screenTitle,
-    // As in ScreenHeader: Baloo 2 sits high in its line.
-    top: theme.space(1.5),
     color: theme.colors.fg,
   },
   count: {
     ...theme.type.caption,
-    top: theme.space(0.5),
     color: theme.colors.fgMuted,
   },
   error: {
     paddingBottom: theme.space(2),
     paddingHorizontal: theme.space(5),
   },
-  // The last row scrolls clear of the compose button.
+  // The last row scrolls clear of the compose button, which is above the tab bar.
   listContent: {
-    paddingBottom: theme.space(14) + theme.space(8),
+    paddingBottom: theme.tabBarRoom(rt.insets.bottom) + theme.space(16),
   },
   compose: {
     position: 'absolute',
-    right: theme.space(5),
-    bottom: theme.space(5),
+    right: theme.layout.gutter,
+    bottom: theme.tabBarRoom(rt.insets.bottom),
   },
   sectionHeader: {
-    ...theme.type.section,
-    paddingTop: theme.space(2),
-    paddingBottom: theme.space(1),
-    paddingHorizontal: theme.space(5),
-    color: theme.colors.fgMuted,
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: theme.space(2),
+    paddingTop: theme.space(1),
+    paddingHorizontal: theme.layout.gutter,
     // Opaque: the cards scroll under the sticky label.
     backgroundColor: theme.colors.panel1,
   },
+  dayTitle: {
+    ...theme.type.section,
+    color: theme.colors.fg,
+  },
+  today: {
+    color: theme.colors.accentText,
+  },
+  dayCaption: {
+    ...theme.type.caption,
+    color: theme.colors.fgMuted,
+  },
   row: {
-    paddingHorizontal: theme.space(4),
+    paddingHorizontal: theme.layout.card,
   },
   rowPressed: {
     backgroundColor: theme.colors.surfaceRowHover,
   },
   rowBody: {
-    gap: theme.space(1),
-    paddingVertical: theme.space(3),
+    gap: theme.space(0.5),
+    paddingVertical: theme.space(3.5),
   },
   // Room for the picture, which is absolute.
   rowBodyPictured: {
-    paddingRight: theme.space(14) + theme.space(3),
+    paddingRight: theme.space(20) + theme.space(3.5),
   },
   divider: {
     borderTopWidth: StyleSheet.hairlineWidth,
@@ -550,7 +556,6 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space(2),
   },
   title: {
-    flex: 1,
     ...theme.type.rowTitle,
     color: theme.colors.fg,
   },
@@ -561,31 +566,14 @@ const styles = StyleSheet.create((theme) => ({
     top: theme.space(0.5),
     color: theme.colors.fgMuted,
   },
-  dot: {
-    width: theme.space(2.5),
-    height: theme.space(2.5),
-    borderRadius: theme.space(1.25),
-  },
-  dotGood: {
-    backgroundColor: theme.colors.emotionGood,
-  },
-  dotNeutral: {
-    backgroundColor: theme.colors.emotionNeutral,
-  },
-  dotBad: {
-    backgroundColor: theme.colors.emotionBad,
-  },
   time: {
     ...theme.type.caption,
-    top: theme.space(0.5),
+    // Baloo 2 sits high in its line: level with the lock.
+    top: theme.space(0.25),
     color: theme.colors.fgMuted,
   },
   preview: {
     ...theme.type.preview,
     color: theme.colors.fgSecondary,
-  },
-  journalName: {
-    ...theme.type.caption,
-    color: theme.colors.fgMuted,
   },
 }));

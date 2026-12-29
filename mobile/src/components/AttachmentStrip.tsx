@@ -16,7 +16,6 @@ import type { MediaTheme } from '@/editor/EntryEditorDom';
 import type { MediaLabels } from '@/editor/mediaNodeView';
 import type { EntryMedia, MediaPreview } from '@/modules/memlore-core';
 import { ErrorText } from '@/src/components/ErrorText';
-import { raised } from '@/src/components/ui/raised';
 import { useDelayed } from '@/src/hooks/useDelayed';
 import type { useEntryMedia } from '@/src/hooks/useEntryMedia';
 import { activeLocale, t } from '@/src/i18n';
@@ -42,7 +41,7 @@ type Props = {
 };
 
 /**
- * The entry's media under its editor, one row of tiles; nothing when there is
+ * The entry's media under its editor, a tray with one row of tiles; nothing when there is
  * no media. A photo or a video shows its picture, anything else its name and
  * size. A tap dims its tile at once; the spinner comes only when the file
  * takes longer. A fade over what lies above it (the editor) ends its last line
@@ -60,30 +59,32 @@ export function AttachmentStrip(props: Props) {
         </View>
       ) : null}
       {props.media.length > 0 ? (
-        <FlatList
-          testID="attachment-strip"
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          keyboardShouldPersistTaps="handled"
-          // Only tiles near the screen are mounted, and so load a picture.
-          initialNumToRender={6}
-          windowSize={3}
-          style={styles.list}
-          contentContainerStyle={styles.content}
-          data={props.media}
-          extraData={`${props.openingId}|${compact}`}
-          keyExtractor={(item) => item.id}
-          renderItem={({ item, index }) => (
-            <Tile
-              testID={`attachment-${index}`}
-              item={item}
-              opening={props.openingId === item.id}
-              compact={compact}
-              loadPreview={props.loadPreview}
-              onPress={() => props.onOpen(item.id)}
-            />
-          )}
-        />
+        <View style={styles.tray}>
+          <FlatList
+            testID="attachment-strip"
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            // Only tiles near the screen are mounted, and so load a picture.
+            initialNumToRender={6}
+            windowSize={3}
+            style={styles.list}
+            contentContainerStyle={styles.content}
+            data={props.media}
+            extraData={`${props.openingId}|${compact}`}
+            keyExtractor={(item) => item.id}
+            renderItem={({ item, index }) => (
+              <Tile
+                testID={`attachment-${index}`}
+                item={item}
+                opening={props.openingId === item.id}
+                compact={compact}
+                loadPreview={props.loadPreview}
+                onPress={() => props.onOpen(item.id)}
+              />
+            )}
+          />
+        </View>
       ) : null}
     </View>
   );
@@ -348,40 +349,46 @@ const styles = StyleSheet.create((theme, rt) => ({
     left: 0,
     right: 0,
     height: theme.space(4),
-    experimental_backgroundImage: `linear-gradient(to top, ${theme.colors.panel1}, transparent)`,
+    experimental_backgroundImage: `linear-gradient(0deg, ${theme.colors.panel1} 0%, ${theme.colors.panel1}00 100%)`,
   },
   error: {
     paddingVertical: theme.space(2),
     paddingHorizontal: theme.space(5),
   },
+  // As wide as its tiles, up to the screen's margins: they then scroll in it.
+  tray: {
+    alignSelf: 'flex-start',
+    maxWidth: '100%',
+    paddingTop: theme.space(1),
+    paddingBottom: theme.space(2),
+    paddingHorizontal: theme.layout.gutter,
+  },
   list: {
     flexGrow: 0,
+    borderRadius: theme.shape.tile + theme.space(2),
+    ...theme.clay.panel,
   },
-  // The vertical padding is inside the list, which would cut the tiles' shadow.
   content: {
     alignItems: 'center',
     gap: theme.space(2),
-    paddingVertical: theme.space(2),
-    paddingHorizontal: theme.space(5),
+    padding: theme.space(2),
   },
   tile: {
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: theme.colors.borderCard,
-    borderRadius: theme.radii.md,
+    borderRadius: theme.shape.tile,
+    ...theme.clay.well.rest,
   },
   pictureTile: {
     width: theme.space(18),
     height: theme.space(18),
-    backgroundColor: theme.colors.surfaceControl,
   },
   pictureTileCompact: {
     width: theme.space(12),
     height: theme.space(12),
   },
-  // A small `Card`; it grows with larger text.
+  // It grows with larger text.
   fileTile: {
     width: theme.space(48),
     minHeight: theme.space(18),
@@ -389,8 +396,6 @@ const styles = StyleSheet.create((theme, rt) => ({
     gap: theme.space(2),
     paddingVertical: theme.space(1),
     paddingHorizontal: theme.space(3),
-    backgroundColor: theme.colors.elevated,
-    boxShadow: raised(theme.elevation[1]),
   },
   fileTileCompact: {
     width: theme.space(36),

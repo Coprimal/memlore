@@ -1,0 +1,164 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  Pressable,
+  StyleSheet as NativeStyleSheet,
+  Text,
+  View,
+  type ViewInstance,
+} from 'react-native';
+import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+
+import { useReduceMotion } from '@/src/hooks/useReduceMotion';
+
+const SLIDE_MS = 180;
+
+export type ChoiceOption<T> = {
+  value: T;
+  label: string;
+  /** What VoiceOver says for a shortened label ("5m"). */
+  spoken?: string;
+  testID: string;
+};
+
+/**
+ * A groove with a primary slab that slides to the selected option. All
+ * segments are as wide; `onTooWide` says, before anything is drawn, that a
+ * label does not fit its own. Use `PillGroup`, which has the answer to that.
+ */
+export function Segmented<T extends number>(props: {
+  options: readonly ChoiceOption<T>[];
+  selected: T | null;
+  disabled?: boolean;
+  onSelect: (value: T) => void;
+  onTooWide: () => void;
+}) {
+  const { theme } = useUnistyles();
+  const reduceMotion = useReduceMotion();
+  const index = props.options.findIndex(({ value }) => value === props.selected);
+  const position = useSharedValue(index);
+  const row = useRef<ViewInstance>(null);
+  const widestLabel = useRef<ViewInstance>(null);
+  const [measured, setMeasured] = useState(false);
+
+  // How wide the labels want to be, from a copy of them that no segment squeezes.
+  useLayoutEffect(() => {
+    const available = row.current?.getBoundingClientRect().width ?? 0;
+    const widest = widestLabel.current?.getBoundingClientRect().width ?? 0;
+    if (widest > available / props.options.length) props.onTooWide();
+    setMeasured(true);
+  }, []);
+
+  useEffect(() => {
+    if (index < 0) return;
+    // From nothing selected there is nowhere to slide from.
+    const jumps = reduceMotion || position.get() < 0;
+    position.set(jumps ? index : withTiming(index, { duration: SLIDE_MS }));
+  }, [index]);
+
+  const slide = useAnimatedStyle(() => ({
+    transform: [{ translateX: `${position.get() * 100}%` }],
+  }));
+
+  return (
+    <View style={styles.track}>
+      <View ref={row} style={styles.row}>
+        {measured ? null : (
+          <View pointerEvents="none" style={styles.unsqueezed}>
+            <View ref={widestLabel} style={styles.segmentText}>
+              {props.options.map(({ value, label }) => (
+                <Text key={value} style={styles.label}>
+                  {label}
+                </Text>
+              ))}
+            </View>
+          </View>
+        )}
+        {index < 0 ? null : (
+          <Animated.View
+            pointerEvents="none"
+            style={[layers.thumb, { width: `${100 / props.options.length}%` }, slide]}
+          >
+            {/* From the live theme, as in `Slab`. */}
+            <View style={[styles.lip, theme.clay.slab.primary.lip]} />
+            <View style={[styles.face, theme.clay.slab.primary.face]} />
+          </Animated.View>
+        )}
+        {props.options.map(({ value, label, spoken, testID }) => {
+          const selected = value === props.selected;
+          return (
+            <Pressable
+              key={value}
+              testID={testID}
+              accessibilityRole="button"
+              accessibilityLabel={spoken}
+              accessibilityState={{ selected, disabled: props.disabled }}
+              // The groove's edge is part of the segment.
+              hitSlop={{ top: 4, bottom: 4 }}
+              onPress={() => props.onSelect(value)}
+              style={styles.segment}
+            >
+              <Text style={[styles.label, selected && styles.selected]} numberOfLines={1}>
+                {label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
+
+const layers = NativeStyleSheet.create({
+  thumb: { position: 'absolute', top: 0, bottom: 0, left: 0 },
+});
+
+const styles = StyleSheet.create((theme) => ({
+  track: {
+    ...theme.clay.track,
+    padding: theme.space(1),
+    borderRadius: theme.shape.chip,
+  },
+  row: {
+    flexDirection: 'row',
+  },
+  // Wider than any label.
+  unsqueezed: {
+    position: 'absolute',
+    width: theme.space(200),
+    alignItems: 'flex-start',
+    opacity: 0,
+  },
+  segmentText: {
+    paddingHorizontal: theme.space(1.5),
+  },
+  segment: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: theme.control.sm + theme.rise.sm,
+    paddingBottom: theme.rise.sm,
+  },
+  label: {
+    ...theme.type.buttonSmall,
+    // Baloo 2 sits about 2 pt high in its line.
+    top: theme.space(0.5),
+    color: theme.colors.fgSecondary,
+  },
+  selected: {
+    color: theme.clay.slab.primary.label,
+  },
+  lip: {
+    position: 'absolute',
+    top: theme.rise.sm,
+    bottom: 0,
+    left: 0,
+    right: 0,
+    borderRadius: theme.shape.chip,
+  },
+  face: {
+    flex: 1,
+    marginBottom: theme.rise.sm,
+    borderRadius: theme.shape.chip,
+  },
+}));

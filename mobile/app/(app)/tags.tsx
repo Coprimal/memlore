@@ -1,27 +1,43 @@
 import { Stack } from 'expo-router';
-import { useMemo, useState } from 'react';
-import { ActionSheetIOS, Alert, FlatList, View } from 'react-native';
+import { useEffect, useMemo, useState } from 'react';
+import { Alert, FlatList, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import type { MemloreErrorCode, Tag } from '@/modules/memlore-core';
+import type { Tag } from '@/modules/memlore-core';
 import { ErrorText } from '@/src/components/ErrorText';
+import { NameSheet } from '@/src/components/NameSheet';
 import { CardSlice } from '@/src/components/ui/CardSlice';
 import { EmptyState } from '@/src/components/ui/EmptyState';
 import { FadeIn } from '@/src/components/ui/FadeIn';
+import { IconButton } from '@/src/components/ui/IconButton';
 import { ListRow } from '@/src/components/ui/ListRow';
+import { type Menu, MenuSheet } from '@/src/components/ui/MenuSheet';
 import { useDelayed } from '@/src/hooks/useDelayed';
+import { useLockSession } from '@/src/hooks/useLockSession';
 import { useTags } from '@/src/hooks/useOrganize';
 import { t } from '@/src/i18n';
 
 /**
- * Every tag, sorted by name. A long press renames it (a name another tag
- * holds is refused, no merge) or deletes it after a confirmation, which takes
+ * Every tag, sorted by name. A tap opens its menu: rename it (a name another tag
+ * holds is refused, no merge) or delete it after a confirmation, which takes
  * it off every entry, locked ones included (desktop parity).
  */
 export default function TagsScreen() {
   const list = useTags();
   // A rename or delete that failed for another reason than its name.
   const [changeFailed, setChangeFailed] = useState(false);
+  const [menu, setMenu] = useState<Menu | null>(null);
+  // The tag being renamed; it stays while the sheet fades away.
+  const [naming, setNaming] = useState<{ tag: Tag | null; open: boolean }>({
+    tag: null,
+    open: false,
+  });
+  const { generation } = useLockSession();
+  // A re-lock may hide the tag these name.
+  useEffect(() => {
+    setMenu(null);
+    setNaming((current) => ({ ...current, open: false }));
+  }, [generation]);
   const showSpinner = useDelayed(list.loading && list.tags.length === 0);
   // Sorted here: a rename replaces the tag in place.
   const tags = useMemo(
@@ -29,40 +45,26 @@ export default function TagsScreen() {
     [list.tags],
   );
 
-  function showRefusal(code: MemloreErrorCode) {
-    if (code === 'ERR_NAME_TAKEN') Alert.alert(t('nav:tag_editor.errors.name_taken'));
-    else if (code === 'ERR_FORMAT') Alert.alert(t('nav:tag_editor.name_required'));
-    // A lock shows the unlock screen instead.
-    else if (code !== 'ERR_LOCKED') setChangeFailed(true);
-  }
-
-  async function saveName(tag: Tag, name: string) {
+  /** Null once stored (or locked: the unlock screen covers it), else why not. */
+  async function saveName(name: string): Promise<string | null> {
+    if (!naming.tag) return null;
     setChangeFailed(false);
-    const result = await list.renameTag(tag.id, name);
-    if (typeof result === 'string') showRefusal(result);
+    const result = await list.renameTag(naming.tag.id, name);
+    if (typeof result !== 'string' || result === 'ERR_LOCKED') return null;
+    if (result === 'ERR_NAME_TAKEN') return t('nav:tag_editor.errors.name_taken');
+    if (result === 'ERR_FORMAT') return t('nav:tag_editor.name_required');
+    return t('mobile.error');
   }
 
   async function remove(tag: Tag) {
     setChangeFailed(false);
     const code = await list.deleteTag(tag.id);
-    if (code !== null) showRefusal(code);
+    // A lock shows the unlock screen instead.
+    if (code !== null && code !== 'ERR_LOCKED') setChangeFailed(true);
   }
 
   function rename(tag: Tag) {
-    Alert.prompt(
-      t('nav:tag_editor.edit_title'),
-      undefined,
-      [
-        { text: t('nav:tag_editor.cancel'), style: 'cancel' },
-        {
-          text: t('nav:tag_editor.save'),
-          // Trimmed by the hook; an empty name is refused without a call.
-          onPress: (name?: string) => void saveName(tag, name ?? ''),
-        },
-      ],
-      'plain-text',
-      tag.name,
-    );
+    setNaming({ tag, open: true });
   }
 
   function confirmDelete(tag: Tag) {
@@ -82,22 +84,18 @@ export default function TagsScreen() {
   }
 
   function openMenu(tag: Tag) {
-    ActionSheetIOS.showActionSheetWithOptions(
-      {
-        title: tag.name,
-        options: [
-          t('mobile.journal.rename'),
-          t('nav:tag_editor.delete'),
-          t('nav:tag_editor.cancel'),
-        ],
-        destructiveButtonIndex: 1,
-        cancelButtonIndex: 2,
-      },
-      (index) => {
-        if (index === 0) rename(tag);
-        else if (index === 1) confirmDelete(tag);
-      },
-    );
+    setMenu({
+      title: tag.name,
+      items: [
+        { symbol: 'pencil', label: t('mobile.journal.rename'), onPress: () => rename(tag) },
+        {
+          symbol: 'trash',
+          hue: 'danger',
+          label: t('nav:tag_editor.delete'),
+          onPress: () => confirmDelete(tag),
+        },
+      ],
+    });
   }
 
   return (
@@ -118,6 +116,7 @@ export default function TagsScreen() {
               testID={`tag-row-${index}`}
               symbol="tag"
               label={item.name}
+              named
               clamped
               first={index === 0}
               accessibilityActions={[
@@ -128,6 +127,15 @@ export default function TagsScreen() {
                 if (event.nativeEvent.actionName === 'rename') rename(item);
                 else if (event.nativeEvent.actionName === 'delete') confirmDelete(item);
               }}
+              trailing={
+                <IconButton
+                  symbol="ellipsis"
+                  size={40}
+                  accessibilityLabel={t('editor:pills.more_aria')}
+                  onPress={() => openMenu(item)}
+                />
+              }
+              onPress={() => openMenu(item)}
               onLongPress={() => openMenu(item)}
             />
           </CardSlice>
@@ -140,6 +148,19 @@ export default function TagsScreen() {
           )
         }
       />
+      <MenuSheet testID="tag-menu" menu={menu} onClose={() => setMenu(null)} />
+      <NameSheet
+        visible={naming.open}
+        title={t('nav:tag_editor.edit_title')}
+        symbol="tag.fill"
+        initialName={naming.tag?.name ?? ''}
+        placeholder={t('nav:tag_editor.name_placeholder')}
+        accessibilityLabel={t('nav:tag_editor.name_label')}
+        requiredMessage={t('nav:tag_editor.name_required')}
+        submitLabel={t('nav:tag_editor.save')}
+        onSubmit={saveName}
+        onClose={() => setNaming((current) => ({ ...current, open: false }))}
+      />
     </View>
   );
 }
@@ -151,7 +172,7 @@ const styles = StyleSheet.create((theme, rt) => ({
   error: {
     paddingTop: theme.space(1),
     paddingBottom: theme.space(2),
-    paddingHorizontal: theme.space(5),
+    paddingHorizontal: theme.layout.gutter,
   },
   list: {
     paddingBottom: rt.insets.bottom,

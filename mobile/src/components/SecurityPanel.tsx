@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Switch, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { AutoLockSeconds, BiometricKind } from '@/modules/memlore-core';
@@ -8,6 +8,8 @@ import { ErrorText, errorMessage } from '@/src/components/ErrorText';
 import { PasswordSheet } from '@/src/components/PasswordSheet';
 import { Card } from '@/src/components/ui/Card';
 import { CardSection } from '@/src/components/ui/CardSection';
+import { ClaySwitch } from '@/src/components/ui/ClaySwitch';
+import { Disc } from '@/src/components/ui/Disc';
 import { ListRow } from '@/src/components/ui/ListRow';
 import { PillGroup } from '@/src/components/ui/PillGroup';
 import { SectionHeader } from '@/src/components/ui/SectionHeader';
@@ -18,11 +20,12 @@ import { type AuthKey, t } from '@/src/i18n';
 
 type Vault = ReturnType<typeof useVault>;
 
-const AUTO_LOCK_OPTIONS: readonly { seconds: AutoLockSeconds; label: AuthKey }[] = [
-  { seconds: 0, label: 'mobile.auto_lock_0' },
-  { seconds: 60, label: 'mobile.auto_lock_60' },
-  { seconds: 300, label: 'mobile.auto_lock_300' },
-  { seconds: 900, label: 'mobile.auto_lock_900' },
+/** In full, for VoiceOver: the control shows "Now", "5m". */
+const AUTO_LOCK_OPTIONS: readonly { seconds: AutoLockSeconds; spoken: AuthKey }[] = [
+  { seconds: 0, spoken: 'mobile.auto_lock_0' },
+  { seconds: 60, spoken: 'mobile.auto_lock_60' },
+  { seconds: 300, spoken: 'mobile.auto_lock_300' },
+  { seconds: 900, spoken: 'mobile.auto_lock_900' },
 ];
 
 /** The product name, never translated. */
@@ -37,15 +40,19 @@ export function biometricName(kind: BiometricKind): string {
 export function SecurityPanel({ vault }: { vault: Vault }) {
   return (
     <View>
-      <SectionHeader title={t('mobile.security')} />
+      <SectionHeader title={t('mobile.security')} symbol="lock.fill" />
       <View style={styles.stack}>
         <Card>
           <BiometricRow vault={vault} />
           <CardSection title={t('mobile.auto_lock_title')} body={t('mobile.auto_lock_description')}>
             <PillGroup
-              options={AUTO_LOCK_OPTIONS.map(({ seconds, label }) => ({
+              options={AUTO_LOCK_OPTIONS.map(({ seconds, spoken }) => ({
                 value: seconds,
-                label: t(label),
+                label:
+                  seconds === 0
+                    ? t('mobile.auto_lock_now')
+                    : t('settings:security.second_lock.auto_lock_minutes', { count: seconds / 60 }),
+                spoken: t(spoken),
                 testID: `auto-lock-${seconds}`,
               }))}
               selected={vault.autoLockSeconds}
@@ -109,6 +116,8 @@ export function DeleteVaultButton() {
         testID="delete-vault"
         label={t('mobile.delete_vault.row')}
         variant="danger"
+        size="lg"
+        symbol="trash"
         onPress={() => void confirm()}
       />
       <PasswordSheet
@@ -116,6 +125,7 @@ export function DeleteVaultButton() {
         title={t('mobile.delete_vault.sheet_title')}
         description={t('mobile.delete_vault.sheet_description')}
         warning={warning}
+        destructive
         placeholder={t('lock.password_placeholder')}
         submitLabel={t('mobile.delete_vault.submit')}
         onSubmit={(password) => sync.deleteVault(password)}
@@ -146,7 +156,8 @@ function BiometricRow({ vault }: { vault: Vault }) {
 
   if (!available) {
     return (
-      <View testID="biometric-row" style={styles.note}>
+      <View testID="biometric-row" accessible style={styles.note}>
+        <Disc symbol="faceid" />
         <Text style={styles.reason}>
           {kind === 'none'
             ? t('mobile.biometric_unavailable')
@@ -165,14 +176,12 @@ function BiometricRow({ vault }: { vault: Vault }) {
       trailing={
         <>
           {spinner ? <ActivityIndicator color={theme.colors.fgMuted} /> : null}
-          <Switch
+          <ClaySwitch
             testID="biometric-switch"
             accessibilityLabel={t('mobile.unlock_with_biometric', { kind: name })}
             value={optimistic ?? enabled}
             disabled={vault.busy}
             onValueChange={(next) => void toggle(next)}
-            trackColor={{ false: theme.colors.borderStrong, true: theme.colors.accent }}
-            ios_backgroundColor={theme.colors.borderStrong}
           />
         </>
       }
@@ -187,13 +196,16 @@ const styles = StyleSheet.create((theme) => ({
   },
   // The card's first row when there is no Face ID to switch (`ListRow`'s height).
   note: {
-    justifyContent: 'center',
-    minHeight: theme.space(13),
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space(3),
+    minHeight: theme.layout.row,
     paddingVertical: theme.space(2.5),
-    paddingHorizontal: theme.space(4),
+    paddingHorizontal: theme.layout.card,
   },
   reason: {
-    ...theme.type.caption,
+    flex: 1,
+    ...theme.type.label,
     // Baloo 2 sits about 2 pt high in its line.
     top: theme.space(0.5),
     color: theme.colors.fgSecondary,

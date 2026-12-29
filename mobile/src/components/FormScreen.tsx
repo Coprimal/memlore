@@ -109,10 +109,10 @@ const styles = StyleSheet.create((theme, rt) => ({
   },
   content: {
     flexGrow: 1,
-    gap: theme.space(3),
+    gap: theme.space(4),
     paddingTop: rt.insets.top + theme.space(3),
     paddingBottom: rt.insets.bottom + theme.space(6),
-    paddingHorizontal: theme.space(5),
+    paddingHorizontal: theme.layout.gutter,
   },
   centered: {
     justifyContent: 'center',

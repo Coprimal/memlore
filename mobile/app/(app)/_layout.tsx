@@ -23,7 +23,7 @@ function goBack() {
 export default function AppLayout() {
   const { theme } = useUnistyles();
   // UIKit draws the title: it takes these three, not a line height.
-  const { fontFamily, fontSize, fontWeight } = theme.type.bodyStrong;
+  const { fontFamily, fontSize, fontWeight } = theme.type.section;
   const headerTitle = { fontFamily, fontSize, fontWeight, color: theme.colors.fg };
   return (
     <LockSessionProvider>

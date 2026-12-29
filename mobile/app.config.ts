@@ -123,6 +123,7 @@ const config: ExpoConfig = {
             './node_modules/@expo-google-fonts/baloo-2/600SemiBold/Baloo2_600SemiBold.ttf',
             './node_modules/@expo-google-fonts/baloo-2/700Bold/Baloo2_700Bold.ttf',
             './node_modules/@expo-google-fonts/fraunces/600SemiBold/Fraunces_600SemiBold.ttf',
+            './node_modules/@expo-google-fonts/fraunces/700Bold/Fraunces_700Bold.ttf',
             './node_modules/@expo-google-fonts/nunito/400Regular/Nunito_400Regular.ttf',
             './node_modules/@expo-google-fonts/nunito/400Regular_Italic/Nunito_400Regular_Italic.ttf',
             './node_modules/@expo-google-fonts/nunito/700Bold/Nunito_700Bold.ttf',

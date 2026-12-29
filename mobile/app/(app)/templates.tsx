@@ -1,18 +1,21 @@
 import { Stack } from 'expo-router';
-import { useEffect, useState } from 'react';
-import { ActionSheetIOS, Alert, Modal, ScrollView, Text, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { Alert, ScrollView, Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { MemloreErrorCode, Template } from '@/modules/memlore-core';
+import { ActionButton } from '@/src/components/ActionButton';
 import { ErrorText } from '@/src/components/ErrorText';
-import { templateLabel } from '@/src/components/TemplatePicker';
+import { FormError } from '@/src/components/FormScreen';
+import { templateLabel, templateSymbol } from '@/src/components/TemplatePicker';
 import { Card } from '@/src/components/ui/Card';
 import { EmptyState } from '@/src/components/ui/EmptyState';
 import { FadeIn } from '@/src/components/ui/FadeIn';
 import { IconButton } from '@/src/components/ui/IconButton';
 import { ListRow } from '@/src/components/ui/ListRow';
+import { type Menu, MenuSheet } from '@/src/components/ui/MenuSheet';
 import { SectionHeader } from '@/src/components/ui/SectionHeader';
-import { SheetHeader } from '@/src/components/ui/SheetHeader';
+import { Sheet } from '@/src/components/ui/Sheet';
 import { TextField } from '@/src/components/ui/TextField';
 import { useDelayed } from '@/src/hooks/useDelayed';
 import { useTemplates } from '@/src/hooks/useTemplates';
@@ -24,12 +27,13 @@ type FormTarget = { kind: 'closed' } | { kind: 'new' } | { kind: 'edit'; templat
 /**
  * Settings > Templates (desktop TemplatesSettings): the user's own, then the
  * built-ins, read-only. A tap on a custom template edits its name and
- * description, a long press deletes it after a confirmation. Content is never
+ * description; its menu also deletes it after a confirmation. Content is never
  * edited here: saving stores none (desktop's form does the same).
  */
 export default function TemplatesScreen() {
   const list = useTemplates();
   const [form, setForm] = useState<FormTarget>({ kind: 'closed' });
+  const [menu, setMenu] = useState<Menu | null>(null);
   // A delete that failed for another reason than a lock.
   const [changeFailed, setChangeFailed] = useState(false);
   const showSpinner = useDelayed(list.loading && list.templates.length === 0);
@@ -59,20 +63,22 @@ export default function TemplatesScreen() {
   }
 
   function openMenu(template: Template) {
-    ActionSheetIOS.showActionSheetWithOptions(
-      {
-        title: template.name,
-        options: [
-          t('settings:templates_section.delete'),
-          t('settings:templates_section.cancel'),
-        ],
-        destructiveButtonIndex: 0,
-        cancelButtonIndex: 1,
-      },
-      (index) => {
-        if (index === 0) confirmDelete(template);
-      },
-    );
+    setMenu({
+      title: template.name,
+      items: [
+        {
+          symbol: 'pencil',
+          label: t('editor:template_form.edit_title'),
+          onPress: () => setForm({ kind: 'edit', template }),
+        },
+        {
+          symbol: 'trash',
+          hue: 'danger',
+          label: t('settings:templates_section.delete'),
+          onPress: () => confirmDelete(template),
+        },
+      ],
+    });
   }
 
   return (
@@ -103,7 +109,10 @@ export default function TemplatesScreen() {
           <FadeIn visible={showSpinner} />
         ) : (
           <>
-            <SectionHeader title={t('settings:templates_section.custom_heading')} />
+            <SectionHeader
+              title={t('settings:templates_section.custom_heading')}
+              symbol="doc.text.fill"
+            />
             <Card>
               {custom.length === 0 ? (
                 <EmptyState
@@ -116,7 +125,9 @@ export default function TemplatesScreen() {
                   <ListRow
                     key={tpl.id}
                     testID={`template-row-${index}`}
+                    symbol={templateSymbol(tpl)}
                     label={tpl.name}
+                    named
                     hint={tpl.description ?? undefined}
                     clamped
                     first={index === 0}
@@ -126,20 +137,33 @@ export default function TemplatesScreen() {
                     onAccessibilityAction={(event) => {
                       if (event.nativeEvent.actionName === 'delete') confirmDelete(tpl);
                     }}
+                    trailing={
+                      <IconButton
+                        symbol="ellipsis"
+                        size={40}
+                        accessibilityLabel={t('editor:pills.more_aria')}
+                        onPress={() => openMenu(tpl)}
+                      />
+                    }
                     onPress={() => setForm({ kind: 'edit', template: tpl })}
                     onLongPress={() => openMenu(tpl)}
                   />
                 ))
               )}
             </Card>
-            <SectionHeader title={t('settings:templates_section.builtin_heading')} />
+            <SectionHeader
+              title={t('settings:templates_section.builtin_heading')}
+              symbol="sparkles"
+            />
             <Card>
               {builtIns.map((tpl, index) => {
                 const { label, description } = templateLabel(tpl);
                 return (
                   <ListRow
                     key={tpl.id}
+                    symbol={templateSymbol(tpl)}
                     label={label}
+                    named
                     hint={description ?? undefined}
                     clamped
                     first={index === 0}
@@ -150,6 +174,7 @@ export default function TemplatesScreen() {
           </>
         )}
       </ScrollView>
+      <MenuSheet testID="template-menu" menu={menu} onClose={() => setMenu(null)} />
       <TemplateForm
         target={form}
         create={list.createTemplate}
@@ -162,7 +187,7 @@ export default function TemplatesScreen() {
 
 type SaveResult = Template | MemloreErrorCode;
 
-/** desktop TemplateForm: a name (required) and a description, in a page sheet. */
+/** desktop TemplateForm: a name (required) and a description. */
 function TemplateForm(props: {
   target: FormTarget;
   create: (name: string, description: string) => Promise<SaveResult>;
@@ -170,7 +195,10 @@ function TemplateForm(props: {
   onClose: () => void;
 }) {
   const { target } = props;
-  const editing = target.kind === 'edit' ? target.template : null;
+  // Its texts stay while the sheet fades away.
+  const shown = useRef(target);
+  if (target.kind !== 'closed') shown.current = target;
+  const editing = shown.current.kind === 'edit' ? shown.current.template : null;
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -207,54 +235,52 @@ function TemplateForm(props: {
   }
 
   return (
-    <Modal
+    <Sheet
+      testID="template-form"
       visible={target.kind !== 'closed'}
-      animationType="slide"
-      presentationStyle="pageSheet"
-      onRequestClose={props.onClose}
+      title={
+        editing ? t('editor:template_form.edit_title') : t('editor:template_form.create_title')
+      }
+      left={{ label: t('editor:template_form.cancel'), disabled: saving, onPress: props.onClose }}
+      onClose={props.onClose}
+      locked
+      tall
     >
-      <View testID="template-form" style={styles.sheet}>
-        <SheetHeader
-          title={
-            editing ? t('editor:template_form.edit_title') : t('editor:template_form.create_title')
-          }
-          left={{ label: t('editor:template_form.cancel'), onPress: props.onClose }}
-          right={{
-            testID: 'template-save-button',
-            label: editing ? t('editor:template_form.save') : t('editor:template_form.create'),
-            disabled: saving,
-            onPress: () => void save(),
+      <View style={styles.field}>
+        <Text style={styles.label}>{t('editor:template_form.name_label')}</Text>
+        <TextField
+          testID="template-name-input"
+          value={name}
+          onChangeText={(value) => {
+            setName(value);
+            setError(null);
           }}
+          placeholder={t('editor:template_form.name_placeholder')}
+          accessibilityLabel={t('editor:template_form.name_label')}
+          autoFocus
+          returnKeyType="next"
         />
-        <ScrollView contentContainerStyle={styles.form} keyboardShouldPersistTaps="handled">
-          <Text style={styles.label}>{t('editor:template_form.name_label')}</Text>
-          <TextField
-            testID="template-name-input"
-            value={name}
-            onChangeText={(value) => {
-              setName(value);
-              setError(null);
-            }}
-            placeholder={t('editor:template_form.name_placeholder')}
-            accessibilityLabel={t('editor:template_form.name_label')}
-            autoFocus
-            returnKeyType="next"
-          />
-          <ErrorText message={error} />
-          <Text style={[styles.label, styles.nextLabel]}>
-            {t('editor:template_form.description_label')}
-          </Text>
-          <TextField
-            testID="template-description-input"
-            value={description}
-            onChangeText={setDescription}
-            placeholder={t('editor:template_form.description_placeholder')}
-            accessibilityLabel={t('editor:template_form.description_label')}
-            multiline
-          />
-        </ScrollView>
       </View>
-    </Modal>
+      <View style={styles.field}>
+        <Text style={styles.label}>{t('editor:template_form.description_label')}</Text>
+        <TextField
+          testID="template-description-input"
+          value={description}
+          onChangeText={setDescription}
+          placeholder={t('editor:template_form.description_placeholder')}
+          accessibilityLabel={t('editor:template_form.description_label')}
+          multiline
+        />
+      </View>
+      <ActionButton
+        testID="template-save-button"
+        size="lg"
+        label={editing ? t('editor:template_form.save') : t('editor:template_form.create')}
+        disabled={saving}
+        onPress={() => void save()}
+      />
+      <FormError message={error} />
+    </Sheet>
   );
 }
 
@@ -263,24 +289,14 @@ const styles = StyleSheet.create((theme, rt) => ({
     flex: 1,
   },
   content: {
-    paddingTop: theme.space(1),
     paddingBottom: rt.insets.bottom + theme.space(6),
-    paddingHorizontal: theme.space(5),
+    paddingHorizontal: theme.layout.gutter,
   },
-  sheet: {
-    flex: 1,
-    backgroundColor: theme.colors.panel1,
-  },
-  form: {
-    gap: theme.space(2),
-    paddingTop: theme.space(2),
-    paddingHorizontal: theme.space(5),
+  field: {
+    gap: theme.space(1.5),
   },
   label: {
     ...theme.type.label,
-    color: theme.colors.fgSecondary,
-  },
-  nextLabel: {
-    marginTop: theme.space(3),
+    color: theme.colors.fg,
   },
 }));

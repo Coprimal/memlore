@@ -8,7 +8,6 @@ import {
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActionSheetIOS,
   Alert,
   Keyboard,
   KeyboardAvoidingView,
@@ -30,6 +29,7 @@ import { EntryPlaceholder, placeholderBody } from '@/src/components/EntryPlaceho
 import { ErrorText } from '@/src/components/ErrorText';
 import { PasswordSheet } from '@/src/components/PasswordSheet';
 import { IconButton } from '@/src/components/ui/IconButton';
+import { type Menu, MenuSheet } from '@/src/components/ui/MenuSheet';
 import {
   type EntryFlags,
   getCachedRow,
@@ -217,6 +217,7 @@ export default function EntryScreen() {
   // From `onFormatState`: the toolbar shows while `focused`.
   const [format, setFormat] = useState<FormatState | null>(null);
   const [keyboardUp, setKeyboardUp] = useState(false);
+  const [menu, setMenu] = useState<Menu | null>(null);
   // A tap on the placeholder: focus the editor once it is ready.
   const pendingFocus = useRef(false);
   const lookupTemplate = useTemplateLookup();
@@ -264,7 +265,8 @@ export default function EntryScreen() {
     };
   }, [attempt]);
 
-  // The strip shrinks while the keyboard is up, whichever field raised it.
+  // The strip shrinks to its compact tiles while the keyboard is up, whichever
+  // field raised it (it stays: entry-attach-photo.yaml reads `attachment-0` there).
   useEffect(() => {
     const show = Keyboard.addListener('keyboardWillShow', () => setKeyboardUp(true));
     const hide = Keyboard.addListener('keyboardWillHide', () => setKeyboardUp(false));
@@ -633,11 +635,29 @@ export default function EntryScreen() {
     [media.removeUnreferenced, flushEditor],
   );
 
-  const onPickMedia = useCallback(() => void attachMedia(media.pick), [attachMedia, media.pick]);
-  const onCaptureMedia = useCallback(
-    () => void attachMedia(media.capture),
-    [attachMedia, media.capture],
-  );
+  /** The toolbar's attach button: where the photo or video comes from. */
+  function openAttach() {
+    setMenu({
+      title: t('mobile.media.attach'),
+      items: [
+        {
+          symbol: 'photo.on.rectangle',
+          label: t('mobile.media.photo_library'),
+          // The menu has gone by now; one frame more to be sure, then the picker.
+          onPress: () => void requestAnimationFrame(() => void attachMedia(media.pick)),
+        },
+        ...(media.cameraAvailable
+          ? [
+              {
+                symbol: 'camera' as const,
+                label: t('mobile.media.camera'),
+                onPress: () => void requestAnimationFrame(() => void attachMedia(media.capture)),
+              },
+            ]
+          : []),
+      ],
+    });
+  }
 
   /** `actions.trash()` saves the open edits first; on success the screen goes back. */
   const moveToTrash = useCallback(async () => {
@@ -837,69 +857,62 @@ export default function EntryScreen() {
   // Shown once the entry is read.
   const canMoveInvisible = entry.detail !== null;
 
+  function confirmTrash() {
+    Alert.alert(t('editor:entry_card.delete_title'), t('mobile.trash_confirm_body'), [
+      { text: t('editor:entry_card.delete_cancel'), style: 'cancel' },
+      {
+        text: t('editor:entry_card.delete_confirm'),
+        style: 'destructive',
+        onPress: () => void moveToTrash(),
+      },
+    ]);
+  }
+
   /**
-   * The header menu: Version history; Move to Trash, then its confirmation
-   * (decision 7); then Lock entry / Unlock entry when `canLock` (index 2);
-   * then Add to invisible vault / Remove from invisible once the entry is
-   * read (index 3 after the lock item, else 2).
+   * The header menu: Version history; Lock entry / Unlock entry when
+   * `canLock`; Add to invisible vault / Remove from invisible once the entry
+   * is read; Move to Trash, then its confirmation (decision 7).
    */
-  const openMenu = useCallback(() => {
-    const options = [
-      t('editor:entry_context.version_history'),
-      t('editor:entry_card.delete_title'),
-    ];
-    if (canLock) options.push(locked ? t('mobile.entry_lock.unlock') : t('mobile.entry_lock.lock'));
-    const invisibleIndex = canMoveInvisible ? options.length : -1;
+  function openMenu() {
     // Decided now, as the menu shows it: a refresh before the tap never flips it.
     const wantInvisible = !invisible;
-    if (canMoveInvisible) {
-      options.push(
-        invisible
-          ? t('editor:entry_context.remove_invisible')
-          : t('editor:entry_context.add_to_invisible_vault'),
-      );
-    }
-    options.push(t('common:confirm_dialog.cancel'));
-    ActionSheetIOS.showActionSheetWithOptions(
-      {
-        options,
-        destructiveButtonIndex: 1,
-        cancelButtonIndex: options.length - 1,
-      },
-      (index) => {
-        if (index === 0) {
-          openHistory();
-          return;
-        }
-        if (index === 2 && canLock) {
-          void changeLock(!locked);
-          return;
-        }
-        if (index === invisibleIndex) {
-          startInvisible(wantInvisible, locked);
-          return;
-        }
-        if (index !== 1) return;
-        Alert.alert(t('editor:entry_card.delete_title'), t('mobile.trash_confirm_body'), [
-          { text: t('editor:entry_card.delete_cancel'), style: 'cancel' },
-          {
-            text: t('editor:entry_card.delete_confirm'),
-            style: 'destructive',
-            onPress: () => void moveToTrash(),
-          },
-        ]);
-      },
-    );
-  }, [
-    moveToTrash,
-    openHistory,
-    canLock,
-    locked,
-    changeLock,
-    canMoveInvisible,
-    invisible,
-    startInvisible,
-  ]);
+    const wantLock = !locked;
+    setMenu({
+      title: t('editor:entry_context.menu_aria'),
+      items: [
+        {
+          symbol: 'clock.arrow.circlepath',
+          label: t('editor:entry_context.version_history'),
+          onPress: openHistory,
+        },
+        ...(canLock
+          ? [
+              {
+                symbol: wantLock ? ('lock.shield' as const) : ('lock.open' as const),
+                label: wantLock ? t('mobile.entry_lock.lock') : t('mobile.entry_lock.unlock'),
+                onPress: () => void changeLock(wantLock),
+              },
+            ]
+          : []),
+        ...(canMoveInvisible
+          ? [
+              {
+                symbol: wantInvisible ? ('eye.slash' as const) : ('eye' as const),
+                label: wantInvisible
+                  ? t('editor:entry_context.add_to_invisible_vault')
+                  : t('editor:entry_context.remove_invisible'),
+                onPress: () => startInvisible(wantInvisible, locked),
+              },
+            ]
+          : []),
+        {
+          symbol: 'trash',
+          label: t('editor:entry_card.delete_title'),
+          onPress: confirmTrash,
+        },
+      ],
+    });
+  }
 
   const onChangeTitle = (value: string) => {
     // Keys are not touches: typing the title keeps the second lock's reveal.
@@ -972,9 +985,8 @@ export default function EntryScreen() {
   const loaded = entry.detail !== null;
   const shownTitle = title ?? (entry.detail ?? row)?.title ?? '';
   // Once the entry is read, its own text (even empty) replaces the preview.
-  const body = entry.detail
-    ? placeholderBody(entry.detail.contentText ?? '')
-    : (row?.previewText ?? null);
+  const text = entry.detail ? (entry.detail.contentText ?? '') : null;
+  const body = text === null ? (row?.previewText ?? null) : placeholderBody(text);
 
   // Also during an attach: the picker can take the editor's focus.
   const toolbar = editable === true && format !== null && (format.focused || media.adding);
@@ -1057,6 +1069,7 @@ export default function EntryScreen() {
                 <EntryPlaceholder
                   body={body}
                   media={inlineMedia}
+                  cut={text !== null && body !== text}
                   style={StyleSheet.absoluteFill}
                   onPress={() => {
                     pendingFocus.current = true;
@@ -1083,12 +1096,11 @@ export default function EntryScreen() {
                 state={format}
                 exec={exec}
                 adding={media.adding}
-                cameraAvailable={media.cameraAvailable}
-                onPickMedia={onPickMedia}
-                onCaptureMedia={onCaptureMedia}
+                onAttach={openAttach}
               />
             ) : null}
           </KeyboardAvoidingView>
+          <MenuSheet testID="entry-menu-sheet" menu={menu} onClose={() => setMenu(null)} />
         </>
       )}
       {/* No ScrollView above them here, so their first tap is never taken. */}
@@ -1109,7 +1121,7 @@ const styles = StyleSheet.create((theme) => ({
     ...theme.type.entryTitle,
     paddingTop: theme.space(3),
     paddingBottom: theme.space(1),
-    paddingHorizontal: theme.space(5),
+    paddingHorizontal: theme.layout.gutter,
     color: theme.colors.fg,
   },
   editor: {

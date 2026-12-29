@@ -11,6 +11,8 @@ export function ScreenHeader(props: { title: ReactNode; caption?: ReactNode; rig
   const { title, caption, right } = props;
   return (
     <View style={styles.header}>
+      {/* First, so the shadow of the buttons falls over it. */}
+      <View pointerEvents="none" style={styles.fade} />
       <View style={styles.start}>
         {typeof title === 'string' ? (
           <Text accessibilityRole="header" style={styles.title}>
@@ -33,19 +35,28 @@ const styles = StyleSheet.create((theme, rt) => ({
     gap: theme.space(3),
     paddingTop: rt.insets.top + theme.space(2),
     paddingBottom: theme.space(2),
-    paddingHorizontal: theme.space(5),
+    paddingHorizontal: theme.layout.gutter,
     backgroundColor: theme.colors.panel1,
+    // Over the list under it, which would cut the shadow of the buttons.
+    zIndex: 1,
+  },
+  // What scrolls out under the header goes softly.
+  fade: {
+    position: 'absolute',
+    bottom: -theme.space(3),
+    left: 0,
+    right: 0,
+    height: theme.space(3),
+    experimental_backgroundImage: theme.clay.fadeDown,
   },
   start: {
     flex: 1,
     // As tall as an IconButton, so a header without one keeps the same height.
-    minHeight: theme.space(11),
+    minHeight: theme.control.icon + theme.rise.md,
     justifyContent: 'center',
   },
   title: {
     ...theme.type.screenTitle,
-    // Baloo 2 sits about 6 pt high in its line at this size: level with the buttons.
-    top: theme.space(1.5),
     color: theme.colors.fg,
   },
   caption: {
@@ -55,6 +66,6 @@ const styles = StyleSheet.create((theme, rt) => ({
   end: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: theme.space(2),
+    gap: theme.space(3),
   },
 }));

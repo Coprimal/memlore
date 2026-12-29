@@ -138,7 +138,9 @@ export function SyncPanel() {
   function confirmDisconnect(provider: SyncProvider) {
     Alert.alert(
       t('settings:gdrive.disconnect_modal.title', { provider: providerName(provider) }),
-      provider === 'icloud' ? t('mobile.sync.icloud_disconnect_body') : t('mobile.sync.disconnect_body'),
+      provider === 'icloud'
+        ? t('mobile.sync.icloud_disconnect_body')
+        : t('mobile.sync.disconnect_body'),
       [
         { text: t('common:confirm_dialog.cancel'), style: 'cancel' },
         {
@@ -196,6 +198,7 @@ export function SyncPanel() {
   const header = (
     <SectionHeader
       title={t('settings:categories.sync.label')}
+      symbol="arrow.triangle.2.circlepath"
       right={spinner ? <ActivityIndicator size="small" color={theme.colors.fgMuted} /> : null}
     />
   );
@@ -343,33 +346,33 @@ export function SyncPanel() {
                   onPress={() => void syncNow()}
                 />
               </CardSection>
+              <CardSection>
+                <ActionButton
+                  testID="sync-disconnect"
+                  variant="caution"
+                  symbol="xmark.circle"
+                  label={
+                    action === 'disconnect'
+                      ? t('settings:gdrive.disconnecting')
+                      : t('settings:gdrive.disconnect')
+                  }
+                  disabled={action !== null}
+                  onPress={() => confirmDisconnect(provider)}
+                />
+                {/* Google only: an iCloud folder has no app access to remove. */}
+                {provider === 'gdrive' ? (
+                  <ActionButton
+                    testID="sync-remove-access"
+                    variant="caution"
+                    symbol="person.crop.circle.badge.xmark"
+                    label={t('mobile.sync.remove_access')}
+                    onPress={confirmRemoveAccess}
+                  />
+                ) : null}
+              </CardSection>
             </>
           ) : null}
         </Card>
-        {drive.connected ? (
-          <View>
-            <ActionButton
-              testID="sync-disconnect"
-              variant="ghostDanger"
-              label={
-                action === 'disconnect'
-                  ? t('settings:gdrive.disconnecting')
-                  : t('settings:gdrive.disconnect')
-              }
-              disabled={action !== null}
-              onPress={() => confirmDisconnect(provider)}
-            />
-            {/* Google only: an iCloud folder has no app access to remove. */}
-            {provider === 'gdrive' ? (
-              <ActionButton
-                testID="sync-remove-access"
-                variant="ghostDanger"
-                label={t('mobile.sync.remove_access')}
-                onPress={confirmRemoveAccess}
-              />
-            ) : null}
-          </View>
-        ) : null}
         <ErrorText message={error} />
       </View>
       <RePairSheet visible={rePairOpen} onClose={closeRePair} />
@@ -473,7 +476,7 @@ function useNow(ms: number): number {
 }
 
 const styles = StyleSheet.create((theme) => ({
-  // The card, what sits under it, then an error; also the state and its reason.
+  // The card, then an error; also the state and its reason.
   stack: {
     gap: theme.space(3),
   },
@@ -484,12 +487,12 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: 'row',
     gap: theme.space(3),
   },
-  // As wide as `ListRow`'s symbol and as tall as the first line: the texts line up.
+  // As wide as `ListRow`'s disc and as tall as the first line: the texts line up.
   dotBox: {
     alignItems: 'center',
     justifyContent: 'center',
-    width: theme.space(7.5),
-    height: theme.space(6),
+    width: theme.disc.md,
+    height: theme.type.body.lineHeight,
   },
   dot: {
     width: theme.space(2.5),

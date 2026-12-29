@@ -97,26 +97,29 @@ function CreateVault({ vault }: { vault: Vault }) {
   return (
     <>
       <BrandHeader title={t('set_password.title')} subtitle={t('set_password.description')} />
-      <PasswordInput
-        testID="password-input"
-        placeholder={t('set_password.password_label')}
-        value={password}
-        onChangeText={setPassword}
-      />
-      <PasswordInput
-        testID="confirm-password-input"
-        placeholder={t('set_password.confirm_label')}
-        value={confirm}
-        onChangeText={setConfirm}
-      />
-      <ActionButton
-        testID="create-vault-button"
-        label={vault.busy ? t('set_password.creating') : t('mobile.create_vault')}
-        disabled={vault.busy}
-        onPress={submit}
-      />
-      <FormError message={invalid ?? errorMessage(vault.error)} />
-      <NoticeBox testID="backup-notice" tone="warning" text={t('mobile.backup_notice')} />
+      <Card style={styles.form}>
+        <PasswordInput
+          testID="password-input"
+          placeholder={t('set_password.password_label')}
+          value={password}
+          onChangeText={setPassword}
+        />
+        <PasswordInput
+          testID="confirm-password-input"
+          placeholder={t('set_password.confirm_label')}
+          value={confirm}
+          onChangeText={setConfirm}
+        />
+        <ActionButton
+          testID="create-vault-button"
+          size="lg"
+          label={vault.busy ? t('set_password.creating') : t('mobile.create_vault')}
+          disabled={vault.busy}
+          onPress={submit}
+        />
+        <FormError message={invalid ?? errorMessage(vault.error)} />
+        <NoticeBox testID="backup-notice" tone="warning" text={t('mobile.backup_notice')} />
+      </Card>
       {/* Joins the vault another device syncs through Google Drive or iCloud Drive (app/onboard.tsx). */}
       <ActionButton
         testID="onboard-start"
@@ -153,6 +156,7 @@ function RecoveryPhrase({ vault }: { vault: Vault }) {
       </Card>
       <ActionButton
         testID="phrase-saved-button"
+        size="lg"
         label={t('recovery.continue_to_confirm')}
         onPress={vault.confirmPhraseSaved}
       />
@@ -182,34 +186,38 @@ function Unlock({ vault }: { vault: Vault }) {
   return (
     <>
       <BrandHeader title={t('lock.welcome_back')} subtitle={t('lock.encrypted_device')} />
-      <PasswordInput
-        testID="password-input"
-        placeholder={t('lock.password_placeholder')}
-        value={password}
-        onChangeText={setPassword}
-        onSubmitEditing={submit}
-      />
-      <ActionButton
-        testID="unlock-button"
-        label={vault.busy ? t('lock.unlocking') : t('lock.unlock')}
-        disabled={vault.busy || password.length === 0}
-        onPress={submit}
-      />
-      {available && enabled ? (
-        <ActionButton
-          testID="biometric-unlock-button"
-          variant="secondary"
-          symbol={kind === 'touchID' ? 'touchid' : 'faceid'}
-          label={
-            vault.biometricPrompting
-              ? t('mobile.biometric_waiting', { kind: biometric })
-              : t('mobile.unlock_with_biometric', { kind: biometric })
-          }
-          disabled={vault.busy || vault.biometricPrompting}
-          onPress={() => void vault.unlockWithBiometric()}
+      <Card style={styles.form}>
+        <PasswordInput
+          testID="password-input"
+          placeholder={t('lock.password_placeholder')}
+          value={password}
+          onChangeText={setPassword}
+          onSubmitEditing={submit}
         />
-      ) : null}
-      <FormError message={errorMessage(vault.error)} />
+        <ActionButton
+          testID="unlock-button"
+          size="lg"
+          label={vault.busy ? t('lock.unlocking') : t('lock.unlock')}
+          disabled={vault.busy || password.length === 0}
+          onPress={submit}
+        />
+        {available && enabled ? (
+          <ActionButton
+            testID="biometric-unlock-button"
+            variant="secondary"
+            size="lg"
+            symbol={kind === 'touchID' ? 'touchid' : 'faceid'}
+            label={
+              vault.biometricPrompting
+                ? t('mobile.biometric_waiting', { kind: biometric })
+                : t('mobile.unlock_with_biometric', { kind: biometric })
+            }
+            disabled={vault.busy || vault.biometricPrompting}
+            onPress={() => void vault.unlockWithBiometric()}
+          />
+        ) : null}
+        <FormError message={errorMessage(vault.error)} />
+      </Card>
     </>
   );
 }
@@ -223,11 +231,15 @@ const styles = StyleSheet.create((theme) => ({
     ...theme.type.label,
     color: theme.colors.fgSecondary,
   },
+  form: {
+    gap: theme.space(4),
+    padding: theme.layout.card,
+  },
   phraseCard: {
     // Uneven: Baloo 2 sits high in a line this tall.
-    paddingTop: theme.space(4),
-    paddingBottom: theme.space(3),
-    paddingHorizontal: theme.space(4),
+    paddingTop: theme.space(5),
+    paddingBottom: theme.space(4),
+    paddingHorizontal: theme.layout.card,
   },
   phrase: {
     ...theme.type.body,

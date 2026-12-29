@@ -11,9 +11,9 @@ const shown = new WeakSet<Thumb>();
 /**
  * A list row's picture, at its right edge: absolute and never taller than the
  * row, so its arrival cannot change the row's height. No label, so the row
- * reads out as before.
+ * reads out as before. It fades in; with Reduce Motion it is there at once.
  */
-export function EntryThumb({ thumb }: { thumb: Thumb }) {
+export function EntryThumb({ thumb, reduceMotion }: { thumb: Thumb; reduceMotion: boolean }) {
   const { theme } = useUnistyles();
   const opacity = useRef(new Animated.Value(shown.has(thumb) ? 1 : 0)).current;
   return (
@@ -27,6 +27,10 @@ export function EntryThumb({ thumb }: { thumb: Thumb }) {
           onLoad={() => {
             if (shown.has(thumb)) return;
             shown.add(thumb);
+            if (reduceMotion) {
+              opacity.setValue(1);
+              return;
+            }
             Animated.timing(opacity, { toValue: 1, duration: 150, useNativeDriver: true }).start();
           }}
         />
@@ -43,21 +47,21 @@ export function EntryThumb({ thumb }: { thumb: Thumb }) {
 const styles = StyleSheet.create((theme) => ({
   slot: {
     position: 'absolute',
-    top: theme.space(1.5),
-    bottom: theme.space(1.5),
+    top: theme.space(3.5),
+    bottom: theme.space(3.5),
     right: 0,
     justifyContent: 'center',
   },
   square: {
     height: '100%',
-    maxHeight: theme.space(14),
+    maxHeight: theme.space(20),
     aspectRatio: 1,
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: theme.colors.borderCard,
-    borderRadius: theme.radii.sm,
+    borderRadius: theme.shape.tile,
     backgroundColor: theme.colors.surfaceControl,
   },
   badge: {

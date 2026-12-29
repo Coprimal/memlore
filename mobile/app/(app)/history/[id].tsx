@@ -1,17 +1,17 @@
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, FlatList, Modal, Pressable, Text, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { Alert, FlatList, Modal, Text, View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 
 import EntryEditorDom from '@/editor/EntryEditorDom';
 import type { Version } from '@/modules/memlore-core';
 import { ActionButton } from '@/src/components/ActionButton';
 import { useEditorMedia } from '@/src/components/AttachmentStrip';
 import { ErrorText } from '@/src/components/ErrorText';
-import { Card } from '@/src/components/ui/Card';
 import { CardSlice } from '@/src/components/ui/CardSlice';
 import { EmptyState } from '@/src/components/ui/EmptyState';
 import { FadeIn } from '@/src/components/ui/FadeIn';
+import { ListRow } from '@/src/components/ui/ListRow';
 import { SheetHeader } from '@/src/components/ui/SheetHeader';
 import { useDelayed } from '@/src/hooks/useDelayed';
 import { useEntryMedia } from '@/src/hooks/useEntryMedia';
@@ -26,10 +26,10 @@ const NOT_FOUND_BACK_MS = 1000;
 const AFTER_SAVE_REFRESH_MS = 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-// Desktop `formatEntryDate` and `formatTime` (src/lib/dates.ts).
+// Short: the label also holds the time, on one line of a row and of the preview's title.
 const dateFormat = new Intl.DateTimeFormat(activeLocale, {
-  weekday: 'long',
-  month: 'long',
+  weekday: 'short',
+  month: 'short',
   day: 'numeric',
 });
 const timeFormat = new Intl.DateTimeFormat(activeLocale, { hour: 'numeric', minute: '2-digit' });
@@ -37,17 +37,21 @@ const timeFormat = new Intl.DateTimeFormat(activeLocale, { hour: 'numeric', minu
 /**
  * Desktop `formatRelativeDate`: "Today", "Yesterday", "N days ago" up to 6
  * days, else the date. Hermes may ship without `Intl.RelativeTimeFormat`:
- * then every day shows its date.
+ * from two days on it then shows the date.
  */
 function dayLabel(createdAt: number, now: Date): string {
   const date = new Date(createdAt * 1000);
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const day = new Date(date.getFullYear(), date.getMonth(), date.getDate());
   const diffDays = Math.round((today.getTime() - day.getTime()) / DAY_MS);
-  if (diffDays >= 0 && diffDays <= 6 && typeof Intl.RelativeTimeFormat === 'function') {
-    // 'auto' for today and yesterday only ("Hôm kia" would replace "2 ngày trước").
-    const numeric = diffDays <= 1 ? 'auto' : 'always';
-    const raw = new Intl.RelativeTimeFormat(activeLocale, { numeric }).format(-diffDays, 'day');
+  if (diffDays === 0) return t('nav:entry_list.today');
+  if (diffDays === 1) return t('nav:entry_list.yesterday');
+  if (diffDays >= 2 && diffDays <= 6 && typeof Intl.RelativeTimeFormat === 'function') {
+    // 'always': "Hôm kia" would replace "2 ngày trước".
+    const raw = new Intl.RelativeTimeFormat(activeLocale, { numeric: 'always' }).format(
+      -diffDays,
+      'day',
+    );
     return raw.charAt(0).toUpperCase() + raw.slice(1);
   }
   return dateFormat.format(date);
@@ -93,9 +97,7 @@ export default function VersionHistoryScreen() {
   const left = useRef(false);
   // The version previewed in the sheet, set on the tap's frame, with the lock
   // generation it was picked in (a reveal or re-lock closes it).
-  const [selected, setSelected] = useState<{ version: Version; generation: number } | null>(
-    null,
-  );
+  const [selected, setSelected] = useState<{ version: Version; generation: number } | null>(null);
   const previewed = selected?.generation === session.generation ? selected.version : null;
   const showSpinner = useDelayed(history.loading && history.versions.length === 0);
   const now = new Date();
@@ -179,21 +181,17 @@ export default function VersionHistoryScreen() {
         contentContainerStyle={[styles.list, history.versions.length === 0 && styles.listEmpty]}
         renderItem={({ item, index }) => (
           <CardSlice first={index === 0} last={index === history.versions.length - 1}>
-            <Pressable
+            <ListRow
               testID={`version-row-${index}`}
-              accessibilityRole="button"
+              symbol="clock.arrow.circlepath"
+              label={versionLabel(item, now)}
+              named
+              hint={item.previewText || undefined}
+              hintIsText
+              clamped
+              first={index === 0}
               onPress={() => setSelected({ version: item, generation: session.generation })}
-              style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
-            >
-              <View style={[styles.rowBody, index > 0 && styles.divider]}>
-                <Text style={styles.rowLabel}>{versionLabel(item, now)}</Text>
-                {item.previewText ? (
-                  <Text style={styles.rowPreview} numberOfLines={2}>
-                    {item.previewText}
-                  </Text>
-                ) : null}
-              </View>
-            </Pressable>
+            />
           </CardSlice>
         )}
         ListEmptyComponent={
@@ -244,9 +242,7 @@ function VersionPreview(props: {
   onClose: () => void;
 }) {
   const { version, content } = props;
-  const { theme } = useUnistyles();
-  // On the card, not on the page.
-  const editorTheme = { ...useEditorTheme(), page: theme.colors.elevated };
+  const editorTheme = useEditorTheme();
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [readyId, setReadyId] = useState<string | null>(null);
   const versionId = version?.id ?? null;
@@ -288,7 +284,7 @@ function VersionPreview(props: {
             <ErrorText message={t('mobile.error')} />
           </View>
         ) : null}
-        <Card style={styles.preview}>
+        <View style={styles.preview}>
           {current?.b64 != null ? (
             <EntryEditorDom
               key={current.versionId}
@@ -313,11 +309,13 @@ function VersionPreview(props: {
               <FadeIn visible={showSpinner} />
             </View>
           ) : null}
-        </Card>
+        </View>
         {props.canRestore && version ? (
           <View style={styles.footer}>
             <ActionButton
               testID="version-restore-button"
+              size="lg"
+              symbol="clock.arrow.circlepath"
               label={t('editor:versionHistory.restore')}
               onPress={() => props.onRestore(version)}
             />
@@ -335,7 +333,7 @@ const styles = StyleSheet.create((theme, rt) => ({
   error: {
     paddingTop: theme.space(1),
     paddingBottom: theme.space(2),
-    paddingHorizontal: theme.space(5),
+    paddingHorizontal: theme.layout.gutter,
   },
   list: {
     paddingBottom: rt.insets.bottom,
@@ -345,47 +343,23 @@ const styles = StyleSheet.create((theme, rt) => ({
     flexGrow: 1,
     justifyContent: 'center',
   },
-  row: {
-    paddingHorizontal: theme.space(4),
-  },
-  rowPressed: {
-    backgroundColor: theme.colors.surfaceRowHover,
-  },
-  rowBody: {
-    gap: theme.space(1),
-    paddingVertical: theme.space(3),
-  },
-  divider: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: theme.colors.borderSubtle,
-  },
-  rowLabel: {
-    ...theme.type.bodyStrong,
-    top: theme.space(0.5),
-    color: theme.colors.fg,
-  },
-  rowPreview: {
-    ...theme.type.preview,
-    color: theme.colors.fgSecondary,
-  },
   sheet: {
     flex: 1,
     backgroundColor: theme.colors.panel1,
   },
   preview: {
     flex: 1,
-    marginHorizontal: theme.space(5),
   },
   footer: {
     paddingTop: theme.space(4),
     paddingBottom: rt.insets.bottom + theme.space(2),
-    paddingHorizontal: theme.space(5),
+    paddingHorizontal: theme.layout.gutter,
   },
   // The editor's metrics (mobile/editor/editorCss.ts).
   standIn: {
     paddingVertical: 12,
-    paddingHorizontal: theme.space(5),
-    backgroundColor: theme.colors.elevated,
+    paddingHorizontal: theme.layout.gutter,
+    backgroundColor: theme.colors.panel1,
   },
   standInText: {
     ...theme.type.prose,

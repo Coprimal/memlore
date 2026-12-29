@@ -33,8 +33,8 @@ const styles = StyleSheet.create((theme) => ({
     marginBottom: theme.space(1),
   },
   mascot: {
-    width: theme.space(24),
-    height: theme.space(24),
+    width: theme.space(28),
+    height: theme.space(28),
   },
   wordmark: {
     ...theme.type.wordmark,
@@ -45,7 +45,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space(0.5),
   },
   title: {
-    ...theme.type.bodyStrong,
+    ...theme.type.section,
     textAlign: 'center',
     color: theme.colors.fg,
   },

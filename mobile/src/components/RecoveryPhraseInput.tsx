@@ -49,7 +49,7 @@ export function RecoveryPhraseInput(props: {
           onChangeText={props.onChangeText}
           autoFocus={props.autoFocus}
           onSubmitEditing={props.onSubmitEditing}
-          placeholder={t('onboard.passphrase_placeholder')}
+          placeholder={t('mobile.phrase_placeholder')}
           // Secure: masked, and iOS offers no copy or cut. Single line (iOS
           // ignores secure entry on a multiline field).
           secureTextEntry
@@ -84,11 +84,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   // As `TextField`, so nothing jumps when one replaces the other.
   hidden: {
-    minHeight: theme.space(13),
-    borderWidth: 1,
-    borderRadius: theme.radii.md,
-    borderColor: theme.colors.borderDefault,
-    backgroundColor: theme.colors.surfaceControl,
+    ...theme.clay.well.rest,
+    minHeight: theme.control.field,
+    borderRadius: theme.shape.control,
   },
   count: {
     ...theme.type.caption,

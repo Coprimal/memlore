@@ -54,7 +54,17 @@ appId: app.memlore.mobile
 - waitForAnimationToEnd:
     timeout: 3000
 - tapOn: "Photo library"
-# The system picker runs outside the app and Maestro cannot read it, so its
+# The menu goes, the entry shows for a moment, then the system picker covers it.
+- extendedWaitUntil:
+    visible:
+      id: entry-menu
+    timeout: 5000
+    optional: true
+- extendedWaitUntil:
+    notVisible:
+      id: entry-menu
+    timeout: 15000
+# The picker runs outside the app and Maestro cannot (always) read it, so its
 # newest photo (top left, the fixture) and its confirm button (top right) are
 # tapped by position once it has settled.
 - waitForAnimationToEnd:

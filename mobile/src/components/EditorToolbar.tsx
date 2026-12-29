@@ -1,11 +1,12 @@
 import { type SFSymbol, SymbolView } from 'expo-symbols';
 import { useState } from 'react';
-import { ActionSheetIOS, ActivityIndicator, Alert, Pressable, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { EntryEditorHandle, Format, FormatState } from '@/editor/EntryEditorDom';
+import { ActionButton } from '@/src/components/ActionButton';
+import { Slab } from '@/src/components/ui/Slab';
 import { useDelayed } from '@/src/hooks/useDelayed';
-import { useReduceMotion } from '@/src/hooks/useReduceMotion';
 import { t, type TKey } from '@/src/i18n';
 
 /** The formats a button toggles; its command has the same name. */
@@ -30,24 +31,23 @@ const MORE: FormatButton[] = [
   { format: 'blockquote', symbol: 'text.quote', label: 'editor:slash.quote' },
 ];
 
-/** Half the smallest gap: in the full row no tap falls between two buttons. */
-const BUTTON_SLOP = { left: 1, right: 1 };
+/** Half the gap: in the full row no tap falls between two keys. 40 pt, 44 pt to touch. */
+const BUTTON_SLOP = { top: 4, bottom: 4, left: 2, right: 2 };
 
 type Props = {
   state: FormatState;
   exec: EntryEditorHandle['exec'];
   /** An attach runs: the attach button waits. */
   adding: boolean;
-  cameraAvailable: boolean;
-  /** Called once the action sheet has gone, so a picker can be presented. */
-  onPickMedia: () => void;
-  onCaptureMedia: () => void;
+  /** The attach button: the screen shows the menu, which outlives this bar (it takes the editor's focus). */
+  onAttach: () => void;
 };
 
 /**
- * The formatting bar above the keyboard while the editor is focused, and at the
- * bottom of the screen while an attach runs without the keyboard. Its
- * buttons are `Pressable`s, which never become first responder, so a press
+ * The formatting bar, a clay panel that floats above the keyboard while the
+ * editor is focused, and at the bottom of the screen while an attach runs
+ * without the keyboard. The key of a format that is on stays down. Its
+ * keys are `Slab`s, which never become first responder, so a press
  * leaves the WebView focused (and its keyboard up) and only sends `exec`.
  * `toolbar-more` swaps the commands beside it for the remaining ones, so
  * nothing scrolls sideways; it is last in both rows and stays under the finger.
@@ -55,7 +55,6 @@ type Props = {
 export function EditorToolbar(props: Props) {
   const { state, exec } = props;
   const [more, setMore] = useState(false);
-  const reduceMotion = useReduceMotion();
 
   /** An empty value removes the link. Either way the first row comes back. */
   const setLink = (href: string) => {
@@ -87,26 +86,10 @@ export function EditorToolbar(props: Props) {
     );
   };
 
-  /** The sheet can outlive this bar (it may take the editor's focus). */
-  const attach = () => {
-    const { cameraAvailable, onPickMedia, onCaptureMedia } = props;
-    const options = [t('mobile.media.photo_library')];
-    if (cameraAvailable) options.push(t('mobile.media.camera'));
-    options.push(t('common:confirm_dialog.cancel'));
-    ActionSheetIOS.showActionSheetWithOptions(
-      { options, cancelButtonIndex: options.length - 1 },
-      (index) => {
-        // iOS calls back once the sheet is dismissed; one frame more to be sure.
-        if (index === 0) requestAnimationFrame(onPickMedia);
-        else if (index === 1 && cameraAvailable) requestAnimationFrame(onCaptureMedia);
-      },
-    );
-  };
-
   const formats = more ? MORE : PRIMARY;
   return (
-    <View style={[styles.bar, !state.focused && styles.atBottom]}>
-      <View style={styles.buttons}>
+    <View style={[styles.root, !state.focused && styles.atBottom]}>
+      <View style={styles.panel}>
         {formats.map((button) => (
           <ToolbarButton
             key={button.format}
@@ -114,7 +97,6 @@ export function EditorToolbar(props: Props) {
             symbol={button.symbol}
             label={t(button.label)}
             selected={state.active[button.format]}
-            reduceMotion={reduceMotion}
             onPress={() => exec(button.format)}
           />
         ))}
@@ -124,33 +106,27 @@ export function EditorToolbar(props: Props) {
             symbol="link"
             label={t('editor:bubble.link')}
             selected={state.active.link}
-            reduceMotion={reduceMotion}
             onPress={editLink}
           />
         ) : (
-          <AttachButton adding={props.adding} reduceMotion={reduceMotion} onPress={attach} />
+          <AttachButton adding={props.adding} onPress={props.onAttach} />
         )}
         <ToolbarButton
           testID="toolbar-more"
           symbol="ellipsis"
           label={t('mobile.toolbar.more')}
           selected={more}
-          reduceMotion={reduceMotion}
           onPress={() => setMore(!more)}
         />
+        <View style={styles.done}>
+          <ActionButton
+            testID="toolbar-done"
+            size="sm"
+            label={t('mobile.done')}
+            onPress={() => exec('blur')}
+          />
+        </View>
       </View>
-      <Pressable
-        testID="toolbar-done"
-        accessibilityRole="button"
-        onPress={() => exec('blur')}
-        style={({ pressed }) => [
-          styles.done,
-          pressed && styles.buttonPressed,
-          pressed && !reduceMotion && styles.scaled,
-        ]}
-      >
-        <Text style={styles.doneLabel}>{t('mobile.done')}</Text>
-      </Pressable>
     </View>
   );
 }
@@ -160,117 +136,92 @@ function ToolbarButton(props: {
   symbol: SFSymbol;
   label: string;
   selected: boolean;
-  reduceMotion: boolean;
   onPress: () => void;
 }) {
   const { theme } = useUnistyles();
+  const slab = props.selected ? 'toggled' : 'secondary';
   return (
-    <Pressable
+    <Slab
+      variant={slab}
+      small
+      shape="chip"
       testID={props.testID}
-      accessibilityRole="button"
       accessibilityLabel={props.label}
       accessibilityState={{ selected: props.selected }}
       hitSlop={BUTTON_SLOP}
       onPress={props.onPress}
-      style={({ pressed }) => [
-        styles.button,
-        props.selected && styles.buttonSelected,
-        pressed && styles.buttonPressed,
-        pressed && !props.reduceMotion && styles.scaled,
-      ]}
+      style={styles.button}
+      faceStyle={styles.face}
     >
       <SymbolView
         name={props.symbol}
-        tintColor={props.selected ? theme.colors.accentText : theme.colors.fg}
-        size={20}
+        tintColor={theme.clay.slab[slab].label}
+        size={theme.symbol.sm}
       />
-    </Pressable>
+    </Slab>
   );
 }
 
 /** Dims at once while an attach runs; the spinner comes after a moment, in the same slot. */
-function AttachButton(props: { adding: boolean; reduceMotion: boolean; onPress: () => void }) {
+function AttachButton(props: { adding: boolean; onPress: () => void }) {
   const { theme } = useUnistyles();
   const { adding } = props;
   const spinner = useDelayed(adding);
+  const tint = theme.clay.slab.secondary.label;
   return (
-    <Pressable
+    <Slab
+      variant="secondary"
+      small
+      shape="chip"
       testID="toolbar-attach"
-      accessibilityRole="button"
       accessibilityLabel={adding ? t('mobile.media.adding') : t('mobile.media.attach')}
       accessibilityState={{ disabled: adding, busy: adding }}
       disabled={adding}
       hitSlop={BUTTON_SLOP}
       onPress={props.onPress}
-      style={({ pressed }) => [
-        styles.button,
-        pressed && styles.buttonPressed,
-        pressed && !props.reduceMotion && styles.scaled,
-        adding && !spinner && styles.buttonBusy,
-      ]}
+      style={styles.button}
+      faceStyle={styles.face}
     >
       {spinner ? (
-        <ActivityIndicator color={theme.colors.fgSecondary} />
+        <ActivityIndicator color={tint} />
       ) : (
-        <SymbolView name="photo.badge.plus" tintColor={theme.colors.fg} size={20} />
+        <SymbolView name="photo.badge.plus" tintColor={tint} size={theme.symbol.sm} />
       )}
-    </Pressable>
+    </Slab>
   );
 }
 
 const styles = StyleSheet.create((theme, rt) => ({
-  bar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space(0.5),
-    paddingVertical: theme.space(0.5),
-    paddingHorizontal: theme.space(1),
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: theme.colors.borderSubtle,
-    backgroundColor: theme.colors.panel2,
+  root: {
+    paddingTop: theme.space(1),
+    paddingBottom: theme.space(2),
+    paddingHorizontal: theme.space(3),
   },
   // No keyboard under it: keep it above the home indicator.
   atBottom: {
     paddingBottom: rt.insets.bottom,
   },
-  // Seven buttons and "Done" fit 390 pt; the buttons shrink evenly on a
-  // narrower phone or beside a larger "Done".
-  buttons: {
-    flex: 1,
+  // Seven keys and "Done" fit 430 pt; the keys shrink evenly on a narrower
+  // phone or beside a larger "Done".
+  panel: {
     flexDirection: 'row',
+    alignItems: 'center',
     justifyContent: 'space-between',
-    gap: theme.space(0.5),
+    gap: theme.space(1),
+    paddingTop: theme.space(2),
+    paddingBottom: theme.space(1.5),
+    paddingHorizontal: theme.space(2),
+    borderRadius: theme.shape.panel,
+    ...theme.clay.panel,
   },
   button: {
-    width: theme.space(11),
-    height: theme.space(11),
-    flexShrink: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: theme.radii.sm,
+    flex: 1,
+    maxWidth: theme.control.iconSmall,
   },
-  buttonSelected: {
-    backgroundColor: theme.colors.accentSoft,
-  },
-  buttonPressed: {
-    backgroundColor: theme.colors.surfaceControlHover,
-  },
-  buttonBusy: {
-    opacity: 0.6,
-  },
-  scaled: {
-    transform: [{ scale: 0.97 }],
+  face: {
+    height: theme.control.iconSmall,
   },
   done: {
-    minHeight: theme.space(11),
-    justifyContent: 'center',
-    // Baloo 2 sits about 2 pt high in its line, so this centres the label.
-    paddingTop: theme.space(1),
-    paddingHorizontal: theme.space(2),
-    borderRadius: theme.radii.sm,
-  },
-  doneLabel: {
-    ...theme.type.bodyStrong,
-    color: theme.colors.accentText,
+    flexShrink: 0,
   },
 }));

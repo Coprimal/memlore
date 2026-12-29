@@ -2,6 +2,8 @@ import type { ReactNode } from 'react';
 import { Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { NoticeBox } from './NoticeBox';
+
 /**
  * A block inside a `Card` for what is not one row: a title, the text that
  * explains it, a warning, then its controls.
@@ -17,13 +19,13 @@ export function CardSection(props: {
 }) {
   return (
     <View testID={props.testID} style={[styles.section, !props.first && styles.separated]}>
-      {props.title || props.body || props.warning ? (
+      {props.title || props.body ? (
         <View style={styles.text}>
           {props.title ? <Text style={styles.title}>{props.title}</Text> : null}
           {props.body ? <Text style={styles.body}>{props.body}</Text> : null}
-          {props.warning ? <Text style={styles.warning}>{props.warning}</Text> : null}
         </View>
       ) : null}
+      {props.warning ? <NoticeBox tone="warning" text={props.warning} /> : null}
       {props.children}
     </View>
   );
@@ -32,7 +34,7 @@ export function CardSection(props: {
 const styles = StyleSheet.create((theme) => ({
   section: {
     gap: theme.space(3),
-    padding: theme.space(4),
+    padding: theme.layout.card,
   },
   separated: {
     borderTopWidth: StyleSheet.hairlineWidth,
@@ -48,10 +50,5 @@ const styles = StyleSheet.create((theme) => ({
   body: {
     ...theme.type.label,
     color: theme.colors.fgSecondary,
-  },
-  warning: {
-    ...theme.type.label,
-    marginTop: theme.space(1),
-    color: theme.colors.warningText,
   },
 }));

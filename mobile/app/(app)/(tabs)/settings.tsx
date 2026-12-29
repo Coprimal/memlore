@@ -33,7 +33,7 @@ export default function SettingsScreen() {
         <SecondLockPanel />
         <InvisibleVaultPanel />
         <View>
-          <SectionHeader title={t('mobile.library')} />
+          <SectionHeader title={t('mobile.library')} symbol="books.vertical.fill" />
           <Card>
             <ListRow
               testID="tags-row"
@@ -60,7 +60,8 @@ export default function SettingsScreen() {
           <ActionButton
             testID="lock-button"
             variant="secondary"
-            symbol="lock"
+            size="lg"
+            symbol="lock.fill"
             label={t('mobile.lock')}
             disabled={vault.busy}
             onPress={vault.lock}
@@ -68,7 +69,10 @@ export default function SettingsScreen() {
         </View>
         {/* Last on purpose: nothing below it to reach for. */}
         <View>
-          <SectionHeader title={t('settings:general.groups.danger')} />
+          <SectionHeader
+            title={t('settings:general.groups.danger')}
+            symbol="exclamationmark.triangle.fill"
+          />
           <DeleteVaultButton />
         </View>
       </ScrollView>
@@ -76,14 +80,14 @@ export default function SettingsScreen() {
   );
 }
 
-const styles = StyleSheet.create((theme) => ({
+const styles = StyleSheet.create((theme, rt) => ({
   screen: {
     flex: 1,
   },
   // `SectionHeader` brings the space between the sections.
   content: {
-    paddingBottom: theme.space(10),
-    paddingHorizontal: theme.space(5),
+    paddingBottom: theme.tabBarRoom(rt.insets.bottom),
+    paddingHorizontal: theme.layout.gutter,
   },
   lock: {
     marginTop: theme.space(6),

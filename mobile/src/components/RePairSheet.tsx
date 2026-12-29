@@ -138,6 +138,7 @@ export function RePairSheet(props: { visible: boolean; onClose: () => void }) {
       />
       <ActionButton
         testID="re-pair-submit"
+        size="lg"
         label={t('mobile.sync.re_pair_submit')}
         disabled={busy}
         onPress={() => void submit()}

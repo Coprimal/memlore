@@ -1,5 +1,7 @@
-import { ActivityIndicator, Pressable, Text, View } from 'react-native';
+import { ActivityIndicator, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+
+import { Slab } from './Slab';
 
 export type SheetButton = {
   label: string;
@@ -22,9 +24,7 @@ export function SheetHeader(props: {
   const { theme } = useUnistyles();
   return (
     <View style={styles.header}>
-      <View style={styles.side}>
-        {props.left ? <HeaderButton button={props.left} /> : null}
-      </View>
+      <View style={styles.side}>{props.left ? <HeaderButton button={props.left} /> : null}</View>
       <Text accessibilityRole="header" style={styles.title} numberOfLines={1}>
         {props.title}
       </Text>
@@ -39,29 +39,33 @@ export function SheetHeader(props: {
 function HeaderButton(props: { button: SheetButton; strong?: boolean }) {
   const { button } = props;
   return (
-    <Pressable
+    <Slab
+      variant="ghost"
+      shape="chip"
       testID={button.testID}
-      accessibilityRole="button"
       accessibilityState={{ disabled: button.disabled }}
       disabled={button.disabled}
-      hitSlop={10}
+      // 40 pt high, 44 pt to touch.
+      hitSlop={4}
       onPress={button.onPress}
-      style={({ pressed }) => (button.disabled ? styles.disabled : pressed && styles.pressed)}
+      faceStyle={styles.button}
     >
       <Text style={[styles.label, props.strong && styles.strong]}>{button.label}</Text>
-    </Pressable>
+    </Slab>
   );
 }
+
+const BUTTON_PADDING = 12;
 
 const styles = StyleSheet.create((theme) => ({
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: theme.space(3),
-    // Uneven: Baloo 2 sits about 2 pt high in its line.
-    paddingTop: theme.space(4.5),
-    paddingBottom: theme.space(3.5),
-    paddingHorizontal: theme.space(5),
+    gap: theme.space(2),
+    paddingTop: theme.space(3),
+    paddingBottom: theme.space(1),
+    // With the buttons' own padding, their labels are on the sheet's gutter.
+    paddingHorizontal: theme.layout.gutter - BUTTON_PADDING,
   },
   // As wide on both sides, so the title is centred; a longer label takes its own width.
   side: {
@@ -75,20 +79,20 @@ const styles = StyleSheet.create((theme) => ({
   title: {
     flexShrink: 1,
     textAlign: 'center',
-    ...theme.type.bodyStrong,
+    ...theme.type.section,
     color: theme.colors.fg,
+  },
+  button: {
+    minHeight: theme.control.sm,
+    paddingHorizontal: BUTTON_PADDING,
   },
   label: {
     ...theme.type.body,
-    color: theme.colors.accentText,
+    // Baloo 2 sits about 2 pt high in its line.
+    top: theme.space(0.5),
+    color: theme.clay.slab.ghost.label,
   },
   strong: {
-    ...theme.type.bodyStrong,
-  },
-  pressed: {
-    opacity: 0.6,
-  },
-  disabled: {
-    opacity: 0.48,
+    ...theme.type.button,
   },
 }));

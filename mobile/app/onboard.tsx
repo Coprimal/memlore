@@ -207,11 +207,8 @@ export default function OnboardScreen() {
               label={providerName('gdrive')}
               onPress={() => void start('gdrive')}
             />
-          </Card>
-          <Card>
             <ListRow
               testID="onboard-provider-icloud"
-              first
               symbol={PROVIDER_SYMBOL.icloud}
               label={providerName('icloud')}
               onPress={() => void start('icloud')}
@@ -248,7 +245,12 @@ export default function OnboardScreen() {
                 : t('mobile.onboard.no_cloud_vault')
             }
           />
-          <ActionButton testID="onboard-create" label={t('mobile.create_vault')} onPress={leave} />
+          <ActionButton
+            size="lg"
+            testID="onboard-create"
+            label={t('mobile.create_vault')}
+            onPress={leave}
+          />
         </>
       );
       break;
@@ -258,20 +260,23 @@ export default function OnboardScreen() {
         <>
           {title}
           <Text style={styles.body}>{t('onboard.body', { provider: providerName(provider) })}</Text>
-          <RecoveryPhraseInput
-            testID="onboard-phrase-input"
-            value={phrase}
-            onChangeText={setPhrase}
-            autoFocus
-            onSubmitEditing={() => void submitPhrase(provider, sessionId)}
-          />
-          <ActionButton
-            testID="onboard-phrase-next"
-            label={t('onboard.continue')}
-            disabled={busy}
-            onPress={() => void submitPhrase(provider, sessionId)}
-          />
-          <FormError message={error} />
+          <Card style={styles.form}>
+            <RecoveryPhraseInput
+              testID="onboard-phrase-input"
+              value={phrase}
+              onChangeText={setPhrase}
+              autoFocus
+              onSubmitEditing={() => void submitPhrase(provider, sessionId)}
+            />
+            <ActionButton
+              testID="onboard-phrase-next"
+              size="lg"
+              label={t('onboard.continue')}
+              disabled={busy}
+              onPress={() => void submitPhrase(provider, sessionId)}
+            />
+            <FormError message={error} />
+          </Card>
         </>
       );
       break;
@@ -285,27 +290,30 @@ export default function OnboardScreen() {
             <Text style={styles.subtitle}>{t('onboard.set_password_title')}</Text>
             <Text style={styles.body}>{t('onboard.set_password_body')}</Text>
           </View>
-          <PasswordInput
-            testID="onboard-password"
-            placeholder={t('set_password.password_label')}
-            value={password}
-            onChangeText={setPassword}
-            autoFocus
-          />
-          <PasswordInput
-            testID="onboard-password-confirm"
-            placeholder={t('set_password.confirm_label')}
-            value={confirm}
-            onChangeText={setConfirm}
-            onSubmitEditing={() => void submitPassword(provider, sessionId)}
-          />
-          <ActionButton
-            testID="onboard-submit"
-            label={busy ? t('onboard.unlock_in_progress') : t('onboard.finish')}
-            disabled={busy}
-            onPress={() => void submitPassword(provider, sessionId)}
-          />
-          <FormError message={error} />
+          <Card style={styles.form}>
+            <PasswordInput
+              testID="onboard-password"
+              placeholder={t('set_password.password_label')}
+              value={password}
+              onChangeText={setPassword}
+              autoFocus
+            />
+            <PasswordInput
+              testID="onboard-password-confirm"
+              placeholder={t('set_password.confirm_label')}
+              value={confirm}
+              onChangeText={setConfirm}
+              onSubmitEditing={() => void submitPassword(provider, sessionId)}
+            />
+            <ActionButton
+              testID="onboard-submit"
+              size="lg"
+              label={busy ? t('onboard.unlock_in_progress') : t('onboard.finish')}
+              disabled={busy}
+              onPress={() => void submitPassword(provider, sessionId)}
+            />
+            <FormError message={error} />
+          </Card>
         </>
       );
       break;
@@ -345,6 +353,10 @@ export default function OnboardScreen() {
 }
 
 const styles = StyleSheet.create((theme) => ({
+  form: {
+    gap: theme.space(4),
+    padding: theme.layout.card,
+  },
   titleRow: {
     flexDirection: 'row',
     alignItems: 'center',

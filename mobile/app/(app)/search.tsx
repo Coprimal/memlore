@@ -1,25 +1,31 @@
 import { Stack, useRouter } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
+import { SymbolView } from 'expo-symbols';
 import { useState } from 'react';
-import { FlatList, KeyboardAvoidingView, Pressable, ScrollView, Text, View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { FlatList, KeyboardAvoidingView, Pressable, Text, View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { Emotion, SearchResult } from '@/modules/memlore-core';
+import { EntryRowTop } from '@/src/components/EntryRowTop';
 import { ErrorText } from '@/src/components/ErrorText';
 import { JournalPicker } from '@/src/components/JournalPicker';
 import { TagPicker } from '@/src/components/TagPicker';
+import { Card } from '@/src/components/ui/Card';
 import { CardSlice } from '@/src/components/ui/CardSlice';
 import { EmptyState } from '@/src/components/ui/EmptyState';
 import { FadeIn } from '@/src/components/ui/FadeIn';
+import { ListRow } from '@/src/components/ui/ListRow';
 import { Pill } from '@/src/components/ui/Pill';
+import { Sheet } from '@/src/components/ui/Sheet';
 import { TextField } from '@/src/components/ui/TextField';
 import { useDelayed } from '@/src/hooks/useDelayed';
+import { useLockSession } from '@/src/hooks/useLockSession';
 import { useJournals } from '@/src/hooks/useOrganize';
 import { type SearchUiFilters, useSearch } from '@/src/hooks/useSearch';
 import { activeLocale, t } from '@/src/i18n';
-import { highlightParts, RANGE_PRESETS } from '@/src/lib/searchText';
-
-const EMOTIONS: readonly Emotion[] = ['bad', 'neutral', 'good'];
+import { EMOTION_EMOJI, EMOTIONS } from '@/src/lib/emotions';
+import { journalColors } from '@/src/lib/journalColors';
+import { highlightParts, RANGE_PRESETS, type RangePreset } from '@/src/lib/searchText';
 
 const NO_FILTERS: SearchUiFilters = { journalId: null, tagIds: [], emotions: [], range: 'all' };
 
@@ -42,6 +48,9 @@ export default function SearchScreen() {
   const [filters, setFilters] = useState<SearchUiFilters>(NO_FILTERS);
   const [journalPickerOpen, setJournalPickerOpen] = useState(false);
   const [tagPickerOpen, setTagPickerOpen] = useState(false);
+  const [rangeOpen, setRangeOpen] = useState(false);
+  const session = useLockSession();
+  const { theme } = useUnistyles();
   const search = useSearch(query, filters);
   const { journals } = useJournals();
   const showSpinner = useDelayed(search.loading && search.results.length === 0);
@@ -49,10 +58,27 @@ export default function SearchScreen() {
 
   const journalName = journals.find((journal) => journal.id === filters.journalId)?.name;
   const tagCount = filters.tagIds.length;
+  const rangeLabel = t(`nav:entry_list.filter.range.${filters.range}`);
+  // The journals the Entries tab lists, so a journal has the same colour on both screens.
+  const unhidden = journals.filter((journal) => !journal.isInvisible || session.vaultOpen);
+  const listed = session.showExistence
+    ? unhidden
+    : unhidden.filter((journal) => !journal.isLocked || session.revealed);
+  const colors = journalColors(listed, theme.colors);
+  // Rows name their journal only where the results may mix several.
+  const rowJournals =
+    filters.journalId === null && listed.length > 1
+      ? new Map(listed.map(({ id, name }) => [id, { name, color: colors.get(id) ?? '' }]))
+      : null;
 
   function selectJournal(id: string | null) {
     setJournalPickerOpen(false);
     setFilters((f) => ({ ...f, journalId: id }));
+  }
+
+  function selectRange(range: RangePreset) {
+    setRangeOpen(false);
+    setFilters((f) => ({ ...f, range }));
   }
 
   function toggleEmotion(emotion: Emotion) {
@@ -72,95 +98,86 @@ export default function SearchScreen() {
   return (
     <View style={styles.screen}>
       <Stack.Screen options={{ title: t('mobile.search.title') }} />
-      <View style={styles.field}>
-        <TextField
-          testID="search-input"
-          symbol="magnifyingglass"
-          value={query}
-          onChangeText={setQuery}
-          autoFocus
-          placeholder={t('mobile.search.input_placeholder')}
-          accessibilityLabel={t('mobile.search.input_aria')}
-          autoCapitalize="none"
-          autoCorrect={false}
-          clearButtonMode="while-editing"
-          returnKeyType="search"
-        />
-      </View>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
-        style={styles.pillRow}
-        contentContainerStyle={styles.pills}
-      >
-        <Pill
-          testID="search-journal-filter"
-          label={journalName ?? t('mobile.search.filter.journal')}
-          symbol="chevron.down"
-          selected={filters.journalId !== null}
-          onPress={() => setJournalPickerOpen(true)}
-        />
-        <Pill
-          testID="search-tag-filter"
-          label={
-            tagCount > 0
-              ? t('mobile.search.filter.tags_count', { count: tagCount })
-              : t('mobile.search.filter.tags')
-          }
-          symbol="chevron.down"
-          selected={tagCount > 0}
-          onPress={() => setTagPickerOpen(true)}
-        />
-        <View style={styles.pillDivider} />
-        {EMOTIONS.map((emotion) => {
-          const on = filters.emotions.includes(emotion);
-          return (
+      <View style={styles.head}>
+        <View pointerEvents="none" style={styles.fade} />
+        <Card style={styles.panel}>
+          <TextField
+            testID="search-input"
+            symbol="magnifyingglass"
+            value={query}
+            onChangeText={setQuery}
+            autoFocus
+            placeholder={t('mobile.search.input_placeholder')}
+            accessibilityLabel={t('mobile.search.input_aria')}
+            autoCapitalize="none"
+            autoCorrect={false}
+            clearButtonMode="while-editing"
+            returnKeyType="search"
+          />
+          <View style={styles.pills}>
             <Pill
-              key={emotion}
-              testID={`search-emotion-${emotion}`}
-              label={t(`editor:emotion.${emotion}`)}
+              testID="search-journal-filter"
+              label={journalName ?? t('mobile.search.filter.journal')}
+              symbol="chevron.down"
+              fill
+              selected={filters.journalId !== null}
+              onPress={() => setJournalPickerOpen(true)}
+            />
+            <Pill
+              testID="search-tag-filter"
+              label={
+                tagCount > 0
+                  ? t('mobile.search.filter.tags_count', { count: tagCount })
+                  : t('mobile.search.filter.tags')
+              }
+              symbol="chevron.down"
+              fill
+              selected={tagCount > 0}
+              onPress={() => setTagPickerOpen(true)}
+            />
+            <Pill
+              testID="search-range-filter"
+              label={rangeLabel}
+              accessibilityLabel={`${t('nav:entry_list.filter.range_menu_label')}, ${rangeLabel}`}
               leading={
-                <View
-                  style={[
-                    styles.dot,
-                    emotion === 'good'
-                      ? styles.dotGood
-                      : emotion === 'neutral'
-                        ? styles.dotNeutral
-                        : styles.dotBad,
-                    on && styles.dotOn,
-                  ]}
+                <SymbolView
+                  name="calendar"
+                  tintColor={
+                    theme.clay.slab[filters.range === 'all' ? 'secondary' : 'primary'].label
+                  }
+                  size={15}
                 />
               }
-              role="checkbox"
-              accessibilityState={{ checked: on }}
-              selected={on}
-              onPress={() => toggleEmotion(emotion)}
+              symbol="chevron.down"
+              fill
+              selected={filters.range !== 'all'}
+              onPress={() => setRangeOpen(true)}
             />
-          );
-        })}
-        <View style={styles.pillDivider} />
-        <View
-          style={styles.ranges}
-          accessibilityLabel={t('nav:entry_list.filter.range_menu_label')}
-        >
-          {RANGE_PRESETS.map((range) => {
-            const on = filters.range === range;
-            return (
-              <Pill
-                key={range}
-                testID={`search-range-${range}`}
-                label={t(`nav:entry_list.filter.range.${range}`)}
-                role="radio"
-                accessibilityState={{ selected: on }}
-                selected={on}
-                onPress={() => setFilters((f) => ({ ...f, range }))}
-              />
-            );
-          })}
-        </View>
-      </ScrollView>
+          </View>
+          <View style={styles.pills}>
+            {EMOTIONS.map((emotion) => {
+              const on = filters.emotions.includes(emotion);
+              return (
+                <Pill
+                  key={emotion}
+                  testID={`search-emotion-${emotion}`}
+                  label={t(`editor:emotion.${emotion}`)}
+                  leading={
+                    <Text allowFontScaling={false} style={styles.face}>
+                      {EMOTION_EMOJI[emotion]}
+                    </Text>
+                  }
+                  fill
+                  role="checkbox"
+                  accessibilityState={{ checked: on }}
+                  selected={on}
+                  onPress={() => toggleEmotion(emotion)}
+                />
+              );
+            })}
+          </View>
+        </Card>
+      </View>
       {search.error ? (
         <View style={styles.error}>
           <ErrorText message={t('mobile.error')} />
@@ -184,6 +201,7 @@ export default function SearchScreen() {
                 result={item}
                 index={index}
                 query={trimmed}
+                journal={rowJournals?.get(item.journalId)}
                 onPress={() => open(item.id)}
               />
             </CardSlice>
@@ -234,6 +252,27 @@ export default function SearchScreen() {
         }
         allowCreate={false}
       />
+      <Sheet
+        testID="range-picker"
+        visible={rangeOpen}
+        title={t('nav:entry_list.filter.range_menu_label')}
+        right={{ label: t('mobile.done'), onPress: () => setRangeOpen(false) }}
+        onClose={() => setRangeOpen(false)}
+      >
+        <Card>
+          {RANGE_PRESETS.map((range, index) => (
+            <ListRow
+              key={range}
+              testID={`search-range-${range}`}
+              symbol="calendar"
+              label={t(`nav:entry_list.filter.range.${range}`)}
+              first={index === 0}
+              checked={filters.range === range}
+              onPress={() => selectRange(range)}
+            />
+          ))}
+        </Card>
+      </Sheet>
     </View>
   );
 }
@@ -255,6 +294,7 @@ function ResultRow(props: {
   result: SearchResult;
   index: number;
   query: string;
+  journal?: { name: string; color: string };
   onPress: () => void;
 }) {
   const { result } = props;
@@ -267,16 +307,15 @@ function ResultRow(props: {
       style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
     >
       <View style={[styles.rowBody, props.index > 0 && styles.divider]}>
-        <View style={styles.rowTop}>
-          <Text style={styles.title} numberOfLines={1}>
-            {title ? (
-              <Highlighted text={title} query={props.query} />
-            ) : (
-              t('nav:media_gallery.untitled')
-            )}
-          </Text>
-          <Text style={styles.date}>{dateFormat.format(result.entryDate * 1000)}</Text>
-        </View>
+        {/* No star or mood: the engine's search answer does not carry them. */}
+        <EntryRowTop when={dateFormat.format(result.entryDate * 1000)} journal={props.journal} />
+        <Text style={styles.title} numberOfLines={1}>
+          {title ? (
+            <Highlighted text={title} query={props.query} />
+          ) : (
+            t('nav:media_gallery.untitled')
+          )}
+        </Text>
         {result.previewText ? (
           <Text style={styles.preview} numberOfLines={2}>
             <Highlighted text={result.previewText} query={props.query} />
@@ -291,36 +330,40 @@ const styles = StyleSheet.create((theme, rt) => ({
   screen: {
     flex: 1,
   },
-  field: {
-    paddingTop: theme.space(1),
-    paddingBottom: theme.space(2),
-    paddingHorizontal: theme.space(5),
+  // Over the list, which would cut the panel's shadow.
+  head: {
+    zIndex: 1,
+    paddingTop: theme.space(2),
+    paddingHorizontal: theme.layout.gutter,
+    backgroundColor: theme.colors.panel1,
   },
-  pillRow: {
-    flexGrow: 0,
+  // What scrolls out under the panel goes softly.
+  fade: {
+    position: 'absolute',
+    top: '100%',
+    left: 0,
+    right: 0,
+    height: theme.space(3),
+    experimental_backgroundImage: theme.clay.fadeDown,
   },
+  panel: {
+    gap: theme.space(3),
+    padding: theme.space(3.5),
+  },
+  // It wraps only for larger text.
   pills: {
-    alignItems: 'center',
-    gap: theme.space(2),
-    // Vertical room for the pills' touch area.
-    paddingTop: theme.space(1),
-    paddingBottom: theme.space(2),
-    paddingHorizontal: theme.space(5),
-  },
-  // Between what filters by group, by mood and by time.
-  pillDivider: {
-    width: StyleSheet.hairlineWidth,
-    height: theme.space(5),
-    backgroundColor: theme.colors.borderStrong,
-  },
-  ranges: {
     flexDirection: 'row',
+    flexWrap: rt.fontScale > 1 ? 'wrap' : 'nowrap',
     gap: theme.space(2),
+  },
+  face: {
+    fontSize: 17,
+    lineHeight: 22,
   },
   error: {
     paddingTop: theme.space(1),
     paddingBottom: theme.space(2),
-    paddingHorizontal: theme.space(5),
+    paddingHorizontal: theme.layout.gutter,
   },
   list: {
     paddingBottom: rt.insets.bottom,
@@ -330,54 +373,24 @@ const styles = StyleSheet.create((theme, rt) => ({
     flexGrow: 1,
     justifyContent: 'center',
   },
-  dot: {
-    width: theme.space(2.5),
-    height: theme.space(2.5),
-    borderRadius: theme.space(1.25),
-  },
-  dotGood: {
-    backgroundColor: theme.colors.emotionGood,
-  },
-  dotNeutral: {
-    backgroundColor: theme.colors.emotionNeutral,
-  },
-  dotBad: {
-    backgroundColor: theme.colors.emotionBad,
-  },
-  // The mood colours vanish on the accent without a ring.
-  dotOn: {
-    borderWidth: 1.5,
-    borderColor: theme.colors.fgInverse,
-  },
   // The same row as in the Entries list ((tabs)/index.tsx).
   row: {
-    paddingHorizontal: theme.space(4),
+    paddingHorizontal: theme.layout.card,
   },
   rowPressed: {
     backgroundColor: theme.colors.surfaceRowHover,
   },
   rowBody: {
-    gap: theme.space(1),
-    paddingVertical: theme.space(3),
+    gap: theme.space(0.5),
+    paddingVertical: theme.space(3.5),
   },
   divider: {
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: theme.colors.borderSubtle,
   },
-  rowTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space(2),
-  },
   title: {
-    flex: 1,
     ...theme.type.rowTitle,
     color: theme.colors.fg,
-  },
-  date: {
-    ...theme.type.caption,
-    top: theme.space(0.5),
-    color: theme.colors.fgMuted,
   },
   preview: {
     ...theme.type.preview,

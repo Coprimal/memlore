@@ -3,6 +3,8 @@
 import '@/src/theme/unistyles';
 
 import { Stack } from 'expo-router';
+import { StyleSheet } from 'react-native';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { SyncProvider } from '@/src/hooks/useSync';
@@ -10,12 +12,15 @@ import { useVault, VaultProvider } from '@/src/hooks/useVault';
 
 export default function RootLayout() {
   return (
-    <VaultProvider>
-      {/* Outside the unlocked guard: onboarding signs in to Drive at first launch. */}
-      <SyncProvider>
-        <RootStack />
-      </SyncProvider>
-    </VaultProvider>
+    // For the press of the clay slabs (`usePressDepth`); without it their gestures do nothing.
+    <GestureHandlerRootView style={styles.root}>
+      <VaultProvider>
+        {/* Outside the unlocked guard: onboarding signs in to Drive at first launch. */}
+        <SyncProvider>
+          <RootStack />
+        </SyncProvider>
+      </VaultProvider>
+    </GestureHandlerRootView>
   );
 }
 
@@ -54,3 +59,7 @@ function RootStack() {
     </Stack>
   );
 }
+
+const styles = StyleSheet.create({
+  root: { flex: 1 },
+});

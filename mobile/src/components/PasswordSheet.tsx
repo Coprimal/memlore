@@ -5,6 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { ActionButton } from '@/src/components/ActionButton';
 import { FormError } from '@/src/components/FormScreen';
 import { PasswordInput } from '@/src/components/PasswordInput';
+import { NoticeBox } from '@/src/components/ui/NoticeBox';
 import { Sheet } from '@/src/components/ui/Sheet';
 import { useDelayed } from '@/src/hooks/useDelayed';
 import { errorCode } from '@/src/hooks/useVault';
@@ -18,8 +19,10 @@ export type PasswordSheetProps = {
   visible: boolean;
   title: string;
   description?: string;
-  /** Shown in the danger colour, e.g. what a disable clears. */
+  /** What to know first, in a notice: no recovery, what a disable clears. */
   warning?: string;
+  /** What it does cannot be undone: the notice and the button are red. */
+  destructive?: boolean;
   /** The main field: the password, or the new one when `currentPlaceholder` is set. */
   placeholder: string;
   /** Adds a first field for the current password (a change flow). */
@@ -139,7 +142,9 @@ export function PasswordSheet(props: PasswordSheetProps) {
       tall
     >
       {props.description ? <Text style={styles.description}>{props.description}</Text> : null}
-      {props.warning ? <Text style={styles.warning}>{props.warning}</Text> : null}
+      {props.warning ? (
+        <NoticeBox tone={props.destructive ? 'danger' : 'warning'} text={props.warning} />
+      ) : null}
       {props.currentPlaceholder !== undefined ? (
         <PasswordInput
           testID="password-sheet-current"
@@ -168,6 +173,8 @@ export function PasswordSheet(props: PasswordSheetProps) {
       ) : null}
       <ActionButton
         testID="password-sheet-submit"
+        variant={props.destructive ? 'danger' : 'primary'}
+        size="lg"
         label={props.submitLabel}
         disabled={busy}
         onPress={() => void submit()}
@@ -181,9 +188,5 @@ const styles = StyleSheet.create((theme) => ({
   description: {
     ...theme.type.label,
     color: theme.colors.fgSecondary,
-  },
-  warning: {
-    ...theme.type.label,
-    color: theme.colors.dangerText,
   },
 }));

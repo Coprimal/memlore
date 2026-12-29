@@ -85,7 +85,10 @@ export function InvisibleVaultPanel() {
   if (!session.loaded) {
     return (
       <View testID="invisible-vault-panel">
-        <SectionHeader title={t('settings:security.invisible_lock.title')} />
+        <SectionHeader
+          title={t('settings:security.invisible_lock.title')}
+          symbol="eye.slash.fill"
+        />
         <Card>
           <View style={styles.placeholder} />
         </Card>
@@ -95,7 +98,7 @@ export function InvisibleVaultPanel() {
 
   return (
     <View testID="invisible-vault-panel">
-      <SectionHeader title={t('settings:security.invisible_lock.title')} />
+      <SectionHeader title={t('settings:security.invisible_lock.title')} symbol="eye.slash.fill" />
       <View style={styles.stack}>
         <Card>
           <CardSection
@@ -161,7 +164,8 @@ export function InvisibleVaultPanel() {
           >
             <ActionButton
               testID="invisible-vault-remove-empty"
-              variant="danger"
+              variant="caution"
+              symbol="trash"
               label={t('settings:security.invisible_lock.remove_empty_button')}
               disabled={busy}
               onPress={confirmRemoveEmpty}

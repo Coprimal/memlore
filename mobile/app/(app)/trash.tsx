@@ -6,12 +6,12 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { TrashRow } from '@/modules/memlore-core';
 import { ActionButton } from '@/src/components/ActionButton';
+import { EntryRowTop } from '@/src/components/EntryRowTop';
 import { ErrorText } from '@/src/components/ErrorText';
 import { PasswordSheet } from '@/src/components/PasswordSheet';
 import { CardSlice } from '@/src/components/ui/CardSlice';
 import { EmptyState } from '@/src/components/ui/EmptyState';
 import { FadeIn } from '@/src/components/ui/FadeIn';
-import { IconButton } from '@/src/components/ui/IconButton';
 import { useDelayed } from '@/src/hooks/useDelayed';
 import { useLockSession } from '@/src/hooks/useLockSession';
 import { trashDaysLeft, useTrash } from '@/src/hooks/useOrganize';
@@ -126,30 +126,7 @@ export default function TrashScreen() {
 
   return (
     <View style={styles.screen}>
-      <Stack.Screen
-        options={{
-          title: t('settings:data_section.tabs.trash'),
-          unstable_headerRightItems: () =>
-            deletable.length > 0
-              ? [
-                  {
-                    type: 'custom',
-                    // iOS 26 would draw its glass disc behind the button.
-                    hidesSharedBackground: true,
-                    element: (
-                      <IconButton
-                        testID="empty-trash-button"
-                        symbol="trash.slash"
-                        variant="danger"
-                        accessibilityLabel={t('settings:data_section.trash.empty_trash')}
-                        onPress={confirmEmpty}
-                      />
-                    ),
-                  },
-                ]
-              : [],
-        }}
-      />
+      <Stack.Screen options={{ title: t('settings:data_section.tabs.trash') }} />
       {trash.error || changeFailed ? (
         <View style={styles.error}>
           <ErrorText message={t('mobile.error')} />
@@ -159,6 +136,20 @@ export default function TrashScreen() {
         data={shown}
         keyExtractor={(row) => row.id}
         contentContainerStyle={[styles.list, shown.length === 0 && styles.listEmpty]}
+        ListHeaderComponent={
+          deletable.length > 0 ? (
+            <View style={styles.head}>
+              <Text style={styles.hint}>{t('settings:data_section.trash.hint')}</Text>
+              <ActionButton
+                testID="empty-trash-button"
+                variant="caution"
+                symbol="trash"
+                label={t('settings:data_section.trash.empty_trash')}
+                onPress={confirmEmpty}
+              />
+            </View>
+          ) : undefined
+        }
         renderItem={({ item, index }) => (
           <CardSlice first={index === 0} last={index === shown.length - 1}>
             <TrashListRow
@@ -219,28 +210,36 @@ function TrashListRow(props: {
   onPurge: () => void;
 }) {
   const { theme } = useUnistyles();
+  const { row } = props;
+  const daysLeft = t('settings:data_section.trash.days_left', { count: props.daysLeft });
   return (
     <View
       testID={`trash-row-${props.index}`}
       style={[styles.row, props.index > 0 && styles.divider]}
     >
-      <View style={styles.rowText}>
-        {props.covered ? (
+      {props.covered ? (
+        <View>
           <View style={styles.lockedTop}>
             <SymbolView name="lock.fill" tintColor={theme.colors.fgMuted} size={14} />
             <Text style={styles.lockedTitle} numberOfLines={1}>
               {t('editor:entry_card.locked_entry')}
             </Text>
           </View>
-        ) : (
+          <Text style={styles.daysLeft}>{daysLeft}</Text>
+        </View>
+      ) : (
+        <View style={styles.rowText}>
+          <EntryRowTop when={daysLeft} />
           <Text style={styles.title} numberOfLines={1}>
-            {props.row.title?.trim() || t('nav:media_gallery.untitled')}
+            {row.title?.trim() || t('nav:media_gallery.untitled')}
           </Text>
-        )}
-        <Text style={styles.daysLeft}>
-          {t('settings:data_section.trash.days_left', { count: props.daysLeft })}
-        </Text>
-      </View>
+          {row.previewText ? (
+            <Text style={styles.preview} numberOfLines={2}>
+              {row.previewText}
+            </Text>
+          ) : null}
+        </View>
+      )}
       <View style={styles.buttons}>
         <ActionButton
           testID="restore-button"
@@ -270,7 +269,7 @@ const styles = StyleSheet.create((theme, rt) => ({
   error: {
     paddingTop: theme.space(1),
     paddingBottom: theme.space(2),
-    paddingHorizontal: theme.space(5),
+    paddingHorizontal: theme.layout.gutter,
   },
   list: {
     paddingBottom: rt.insets.bottom,
@@ -280,11 +279,22 @@ const styles = StyleSheet.create((theme, rt) => ({
     flexGrow: 1,
     justifyContent: 'center',
   },
+  head: {
+    gap: theme.space(3),
+    paddingTop: theme.space(2),
+    paddingBottom: theme.space(3),
+    paddingHorizontal: theme.layout.gutter,
+  },
+  hint: {
+    ...theme.type.label,
+    color: theme.colors.fgSecondary,
+  },
+  // As in the Entries list ((tabs)/index.tsx), with its two actions under it.
   row: {
     gap: theme.space(3),
-    paddingTop: theme.space(3),
+    paddingTop: theme.space(3.5),
     paddingBottom: theme.space(4),
-    marginHorizontal: theme.space(4),
+    marginHorizontal: theme.layout.card,
   },
   divider: {
     borderTopWidth: StyleSheet.hairlineWidth,
@@ -296,6 +306,10 @@ const styles = StyleSheet.create((theme, rt) => ({
   title: {
     ...theme.type.rowTitle,
     color: theme.colors.fg,
+  },
+  preview: {
+    ...theme.type.preview,
+    color: theme.colors.fgSecondary,
   },
   lockedTop: {
     flexDirection: 'row',
@@ -317,6 +331,6 @@ const styles = StyleSheet.create((theme, rt) => ({
   buttons: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: theme.space(2),
+    gap: theme.space(2.5),
   },
 }));

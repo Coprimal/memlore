@@ -6,7 +6,7 @@
 //   pnpm tokens:export --check    exit 1 when the JSON is stale
 //
 // Both modes print the WCAG table and exit 1 when a declared pair is below
-// 4.5:1 (the CLAUDE.md contrast guard, run as a script).
+// 4.5:1, or 3:1 for a symbol (the CLAUDE.md contrast guard, run as a script).
 //
 // How the CSS is read: rule blocks are collected by selector, never by line
 // number. Only the token blocks count (`@theme`, `:root`, `.dark`,
@@ -18,11 +18,19 @@
 // radius ladder Signature does not restate) below it. A custom property an
 // exported token needs that no block defines is an error.
 //
+// Two parts of a skin are not plain token blocks. Clay's accent: the desktop
+// writes it inline at runtime, so it is read from `CLAY_ACCENTS` in
+// src/lib/themeColors.ts (see CLAY_ACCENT_TOKENS). The clay materials: each
+// theme also gets a `clay` object with the flat colours of the slab and well
+// recipes (CLAY_RECIPE); the shadow sets are composed from them in
+// mobile/src/theme/unistyles.ts.
+//
 // The script lives in mobile/ so `culori` resolves from mobile/node_modules
 // and the root lockfile stays untouched.
 import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import {
+  converter,
   formatHex,
   formatHex8,
   interpolateWithPremultipliedAlpha,
@@ -32,6 +40,8 @@ import {
 } from 'culori'
 
 const GLOBALS_CSS = new URL('../../src/styles/globals.css', import.meta.url)
+const THEME_COLORS_TS = new URL('../../src/lib/themeColors.ts', import.meta.url)
+const ACCENT_PRESETS_TS = new URL('../../src/lib/accentPresets.ts', import.meta.url)
 const TAILWIND_THEME_CSS = new URL('../../node_modules/tailwindcss/theme.css', import.meta.url)
 const OUT = new URL('../src/theme/tokens.generated.json', import.meta.url)
 const check = process.argv.includes('--check')
@@ -82,7 +92,75 @@ const FONTS = {
   mono: '--font-mono',
 }
 
-/** WCAG AA pairs (foreground on background), checked on every theme. */
+/**
+ * Clay's accent tokens as `buildClayTokens` (src/lib/themeColors.ts) maps the
+ * kit palette. globals.css alone would give Clay the Signature blue.
+ */
+const CLAY_ACCENT_TOKENS = {
+  light: (p) => ({
+    '--color-accent': p.acc,
+    '--color-accent-hover': p.deep,
+    '--color-accent-soft': p.ghost,
+    '--color-editor-selection': `color-mix(in srgb, ${p.acc} 35%, transparent)`,
+    '--color-accent-text': p.text,
+    '--color-focus-ring': p.text,
+    '--color-accent-fill': p.acc,
+    '--color-accent-deep': p.deep,
+    '--color-accent-wash': p.wash,
+  }),
+  dark: (p) => ({
+    ...CLAY_ACCENT_TOKENS.light(p),
+    '--color-accent-hover': `color-mix(in oklab, ${p.acc} 88%, #ffffff)`,
+    '--color-focus-ring': p.acc,
+  }),
+}
+
+/** The flat colours of the clay materials (globals.css, `button[data-variant]` and the wells). */
+const CLAY_RECIPE = {
+  ctaFace: 'var(--cta-face)',
+  ctaLip: 'var(--cta-lip)',
+  ctaInk: 'var(--cta-ink)',
+  dangerFace: 'var(--danger-face)',
+  dangerLip: 'var(--danger-lip)',
+  buttonSlab: 'var(--color-button-slab)',
+  slabDeep: 'var(--slab-deep)',
+  neu: 'var(--neu)',
+  neuDeep: 'var(--neu-deep)',
+  neuHi: 'var(--neu-hi)',
+  neuPress: 'var(--neu-press)',
+  amb: 'var(--amb)',
+  sheen: 'var(--sheen)',
+  accentDeep: 'var(--color-accent-deep)',
+  accentWash: 'var(--color-accent-wash)',
+  outlineRing: 'color-mix(in srgb, var(--color-accent) 55%, transparent)',
+  outlineLip: 'color-mix(in srgb, var(--color-accent-deep) 50%, var(--neu-deep))',
+}
+
+/**
+ * The same keys for Signature and Clean, which have no slabs: their nearest
+ * colours, so a theme has one shape. Not designed yet.
+ */
+const PLAIN_RECIPE = {
+  ctaFace: 'var(--color-accent-fill)',
+  ctaLip: 'oklch(from var(--color-accent-fill) 0.34 c h)',
+  ctaInk: 'var(--color-fg-inverse)',
+  dangerFace: 'oklch(from var(--color-danger) 0.52 c h)',
+  dangerLip: 'oklch(from var(--color-danger) 0.34 c h)',
+  buttonSlab: 'var(--color-surface-control)',
+  slabDeep: 'var(--color-border-strong)',
+  neu: 'var(--color-surface-control)',
+  neuDeep: 'var(--color-border-strong)',
+  neuHi: 'transparent',
+  neuPress: 'rgb(0 0 0 / 0.16)',
+  amb: 'rgb(0 0 0 / 0.16)',
+  sheen: 'transparent',
+  accentDeep: 'var(--color-accent-hover)',
+  accentWash: 'var(--color-accent-soft)',
+  outlineRing: 'color-mix(in srgb, var(--color-accent) 55%, transparent)',
+  outlineLip: 'var(--color-border-strong)',
+}
+
+/** WCAG AA pairs (foreground on background), checked on every theme. `clay.*` is the recipe. */
 const WCAG_MIN = 4.5
 const WCAG_PAIRS = [
   ['fg', 'panel1'],
@@ -92,6 +170,57 @@ const WCAG_PAIRS = [
   ['fgSecondary', 'panel2'],
   ['fgSecondary', 'elevated'],
   ['fgInverse', 'accent'],
+  // Labels on the slabs, text in the wells.
+  ['clay.ctaInk', 'clay.ctaFace'],
+  ['clay.ctaInk', 'clay.dangerFace'],
+  ['fgSecondary', 'clay.buttonSlab'],
+  ['fg', 'clay.buttonSlab'],
+  ['accentText', 'elevated'],
+  ['fg', 'app'],
+]
+
+/** More pairs, for the skin that ships on the phone: placeholders and notices in wells, ghosts. */
+const CLAY_WCAG_PAIRS = [
+  ['fgInverse', 'accentFill'],
+  ['fgMuted', 'app'],
+  ['fgMuted', 'elevated'],
+  ['warningText', 'app'],
+  ['dangerText', 'app'],
+  ['dangerText', 'elevated'],
+  ['accentText', 'panel1'],
+  // A flat button while it is pressed.
+  ['accentText', 'clay.neu'],
+  ['dangerText', 'clay.neu'],
+]
+
+/** Symbols need 3:1 (WCAG 1.4.11). On Clay dark these are under 4.5: no label in these colours. */
+const SYMBOL_MIN = 3
+const CLAY_SYMBOL_PAIRS = [
+  ['dangerText', 'clay.buttonSlab'],
+  ['accentText', 'clay.buttonSlab'],
+  // The favourite star, on its button and in a list row.
+  ['emotionNeutral', 'clay.buttonSlab'],
+  ['emotionNeutral', 'elevated'],
+  // A format key that is on.
+  ['accentText', 'clay.accentWash'],
+]
+
+/**
+ * The icon discs: a symbol on its own hue at this opacity, over a card.
+ * `DISC_TINT` in mobile/src/theme/unistyles.ts has the same two values.
+ */
+const DISC_TINT = { light: 0.16, dark: 0.22 }
+const DISC_HUES = [
+  'viz1',
+  'viz2',
+  'viz3',
+  'viz4',
+  'viz5',
+  'viz6',
+  'accentText',
+  'dangerText',
+  'successText',
+  'warningText',
 ]
 
 /**
@@ -100,26 +229,28 @@ const WCAG_PAIRS = [
  * desktop value fails a WCAG pair above, and is recorded in docs/LATER.md.
  * The value is another token of the same theme.
  *
- * `accent` (dark themes and Clay light): the chrome accent is art-directed
- * light (globals.css, comment on `--color-accent-fill`: it "only clears
- * ~2.3–3.6:1 against white — fine for icons and short chrome, not for wrapped
- * paragraphs"). Clean and Clay get their accent inline from `applyAccent`, so
- * from globals.css alone they inherit the Signature value. The desktop puts
- * button labels on `--color-accent-fill` (Clay: `--cta-face`, the same fill
- * at L 0.52); mobile buttons paint `accent`, so it takes the fill. Links use
+ * `accent` (dark themes): the chrome accent is art-directed light
+ * (globals.css, comment on `--color-accent-fill`: it "only clears ~2.3–3.6:1
+ * against white — fine for icons and short chrome, not for wrapped
+ * paragraphs"). The desktop puts button labels on `--color-accent-fill`;
+ * mobile paints `accent` under labels, so it takes the fill. Links use
  * `accentText`, never `accent`.
  *
+ * Clay: both `accent` and `accentFill` are the kit's pastel, under 3:1 with
+ * white. The desktop darkens it to `--cta-face` (L 0.52) for every labelled
+ * slab; so do these two.
+ *
  * `fgInverse` (Clay dark): the Clay dark inverse `#f0ebe3` stays below 4.5:1
- * even on the fill (4.22:1). The desktop Clay primary button labels its face
- * with `--cta-ink` (white), not `--color-fg-inverse`; mobile does the same.
+ * even on that face. The desktop Clay primary button labels its face with
+ * `--cta-ink` (white), not `--color-fg-inverse`; mobile does the same.
  */
 const MOBILE_OVERRIDES = {
   signatureDark: { accent: '--color-accent-fill' },
   signatureDarkSoft: { accent: '--color-accent-fill' },
   signatureDarkLumen: { accent: '--color-accent-fill' },
   cleanDark: { accent: '--color-accent-fill' },
-  clayLight: { accent: '--color-accent-fill' },
-  clayDark: { accent: '--color-accent-fill', fgInverse: '--cta-ink' },
+  clayLight: { accent: '--cta-face', accentFill: '--cta-face' },
+  clayDark: { accent: '--cta-face', accentFill: '--cta-face', fgInverse: '--cta-ink' },
 }
 
 // ── CSS parsing ─────────────────────────────────────────────────────────────
@@ -232,6 +363,24 @@ function cascade(decls, classes) {
   return new Map([...winners].map(([name, d]) => [name, d.value]))
 }
 
+/** The default accent's Clay palette for a mode, from CLAY_ACCENTS in themeColors.ts. */
+function clayAccent(mode) {
+  const preset = readFileSync(ACCENT_PRESETS_TS, 'utf8').match(
+    /DEFAULT_ACCENT_PRESET: AccentPreset = '(\w+)'/,
+  )?.[1]
+  const sheet = readFileSync(THEME_COLORS_TS, 'utf8').split('export const CLAY_ACCENTS')[1] ?? ''
+  const block = sheet.match(
+    new RegExp(`\\n  ${preset}: \\{[\\s\\S]*?\\n    ${mode}: \\{([\\s\\S]*?)\\n    \\}`),
+  )?.[1]
+  const palette = Object.fromEntries(
+    [...(block ?? '').matchAll(/(\w+): '([^']+)'/g)].map((m) => [m[1], m[2]]),
+  )
+  for (const key of ['acc', 'deep', 'wash', 'ghost', 'text']) {
+    if (!palette[key]) throw new Error(`themeColors.ts: no ${key} in CLAY_ACCENTS.${preset}.${mode}`)
+  }
+  return palette
+}
+
 /** Value of `name` with every var() resolved; throws on a missing property. */
 function resolve(props, name, theme, chain = []) {
   if (chain.includes(name)) throw new Error(`${theme}: var() cycle ${[...chain, name].join(' → ')}`)
@@ -240,9 +389,14 @@ function resolve(props, name, theme, chain = []) {
     const via = chain.length ? ` (via ${chain.join(' → ')})` : ''
     throw new Error(`${theme}: custom property ${name} is not defined${via}`)
   }
+  return resolveValue(props, value, theme, [...chain, name])
+}
+
+/** `value` with every var() resolved. */
+function resolveValue(props, value, theme, chain = []) {
   return substituteVars(value, (ref, fallback) => {
     if (!props.has(ref) && fallback !== undefined) return fallback
-    return resolve(props, ref, theme, [...chain, name])
+    return resolve(props, ref, theme, chain)
   })
 }
 
@@ -286,6 +440,8 @@ function splitTopLevel(text, sep, limit = Infinity) {
 // ── Values ──────────────────────────────────────────────────────────────────
 
 const toRgb = toGamut('rgb')
+const toOklch = converter('oklch')
+const MIX_SPACES = { oklab: 'oklab', srgb: 'rgb' }
 
 /** CSS colour → `#rrggbb` (opaque) or `#rrggbbaa`, gamut-mapped to sRGB. */
 function hex(css, where) {
@@ -295,16 +451,19 @@ function hex(css, where) {
 }
 
 function parseColor(css, where) {
-  const mix = css.match(/^color-mix\(\s*in oklab\s*,(.*)\)$/)
+  // The one relative form globals.css uses: another lightness, same chroma and hue.
+  const relative = css.match(/^oklch\(\s*from (.+) (\d*\.?\d+) c h\)$/)
+  if (relative) return { ...toOklch(parseColor(relative[1], where)), l: +relative[2] }
+  const mix = css.match(/^color-mix\(\s*in (oklab|srgb)\s*,(.*)\)$/)
   if (mix) {
-    const [a, b] = splitTopLevel(mix[1], ',').map((part) => {
+    const [a, b] = splitTopLevel(mix[2], ',').map((part) => {
       const pct = part.match(/\s+(\d+(?:\.\d+)?)%$/)
       return { color: parseColor(pct ? part.slice(0, pct.index) : part, where), pct: pct && +pct[1] }
     })
     const pa = a.pct ?? (b.pct === null ? 50 : 100 - b.pct)
     const pb = b.pct ?? 100 - pa
     if (pa + pb !== 100) throw new Error(`${where}: color-mix percentages must sum to 100: ${css}`)
-    return interpolateWithPremultipliedAlpha([a.color, b.color], 'oklab')(pb / 100)
+    return interpolateWithPremultipliedAlpha([a.color, b.color], MIX_SPACES[mix[1]])(pb / 100)
   }
   const color = parse(css)
   if (!color) throw new Error(`${where}: cannot parse colour "${css}"`)
@@ -359,6 +518,14 @@ let failed = false
 
 for (const [theme, classes] of Object.entries(THEMES)) {
   const props = cascade(decls, classes)
+  const isClay = classes.includes('ds-clay')
+  if (isClay) {
+    // Inline styles on the desktop, so they win over every rule.
+    const mode = classes.includes('dark') ? 'dark' : 'light'
+    for (const [name, css] of Object.entries(CLAY_ACCENT_TOKENS[mode](clayAccent(mode)))) {
+      props.set(name, css)
+    }
+  }
   const value = (name) => resolve(props, name, theme)
 
   const colors = {}
@@ -371,13 +538,33 @@ for (const [theme, classes] of Object.entries(THEMES)) {
     colors[key] = hex(value(source), `${theme} ${source}`)
   }
 
-  for (const [fg, bg] of WCAG_PAIRS) {
+  const clay = {}
+  for (const [key, css] of Object.entries(isClay ? CLAY_RECIPE : PLAIN_RECIPE)) {
+    clay[key] = hex(resolveValue(props, css, theme), `${theme} clay.${key}`)
+    desktop[`clay.${key}`] = clay[key]
+  }
+
+  const mobile = { ...desktop, ...colors }
+  const pairs = [...WCAG_PAIRS]
+  if (isClay) {
+    pairs.push(...CLAY_WCAG_PAIRS, ...CLAY_SYMBOL_PAIRS.map((pair) => [...pair, SYMBOL_MIN]))
+    const tint = DISC_TINT[classes.includes('dark') ? 'dark' : 'light']
+    for (const hue of DISC_HUES) {
+      const [over, under] = [parse(mobile[hue]), parse(mobile.elevated)]
+      const mix = (channel) => over[channel] * tint + under[channel] * (1 - tint)
+      mobile[`disc.${hue}`] = formatHex({ mode: 'rgb', r: mix('r'), g: mix('g'), b: mix('b') })
+      desktop[`disc.${hue}`] = mobile[`disc.${hue}`]
+      pairs.push([hue, `disc.${hue}`, SYMBOL_MIN])
+    }
+  }
+  for (const [fg, bg, min = WCAG_MIN] of pairs) {
     const desktopRatio = wcagContrast(opaque(desktop[fg], theme, fg), opaque(desktop[bg], theme, bg))
-    const ratio = wcagContrast(opaque(colors[fg], theme, fg), opaque(colors[bg], theme, bg))
-    const overridden = desktop[fg] !== colors[fg] || desktop[bg] !== colors[bg]
-    let status = ratio >= WCAG_MIN ? 'ok' : 'FAIL'
-    if (overridden && desktopRatio >= WCAG_MIN) status = 'STALE OVERRIDE'
+    const ratio = wcagContrast(opaque(mobile[fg], theme, fg), opaque(mobile[bg], theme, bg))
+    const overridden = desktop[fg] !== mobile[fg] || desktop[bg] !== mobile[bg]
+    let status = ratio >= min ? 'ok' : 'FAIL'
+    if (overridden && desktopRatio >= min) status = 'STALE OVERRIDE'
     if (status !== 'ok') failed = true
+    if (status === 'ok' && min !== WCAG_MIN) status = `ok (symbol, ${min}:1)`
     wcagRows.push({ theme, pair: `${fg} on ${bg}`, desktopRatio, ratio, overridden, status })
   }
 
@@ -396,7 +583,7 @@ for (const [theme, classes] of Object.entries(THEMES)) {
   const fonts = {}
   for (const [key, name] of Object.entries(FONTS)) fonts[key] = fontStack(value(name))
 
-  themes[theme] = { colors, radii, elevation, fonts }
+  themes[theme] = { colors, clay, radii, elevation, fonts }
 }
 
 function opaque(color, theme, key) {
@@ -434,7 +621,7 @@ if (check) {
   console.log(`wrote ${outPath} (${Object.keys(themes).length} themes)`)
 }
 if (failed) {
-  console.error(`WCAG: a declared pair is below ${WCAG_MIN}:1 or an override is no longer needed`)
+  console.error(`WCAG: a declared pair is below its minimum or an override is no longer needed`)
   process.exit(1)
 }
 

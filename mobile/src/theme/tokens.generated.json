@@ -14,10 +14,12 @@
       "accent": "--color-accent-fill"
     },
     "clayLight": {
-      "accent": "--color-accent-fill"
+      "accent": "--cta-face",
+      "accentFill": "--cta-face"
     },
     "clayDark": {
-      "accent": "--color-accent-fill",
+      "accent": "--cta-face",
+      "accentFill": "--cta-face",
       "fgInverse": "--cta-ink"
     }
   },
@@ -80,6 +82,25 @@
         "viz5": "#a54a59",
         "viz6": "#0070a6",
         "editorHighlight": "#ffdc4c"
+      },
+      "clay": {
+        "ctaFace": "#0077a7",
+        "ctaLip": "#003f5d",
+        "ctaInk": "#ffffff",
+        "dangerFace": "#c7000f",
+        "dangerLip": "#750000",
+        "buttonSlab": "#ebebeb",
+        "slabDeep": "#c7c3bf",
+        "neu": "#ebebeb",
+        "neuDeep": "#c7c3bf",
+        "neuHi": "#00000000",
+        "neuPress": "#00000029",
+        "amb": "#00000029",
+        "sheen": "#00000000",
+        "accentDeep": "#006893",
+        "accentWash": "#008dbe14",
+        "outlineRing": "#007eaf8c",
+        "outlineLip": "#c7c3bf"
       },
       "radii": {
         "low": {
@@ -236,6 +257,25 @@
         "viz6": "#4ba4de",
         "editorHighlight": "#9478008c"
       },
+      "clay": {
+        "ctaFace": "#0077a7",
+        "ctaLip": "#003f5d",
+        "ctaInk": "#ffffff",
+        "dangerFace": "#c5081f",
+        "dangerLip": "#750001",
+        "buttonSlab": "#363636",
+        "slabDeep": "#4a4a4a",
+        "neu": "#363636",
+        "neuDeep": "#4a4a4a",
+        "neuHi": "#00000000",
+        "neuPress": "#00000029",
+        "amb": "#00000029",
+        "sheen": "#00000000",
+        "accentDeep": "#57ccff",
+        "accentWash": "#00b4f024",
+        "outlineRing": "#00b4f08c",
+        "outlineLip": "#4a4a4a"
+      },
       "radii": {
         "low": {
           "xs": 2,
@@ -391,6 +431,25 @@
         "viz6": "#4ba4de",
         "editorHighlight": "#9478008c"
       },
+      "clay": {
+        "ctaFace": "#0077a7",
+        "ctaLip": "#003f5d",
+        "ctaInk": "#ffffff",
+        "dangerFace": "#c5081f",
+        "dangerLip": "#750001",
+        "buttonSlab": "#3f3f3f",
+        "slabDeep": "#4a4a4a",
+        "neu": "#3f3f3f",
+        "neuDeep": "#4a4a4a",
+        "neuHi": "#00000000",
+        "neuPress": "#00000029",
+        "amb": "#00000029",
+        "sheen": "#00000000",
+        "accentDeep": "#57ccff",
+        "accentWash": "#00b4f024",
+        "outlineRing": "#00b4f08c",
+        "outlineLip": "#4a4a4a"
+      },
       "radii": {
         "low": {
           "xs": 2,
@@ -545,6 +604,25 @@
         "viz5": "#de7d8a",
         "viz6": "#4ba4de",
         "editorHighlight": "#9478008c"
+      },
+      "clay": {
+        "ctaFace": "#0077a7",
+        "ctaLip": "#003f5d",
+        "ctaInk": "#ffffff",
+        "dangerFace": "#c5081f",
+        "dangerLip": "#750001",
+        "buttonSlab": "#2d333d",
+        "slabDeep": "#474d58",
+        "neu": "#2d333d",
+        "neuDeep": "#474d58",
+        "neuHi": "#00000000",
+        "neuPress": "#00000029",
+        "amb": "#00000029",
+        "sheen": "#00000000",
+        "accentDeep": "#57ccff",
+        "accentWash": "#00b4f024",
+        "outlineRing": "#00b4f08c",
+        "outlineLip": "#474d58"
       },
       "radii": {
         "low": {
@@ -716,6 +794,25 @@
         "viz5": "#a54a59",
         "viz6": "#0070a6",
         "editorHighlight": "#ffeb8a"
+      },
+      "clay": {
+        "ctaFace": "#0077a7",
+        "ctaLip": "#003f5d",
+        "ctaInk": "#ffffff",
+        "dangerFace": "#cd0000",
+        "dangerLip": "#750000",
+        "buttonSlab": "#f0f0f0",
+        "slabDeep": "#d4d4d4",
+        "neu": "#f0f0f0",
+        "neuDeep": "#d4d4d4",
+        "neuHi": "#00000000",
+        "neuPress": "#00000029",
+        "amb": "#00000029",
+        "sheen": "#00000000",
+        "accentDeep": "#006893",
+        "accentWash": "#008dbe14",
+        "outlineRing": "#007eaf8c",
+        "outlineLip": "#d4d4d4"
       },
       "radii": {
         "low": {
@@ -896,6 +993,25 @@
         "viz6": "#4ba4de",
         "editorHighlight": "#6f5c00"
       },
+      "clay": {
+        "ctaFace": "#0077a7",
+        "ctaLip": "#003f5d",
+        "ctaInk": "#ffffff",
+        "dangerFace": "#be2032",
+        "dangerLip": "#74000b",
+        "buttonSlab": "#262626",
+        "slabDeep": "#ffffff38",
+        "neu": "#262626",
+        "neuDeep": "#ffffff38",
+        "neuHi": "#00000000",
+        "neuPress": "#00000029",
+        "amb": "#00000029",
+        "sheen": "#00000000",
+        "accentDeep": "#57ccff",
+        "accentWash": "#00b4f024",
+        "outlineRing": "#00b4f08c",
+        "outlineLip": "#ffffff38"
+      },
       "radii": {
         "low": {
           "xs": 4,
@@ -1041,13 +1157,13 @@
         "borderStrong": "#2a241c2e",
         "borderCard": "#2a241c1a",
         "surfaceSubtle": "#f7f1e6",
-        "accent": "#0077a7",
-        "accentHover": "#006893",
-        "accentSoft": "#008dbe14",
-        "editorSelection": "#007eaf4d",
-        "accentText": "#006893",
-        "focusRing": "#0074a3",
-        "accentFill": "#0077a7",
+        "accent": "#147393",
+        "accentHover": "#3486a8",
+        "accentSoft": "#4fa3c429",
+        "editorSelection": "#4fa3c459",
+        "accentText": "#25617a",
+        "focusRing": "#25617a",
+        "accentFill": "#147393",
         "danger": "#d45c5c",
         "success": "#007343",
         "warning": "#d9af75",
@@ -1074,6 +1190,25 @@
         "viz5": "#904651",
         "viz6": "#176490",
         "editorHighlight": "#ffddc5"
+      },
+      "clay": {
+        "ctaFace": "#147393",
+        "ctaLip": "#00405a",
+        "ctaInk": "#ffffff",
+        "dangerFace": "#b03b3e",
+        "dangerLip": "#73000c",
+        "buttonSlab": "#f7f1e6",
+        "slabDeep": "#cfc3b0",
+        "neu": "#efe6d8",
+        "neuDeep": "#cfc3b0",
+        "neuHi": "#ffffffb3",
+        "neuPress": "#5a462829",
+        "amb": "#46321429",
+        "sheen": "#ffffff59",
+        "accentDeep": "#3486a8",
+        "accentWash": "#d9eef5",
+        "outlineRing": "#4fa3c48c",
+        "outlineLip": "#81a5ac"
       },
       "radii": {
         "low": {
@@ -1230,13 +1365,13 @@
         "borderStrong": "#f0ebe32e",
         "borderCard": "#f0ebe31a",
         "surfaceSubtle": "#2a2622",
-        "accent": "#0077a7",
-        "accentHover": "#57ccff",
-        "accentSoft": "#00b4f024",
-        "editorSelection": "#00b4f059",
-        "accentText": "#57ccff",
-        "focusRing": "#4cd4ff",
-        "accentFill": "#0077a7",
+        "accent": "#1f738d",
+        "accentHover": "#7cbfd8",
+        "accentSoft": "#68b6d229",
+        "editorSelection": "#68b6d259",
+        "accentText": "#68b6d2",
+        "focusRing": "#68b6d2",
+        "accentFill": "#1f738d",
         "danger": "#e07272",
         "success": "#79c09a",
         "warning": "#e0b67b",
@@ -1263,6 +1398,25 @@
         "viz5": "#d88791",
         "viz6": "#5da3d3",
         "editorHighlight": "#68432f"
+      },
+      "clay": {
+        "ctaFace": "#1f738d",
+        "ctaLip": "#004058",
+        "ctaInk": "#ffffff",
+        "dangerFace": "#aa4145",
+        "dangerLip": "#6e0015",
+        "buttonSlab": "#4d463e",
+        "slabDeep": "#37312a",
+        "neu": "#2c2926",
+        "neuDeep": "#0a0806",
+        "neuHi": "#fffaf21a",
+        "neuPress": "#00000073",
+        "amb": "#00000073",
+        "sheen": "#ffffff59",
+        "accentDeep": "#3d86a3",
+        "accentWash": "#1c323a",
+        "outlineRing": "#68b6d28c",
+        "outlineLip": "#234754"
       },
       "radii": {
         "low": {

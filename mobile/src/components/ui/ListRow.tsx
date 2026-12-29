@@ -10,10 +10,14 @@ import {
 } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import type { DiscHue } from '@/src/theme/discHues';
+
+import { Disc } from './Disc';
+
 /**
- * A row inside a `Card`: a tinted symbol, a label (with a hint under it), a
- * value and what ends the row. With `onPress` it is one button that ends in a
- * chevron, or, as a picker's option (`checked`), in a check mark; with
+ * A row inside a `Card`: a symbol in a disc, a label (with a hint under it), a
+ * value and what ends the row. With `onPress` it is one button that ends in its
+ * `trailing`, else in a chevron, or, as a picker's option (`checked`), in a check mark; with
  * `onLongPress` alone it ends in neither. A row with a control in `trailing`
  * stays a plain view, so the control keeps its own place in the accessibility
  * tree.
@@ -26,11 +30,19 @@ export function ListRow(props: {
   /** The value goes under a small label, with the row's whole width: an e-mail, a folder. */
   stacked?: boolean;
   symbol?: SFSymbol;
+  /** Of the disc, when it is not the hue of the symbol's meaning. */
+  hue?: DiscHue;
+  /** The disc in a colour of the user's own (a journal's). */
+  color?: string;
+  /** The label is a name the user gave: in the face of the entries' titles. */
+  named?: boolean;
   trailing?: ReactNode;
   /** The card's first row: no separator above it. */
   first?: boolean;
   /** Cuts a label the user typed to one line and its hint to two. */
   clamped?: boolean;
+  /** The hint is an entry's own text: in the face of the entries' previews. */
+  hintIsText?: boolean;
   /** An option of a picker: a check mark while true, and never a chevron. */
   checked?: boolean;
   /** `checkbox` for an option that others can be on with. */
@@ -46,25 +58,30 @@ export function ListRow(props: {
   const { theme } = useUnistyles();
   const content = (
     <>
-      {props.symbol ? (
-        <View style={styles.mark}>
-          <View style={[StyleSheet.absoluteFill, styles.markTint]} />
-          <SymbolView name={props.symbol} tintColor={theme.colors.accentText} size={18} />
-        </View>
-      ) : null}
-      <View style={[styles.text, (props.value === undefined || props.stacked) && styles.textAlone]}>
+      {props.symbol ? <Disc symbol={props.symbol} hue={props.hue} color={props.color} /> : null}
+      <View
+        style={[
+          styles.text,
+          (props.value === undefined || props.stacked) && styles.textAlone,
+          props.named && !props.hint && styles.textNamed,
+        ]}
+      >
         <Text
           numberOfLines={props.clamped ? 1 : undefined}
           style={[
             styles.label,
-            props.hint ? styles.labelOverHint : null,
+            props.hint || props.symbol ? styles.labelStrong : null,
             props.stacked && styles.labelOverValue,
+            props.named && styles.labelNamed,
           ]}
         >
           {props.label}
         </Text>
         {props.hint ? (
-          <Text style={styles.hint} numberOfLines={props.clamped ? 2 : undefined}>
+          <Text
+            style={[styles.hint, props.hintIsText && styles.hintText]}
+            numberOfLines={props.clamped ? 2 : undefined}
+          >
             {props.hint}
           </Text>
         ) : null}
@@ -81,9 +98,9 @@ export function ListRow(props: {
       ) : null}
       {props.trailing ? <View style={styles.trailing}>{props.trailing}</View> : null}
       {props.checked ? (
-        <SymbolView name="checkmark" tintColor={theme.colors.accentText} size={17} />
+        <SymbolView name="checkmark" tintColor={theme.colors.accentText} size={theme.symbol.sm} />
       ) : null}
-      {props.onPress && props.checked === undefined ? (
+      {props.onPress && props.checked === undefined && !props.trailing ? (
         <SymbolView name="chevron.right" tintColor={theme.colors.fgMuted} size={14} />
       ) : null}
     </>
@@ -130,9 +147,9 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: 'row',
     alignItems: 'center',
     gap: theme.space(3),
-    minHeight: theme.space(13),
+    minHeight: theme.layout.row,
     paddingVertical: theme.space(2.5),
-    paddingHorizontal: theme.space(4),
+    paddingHorizontal: theme.layout.card,
   },
   separated: {
     borderTopWidth: StyleSheet.hairlineWidth,
@@ -144,21 +161,13 @@ const styles = StyleSheet.create((theme) => ({
   disabled: {
     opacity: 0.48,
   },
-  mark: {
-    width: theme.space(7.5),
-    height: theme.space(7.5),
-    alignItems: 'center',
-    justifyContent: 'center',
-    overflow: 'hidden',
-    borderRadius: theme.radii.xs,
-  },
-  markTint: {
-    backgroundColor: theme.colors.accentText,
-    opacity: 0.16,
-  },
   text: {
     // Baloo 2 sits about 2 pt high in its line: level with the symbols.
     top: theme.space(0.5),
+  },
+  // Fraunces sits in the middle of its line.
+  textNamed: {
+    top: 0,
   },
   // Without a value the label takes the row's room; with one, the value takes what is left.
   textAlone: {
@@ -168,8 +177,8 @@ const styles = StyleSheet.create((theme) => ({
     ...theme.type.body,
     color: theme.colors.fg,
   },
-  // Stands out from its hint, like a `CardSection` title.
-  labelOverHint: {
+  // Stands out from its hint, like a `CardSection` title, or next to a disc.
+  labelStrong: {
     ...theme.type.bodyStrong,
   },
   // Names the value under it, which is what the row is for.
@@ -177,9 +186,15 @@ const styles = StyleSheet.create((theme) => ({
     ...theme.type.label,
     color: theme.colors.fgSecondary,
   },
+  labelNamed: {
+    ...theme.type.rowTitle,
+  },
   hint: {
     ...theme.type.caption,
     color: theme.colors.fgSecondary,
+  },
+  hintText: {
+    ...theme.type.preview,
   },
   // Its own box: React Native's `Switch` aligns itself to the top of its parent.
   trailing: {

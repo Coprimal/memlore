@@ -2,19 +2,26 @@ import { useEffect, useRef } from 'react';
 import { ActivityIndicator, Animated } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-/** A spinner that fades in once `visible` turns true. */
+import { useReduceMotion } from '@/src/hooks/useReduceMotion';
+
+/** A spinner that fades in once `visible` turns true; with Reduce Motion it is there at once. */
 export function FadeIn({ visible }: { visible: boolean }) {
   const { theme } = useUnistyles();
+  const reduceMotion = useReduceMotion();
   const opacity = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     if (!visible) {
       opacity.setValue(0);
       return;
     }
+    if (reduceMotion) {
+      opacity.setValue(1);
+      return;
+    }
     const fade = Animated.timing(opacity, { toValue: 1, duration: 200, useNativeDriver: true });
     fade.start();
     return () => fade.stop();
-  }, [visible, opacity]);
+  }, [visible, opacity, reduceMotion]);
   if (!visible) return null;
   return (
     <Animated.View style={[styles.spinner, { opacity }]}>

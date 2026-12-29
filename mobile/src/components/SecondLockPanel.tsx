@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
-import { Switch, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 
 import type { RelockMinutes } from '@/modules/memlore-core';
 import { ActionButton } from '@/src/components/ActionButton';
@@ -12,6 +12,7 @@ import {
 } from '@/src/components/PasswordSheet';
 import { Card } from '@/src/components/ui/Card';
 import { CardSection } from '@/src/components/ui/CardSection';
+import { ClaySwitch } from '@/src/components/ui/ClaySwitch';
 import { ListRow } from '@/src/components/ui/ListRow';
 import { PillGroup } from '@/src/components/ui/PillGroup';
 import { SectionHeader } from '@/src/components/ui/SectionHeader';
@@ -80,7 +81,7 @@ export function SecondLockPanel() {
   if (!session.loaded) {
     return (
       <View testID="second-lock-panel">
-        <SectionHeader title={t('settings:security.tabs.second_lock')} />
+        <SectionHeader title={t('settings:security.tabs.second_lock')} symbol="lock.shield.fill" />
         <Card>
           <View style={styles.placeholder} />
         </Card>
@@ -90,7 +91,7 @@ export function SecondLockPanel() {
 
   return (
     <View testID="second-lock-panel">
-      <SectionHeader title={t('settings:security.tabs.second_lock')} />
+      <SectionHeader title={t('settings:security.tabs.second_lock')} symbol="lock.shield.fill" />
       <View style={styles.stack}>
         <Card>
           {session.enabled ? (
@@ -135,7 +136,6 @@ function EnabledControls(props: {
   onChange: (action: () => Promise<void>, failed: string) => void;
 }) {
   const { session } = props;
-  const { theme } = useUnistyles();
   return (
     <>
       <CardSection first body={t('settings:security.second_lock.description')}>
@@ -160,7 +160,7 @@ function EnabledControls(props: {
         label={t('settings:security.second_lock.show_existence_title')}
         hint={t('settings:security.second_lock.show_existence_hint')}
         trailing={
-          <Switch
+          <ClaySwitch
             testID="second-lock-existence-toggle"
             accessibilityLabel={t('settings:security.second_lock.show_existence_title')}
             value={session.showExistence}
@@ -170,8 +170,6 @@ function EnabledControls(props: {
                 t('settings:security.second_lock.visibility_failed'),
               )
             }
-            trackColor={{ false: theme.colors.borderStrong, true: theme.colors.accent }}
-            ios_backgroundColor={theme.colors.borderStrong}
           />
         }
       />
@@ -215,7 +213,8 @@ function EnabledControls(props: {
       >
         <ActionButton
           testID="second-lock-disable"
-          variant="danger"
+          variant="caution"
+          symbol="lock.open"
           label={t('settings:security.second_lock.disable_title')}
           onPress={() => props.onSheet('disable')}
         />
