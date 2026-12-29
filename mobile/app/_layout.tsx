@@ -3,16 +3,18 @@
 import '@/src/theme/unistyles';
 
 import { Stack } from 'expo-router';
+import { useEffect } from 'react';
 import { StyleSheet } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
-import { useUnistyles } from 'react-native-unistyles';
+import { UnistylesRuntime } from 'react-native-unistyles';
 
 import { SyncProvider } from '@/src/hooks/useSync';
+import { useTheme } from '@/src/hooks/useTheme';
 import { useVault, VaultProvider } from '@/src/hooks/useVault';
 
 export default function RootLayout() {
   return (
-    // For the press of the clay slabs (`usePressDepth`); without it their gestures do nothing.
+    // For the press of the slabs (`usePressDepth`); without it their gestures do nothing.
     <GestureHandlerRootView style={styles.root}>
       <VaultProvider>
         {/* Outside the unlocked guard: onboarding signs in to Drive at first launch. */}
@@ -36,13 +38,16 @@ export default function RootLayout() {
  * after the lock screen mounted and the privacy shield came off.
  */
 function RootStack() {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   const unlocked = useVault().status === 'unlocked';
+  const { page } = theme.colors;
+  // What shows behind the screens while one moves over the other.
+  useEffect(() => UnistylesRuntime.setRootViewBackgroundColor(page), [page]);
   return (
     <Stack
       screenOptions={{
         headerShown: false,
-        contentStyle: { backgroundColor: theme.colors.panel1 },
+        contentStyle: { backgroundColor: theme.colors.page },
       }}
     >
       {/* Declare every new route file in one of these groups: Expo Router registers an

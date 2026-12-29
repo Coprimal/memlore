@@ -3,8 +3,6 @@ import type { ReactNode } from 'react';
 import { Image, type ImageSourcePropType, Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import type { DiscHue } from '@/src/theme/discHues';
-
 import { Disc } from './Disc';
 
 /** What a list shows when it has nothing: a picture or a symbol in a disc, a title, a hint, an action. */
@@ -13,8 +11,6 @@ export function EmptyState(props: {
   hint?: string;
   image?: ImageSourcePropType;
   symbol?: SFSymbol;
-  /** Of the disc, when it is not the hue of the symbol's meaning. */
-  hue?: DiscHue;
   action?: ReactNode;
   testID?: string;
 }) {
@@ -24,7 +20,7 @@ export function EmptyState(props: {
         // Decorative: the title says what the picture shows.
         <Image source={props.image} accessible={false} resizeMode="contain" style={styles.image} />
       ) : props.symbol ? (
-        <Disc symbol={props.symbol} hue={props.hue} large />
+        <Disc symbol={props.symbol} large />
       ) : null}
       <View style={styles.text}>
         <Text style={styles.title}>{props.title}</Text>

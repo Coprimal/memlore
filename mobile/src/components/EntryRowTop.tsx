@@ -1,8 +1,9 @@
 import { SymbolView } from 'expo-symbols';
 import { Text, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import type { Emotion } from '@/modules/memlore-core';
+import { useTheme } from '@/src/hooks/useTheme';
 import { t } from '@/src/i18n';
 import { EMOTION_EMOJI } from '@/src/lib/emotions';
 
@@ -17,7 +18,7 @@ export function EntryRowTop(props: {
   favorite?: boolean;
   emotion?: Emotion | null;
 }) {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   const { journal, emotion } = props;
   return (
     <View style={styles.line}>
@@ -35,7 +36,7 @@ export function EntryRowTop(props: {
           <SymbolView
             accessibilityLabel={t('editor:entry_card.favorite_aria')}
             name="star.fill"
-            tintColor={theme.clay.star}
+            tintColor={theme.material.star}
             size={15}
           />
         ) : null}
@@ -63,8 +64,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   when: {
     ...theme.type.caption,
-    // Baloo 2 sits high in its line: level with the dot and the face.
-    top: theme.space(0.25),
+    top: theme.textDrop.sm,
     color: theme.colors.fgMuted,
   },
   dot: {
@@ -75,7 +75,7 @@ const styles = StyleSheet.create((theme) => ({
   journal: {
     flexShrink: 1,
     ...theme.type.caption,
-    top: theme.space(0.25),
+    top: theme.textDrop.sm,
     color: theme.colors.fgMuted,
   },
   // At the line's end; as high with nothing in it, so all rows are.

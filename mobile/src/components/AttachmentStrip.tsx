@@ -10,7 +10,7 @@ import {
   Text,
   View,
 } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import type { MediaTheme } from '@/editor/EntryEditorDom';
 import type { MediaLabels } from '@/editor/mediaNodeView';
@@ -18,6 +18,7 @@ import type { EntryMedia, MediaPreview } from '@/modules/memlore-core';
 import { ErrorText } from '@/src/components/ErrorText';
 import { useDelayed } from '@/src/hooks/useDelayed';
 import type { useEntryMedia } from '@/src/hooks/useEntryMedia';
+import { useTheme } from '@/src/hooks/useTheme';
 import { activeLocale, t } from '@/src/i18n';
 
 /** How long a node without a picture waits for the entry's list, for its shape. */
@@ -98,7 +99,7 @@ function Tile(props: {
   loadPreview: LoadPreview;
   onPress: () => void;
 }) {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   const { item, opening, compact } = props;
   const kind = kindOf(item.fileType);
   const pictured = kind === 'image' || kind === 'video';
@@ -229,7 +230,7 @@ export function useEditorMedia(
   mediaTheme: MediaTheme;
   mediaEpoch: number;
 } {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   const { media, error, loadPreview } = entryMedia;
   const list = useRef(media);
   // The list was read, or its read failed.
@@ -271,7 +272,7 @@ export function useEditorMedia(
     mediaTheme: {
       surface: theme.colors.surfaceControl,
       text: theme.colors.fgSecondary,
-      badge: theme.colors.elevated,
+      badge: theme.colors.card,
       badgeIcon: theme.colors.fg,
       radius: theme.radii.sm,
     },
@@ -325,7 +326,7 @@ function formatSize(bytes: number | null): string | null {
 
 /** Mounted once the delay has passed; it fades in. */
 function Spinner() {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   const opacity = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     const fade = Animated.timing(opacity, { toValue: 1, duration: 200, useNativeDriver: true });
@@ -349,7 +350,7 @@ const styles = StyleSheet.create((theme, rt) => ({
     left: 0,
     right: 0,
     height: theme.space(4),
-    experimental_backgroundImage: `linear-gradient(0deg, ${theme.colors.panel1} 0%, ${theme.colors.panel1}00 100%)`,
+    experimental_backgroundImage: `linear-gradient(0deg, ${theme.colors.paper} 0%, ${theme.colors.paper}00 100%)`,
   },
   error: {
     paddingVertical: theme.space(2),
@@ -366,7 +367,7 @@ const styles = StyleSheet.create((theme, rt) => ({
   list: {
     flexGrow: 0,
     borderRadius: theme.shape.tile + theme.space(2),
-    ...theme.clay.panel,
+    ...theme.material.panel,
   },
   content: {
     alignItems: 'center',
@@ -378,7 +379,7 @@ const styles = StyleSheet.create((theme, rt) => ({
     justifyContent: 'center',
     overflow: 'hidden',
     borderRadius: theme.shape.tile,
-    ...theme.clay.well.rest,
+    ...theme.material.well.rest,
   },
   pictureTile: {
     width: theme.space(18),
@@ -410,7 +411,7 @@ const styles = StyleSheet.create((theme, rt) => ({
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: theme.space(3.5),
-    backgroundColor: theme.colors.elevated,
+    backgroundColor: theme.colors.card,
   },
   fileIcon: {
     width: theme.space(6),
@@ -418,8 +419,7 @@ const styles = StyleSheet.create((theme, rt) => ({
   },
   fileText: {
     flex: 1,
-    // Baloo 2 sits about 2 pt high in its line.
-    top: theme.space(0.5),
+    top: theme.textDrop.md,
   },
   fileName: {
     ...theme.type.label,

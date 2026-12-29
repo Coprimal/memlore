@@ -1,13 +1,14 @@
 import { useEffect } from 'react';
 import { Pressable, StyleSheet as NativeStyleSheet, View } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { useReduceMotion } from '@/src/hooks/useReduceMotion';
+import { useTheme } from '@/src/hooks/useTheme';
 
 const SLIDE_MS = 180;
 
-/** A switch as a cream knob in a groove, with the props the app uses of React Native's `Switch`. */
+/** A switch, in clay a cream knob in a groove, with the props the app uses of React Native's `Switch`. */
 export function ClaySwitch(props: {
   testID?: string;
   accessibilityLabel?: string;
@@ -15,7 +16,7 @@ export function ClaySwitch(props: {
   disabled?: boolean;
   onValueChange: (value: boolean) => void;
 }) {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   const reduceMotion = useReduceMotion();
   const target = props.value ? 1 : 0;
   const on = useSharedValue(target);
@@ -42,14 +43,15 @@ export function ClaySwitch(props: {
     >
       <Animated.View pointerEvents="none" style={[layers.fill, lit]}>
         {/* From the live theme, as in `Slab`. */}
-        <View style={[styles.trackOn, theme.clay.trackOn]} />
+        <View style={[styles.trackOn, theme.material.toggle.trackOn]} />
       </Animated.View>
       <Animated.View pointerEvents="none" style={slide}>
-        <View style={[styles.lip, theme.clay.thumb.lip]} />
+        <View style={[styles.lip, theme.material.toggle.lip]} />
+        <View style={[styles.knob, theme.material.toggle.knob]} />
         <Animated.View style={[layers.fill, lit]}>
-          <View style={[styles.lip, theme.clay.thumb.lipOn]} />
+          <View style={[styles.lip, theme.material.toggle.lipOn]} />
+          <View style={[styles.knob, theme.material.toggle.knobOn]} />
         </Animated.View>
-        <View style={[styles.knob, theme.clay.thumb.face]} />
       </Animated.View>
     </Pressable>
   );
@@ -63,10 +65,11 @@ const styles = StyleSheet.create((theme) => {
   const knob = theme.space(6.5);
   return {
     track: {
-      ...theme.clay.track,
+      ...theme.material.toggle.track,
       width: theme.space(14.5),
       height: theme.space(8.5),
-      paddingTop: theme.space(0.75),
+      // The knob and its lip in the middle.
+      paddingTop: theme.rise.sm > 0 ? theme.space(0.75) : theme.space(1),
       paddingHorizontal: theme.space(1),
       borderRadius: theme.shape.chip,
     },

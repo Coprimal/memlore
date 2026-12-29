@@ -84,9 +84,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   // As `TextField`, so nothing jumps when one replaces the other.
   hidden: {
-    ...theme.clay.well.rest,
+    ...theme.material.well.rest,
     minHeight: theme.control.field,
-    borderRadius: theme.shape.control,
+    borderRadius: theme.shape.area,
   },
   count: {
     ...theme.type.caption,

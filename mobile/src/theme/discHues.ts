@@ -1,6 +1,6 @@
 import type { SFSymbol } from 'expo-symbols';
 
-/** The keys of `theme.clay.hues`. */
+/** The keys of `theme.material.hues`. */
 export type DiscHue =
   | 'ochre'
   | 'violet'
@@ -18,6 +18,8 @@ export type DiscHue =
  * A symbol that is not here is in the accent.
  */
 const HUES: Partial<Record<SFSymbol, DiscHue>> = {
+  // The app's look.
+  'paintpalette.fill': 'green',
   // Security: this phone's lock, the second one, the invisible one.
   faceid: 'violet',
   touchid: 'violet',

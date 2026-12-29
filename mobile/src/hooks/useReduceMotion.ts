@@ -1,24 +1,32 @@
-import { useEffect, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 import { AccessibilityInfo } from 'react-native';
 
-// The last answer, so a component mounted later starts from it.
+// One subscription for the app, made by the first component that asks.
 let known = false;
+let subscribed = false;
+const listeners = new Set<() => void>();
+
+function apply(on: boolean) {
+  if (on === known) return;
+  known = on;
+  for (const listener of [...listeners]) listener();
+}
+
+function subscribe(listener: () => void) {
+  if (!subscribed) {
+    subscribed = true;
+    void AccessibilityInfo.isReduceMotionEnabled().then(apply);
+    AccessibilityInfo.addEventListener('reduceMotionChanged', apply);
+  }
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+const read = () => known;
 
 /** The OS "Reduce Motion" setting, live. */
 export function useReduceMotion(): boolean {
-  const [reduce, setReduce] = useState(known);
-  useEffect(() => {
-    let active = true;
-    const apply = (on: boolean) => {
-      known = on;
-      if (active) setReduce(on);
-    };
-    void AccessibilityInfo.isReduceMotionEnabled().then(apply);
-    const subscription = AccessibilityInfo.addEventListener('reduceMotionChanged', apply);
-    return () => {
-      active = false;
-      subscription.remove();
-    };
-  }, []);
-  return reduce;
+  return useSyncExternalStore(subscribe, read, read);
 }

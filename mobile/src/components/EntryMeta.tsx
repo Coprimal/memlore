@@ -1,7 +1,7 @@
 import { SymbolView } from 'expo-symbols';
 import { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import type { Emotion, Tag } from '@/modules/memlore-core';
 import { DateSheet } from '@/src/components/DateSheet';
@@ -12,6 +12,7 @@ import { IconButton } from '@/src/components/ui/IconButton';
 import { Pill } from '@/src/components/ui/Pill';
 import type { EntryMeta as Meta } from '@/src/hooks/useEntries';
 import { useJournals } from '@/src/hooks/useOrganize';
+import { useTheme } from '@/src/hooks/useTheme';
 import { activeLocale, t } from '@/src/i18n';
 import { EMOTION_EMOJI } from '@/src/lib/emotions';
 import { journalColors } from '@/src/lib/journalColors';
@@ -61,7 +62,7 @@ type Props = {
  * Changes do not touch the document, so they stay on for a read-only entry too.
  */
 export function EntryMeta({ meta, actions, canAddTags }: Props) {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   const { journals } = useJournals();
   const [sheet, setSheet] = useState<'date' | 'mood' | 'journal' | 'tags' | null>(null);
   const off = meta === null;
@@ -103,7 +104,7 @@ export function EntryMeta({ meta, actions, canAddTags }: Props) {
           testID="favorite-button"
           size={40}
           symbol={favorite ? 'star.fill' : 'star'}
-          tint={favorite ? theme.clay.star : undefined}
+          tint={favorite ? theme.material.star : undefined}
           accessibilityLabel={t(favorite ? 'editor:pills.fav_remove' : 'editor:pills.fav_add')}
           selected={favorite}
           disabled={off}
@@ -204,11 +205,15 @@ function TagChip(props: {
   removeTestID: string;
   onRemove: () => void;
 }) {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   return (
     <View testID={props.testID} style={styles.tag}>
-      <View style={styles.tagShadow} />
-      <View style={styles.tagLip} />
+      {theme.material.slab.outline.lip ? (
+        <>
+          <View style={styles.tagShadow} />
+          <View style={styles.tagLip} />
+        </>
+      ) : null}
       <View style={styles.tagFace}>
         <Text style={styles.tagName} numberOfLines={1}>
           {props.name}
@@ -221,7 +226,7 @@ function TagChip(props: {
           onPress={props.onRemove}
           style={({ pressed }) => pressed && styles.removePressed}
         >
-          <SymbolView name="xmark" tintColor={theme.colors.accentText} size={10} />
+          <SymbolView name="xmark" tintColor={theme.material.slab.outline.label} size={10} />
         </Pressable>
       </View>
     </View>
@@ -267,12 +272,12 @@ const styles = StyleSheet.create((theme, rt) => {
     tagShadow: {
       ...under,
       bottom: theme.rise.sm,
-      ...theme.clay.ambientSmall,
+      ...theme.material.ambientSmall,
     },
     tagLip: {
       ...under,
       top: theme.rise.sm,
-      ...theme.clay.slab.outline.lip,
+      ...theme.material.slab.outline.lip,
     },
     tagFace: {
       flexDirection: 'row',
@@ -281,14 +286,13 @@ const styles = StyleSheet.create((theme, rt) => {
       minHeight: theme.control.sm,
       paddingHorizontal: theme.space(4),
       borderRadius: theme.shape.chip,
-      ...theme.clay.slab.outline.face,
+      ...theme.material.slab.outline.face,
     },
     tagName: {
       flexShrink: 1,
       ...theme.type.buttonSmall,
-      // Baloo 2 sits about 2 pt high in its line.
-      top: theme.space(0.5),
-      color: theme.clay.slab.outline.label,
+      top: theme.textDrop.md,
+      color: theme.material.slab.outline.label,
     },
     removePressed: {
       opacity: 0.5,

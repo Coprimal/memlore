@@ -1,10 +1,11 @@
 import { Text, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import type { Emotion } from '@/modules/memlore-core';
 import { ActionButton } from '@/src/components/ActionButton';
 import { Sheet } from '@/src/components/ui/Sheet';
 import { Slab } from '@/src/components/ui/Slab';
+import { useTheme } from '@/src/hooks/useTheme';
 import { t } from '@/src/i18n';
 import { EMOTION_EMOJI, EMOTIONS } from '@/src/lib/emotions';
 
@@ -15,7 +16,7 @@ export function MoodSheet(props: {
   onSelect: (emotion: Emotion | null) => void;
   onClose: () => void;
 }) {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   return (
     <Sheet
       testID="mood-sheet"
@@ -27,11 +28,12 @@ export function MoodSheet(props: {
       <View style={styles.faces}>
         {EMOTIONS.map((emotion) => {
           const selected = emotion === props.selected;
-          const slab = selected ? 'primary' : 'secondary';
+          const slab = selected ? 'selected' : 'raised';
           return (
             <Slab
               key={emotion}
               variant={slab}
+              shape="area"
               testID={`mood-${emotion}`}
               accessibilityLabel={t(`editor:emotion.${emotion}`)}
               accessibilityState={{ selected }}
@@ -44,7 +46,7 @@ export function MoodSheet(props: {
               </Text>
               <Text
                 numberOfLines={1}
-                style={[styles.label, { color: theme.clay.slab[slab].label }]}
+                style={[styles.label, { color: theme.material.slab[slab].label }]}
               >
                 {t(`editor:emotion.${emotion}`)}
               </Text>

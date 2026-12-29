@@ -1,10 +1,12 @@
 import { type SFSymbol, SymbolView } from 'expo-symbols';
 import { useState } from 'react';
 import { TextInput, type TextInputProps, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
+
+import { useTheme } from '@/src/hooks/useTheme';
 
 /**
- * A text field, sunk into the page: one line unless `multiline`. Focus colours
+ * A text field: one line unless `multiline`. Focus colours
  * the line inside its edge, with no glow around it. With a `symbol` before the
  * text it is a search field: lower, as it sits above a list and not in a form.
  */
@@ -17,7 +19,7 @@ export function TextField({
 > & {
   symbol?: SFSymbol;
 }) {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   const [focused, setFocused] = useState(false);
   const input = (
     <TextInput
@@ -48,19 +50,19 @@ export function TextField({
 
 const styles = StyleSheet.create((theme) => ({
   field: {
-    ...theme.clay.well.rest,
+    ...theme.material.well.rest,
     minHeight: theme.control.field,
-    // Baloo 2 sits about 2 pt high in its line.
-    paddingTop: theme.space(1),
+    paddingTop: theme.textDrop.md * 2,
     paddingHorizontal: theme.space(4.5),
-    borderRadius: theme.shape.control,
+    borderRadius: theme.shape.field,
     ...theme.type.body,
     color: theme.colors.fg,
   },
   multiline: {
     minHeight: theme.space(24),
-    paddingTop: theme.space(3.5),
-    paddingBottom: theme.space(2.5),
+    paddingTop: theme.space(3) + theme.textDrop.md,
+    paddingBottom: theme.space(3) - theme.textDrop.md,
+    borderRadius: theme.shape.area,
     textAlignVertical: 'top',
   },
   search: {
@@ -75,5 +77,5 @@ const styles = StyleSheet.create((theme) => ({
     left: theme.space(4.5),
     justifyContent: 'center',
   },
-  focused: theme.clay.well.focus,
+  focused: theme.material.well.focus,
 }));

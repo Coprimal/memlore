@@ -20,16 +20,21 @@
 //
 // Two parts of a skin are not plain token blocks. Clay's accent: the desktop
 // writes it inline at runtime, so it is read from `CLAY_ACCENTS` in
-// src/lib/themeColors.ts (see CLAY_ACCENT_TOKENS). The clay materials: each
-// theme also gets a `clay` object with the flat colours of the slab and well
-// recipes (CLAY_RECIPE); the shadow sets are composed from them in
+// src/lib/themeColors.ts (see CLAY_ACCENT_TOKENS). The materials: each theme
+// also gets a `material` object with the flat colours its controls and surfaces
+// are made of (RECIPES); the style sets are composed from them in
 // mobile/src/theme/unistyles.ts.
+//
+// Colours outside sRGB: a browser clips each channel, which is what the desktop's
+// Signature and Clean look like on screen, so those themes are clipped too. Clay's
+// are gamut-mapped (same hue, less chroma).
 //
 // The script lives in mobile/ so `culori` resolves from mobile/node_modules
 // and the root lockfile stays untouched.
 import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import {
+  clampRgb,
   converter,
   formatHex,
   formatHex8,
@@ -115,52 +120,144 @@ const CLAY_ACCENT_TOKENS = {
   }),
 }
 
-/** The flat colours of the clay materials (globals.css, `button[data-variant]` and the wells). */
+/**
+ * What a skin's controls and surfaces are made of, as flat colours read from
+ * its rules in globals.css; mobile/src/theme/unistyles.ts composes the style
+ * sets from them. These keys every skin has (the WCAG pairs below use them):
+ *
+ * `page` is a screen's background, `card` a group's, `paper` the one an entry is
+ * written on, `rowPressed` a row under the finger. `secondary` is the plain
+ * button, `raised` the round buttons and the chips. `track`, `thumb` and
+ * `thumbInk` are the segmented control's, `well` a field's, `star` the favourite's.
+ */
 const CLAY_RECIPE = {
+  page: 'var(--color-panel-1)',
+  card: 'var(--color-elevated)',
+  paper: 'var(--color-panel-1)',
+  rowPressed: 'var(--color-surface-row-hover)',
   ctaFace: 'var(--cta-face)',
-  ctaLip: 'var(--cta-lip)',
   ctaInk: 'var(--cta-ink)',
   dangerFace: 'var(--danger-face)',
+  dangerInk: 'var(--cta-ink)',
+  secondary: 'var(--color-button-slab)',
+  secondaryInk: 'var(--color-fg-secondary)',
+  raised: 'var(--color-button-slab)',
+  raisedInk: 'var(--color-fg-secondary)',
+  well: 'var(--color-app)',
+  track: 'var(--color-app)',
+  thumb: 'var(--cta-face)',
+  thumbInk: 'var(--cta-ink)',
+  // `warningText` is too brown on Clay, `warning` too pale.
+  star: 'var(--color-emotion-neutral)',
+  // Clay's own: the lips under its slabs, the shades of its wells and faces.
+  ctaLip: 'var(--cta-lip)',
   dangerLip: 'var(--danger-lip)',
-  buttonSlab: 'var(--color-button-slab)',
   slabDeep: 'var(--slab-deep)',
   neu: 'var(--neu)',
-  neuDeep: 'var(--neu-deep)',
   neuHi: 'var(--neu-hi)',
   neuPress: 'var(--neu-press)',
   amb: 'var(--amb)',
-  sheen: 'var(--sheen)',
-  accentDeep: 'var(--color-accent-deep)',
   accentWash: 'var(--color-accent-wash)',
   outlineRing: 'color-mix(in srgb, var(--color-accent) 55%, transparent)',
   outlineLip: 'color-mix(in srgb, var(--color-accent-deep) 50%, var(--neu-deep))',
 }
 
-/**
- * The same keys for Signature and Clean, which have no slabs: their nearest
- * colours, so a theme has one shape. Not designed yet.
- */
-const PLAIN_RECIPE = {
+/** What Signature and Clean share: flat controls with a line inside their edge. */
+const FLAT_RECIPE = {
   ctaFace: 'var(--color-accent-fill)',
-  ctaLip: 'oklch(from var(--color-accent-fill) 0.34 c h)',
   ctaInk: 'var(--color-fg-inverse)',
-  dangerFace: 'oklch(from var(--color-danger) 0.52 c h)',
-  dangerLip: 'oklch(from var(--color-danger) 0.34 c h)',
-  buttonSlab: 'var(--color-surface-control)',
-  slabDeep: 'var(--color-border-strong)',
-  neu: 'var(--color-surface-control)',
-  neuDeep: 'var(--color-border-strong)',
-  neuHi: 'transparent',
-  neuPress: 'rgb(0 0 0 / 0.16)',
-  amb: 'rgb(0 0 0 / 0.16)',
-  sheen: 'transparent',
-  accentDeep: 'var(--color-accent-hover)',
-  accentWash: 'var(--color-accent-soft)',
-  outlineRing: 'color-mix(in srgb, var(--color-accent) 55%, transparent)',
-  outlineLip: 'var(--color-border-strong)',
+  secondaryInk: 'var(--color-fg)',
+  raisedInk: 'var(--color-fg)',
+  thumbInk: 'var(--color-fg)',
+  // A selected chip's line (`RadioOptionPill`).
+  selectedRing: 'color-mix(in srgb, var(--color-accent) 40%, transparent)',
 }
 
-/** WCAG AA pairs (foreground on background), checked on every theme. `clay.*` is the recipe. */
+/**
+ * Signature: cards on a tinted canvas. Light, the canvas is the grey of the
+ * desktop's side panels and an entry is written on the white main panel; dark,
+ * the cards are the lifted charcoal of its entry list.
+ */
+const SIGNATURE_RECIPE = {
+  ...FLAT_RECIPE,
+  paper: 'var(--color-elevated)',
+  rowPressed: 'var(--color-surface-control)',
+  secondary: 'var(--color-surface-control)',
+  thumb: 'var(--color-elevated)',
+  // The desktop's outlined destructive button.
+  dangerFace: 'transparent',
+  dangerInk: 'var(--color-danger-text)',
+  dangerRing: 'color-mix(in srgb, var(--color-danger) 40%, transparent)',
+}
+
+/** Clean: one surface, outlines, one solid accent fill. */
+const CLEAN_RECIPE = {
+  ...FLAT_RECIPE,
+  page: 'var(--color-panel-1)',
+  card: 'var(--color-panel-1)',
+  paper: 'var(--color-panel-1)',
+  rowPressed: 'var(--color-surface-row-hover)',
+  secondary: 'var(--color-panel-1)',
+  raised: 'var(--color-panel-1)',
+  well: 'var(--color-panel-1)',
+  dangerFace: 'var(--color-danger-fill)',
+  dangerInk: 'var(--color-fg-inverse)',
+}
+
+/** The favourite star, darkened where the desktop's amber is under 3:1 on a light button. */
+const DARK_STAR = 'oklch(from var(--color-emotion-neutral) 0.62 c h)'
+
+const RECIPES = {
+  signature: {
+    light: {
+      ...SIGNATURE_RECIPE,
+      page: 'var(--color-selected-tab)',
+      card: 'var(--color-elevated)',
+      raised: 'var(--color-elevated)',
+      well: 'var(--color-surface-control)',
+      track: 'var(--color-selected-tab)',
+      star: DARK_STAR,
+      controlRing: 'var(--color-border-default)',
+      pressShade: 'rgb(0 0 0 / 0.1)',
+    },
+    dark: {
+      ...SIGNATURE_RECIPE,
+      page: 'var(--color-elevated)',
+      card: 'var(--color-selected-tab)',
+      raised: 'var(--color-selected-tab)',
+      // The desktop's field colour; on the control surface a red notice is under 4.5:1.
+      well: 'var(--color-elevated)',
+      track: 'var(--color-surface-subtle)',
+      star: 'var(--color-emotion-neutral)',
+      controlRing: 'var(--color-border-strong)',
+      pressShade: 'rgb(0 0 0 / 0.22)',
+    },
+  },
+  clean: {
+    light: {
+      ...CLEAN_RECIPE,
+      track: 'var(--color-panel-1)',
+      thumb: 'var(--color-surface-control)',
+      star: DARK_STAR,
+      controlRing: 'var(--color-border-strong)',
+      pressShade: 'rgb(0 0 0 / 0.1)',
+    },
+    dark: {
+      ...CLEAN_RECIPE,
+      track: 'var(--color-surface-subtle)',
+      thumb: 'var(--color-panel-1)',
+      star: 'var(--color-emotion-neutral)',
+      controlRing: 'var(--color-border-strong)',
+      pressShade: 'rgb(0 0 0 / 0.22)',
+    },
+  },
+  clay: { light: CLAY_RECIPE, dark: CLAY_RECIPE },
+}
+
+/** Themes that are exported for later and drawn nowhere: only the base pairs are checked. */
+const NOT_SHIPPED = ['signatureDarkSoft', 'signatureDarkLumen']
+
+/** WCAG AA pairs (foreground on background), checked on every theme. `m.*` is the recipe. */
 const WCAG_MIN = 4.5
 const WCAG_PAIRS = [
   ['fg', 'panel1'],
@@ -170,44 +267,71 @@ const WCAG_PAIRS = [
   ['fgSecondary', 'panel2'],
   ['fgSecondary', 'elevated'],
   ['fgInverse', 'accent'],
-  // Labels on the slabs, text in the wells.
-  ['clay.ctaInk', 'clay.ctaFace'],
-  ['clay.ctaInk', 'clay.dangerFace'],
-  ['fgSecondary', 'clay.buttonSlab'],
-  ['fg', 'clay.buttonSlab'],
-  ['accentText', 'elevated'],
-  ['fg', 'app'],
 ]
 
-/** More pairs, for the skin that ships on the phone: placeholders and notices in wells, ghosts. */
-const CLAY_WCAG_PAIRS = [
+/** Label pairs of the shipped themes. A translucent background lies on the last colour. */
+const SHIPPED_PAIRS = [
+  ...['m.page', 'm.card', 'm.paper'].flatMap((bg) => [
+    ['fg', bg],
+    ['fgSecondary', bg],
+    ['fgMuted', bg],
+    ['accentText', bg],
+    ['dangerText', bg],
+  ]),
+  // A match in a search result.
+  ['accentText', 'accentSoft', 'm.card'],
+  ['fg', 'm.rowPressed'],
+  ['fgSecondary', 'm.rowPressed'],
+  ['m.ctaInk', 'm.ctaFace'],
   ['fgInverse', 'accentFill'],
-  ['fgMuted', 'app'],
-  ['fgMuted', 'elevated'],
-  ['warningText', 'app'],
-  ['dangerText', 'app'],
-  ['dangerText', 'elevated'],
-  ['accentText', 'panel1'],
-  // A flat button while it is pressed.
-  ['accentText', 'clay.neu'],
-  ['dangerText', 'clay.neu'],
+  ['m.dangerInk', 'm.dangerFace', 'm.page'],
+  ['m.dangerInk', 'm.dangerFace', 'm.card'],
+  ['m.secondaryInk', 'm.secondary'],
+  ['m.raisedInk', 'm.raised'],
+  // `caution`'s label, the selected tab's.
+  ['fg', 'm.secondary'],
+  // Text, placeholders and notices in the wells.
+  ['fg', 'm.well'],
+  ['fgMuted', 'm.well'],
+  ['warningText', 'm.well'],
+  ['dangerText', 'm.well'],
+  ['fgSecondary', 'm.track'],
+  ['m.thumbInk', 'm.thumb'],
+]
+/** A flat button while it is pressed. */
+const CLAY_PAIRS = [
+  ['accentText', 'm.neu'],
+  ['dangerText', 'm.neu'],
+]
+/** The same, then a selected chip or tab. */
+const FLAT_PAIRS = [
+  ['accentText', 'surfaceControl'],
+  ['accentText', 'm.accentWash'],
+]
+/** Both ends of Signature's gradient, under the primary button's label. */
+const SIGNATURE_PAIRS = [
+  ['m.ctaInk', 'm.ctaStart'],
+  ['m.ctaInk', 'm.ctaEnd'],
 ]
 
-/** Symbols need 3:1 (WCAG 1.4.11). On Clay dark these are under 4.5: no label in these colours. */
+/** Symbols need 3:1 (WCAG 1.4.11). On Clay dark the first two are under 4.5: no label in these colours. */
 const SYMBOL_MIN = 3
-const CLAY_SYMBOL_PAIRS = [
-  ['dangerText', 'clay.buttonSlab'],
-  ['accentText', 'clay.buttonSlab'],
+const SYMBOL_PAIRS = [
+  ['dangerText', 'm.secondary'],
+  ['accentText', 'm.secondary'],
   // The favourite star, on its button and in a list row.
-  ['emotionNeutral', 'clay.buttonSlab'],
-  ['emotionNeutral', 'elevated'],
-  // A format key that is on.
-  ['accentText', 'clay.accentWash'],
+  ['m.star', 'm.raised'],
+  ['m.star', 'm.card'],
 ]
+/** A format key that is on. */
+const CLAY_SYMBOL_PAIRS = [['accentText', 'm.accentWash']]
+/** A switch's knob while it is off. */
+const FLAT_SYMBOL_PAIRS = [['fgMuted', 'surfaceHi']]
 
 /**
- * The icon discs: a symbol on its own hue at this opacity, over a card.
- * `DISC_TINT` in mobile/src/theme/unistyles.ts has the same two values.
+ * The icon discs of Clay and Signature: a symbol on its own hue at this opacity,
+ * over the page or a card. `DISC_TINT` in mobile/src/theme/unistyles.ts has the
+ * same two values.
  */
 const DISC_TINT = { light: 0.16, dark: 0.22 }
 const DISC_HUES = [
@@ -226,15 +350,20 @@ const DISC_HUES = [
 /**
  * Mobile-only overrides, applied after the desktop values resolve. Desktop
  * tokens are never retuned for mobile; an entry here exists only because the
- * desktop value fails a WCAG pair above, and is recorded in docs/LATER.md.
+ * desktop value fails a WCAG pair above (or, once, cannot be seen), and is recorded
+ * in docs/LATER.md.
  * The value is another token of the same theme.
  *
- * `accent` (dark themes): the chrome accent is art-directed light
+ * `accent` (Signature and Clean): in the dark themes the chrome accent is art-directed light
  * (globals.css, comment on `--color-accent-fill`: it "only clears ~2.3–3.6:1
  * against white — fine for icons and short chrome, not for wrapped
  * paragraphs"). The desktop puts button labels on `--color-accent-fill`;
  * mobile paints `accent` under labels, so it takes the fill. Links use
- * `accentText`, never `accent`.
+ * `accentText`, never `accent`. The light ones fail by less (4.34:1, as a browser
+ * shows them) and take it too.
+ *
+ * `borderSubtle` (Signature dark): the token is one step off the card (#2a2a2a on
+ * #292929), so the lines between mobile's rows would not show.
  *
  * Clay: both `accent` and `accentFill` are the kit's pastel, under 3:1 with
  * white. The desktop darkens it to `--cta-face` (L 0.52) for every labelled
@@ -245,9 +374,11 @@ const DISC_HUES = [
  * `--cta-ink` (white), not `--color-fg-inverse`; mobile does the same.
  */
 const MOBILE_OVERRIDES = {
-  signatureDark: { accent: '--color-accent-fill' },
+  signatureLight: { accent: '--color-accent-fill' },
+  signatureDark: { accent: '--color-accent-fill', borderSubtle: '--color-border-default' },
   signatureDarkSoft: { accent: '--color-accent-fill' },
   signatureDarkLumen: { accent: '--color-accent-fill' },
+  cleanLight: { accent: '--color-accent-fill' },
   cleanDark: { accent: '--color-accent-fill' },
   clayLight: { accent: '--cta-face', accentFill: '--cta-face' },
   clayDark: { accent: '--cta-face', accentFill: '--cta-face', fgInverse: '--cta-ink' },
@@ -440,13 +571,17 @@ function splitTopLevel(text, sep, limit = Infinity) {
 // ── Values ──────────────────────────────────────────────────────────────────
 
 const toRgb = toGamut('rgb')
+const convertRgb = converter('rgb')
 const toOklch = converter('oklch')
 const MIX_SPACES = { oklab: 'oklab', srgb: 'rgb' }
 
-/** CSS colour → `#rrggbb` (opaque) or `#rrggbbaa`, gamut-mapped to sRGB. */
+/** Whether the theme being exported clips colours outside sRGB, as a browser does, or maps them. */
+let clips = false
+
+/** CSS colour → `#rrggbb` (opaque) or `#rrggbbaa`, in sRGB. */
 function hex(css, where) {
   const color = parseColor(css, where)
-  const rgb = toRgb(color)
+  const rgb = clips ? clampRgb(convertRgb(color)) : toRgb(color)
   return (rgb.alpha ?? 1) < 1 ? formatHex8(rgb) : formatHex(rgb)
 }
 
@@ -494,6 +629,14 @@ function shadow(css, where) {
   })
 }
 
+/** A two-stop linear-gradient → its angle and its colours. */
+function gradient(css, where) {
+  const parts = css.match(/^linear-gradient\((\d+)deg,(.*)\)$/)
+  const stops = parts && splitTopLevel(parts[2], ',')
+  if (stops?.length !== 2) throw new Error(`${where}: unsupported gradient "${css}"`)
+  return { ctaAngle: +parts[1], ctaStart: hex(stops[0], where), ctaEnd: hex(stops[1], where) }
+}
+
 /** font-family list → family names, quotes removed. */
 function fontStack(css) {
   return splitTopLevel(css, ',').map((f) => f.replace(/^['"]|['"]$/g, ''))
@@ -518,10 +661,11 @@ let failed = false
 
 for (const [theme, classes] of Object.entries(THEMES)) {
   const props = cascade(decls, classes)
-  const isClay = classes.includes('ds-clay')
-  if (isClay) {
+  const skin = classes[0].slice('ds-'.length)
+  const mode = classes.includes('dark') ? 'dark' : 'light'
+  clips = skin !== 'clay'
+  if (skin === 'clay') {
     // Inline styles on the desktop, so they win over every rule.
-    const mode = classes.includes('dark') ? 'dark' : 'light'
     for (const [name, css] of Object.entries(CLAY_ACCENT_TOKENS[mode](clayAccent(mode)))) {
       props.set(name, css)
     }
@@ -538,34 +682,50 @@ for (const [theme, classes] of Object.entries(THEMES)) {
     colors[key] = hex(value(source), `${theme} ${source}`)
   }
 
-  const clay = {}
-  for (const [key, css] of Object.entries(isClay ? CLAY_RECIPE : PLAIN_RECIPE)) {
-    clay[key] = hex(resolveValue(props, css, theme), `${theme} clay.${key}`)
-    desktop[`clay.${key}`] = clay[key]
+  const material = {}
+  for (const [key, css] of Object.entries(RECIPES[skin][mode])) {
+    material[key] = hex(resolveValue(props, css, theme), `${theme} material.${key}`)
   }
+  // Clay has its own; here it is `accentSoft` on a card, opaque so that it looks the same anywhere.
+  material.accentWash ??= over(colors.accentSoft, material.card)
+  if (skin === 'signature') {
+    Object.assign(material, gradient(value('--grad-accent-fill'), `${theme} --grad-accent-fill`))
+    material.glow = shadow(value('--shadow-primary-glow'), `${theme} --shadow-primary-glow`)
+  }
+  for (const [key, color] of Object.entries(material)) desktop[`m.${key}`] = color
 
   const mobile = { ...desktop, ...colors }
-  const pairs = [...WCAG_PAIRS]
-  if (isClay) {
-    pairs.push(...CLAY_WCAG_PAIRS, ...CLAY_SYMBOL_PAIRS.map((pair) => [...pair, SYMBOL_MIN]))
-    const tint = DISC_TINT[classes.includes('dark') ? 'dark' : 'light']
-    for (const hue of DISC_HUES) {
-      const [over, under] = [parse(mobile[hue]), parse(mobile.elevated)]
-      const mix = (channel) => over[channel] * tint + under[channel] * (1 - tint)
-      mobile[`disc.${hue}`] = formatHex({ mode: 'rgb', r: mix('r'), g: mix('g'), b: mix('b') })
-      desktop[`disc.${hue}`] = mobile[`disc.${hue}`]
-      pairs.push([hue, `disc.${hue}`, SYMBOL_MIN])
+  const labels = (pairs) => pairs.map(([fg, bg, under]) => ({ fg, bg, under, min: WCAG_MIN }))
+  const symbols = (pairs) => pairs.map(([fg, bg, under]) => ({ fg, bg, under, min: SYMBOL_MIN }))
+  const pairs = labels(WCAG_PAIRS)
+  if (!NOT_SHIPPED.includes(theme)) {
+    pairs.push(
+      ...labels(SHIPPED_PAIRS),
+      ...labels(skin === 'clay' ? CLAY_PAIRS : FLAT_PAIRS),
+      ...labels(skin === 'signature' ? SIGNATURE_PAIRS : []),
+      ...symbols(SYMBOL_PAIRS),
+      ...symbols(skin === 'clay' ? CLAY_SYMBOL_PAIRS : FLAT_SYMBOL_PAIRS),
+    )
+    // Clean's symbols stand on no disc, in `fgSecondary`.
+    if (skin !== 'clean') {
+      const alpha = Math.round(DISC_TINT[mode] * 255).toString(16)
+      for (const hue of DISC_HUES) {
+        desktop[`disc.${hue}`] = mobile[`disc.${hue}`] = mobile[hue] + alpha
+        pairs.push(...symbols([[hue, `disc.${hue}`, 'm.page'], [hue, `disc.${hue}`, 'm.card']]))
+      }
     }
   }
-  for (const [fg, bg, min = WCAG_MIN] of pairs) {
-    const desktopRatio = wcagContrast(opaque(desktop[fg], theme, fg), opaque(desktop[bg], theme, bg))
-    const ratio = wcagContrast(opaque(mobile[fg], theme, fg), opaque(mobile[bg], theme, bg))
+  for (const { fg, bg, under, min } of pairs) {
+    const contrast = (set) =>
+      wcagContrast(opaque(set[fg], theme, fg), opaque(over(set[bg], set[under]), theme, bg))
+    const [desktopRatio, ratio] = [contrast(desktop), contrast(mobile)]
     const overridden = desktop[fg] !== mobile[fg] || desktop[bg] !== mobile[bg]
     let status = ratio >= min ? 'ok' : 'FAIL'
     if (overridden && desktopRatio >= min) status = 'STALE OVERRIDE'
     if (status !== 'ok') failed = true
     if (status === 'ok' && min !== WCAG_MIN) status = `ok (symbol, ${min}:1)`
-    wcagRows.push({ theme, pair: `${fg} on ${bg}`, desktopRatio, ratio, overridden, status })
+    const pair = `${fg} on ${bg}${under ? ` over ${under}` : ''}`
+    wcagRows.push({ theme, pair, desktopRatio, ratio, overridden, status })
   }
 
   const radii = {}
@@ -583,7 +743,15 @@ for (const [theme, classes] of Object.entries(THEMES)) {
   const fonts = {}
   for (const [key, name] of Object.entries(FONTS)) fonts[key] = fontStack(value(name))
 
-  themes[theme] = { colors, clay, radii, elevation, fonts }
+  themes[theme] = { colors, material, radii, elevation, fonts }
+}
+
+/** A translucent colour laid on an opaque one. */
+function over(color, under) {
+  if (color.length === 7 || under === undefined) return color
+  const [top, bottom] = [parse(color), parse(under)]
+  const mix = (channel) => top[channel] * top.alpha + bottom[channel] * (1 - top.alpha)
+  return formatHex({ mode: 'rgb', r: mix('r'), g: mix('g'), b: mix('b') })
 }
 
 function opaque(color, theme, key) {

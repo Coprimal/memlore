@@ -1,7 +1,7 @@
 import { useRouter } from 'expo-router';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Text, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { ActionButton } from '@/src/components/ActionButton';
 import { FormError, FormScreen } from '@/src/components/FormScreen';
@@ -24,6 +24,7 @@ import { FadeIn } from '@/src/components/ui/FadeIn';
 import { ListRow } from '@/src/components/ui/ListRow';
 import { useDelayed } from '@/src/hooks/useDelayed';
 import { useSync } from '@/src/hooks/useSync';
+import { useTheme } from '@/src/hooks/useTheme';
 import { errorCode } from '@/src/hooks/useVault';
 import { t } from '@/src/i18n';
 
@@ -52,7 +53,7 @@ type Step =
 export default function OnboardScreen() {
   const sync = useSync();
   const router = useRouter();
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   const [step, setStep] = useState<Step>({ kind: 'choose_provider', error: null });
   const [phrase, setPhrase] = useState('');
   const [password, setPassword] = useState('');

@@ -58,6 +58,9 @@ importers:
       '@expo-google-fonts/fraunces':
         specifier: ^0.4.3
         version: 0.4.3
+      '@expo-google-fonts/geist':
+        specifier: ^0.4.2
+        version: 0.4.2
       '@expo-google-fonts/nunito':
         specifier: ^0.4.2
         version: 0.4.2
@@ -648,6 +651,9 @@ packages:
 
   '@expo-google-fonts/fraunces@0.4.3':
     resolution: {integrity: sha512-YXJd/spJ+L898qggWEyH+1HVVeo4zrV8qMZLM0hnzFXUa5jTPTvjaeVEW6BD/dvhbvA21stc575j24pNOK2XCQ==}
+
+  '@expo-google-fonts/geist@0.4.2':
+    resolution: {integrity: sha512-cTsqJRQrvK5EniTVwH7UDK18RFf9Bc6yxciAuM936aViQ+eR6j3mLEI2rQkJXz5JP9kwtn8tHJviDyZ0ulH6oA==}
 
   '@expo-google-fonts/material-symbols@0.4.51':
     resolution: {integrity: sha512-QkNQK848WG/vHFqfBqYcX/vM8dweAR/ORRK1r6qii5V/hdaqn4eYKxmKGj6mg61ty70SPgG1R5uP9XX9jJ3ehQ==}
@@ -4026,6 +4032,8 @@ snapshots:
   '@expo-google-fonts/baloo-2@0.4.2': {}
 
   '@expo-google-fonts/fraunces@0.4.3': {}
+
+  '@expo-google-fonts/geist@0.4.2': {}
 
   '@expo-google-fonts/material-symbols@0.4.51': {}
 

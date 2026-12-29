@@ -71,8 +71,7 @@ const config: ExpoConfig = {
       NSPhotoLibraryAddUsageDescription:
         'Memlore saves a photo or video to your library only when you choose Save in the share sheet.',
       // M4a: the camera option of the attach button (a photo only, so no microphone key).
-      NSCameraUsageDescription:
-        'Memlore uses the camera to add a photo to your journal entry.',
+      NSCameraUsageDescription: 'Memlore uses the camera to add a photo to your journal entry.',
       // M2c iCloud background prefetch (docs/plans/2026-11-05-mobile-m2c-background-prefetch/); removing both keys turns it off.
       UIBackgroundModes: ['fetch', 'processing'],
       BGTaskSchedulerPermittedIdentifiers: [
@@ -122,6 +121,10 @@ const config: ExpoConfig = {
             './node_modules/@expo-google-fonts/baloo-2/500Medium/Baloo2_500Medium.ttf',
             './node_modules/@expo-google-fonts/baloo-2/600SemiBold/Baloo2_600SemiBold.ttf',
             './node_modules/@expo-google-fonts/baloo-2/700Bold/Baloo2_700Bold.ttf',
+            './node_modules/@expo-google-fonts/geist/400Regular/Geist_400Regular.ttf',
+            './node_modules/@expo-google-fonts/geist/500Medium/Geist_500Medium.ttf',
+            './node_modules/@expo-google-fonts/geist/600SemiBold/Geist_600SemiBold.ttf',
+            './node_modules/@expo-google-fonts/geist/700Bold/Geist_700Bold.ttf',
             './node_modules/@expo-google-fonts/fraunces/600SemiBold/Fraunces_600SemiBold.ttf',
             './node_modules/@expo-google-fonts/fraunces/700Bold/Fraunces_700Bold.ttf',
             './node_modules/@expo-google-fonts/nunito/400Regular/Nunito_400Regular.ttf',

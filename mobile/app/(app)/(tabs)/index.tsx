@@ -2,7 +2,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, RefreshControl, SectionList, Text, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import type { EntryRow, Template } from '@/modules/memlore-core';
 import { ActionButton } from '@/src/components/ActionButton';
@@ -24,6 +24,7 @@ import { useLockSession } from '@/src/hooks/useLockSession';
 import { useSync, useSyncRefresh } from '@/src/hooks/useSync';
 import { useJournals } from '@/src/hooks/useOrganize';
 import { useReduceMotion } from '@/src/hooks/useReduceMotion';
+import { useTheme } from '@/src/hooks/useTheme';
 import { activeLocale, t } from '@/src/i18n';
 import { type DayKey, groupByDay } from '@/src/lib/dayGroups';
 import { journalColors } from '@/src/lib/journalColors';
@@ -77,7 +78,7 @@ export default function EntriesScreen() {
   const pull = useSyncRefresh();
   // Once for the list: every row that asked would listen for itself.
   const reduceMotion = useReduceMotion();
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   const [pickerOpen, setPickerOpen] = useState(false);
   const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
   // Both new-entry buttons dim at once while `createEntry` runs.
@@ -391,7 +392,7 @@ export default function EntriesScreen() {
 }
 
 function FilterChevron() {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   return (
     <SymbolView name="chevron.down" tintColor={theme.colors.fgSecondary} size={theme.symbol.sm} />
   );
@@ -451,7 +452,7 @@ function EntryListRow(props: {
 
 /** A locked entry shown redacted (Covered): a lock and its time, nothing else. */
 function CoveredRow(props: { row: EntryRow; divided: boolean; onPress: () => void }) {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   return (
     <Pressable
       testID="entry-row-locked"
@@ -519,7 +520,7 @@ const styles = StyleSheet.create((theme, rt) => ({
     paddingTop: theme.space(1),
     paddingHorizontal: theme.layout.gutter,
     // Opaque: the cards scroll under the sticky label.
-    backgroundColor: theme.colors.panel1,
+    backgroundColor: theme.colors.page,
   },
   dayTitle: {
     ...theme.type.section,
@@ -536,7 +537,7 @@ const styles = StyleSheet.create((theme, rt) => ({
     paddingHorizontal: theme.layout.card,
   },
   rowPressed: {
-    backgroundColor: theme.colors.surfaceRowHover,
+    backgroundColor: theme.colors.rowPressed,
   },
   rowBody: {
     gap: theme.space(0.5),
@@ -563,13 +564,12 @@ const styles = StyleSheet.create((theme, rt) => ({
   lockedTitle: {
     flex: 1,
     ...theme.type.body,
-    top: theme.space(0.5),
+    top: theme.textDrop.md,
     color: theme.colors.fgMuted,
   },
   time: {
     ...theme.type.caption,
-    // Baloo 2 sits high in its line: level with the lock.
-    top: theme.space(0.25),
+    top: theme.textDrop.sm,
     color: theme.colors.fgMuted,
   },
   preview: {

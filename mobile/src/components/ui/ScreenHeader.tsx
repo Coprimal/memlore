@@ -36,7 +36,7 @@ const styles = StyleSheet.create((theme, rt) => ({
     paddingTop: rt.insets.top + theme.space(2),
     paddingBottom: theme.space(2),
     paddingHorizontal: theme.layout.gutter,
-    backgroundColor: theme.colors.panel1,
+    backgroundColor: theme.colors.page,
     // Over the list under it, which would cut the shadow of the buttons.
     zIndex: 1,
   },
@@ -47,7 +47,7 @@ const styles = StyleSheet.create((theme, rt) => ({
     left: 0,
     right: 0,
     height: theme.space(3),
-    experimental_backgroundImage: theme.clay.fadeDown,
+    experimental_backgroundImage: theme.material.fadeDown,
   },
   start: {
     flex: 1,

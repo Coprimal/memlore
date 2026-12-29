@@ -1,37 +1,44 @@
 import type { BottomTabBarProps } from 'expo-router/js-tabs';
 import { type SFSymbol, SymbolView } from 'expo-symbols';
 import { Text, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { Slab } from './Slab';
+
+import { useTheme } from '@/src/hooks/useTheme';
 
 export type TabSymbols = { rest: SFSymbol; selected: SFSymbol };
 
 /**
- * The tab bar: a clay panel that floats over the tabs, with the selected tab
- * as a raised chip in it. The screens run under it, down to the bottom edge:
+ * The tab bar: a panel that floats over the tabs, or stands across the bottom of
+ * the screen (`theme.tabBar.docked`). The screens run under it, down to the bottom edge:
  * each leaves `theme.tabBarRoom` under its last row. The keyboard covers it
  * (no tab has a field of its own: those are in sheets).
  */
 export function TabBar(props: BottomTabBarProps & { symbols: Record<string, TabSymbols> }) {
   const { state, descriptors, emitter, navigateToTab } = props;
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
+  const { docked } = theme.tabBar;
   return (
-    <View pointerEvents="box-none" style={styles.root}>
-      <View pointerEvents="none" style={styles.fade} />
+    <View
+      pointerEvents={docked ? 'auto' : 'box-none'}
+      style={[styles.root, docked && styles.rootDocked]}
+    >
+      {docked ? null : <View pointerEvents="none" style={styles.fade} />}
       <View style={styles.bar}>
-        <View pointerEvents="none" style={styles.lip} />
-        <View role="tablist" style={styles.panel}>
+        {theme.material.barLip ? <View pointerEvents="none" style={styles.lip} /> : null}
+        <View role="tablist" style={[styles.panel, !docked && styles.panelFloating]}>
           {state.routes.map((route, index) => {
             const selected = index === state.index;
             const { options } = descriptors[route.key];
             const label = options.title ?? route.name;
             const symbols = props.symbols[route.name];
+            const slab = selected ? 'tab' : 'ghost';
             return (
               <Slab
                 key={route.key}
                 testID={options.tabBarButtonTestID}
-                variant={selected ? 'secondary' : 'ghost'}
+                variant={slab}
                 small
                 shape="chip"
                 accessibilityLabel={`${label}, tab, ${index + 1} of ${state.routes.length}`}
@@ -59,10 +66,10 @@ export function TabBar(props: BottomTabBarProps & { symbols: Record<string, TabS
                 <Text
                   allowFontScaling={false}
                   numberOfLines={1}
-                  // From the live theme, as in `Slab`. Never the accent: under 4.5:1 on the dark slab.
+                  // From the live theme, as in `Slab`.
                   style={[
                     styles.label,
-                    { color: selected ? theme.colors.fg : theme.colors.fgMuted },
+                    { color: selected ? theme.material.slab.tab.label : theme.colors.fgMuted },
                   ]}
                 >
                   {label}
@@ -85,11 +92,17 @@ const styles = StyleSheet.create((theme, rt) => ({
     paddingBottom: theme.tabBarBottom(rt.insets.bottom),
     paddingHorizontal: theme.layout.gutter,
   },
+  rootDocked: {
+    paddingHorizontal: 0,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: theme.colors.borderStrong,
+    backgroundColor: theme.colors.page,
+  },
   // The rows go out softly beside and under the bar.
   fade: {
     ...StyleSheet.absoluteFill,
     top: -theme.space(4),
-    experimental_backgroundImage: theme.clay.fadeUp,
+    experimental_backgroundImage: theme.material.fadeUp,
   },
   bar: {
     paddingBottom: theme.rise.md,
@@ -98,14 +111,16 @@ const styles = StyleSheet.create((theme, rt) => ({
     ...StyleSheet.absoluteFill,
     top: theme.rise.md,
     borderRadius: theme.shape.chip,
-    ...theme.clay.panelLip,
+    ...theme.material.barLip,
   },
   panel: {
     flexDirection: 'row',
     height: theme.tabBar.height,
     padding: theme.tabBar.padding,
+  },
+  panelFloating: {
     borderRadius: theme.shape.chip,
-    ...theme.clay.panel,
+    ...theme.material.bar,
   },
   tab: {
     flex: 1,
@@ -117,7 +132,6 @@ const styles = StyleSheet.create((theme, rt) => ({
   },
   label: {
     ...theme.type.tab,
-    // Baloo 2 sits high in its line.
-    top: theme.space(0.25),
+    top: theme.textDrop.sm,
   },
 }));

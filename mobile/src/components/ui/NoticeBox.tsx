@@ -1,7 +1,7 @@
 import { Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-/** A message sunk into the page, with a coloured bar before it. `testID` is on the text. */
+/** A message in a box, with a coloured bar before it. `testID` is on the text. */
 export function NoticeBox(props: {
   tone: 'warning' | 'danger';
   text: string;
@@ -25,11 +25,11 @@ export function NoticeBox(props: {
 
 const styles = StyleSheet.create((theme) => ({
   box: {
-    ...theme.clay.well.rest,
+    ...theme.material.well.rest,
     flexDirection: 'row',
     gap: theme.space(3),
     padding: theme.space(3.5),
-    borderRadius: theme.shape.control,
+    borderRadius: theme.shape.area,
   },
   // As tall as the text.
   bar: {
@@ -45,8 +45,7 @@ const styles = StyleSheet.create((theme) => ({
   text: {
     flex: 1,
     ...theme.type.label,
-    // Baloo 2 sits about 2 pt high in its line.
-    top: theme.space(0.5),
+    top: theme.textDrop.md,
   },
   warningText: {
     color: theme.colors.warningText,

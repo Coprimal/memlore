@@ -12,7 +12,7 @@ const SPRING = { mass: 1, stiffness: 420, damping: 18 };
 /**
  * How far a slab is pressed: 0 at rest, 1 sunk, a little under 0 as it springs
  * back. Put `gesture` in a `GestureDetector` around the `Pressable`: it only
- * watches the touch, on the UI thread, so the slab sinks however busy JS is.
+ * watches the touch, on the UI thread, so the slab gives way however busy JS is.
  * It is a long press that is never long enough, so it takes nothing from the
  * `Pressable` or from a scroll view, whose drag ends it and lets the slab go.
  * (Not a manual gesture: on iOS that one never ends when the finger lifts.)
@@ -24,8 +24,8 @@ export function usePressDepth(disabled: boolean | undefined, held = false) {
   const rest = held ? 1 : 0;
   const depth = useSharedValue(rest);
 
+  // Also when it is there already: a release may be about to spring a key back that has just come on.
   useEffect(() => {
-    if (depth.get() === rest) return;
     depth.set(reduceMotion ? rest : withTiming(rest, { duration: DOWN_MS }));
   }, [rest]);
 

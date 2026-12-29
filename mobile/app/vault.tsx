@@ -1,7 +1,7 @@
 import { useRouter } from 'expo-router';
 import { type ReactNode, useEffect, useState } from 'react';
 import { ActivityIndicator, Text } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { ActionButton } from '@/src/components/ActionButton';
 import { errorMessage } from '@/src/components/ErrorText';
@@ -12,6 +12,7 @@ import { BrandHeader } from '@/src/components/ui/BrandHeader';
 import { Card } from '@/src/components/ui/Card';
 import { NoticeBox } from '@/src/components/ui/NoticeBox';
 import { useScreenPrivacy } from '@/src/hooks/useScreenPrivacy';
+import { useTheme } from '@/src/hooks/useTheme';
 import { useVault, type Vault } from '@/src/hooks/useVault';
 import { t } from '@/src/i18n';
 
@@ -25,7 +26,7 @@ const MIN_PASSWORD_LEN = 8;
  */
 export default function VaultScreen() {
   const vault = useVault();
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
 
   let body: ReactNode;
   switch (vault.status) {
@@ -236,8 +237,7 @@ const styles = StyleSheet.create((theme) => ({
     padding: theme.layout.card,
   },
   phraseCard: {
-    // Uneven: Baloo 2 sits high in a line this tall.
-    paddingTop: theme.space(5),
+    paddingTop: theme.space(4) + theme.textDrop.md * 2,
     paddingBottom: theme.space(4),
     paddingHorizontal: theme.layout.card,
   },

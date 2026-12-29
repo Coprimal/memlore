@@ -7,10 +7,11 @@ import {
   View,
   type ViewInstance,
 } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { ErrorText } from '@/src/components/ErrorText';
 import { useReduceMotion } from '@/src/hooks/useReduceMotion';
+import { useTheme } from '@/src/hooks/useTheme';
 
 /** Scrolls the form up by some points. */
 const ScrollUp = createContext<(by: number) => void>(() => {});
@@ -74,7 +75,7 @@ export function FormScroll({
  * form then scrolls just enough to show it.
  */
 export function FormError({ message }: { message: string | null }) {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   const scrollUp = useContext(ScrollUp);
   const box = useRef<ViewInstance>(null);
 
@@ -105,7 +106,7 @@ export function FormError({ message }: { message: string | null }) {
 const styles = StyleSheet.create((theme, rt) => ({
   screen: {
     flex: 1,
-    backgroundColor: theme.colors.panel1,
+    backgroundColor: theme.colors.page,
   },
   content: {
     flexGrow: 1,

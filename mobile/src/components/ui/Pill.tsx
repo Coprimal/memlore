@@ -1,12 +1,14 @@
 import { type SFSymbol, SymbolView } from 'expo-symbols';
 import type { ReactNode } from 'react';
 import { type AccessibilityState, type StyleProp, Text, type ViewStyle } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { Slab } from './Slab';
 
+import { useTheme } from '@/src/hooks/useTheme';
+
 /**
- * A small choice or filter: a chip, the primary slab while `selected`. In a
+ * A small choice or filter: a chip, in the accent while `selected`. In a
  * sideways scroll view, leave room above and below it: the lip and the shadow
  * would be cut.
  */
@@ -14,7 +16,7 @@ export function Pill(props: {
   testID: string;
   label: string;
   selected: boolean;
-  /** At rest an accent outline instead of a plain slab: a tag, a filter. */
+  /** At rest an outline instead of a plain chip: a tag. */
   outline?: boolean;
   /** Shares the line's width with the chips beside it, and pads its label less. */
   fill?: boolean;
@@ -31,9 +33,9 @@ export function Pill(props: {
   /** For its place in a row (`maxWidth`). */
   style?: StyleProp<ViewStyle>;
 }) {
-  const { theme } = useUnistyles();
-  const slab = props.selected ? 'primary' : props.outline ? 'outline' : 'secondary';
-  const color = theme.clay.slab[slab].label;
+  const { theme } = useTheme();
+  const slab = props.selected ? 'selected' : props.outline ? 'outline' : 'raised';
+  const color = theme.material.slab[slab].label;
   return (
     <Slab
       variant={slab}
@@ -82,7 +84,6 @@ const styles = StyleSheet.create((theme) => ({
   label: {
     flexShrink: 1,
     ...theme.type.buttonSmall,
-    // Baloo 2 sits about 2 pt high in its line.
-    top: theme.space(0.5),
+    top: theme.textDrop.md,
   },
 }));

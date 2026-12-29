@@ -8,8 +8,9 @@ import {
   Text,
   View,
 } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
+import { useTheme } from '@/src/hooks/useTheme';
 import type { DiscHue } from '@/src/theme/discHues';
 
 import { Disc } from './Disc';
@@ -55,7 +56,7 @@ export function ListRow(props: {
   accessibilityActions?: readonly AccessibilityActionInfo[];
   onAccessibilityAction?: (event: AccessibilityActionEvent) => void;
 }) {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   const content = (
     <>
       {props.symbol ? <Disc symbol={props.symbol} hue={props.hue} color={props.color} /> : null}
@@ -156,14 +157,13 @@ const styles = StyleSheet.create((theme) => ({
     borderTopColor: theme.colors.borderSubtle,
   },
   pressed: {
-    backgroundColor: theme.colors.surfaceRowHover,
+    backgroundColor: theme.colors.rowPressed,
   },
   disabled: {
     opacity: 0.48,
   },
   text: {
-    // Baloo 2 sits about 2 pt high in its line: level with the symbols.
-    top: theme.space(0.5),
+    top: theme.textDrop.md,
   },
   // Fraunces sits in the middle of its line.
   textNamed: {
@@ -204,7 +204,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   value: {
     flex: 1,
-    top: theme.space(0.5),
+    top: theme.textDrop.md,
     textAlign: 'right',
     ...theme.type.label,
     color: theme.colors.fgSecondary,

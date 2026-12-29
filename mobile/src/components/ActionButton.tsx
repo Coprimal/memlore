@@ -1,14 +1,15 @@
 import { type SFSymbol, SymbolView } from 'expo-symbols';
-import { ActivityIndicator, Text, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { Text, View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { Slab } from '@/src/components/ui/Slab';
+import { useTheme } from '@/src/hooks/useTheme';
 
 /**
- * The app's one text button: a clay slab. `ghost` is flat, for what leaves a
+ * The app's one text button. `ghost` is flat, for what leaves a
  * screen or stands beside a stronger button. `danger` is for the one action of
  * a screen that cannot be undone; the others that take something away are
- * `caution`, the plain slab with a red `symbol`.
+ * `caution`, the plain button with a red `symbol`.
  */
 export function ActionButton(props: {
   testID: string;
@@ -16,20 +17,16 @@ export function ActionButton(props: {
   variant?: 'primary' | 'secondary' | 'danger' | 'caution' | 'ghost';
   /** `lg` is a form's main button, `sm` fits a list row or a header. */
   size?: 'sm' | 'md' | 'lg';
-  /** The same as `size="sm"`. */
-  compact?: boolean;
   symbol?: SFSymbol;
-  /** A spinner in place of the label, which keeps its width; not pressable. */
-  loading?: boolean;
   disabled?: boolean;
   onPress: () => void;
 }) {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   const variant = props.variant ?? 'primary';
   const slab = variant === 'caution' ? 'secondary' : variant;
   // On Clay dark, red is under 4.5:1 on the slab: the symbol only.
-  const label = variant === 'caution' ? theme.colors.fg : theme.clay.slab[slab].label;
-  const size = props.compact ? 'sm' : (props.size ?? 'md');
+  const label = variant === 'caution' ? theme.colors.fg : theme.material.slab[slab].label;
+  const size = props.size ?? 'md';
   const small = size === 'sm';
   return (
     <Slab
@@ -37,14 +34,14 @@ export function ActionButton(props: {
       small={small}
       testID={props.testID}
       accessibilityLabel={props.label}
-      accessibilityState={{ disabled: props.disabled || props.loading, busy: props.loading }}
+      accessibilityState={{ disabled: props.disabled }}
       disabled={props.disabled}
       // 40 pt when small, 44 pt to touch.
       hitSlop={small ? 4 : undefined}
-      onPress={props.loading ? undefined : props.onPress}
+      onPress={props.onPress}
       faceStyle={[styles.face, styles[size]]}
     >
-      <View style={[styles.content, small && styles.contentSmall, props.loading && styles.hidden]}>
+      <View style={[styles.content, small && styles.contentSmall]}>
         {props.symbol ? (
           <SymbolView
             name={props.symbol}
@@ -56,11 +53,6 @@ export function ActionButton(props: {
           {props.label}
         </Text>
       </View>
-      {props.loading ? (
-        <View style={[StyleSheet.absoluteFill, styles.spinner]}>
-          <ActivityIndicator color={label} />
-        </View>
-      ) : null}
     </Slab>
   );
 }
@@ -89,19 +81,11 @@ const styles = StyleSheet.create((theme) => ({
   contentSmall: {
     gap: theme.space(1.5),
   },
-  hidden: {
-    opacity: 0,
-  },
-  spinner: {
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   label: {
     flexShrink: 1,
     textAlign: 'center',
     ...theme.type.button,
-    // Baloo 2 sits about 2 pt high in its line.
-    top: theme.space(0.5),
+    top: theme.textDrop.md,
   },
   labelSmall: {
     ...theme.type.buttonSmall,

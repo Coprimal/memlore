@@ -8,11 +8,12 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { FormScroll } from '@/src/components/FormScreen';
 import { noteActivity } from '@/src/hooks/useLockSession';
 import { useReduceMotion } from '@/src/hooks/useReduceMotion';
+import { useTheme } from '@/src/hooks/useTheme';
 
 import { type SheetButton, SheetHeader } from './SheetHeader';
 
@@ -68,7 +69,7 @@ export function Sheet(props: Props) {
 }
 
 function SheetFrame(props: Props & { slides: boolean }) {
-  const { theme, rt } = useUnistyles();
+  const { theme, rt } = useTheme();
   const { height } = useWindowDimensions();
   const offset = useRef(new Animated.Value(props.slides ? height : 0)).current;
 
@@ -148,7 +149,7 @@ const styles = StyleSheet.create((theme, rt) => ({
     flexShrink: 1,
     marginTop: rt.insets.top + theme.space(2),
     overflow: 'hidden',
-    ...theme.clay.panel,
+    ...theme.material.sheet,
     borderTopLeftRadius: theme.shape.sheet,
     borderTopRightRadius: theme.shape.sheet,
   },

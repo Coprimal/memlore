@@ -7,9 +7,10 @@ import {
   type ViewInstance,
 } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { useReduceMotion } from '@/src/hooks/useReduceMotion';
+import { useTheme } from '@/src/hooks/useTheme';
 
 const SLIDE_MS = 180;
 
@@ -22,7 +23,7 @@ export type ChoiceOption<T> = {
 };
 
 /**
- * A groove with a primary slab that slides to the selected option. All
+ * A track with a thumb that slides to the selected option. All
  * segments are as wide; `onTooWide` says, before anything is drawn, that a
  * label does not fit its own. Use `PillGroup`, which has the answer to that.
  */
@@ -33,7 +34,7 @@ export function Segmented<T extends number>(props: {
   onSelect: (value: T) => void;
   onTooWide: () => void;
 }) {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   const reduceMotion = useReduceMotion();
   const index = props.options.findIndex(({ value }) => value === props.selected);
   const position = useSharedValue(index);
@@ -80,8 +81,8 @@ export function Segmented<T extends number>(props: {
             style={[layers.thumb, { width: `${100 / props.options.length}%` }, slide]}
           >
             {/* From the live theme, as in `Slab`. */}
-            <View style={[styles.lip, theme.clay.slab.primary.lip]} />
-            <View style={[styles.face, theme.clay.slab.primary.face]} />
+            <View style={[styles.lip, theme.material.segmented.thumbLip]} />
+            <View style={[styles.face, theme.material.segmented.thumb]} />
           </Animated.View>
         )}
         {props.options.map(({ value, label, spoken, testID }) => {
@@ -115,7 +116,7 @@ const layers = NativeStyleSheet.create({
 
 const styles = StyleSheet.create((theme) => ({
   track: {
-    ...theme.clay.track,
+    ...theme.material.segmented.track,
     padding: theme.space(1),
     borderRadius: theme.shape.chip,
   },
@@ -141,12 +142,11 @@ const styles = StyleSheet.create((theme) => ({
   },
   label: {
     ...theme.type.buttonSmall,
-    // Baloo 2 sits about 2 pt high in its line.
-    top: theme.space(0.5),
-    color: theme.colors.fgSecondary,
+    top: theme.textDrop.md,
+    color: theme.material.segmented.label,
   },
   selected: {
-    color: theme.clay.slab.primary.label,
+    color: theme.material.segmented.selected,
   },
   lip: {
     position: 'absolute',

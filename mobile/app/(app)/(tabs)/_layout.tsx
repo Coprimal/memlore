@@ -1,7 +1,7 @@
 import { Tabs } from 'expo-router/js-tabs';
-import { useUnistyles } from 'react-native-unistyles';
 
 import { TabBar, type TabSymbols } from '@/src/components/ui/TabBar';
+import { useTheme } from '@/src/hooks/useTheme';
 import { t } from '@/src/i18n';
 
 const SYMBOLS: Record<string, TabSymbols> = {
@@ -12,13 +12,13 @@ const SYMBOLS: Record<string, TabSymbols> = {
 
 /** Entries, Journals and Settings, over which `TabBar` floats. Each tab draws its own `ScreenHeader`. */
 export default function TabsLayout() {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   return (
     <Tabs
       tabBar={(props) => <TabBar {...props} symbols={SYMBOLS} />}
       screenOptions={{
         headerShown: false,
-        sceneStyle: { backgroundColor: theme.colors.panel1 },
+        sceneStyle: { backgroundColor: theme.colors.page },
       }}
     >
       <Tabs.Screen

@@ -1,10 +1,9 @@
-import { useUnistyles } from 'react-native-unistyles';
-
 import type { EditorTheme } from '@/editor/EntryEditorDom';
+import { useTheme } from '@/src/hooks/useTheme';
 
 /** The live theme's values for `EntryEditorDom` (its `editorTheme` prop). */
 export function useEditorTheme(): EditorTheme {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   const { colors, radii, type } = theme;
   return {
     fontFamily: type.prose.fontFamily,
@@ -12,7 +11,7 @@ export function useEditorTheme(): EditorTheme {
     headingFontFamily: type.prose.fontFamily,
     text: colors.fg,
     muted: colors.fgMuted,
-    page: colors.panel1,
+    page: colors.paper,
     link: colors.accentText,
     selection: colors.editorSelection,
     accent: colors.accent,

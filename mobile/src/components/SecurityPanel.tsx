@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Text, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import type { AutoLockSeconds, BiometricKind } from '@/modules/memlore-core';
 import { ActionButton } from '@/src/components/ActionButton';
@@ -15,6 +15,7 @@ import { PillGroup } from '@/src/components/ui/PillGroup';
 import { SectionHeader } from '@/src/components/ui/SectionHeader';
 import { useDelayed } from '@/src/hooks/useDelayed';
 import { useSync } from '@/src/hooks/useSync';
+import { useTheme } from '@/src/hooks/useTheme';
 import type { useVault } from '@/src/hooks/useVault';
 import { type AuthKey, t } from '@/src/i18n';
 
@@ -136,7 +137,7 @@ export function DeleteVaultButton() {
 }
 
 function BiometricRow({ vault }: { vault: Vault }) {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   // The switch moves at once; it settles on the stored state once the call
   // ends, so a cancel or a failure flips it back.
   const [optimistic, setOptimistic] = useState<boolean | null>(null);
@@ -206,8 +207,7 @@ const styles = StyleSheet.create((theme) => ({
   reason: {
     flex: 1,
     ...theme.type.label,
-    // Baloo 2 sits about 2 pt high in its line.
-    top: theme.space(0.5),
+    top: theme.textDrop.md,
     color: theme.colors.fgSecondary,
   },
 }));

@@ -31,6 +31,8 @@ export function NameSheet(props: {
   submitLabel: string;
   onSubmit: (name: string) => Promise<string | null>;
   onClose: () => void;
+  /** iOS: the sheet is gone. The caller lets go of the name, as the sheet does. */
+  onDismissed?: () => void;
 }) {
   const { visible } = props;
   const [name, setName] = useState(props.initialName);
@@ -74,6 +76,11 @@ export function NameSheet(props: {
       }}
       spinner={spinner}
       onClose={props.onClose}
+      onDismissed={() => {
+        if (visible) return;
+        setName('');
+        props.onDismissed?.();
+      }}
       locked
       tall
     >

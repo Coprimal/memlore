@@ -1,30 +1,31 @@
 import { type SFSymbol, SymbolView } from 'expo-symbols';
-import { useUnistyles } from 'react-native-unistyles';
 
 import { Slab } from './Slab';
+
+import { useTheme } from '@/src/hooks/useTheme';
 
 const SYMBOL_SIZE = { 40: 18, 48: 22, 64: 26 } as const;
 
 /**
- * A clay button with an SF Symbol: round, or at 64 pt (a screen's floating
- * action) a squircle. 40 pt is for a row. `accent` is the screen's primary
- * action; `danger` is `control` with a red symbol.
+ * A button with an SF Symbol: round, or at 64 pt (a screen's floating action)
+ * with a button's corners. 40 pt is for a row. `accent` is the screen's primary
+ * action.
  */
 export function IconButton(props: {
   symbol: SFSymbol;
   accessibilityLabel: string;
   onPress: () => void;
   testID?: string;
-  variant?: 'control' | 'accent' | 'danger';
+  variant?: 'control' | 'accent';
   size?: 40 | 48 | 64;
   /** On or off: a favourite. `tint` then colours its symbol. */
   selected?: boolean;
   tint?: string;
   disabled?: boolean;
 }) {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   const size = props.size ?? theme.control.icon;
-  const slab = props.variant === 'accent' ? 'primary' : 'secondary';
+  const slab = props.variant === 'accent' ? 'primary' : 'raised';
   return (
     <Slab
       variant={slab}
@@ -41,10 +42,7 @@ export function IconButton(props: {
     >
       <SymbolView
         name={props.symbol}
-        tintColor={
-          props.tint ??
-          (props.variant === 'danger' ? theme.colors.dangerText : theme.clay.slab[slab].label)
-        }
+        tintColor={props.tint ?? theme.material.slab[slab].label}
         size={SYMBOL_SIZE[size]}
       />
     </Slab>

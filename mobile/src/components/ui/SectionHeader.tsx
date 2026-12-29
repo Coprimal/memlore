@@ -3,21 +3,13 @@ import type { ReactNode } from 'react';
 import { Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import type { DiscHue } from '@/src/theme/discHues';
-
 import { Disc } from './Disc';
 
 /** The title above a `Card`, after a disc with its `symbol`. `right` sits after it (a spinner). */
-export function SectionHeader(props: {
-  title: string;
-  symbol?: SFSymbol;
-  /** Of the disc, when it is not the hue of the symbol's meaning. */
-  hue?: DiscHue;
-  right?: ReactNode;
-}) {
+export function SectionHeader(props: { title: string; symbol?: SFSymbol; right?: ReactNode }) {
   return (
     <View style={styles.header}>
-      {props.symbol ? <Disc symbol={props.symbol} hue={props.hue} /> : null}
+      {props.symbol ? <Disc symbol={props.symbol} /> : null}
       <Text accessibilityRole="header" style={styles.title}>
         {props.title}
       </Text>

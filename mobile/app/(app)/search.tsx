@@ -3,7 +3,7 @@ import { useHeaderHeight } from 'expo-router/react-navigation';
 import { SymbolView } from 'expo-symbols';
 import { useState } from 'react';
 import { FlatList, KeyboardAvoidingView, Pressable, Text, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import type { Emotion, SearchResult } from '@/modules/memlore-core';
 import { EntryRowTop } from '@/src/components/EntryRowTop';
@@ -22,6 +22,7 @@ import { useDelayed } from '@/src/hooks/useDelayed';
 import { useLockSession } from '@/src/hooks/useLockSession';
 import { useJournals } from '@/src/hooks/useOrganize';
 import { type SearchUiFilters, useSearch } from '@/src/hooks/useSearch';
+import { useTheme } from '@/src/hooks/useTheme';
 import { activeLocale, t } from '@/src/i18n';
 import { EMOTION_EMOJI, EMOTIONS } from '@/src/lib/emotions';
 import { journalColors } from '@/src/lib/journalColors';
@@ -50,7 +51,7 @@ export default function SearchScreen() {
   const [tagPickerOpen, setTagPickerOpen] = useState(false);
   const [rangeOpen, setRangeOpen] = useState(false);
   const session = useLockSession();
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   const search = useSearch(query, filters);
   const { journals } = useJournals();
   const showSpinner = useDelayed(search.loading && search.results.length === 0);
@@ -143,7 +144,7 @@ export default function SearchScreen() {
                 <SymbolView
                   name="calendar"
                   tintColor={
-                    theme.clay.slab[filters.range === 'all' ? 'secondary' : 'primary'].label
+                    theme.material.slab[filters.range === 'all' ? 'raised' : 'selected'].label
                   }
                   size={15}
                 />
@@ -335,7 +336,7 @@ const styles = StyleSheet.create((theme, rt) => ({
     zIndex: 1,
     paddingTop: theme.space(2),
     paddingHorizontal: theme.layout.gutter,
-    backgroundColor: theme.colors.panel1,
+    backgroundColor: theme.colors.page,
   },
   // What scrolls out under the panel goes softly.
   fade: {
@@ -344,7 +345,7 @@ const styles = StyleSheet.create((theme, rt) => ({
     left: 0,
     right: 0,
     height: theme.space(3),
-    experimental_backgroundImage: theme.clay.fadeDown,
+    experimental_backgroundImage: theme.material.fadeDown,
   },
   panel: {
     gap: theme.space(3),
@@ -378,7 +379,7 @@ const styles = StyleSheet.create((theme, rt) => ({
     paddingHorizontal: theme.layout.card,
   },
   rowPressed: {
-    backgroundColor: theme.colors.surfaceRowHover,
+    backgroundColor: theme.colors.rowPressed,
   },
   rowBody: {
     gap: theme.space(0.5),

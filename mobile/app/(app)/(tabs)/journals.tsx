@@ -2,7 +2,7 @@ import { useRouter } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Platform, RefreshControl, ScrollView, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import type { Journal, MemloreErrorCode } from '@/modules/memlore-core';
 import { ErrorText } from '@/src/components/ErrorText';
@@ -19,6 +19,7 @@ import { useDelayed } from '@/src/hooks/useDelayed';
 import { useLockSession } from '@/src/hooks/useLockSession';
 import { useJournals } from '@/src/hooks/useOrganize';
 import { useSync, useSyncRefresh } from '@/src/hooks/useSync';
+import { useTheme } from '@/src/hooks/useTheme';
 import { errorCode } from '@/src/hooks/useVault';
 import { t } from '@/src/i18n';
 import { journalColors } from '@/src/lib/journalColors';
@@ -45,7 +46,7 @@ const NO_COUNTS: Counts = {};
  */
 export default function JournalsScreen() {
   const router = useRouter();
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   const list = useJournals();
   const session = useLockSession();
   const sync = useSync();
@@ -345,7 +346,6 @@ export default function JournalsScreen() {
           <Card>
             {shown.map((item, index) => {
               const lock = lockLabel(item);
-              const color = colors.get(item.id);
               const count = isCounted(item, session.revealed) ? counts[item.id] : undefined;
               return (
                 <ListRow
@@ -425,6 +425,9 @@ export default function JournalsScreen() {
         }
         onSubmit={saveName}
         onClose={() => setNaming((current) => ({ ...current, open: false }))}
+        onDismissed={() =>
+          setNaming((current) => (current.open ? current : { ...current, journal: null }))
+        }
       />
       {/* Outside the list: a list ancestor would take the sheet's first tap. */}
       <PasswordSheet

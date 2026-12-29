@@ -1,9 +1,10 @@
 import { router, Stack } from 'expo-router';
 import { View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { IconButton } from '@/src/components/ui/IconButton';
 import { LockSessionProvider, noteActivity } from '@/src/hooks/useLockSession';
+import { useTheme } from '@/src/hooks/useTheme';
 import { t } from '@/src/i18n';
 
 // Deep links to a pushed route (entry, trash) still get the tabs below them.
@@ -16,12 +17,12 @@ function goBack() {
 
 /**
  * Everything behind the unlocked guard: the tabs, and the routes pushed over
- * them, which share one native header: a clay back button and a centred title.
+ * them, which share one native header: a round back button and a centred title.
  * The lock session lives here, so a vault lock ends it with the tree; every
  * touch (capture phase, never claiming it) counts as activity for its re-lock.
  */
 export default function AppLayout() {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   // UIKit draws the title: it takes these three, not a line height.
   const { fontFamily, fontSize, fontWeight } = theme.type.section;
   const headerTitle = { fontFamily, fontSize, fontWeight, color: theme.colors.fg };
@@ -30,9 +31,9 @@ export default function AppLayout() {
       <View style={styles.root} onTouchStartCapture={noteActivity}>
         <Stack
           screenOptions={{
-            contentStyle: { backgroundColor: theme.colors.panel1 },
+            contentStyle: { backgroundColor: theme.colors.page },
             // The same header as the tabs' (tabs/_layout.tsx).
-            headerStyle: { backgroundColor: theme.colors.panel1 },
+            headerStyle: { backgroundColor: theme.colors.page },
             headerTintColor: theme.colors.fg,
             headerTitleStyle: headerTitle,
             headerShadowVisible: false,
@@ -54,7 +55,15 @@ export default function AppLayout() {
           }}
         >
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-          <Stack.Screen name="entry/[id]" options={{ headerTitle: '' }} />
+          {/* One sheet of paper, header included: its colour is the editor's own page. */}
+          <Stack.Screen
+            name="entry/[id]"
+            options={{
+              headerTitle: '',
+              contentStyle: { backgroundColor: theme.colors.paper },
+              headerStyle: { backgroundColor: theme.colors.paper },
+            }}
+          />
         </Stack>
       </View>
     </LockSessionProvider>

@@ -1,11 +1,12 @@
 import { DatePicker, Host } from '@expo/ui/swift-ui';
 import { datePickerStyle } from '@expo/ui/swift-ui/modifiers';
 import { useEffect, useState } from 'react';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { ActionButton } from '@/src/components/ActionButton';
 import { Card } from '@/src/components/ui/Card';
 import { Sheet } from '@/src/components/ui/Sheet';
+import { useTheme } from '@/src/hooks/useTheme';
 import { t } from '@/src/i18n';
 
 export type DateSheetProps = {
@@ -23,7 +24,7 @@ export type DateSheetProps = {
  * changes until Apply.
  */
 export function DateSheet(props: DateSheetProps) {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   const [draft, setDraft] = useState(() => new Date(props.value * 1000));
 
   useEffect(() => {

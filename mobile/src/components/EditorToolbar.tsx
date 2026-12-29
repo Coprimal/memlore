@@ -1,12 +1,13 @@
 import { type SFSymbol, SymbolView } from 'expo-symbols';
 import { useState } from 'react';
 import { ActivityIndicator, Alert, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import type { EntryEditorHandle, Format, FormatState } from '@/editor/EntryEditorDom';
 import { ActionButton } from '@/src/components/ActionButton';
 import { Slab } from '@/src/components/ui/Slab';
 import { useDelayed } from '@/src/hooks/useDelayed';
+import { useTheme } from '@/src/hooks/useTheme';
 import { t, type TKey } from '@/src/i18n';
 
 /** The formats a button toggles; its command has the same name. */
@@ -44,7 +45,7 @@ type Props = {
 };
 
 /**
- * The formatting bar, a clay panel that floats above the keyboard while the
+ * The formatting bar, a panel that floats above the keyboard while the
  * editor is focused, and at the bottom of the screen while an attach runs
  * without the keyboard. The key of a format that is on stays down. Its
  * keys are `Slab`s, which never become first responder, so a press
@@ -138,7 +139,7 @@ function ToolbarButton(props: {
   selected: boolean;
   onPress: () => void;
 }) {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   const slab = props.selected ? 'toggled' : 'secondary';
   return (
     <Slab
@@ -155,7 +156,7 @@ function ToolbarButton(props: {
     >
       <SymbolView
         name={props.symbol}
-        tintColor={theme.clay.slab[slab].label}
+        tintColor={theme.material.slab[slab].label}
         size={theme.symbol.sm}
       />
     </Slab>
@@ -164,10 +165,10 @@ function ToolbarButton(props: {
 
 /** Dims at once while an attach runs; the spinner comes after a moment, in the same slot. */
 function AttachButton(props: { adding: boolean; onPress: () => void }) {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   const { adding } = props;
   const spinner = useDelayed(adding);
-  const tint = theme.clay.slab.secondary.label;
+  const tint = theme.material.slab.secondary.label;
   return (
     <Slab
       variant="secondary"
@@ -212,7 +213,7 @@ const styles = StyleSheet.create((theme, rt) => ({
     paddingBottom: theme.space(1.5),
     paddingHorizontal: theme.space(2),
     borderRadius: theme.shape.panel,
-    ...theme.clay.panel,
+    ...theme.material.bar,
   },
   button: {
     flex: 1,

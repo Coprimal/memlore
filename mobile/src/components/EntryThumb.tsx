@@ -1,8 +1,9 @@
 import { SymbolView } from 'expo-symbols';
 import { useRef } from 'react';
 import { Animated, Image, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
+import { useTheme } from '@/src/hooks/useTheme';
 import type { EntryThumb as Thumb } from '@/src/lib/thumbCache';
 
 /** Thumbnails that have faded in once: a row scrolled back shows its own at once. */
@@ -14,7 +15,7 @@ const shown = new WeakSet<Thumb>();
  * reads out as before. It fades in; with Reduce Motion it is there at once.
  */
 export function EntryThumb({ thumb, reduceMotion }: { thumb: Thumb; reduceMotion: boolean }) {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   const opacity = useRef(new Animated.Value(shown.has(thumb) ? 1 : 0)).current;
   return (
     <View style={styles.slot} pointerEvents="none" accessibilityElementsHidden>
@@ -70,6 +71,6 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: theme.space(2.5),
-    backgroundColor: theme.colors.elevated,
+    backgroundColor: theme.colors.card,
   },
 }));

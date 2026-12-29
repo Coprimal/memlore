@@ -1,7 +1,7 @@
 import type { SFSymbol } from 'expo-symbols';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Linking, Text, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import type { DriveStatus, SyncBlocked, SyncProgressEvent } from '@/modules/memlore-core';
 import { ActionButton } from '@/src/components/ActionButton';
@@ -14,6 +14,7 @@ import { NoticeBox } from '@/src/components/ui/NoticeBox';
 import { SectionHeader } from '@/src/components/ui/SectionHeader';
 import { useDelayed } from '@/src/hooks/useDelayed';
 import { isDriveNotConfigured, isSyncBusy, useSync } from '@/src/hooks/useSync';
+import { useTheme } from '@/src/hooks/useTheme';
 import { errorCode } from '@/src/hooks/useVault';
 import { type TKey, t } from '@/src/i18n';
 
@@ -82,7 +83,7 @@ export function SyncPanel() {
   const [action, setAction] = useState<Action | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [rePairOpen, setRePairOpen] = useState(false);
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   const spinner = useDelayed(action !== null && action !== 'sync');
   const now = useNow(CLOCK_TICK_MS);
   const running = sync.status?.running ?? false;
@@ -510,8 +511,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   statusText: {
     flex: 1,
-    // Baloo 2 sits about 2 pt high in its line: level with the dot.
-    top: theme.space(0.5),
+    top: theme.textDrop.md,
   },
   statusLine: {
     ...theme.type.body,

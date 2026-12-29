@@ -345,7 +345,7 @@ const styles = StyleSheet.create((theme, rt) => ({
   },
   sheet: {
     flex: 1,
-    backgroundColor: theme.colors.panel1,
+    backgroundColor: theme.colors.paper,
   },
   preview: {
     flex: 1,
@@ -359,7 +359,7 @@ const styles = StyleSheet.create((theme, rt) => ({
   standIn: {
     paddingVertical: 12,
     paddingHorizontal: theme.layout.gutter,
-    backgroundColor: theme.colors.panel1,
+    backgroundColor: theme.colors.paper,
   },
   standInText: {
     ...theme.type.prose,

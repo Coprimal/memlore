@@ -115,7 +115,7 @@ const styles = StyleSheet.create((theme) => ({
   root: {
     flex: 1,
     overflow: 'hidden',
-    backgroundColor: theme.colors.panel1,
+    backgroundColor: theme.colors.paper,
   },
   // Absolute, so it can be taller than the box: laid out within it, the lines
   // at the cut lose the gaps between paragraphs.

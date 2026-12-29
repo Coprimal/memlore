@@ -1,7 +1,9 @@
 import { ActivityIndicator, Text, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { Slab } from './Slab';
+
+import { useTheme } from '@/src/hooks/useTheme';
 
 export type SheetButton = {
   label: string;
@@ -21,7 +23,7 @@ export function SheetHeader(props: {
   /** A spinner where the right button would be. */
   spinner?: boolean;
 }) {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   return (
     <View style={styles.header}>
       <View style={styles.side}>{props.left ? <HeaderButton button={props.left} /> : null}</View>
@@ -88,9 +90,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   label: {
     ...theme.type.body,
-    // Baloo 2 sits about 2 pt high in its line.
-    top: theme.space(0.5),
-    color: theme.clay.slab.ghost.label,
+    top: theme.textDrop.md,
+    color: theme.material.slab.ghost.label,
   },
   strong: {
     ...theme.type.button,

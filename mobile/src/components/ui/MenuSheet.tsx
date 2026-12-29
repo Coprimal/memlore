@@ -1,7 +1,8 @@
 import type { SFSymbol } from 'expo-symbols';
-import { useRef } from 'react';
+import { useReducer, useRef } from 'react';
 import { Platform } from 'react-native';
 
+import { useLockSession } from '@/src/hooks/useLockSession';
 import { t } from '@/src/i18n';
 import type { DiscHue } from '@/src/theme/discHues';
 
@@ -23,18 +24,26 @@ export type Menu = { title: string; items: readonly MenuItem[] };
  * A menu of actions in a sheet. Build `menu` when it opens and keep it in
  * state: a refresh while it is up must not change a row under the finger.
  * A tapped row runs once the sheet has gone (iOS): an alert, a screen or
- * another sheet shown while it is still leaving may never appear.
+ * another sheet shown while it is still leaving may never appear. It does not
+ * run if the lock session has changed since the menu opened.
  */
 export function MenuSheet(props: { testID: string; menu: Menu | null; onClose: () => void }) {
   const { menu } = props;
+  const { generation } = useLockSession();
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
   // The rows stay while the sheet fades away.
-  const shown = useRef(menu);
-  if (menu) shown.current = menu;
+  const shown = useRef<{ menu: Menu; generation: number } | null>(null);
+  if (menu && shown.current?.menu !== menu) shown.current = { menu, generation };
   const chosen = useRef<(() => void) | null>(null);
 
   function run() {
-    const then = chosen.current;
+    const then = generation === shown.current?.generation ? chosen.current : null;
     chosen.current = null;
+    // The title names an entry or a journal: not kept once it is off the screen.
+    if (menu === null) {
+      shown.current = null;
+      redraw();
+    }
     then?.();
   }
 
@@ -48,13 +57,13 @@ export function MenuSheet(props: { testID: string; menu: Menu | null; onClose: (
     <Sheet
       testID={props.testID}
       visible={menu !== null}
-      title={shown.current?.title ?? ''}
+      title={shown.current?.menu.title ?? ''}
       right={{ label: t('editor:versionHistory.close'), onPress: props.onClose }}
       onClose={props.onClose}
       onDismissed={run}
     >
       <Card>
-        {shown.current?.items.map((item, index) => (
+        {shown.current?.menu.items.map((item, index) => (
           <ListRow
             key={item.label}
             symbol={item.symbol}

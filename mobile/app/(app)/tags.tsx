@@ -160,6 +160,9 @@ export default function TagsScreen() {
         submitLabel={t('nav:tag_editor.save')}
         onSubmit={saveName}
         onClose={() => setNaming((current) => ({ ...current, open: false }))}
+        onDismissed={() =>
+          setNaming((current) => (current.open ? current : { ...current, tag: null }))
+        }
       />
     </View>
   );

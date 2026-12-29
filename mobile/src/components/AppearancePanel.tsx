@@ -1,0 +1,190 @@
+import { SymbolView } from 'expo-symbols';
+import { Pressable, Text, View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+
+import { Card } from '@/src/components/ui/Card';
+import { SectionHeader } from '@/src/components/ui/SectionHeader';
+import { setSkin, useSkin } from '@/src/hooks/useSkin';
+import { useTheme } from '@/src/hooks/useTheme';
+import { t } from '@/src/i18n';
+import { type Skin, SKINS } from '@/src/lib/skin';
+import { SKIN_THEMES } from '@/src/theme/unistyles';
+
+/** The app's look: Clay, Clean or Signature, each shown as it is in the phone's light or dark. */
+export function AppearancePanel() {
+  const selected = useSkin();
+  return (
+    <View>
+      <SectionHeader title={t('settings:categories.appearance.label')} symbol="paintpalette.fill" />
+      <Card style={styles.card}>
+        <View
+          accessibilityLabel={t('settings:appearance.design_system.radiogroup_label')}
+          style={styles.tiles}
+        >
+          {SKINS.map((skin) => (
+            <SkinTile
+              key={skin}
+              skin={skin}
+              selected={skin === selected}
+              onPress={() => {
+                if (skin !== selected) setSkin(skin);
+              }}
+            />
+          ))}
+        </View>
+        <Text style={styles.hint}>{t('settings:appearance.design_system.hint')}</Text>
+      </Card>
+    </View>
+  );
+}
+
+function SkinTile(props: { skin: Skin; selected: boolean; onPress: () => void }) {
+  const { theme } = useTheme();
+  return (
+    <Pressable
+      testID={`design-system-${props.skin}`}
+      accessibilityRole="radio"
+      accessibilityLabel={t(`settings:appearance.design_system.${props.skin}.label`)}
+      accessibilityState={{ selected: props.selected }}
+      onPress={props.onPress}
+      style={({ pressed }) => [styles.tile, pressed && styles.pressed]}
+    >
+      <View style={[styles.frame, props.selected && styles.frameSelected]}>
+        <SkinPreview skin={props.skin} />
+      </View>
+      <View style={styles.name}>
+        {props.selected ? (
+          <SymbolView
+            name="checkmark.circle.fill"
+            tintColor={theme.colors.accentText}
+            size={theme.symbol.sm}
+          />
+        ) : null}
+        <Text numberOfLines={1} style={[styles.label, props.selected && styles.labelSelected]}>
+          {t(`settings:appearance.design_system.${props.skin}.label`)}
+        </Text>
+      </View>
+    </Pressable>
+  );
+}
+
+/** A screen of that skin in small, from its own theme: the canvas, a card with an entry, a main button. */
+function SkinPreview({ skin }: { skin: Skin }) {
+  const { rt } = useTheme();
+  const { colors, material, shape, type } = SKIN_THEMES[skin][rt.themeName ?? 'light'];
+  const { face, lip, label } = material.slab.primary;
+  const button = { borderRadius: Math.min(shape.control * SCALE, BUTTON / 2) };
+  return (
+    <View style={[styles.canvas, { backgroundColor: colors.page }]}>
+      <View style={[styles.sample, material.panel, { borderRadius: shape.panel * SCALE }]}>
+        <Text
+          allowFontScaling={false}
+          style={[styles.letters, { color: colors.fg, fontFamily: type.button.fontFamily }]}
+        >
+          Aa
+        </Text>
+        <View style={[styles.line, { backgroundColor: colors.fgMuted }]} />
+        <View style={[styles.line, styles.lineShort, { backgroundColor: colors.fgMuted }]} />
+      </View>
+      <View>
+        {lip ? <View style={[styles.lip, button, lip]} /> : null}
+        <View style={[styles.button, button, face]}>
+          <View style={[styles.buttonLabel, { backgroundColor: label }]} />
+        </View>
+      </View>
+    </View>
+  );
+}
+
+/** Of the preview's corners, and the height of its button. */
+const SCALE = 0.45;
+const BUTTON = 22;
+
+const styles = StyleSheet.create((theme) => ({
+  card: {
+    gap: theme.space(4),
+    padding: theme.layout.card,
+  },
+  tiles: {
+    flexDirection: 'row',
+    gap: theme.space(2),
+  },
+  tile: {
+    flex: 1,
+    gap: theme.space(1.5),
+  },
+  pressed: {
+    opacity: 0.6,
+  },
+  // As wide on every tile, so nothing moves with the choice.
+  frame: {
+    padding: theme.space(0.75),
+    borderWidth: 2,
+    borderColor: 'transparent',
+    // Around the canvas's corners, past the padding and the line.
+    borderRadius: theme.shape.tile + 5,
+  },
+  frameSelected: {
+    borderColor: theme.colors.accentText,
+  },
+  canvas: {
+    gap: theme.space(2.5),
+    overflow: 'hidden',
+    padding: theme.space(2.5),
+    paddingBottom: theme.space(3.5),
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.colors.borderStrong,
+    borderRadius: theme.shape.tile,
+  },
+  sample: {
+    gap: theme.space(1),
+    padding: theme.space(2),
+  },
+  letters: {
+    fontSize: 15,
+    fontWeight: '600',
+    lineHeight: 20,
+  },
+  line: {
+    height: 3,
+    borderRadius: theme.shape.chip,
+    opacity: 0.5,
+  },
+  lineShort: {
+    width: '65%',
+  },
+  button: {
+    height: BUTTON,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  lip: {
+    ...StyleSheet.absoluteFill,
+    top: 2,
+    bottom: -2,
+  },
+  buttonLabel: {
+    width: '40%',
+    height: 3,
+    borderRadius: theme.shape.chip,
+  },
+  name: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: theme.space(1),
+  },
+  label: {
+    flexShrink: 1,
+    ...theme.type.label,
+    top: theme.textDrop.md,
+    color: theme.colors.fgSecondary,
+  },
+  labelSelected: {
+    color: theme.colors.fg,
+  },
+  hint: {
+    ...theme.type.label,
+    color: theme.colors.fgSecondary,
+  },
+}));

@@ -3,6 +3,7 @@ import { ScrollView, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { ActionButton } from '@/src/components/ActionButton';
+import { AppearancePanel } from '@/src/components/AppearancePanel';
 import { InvisibleVaultPanel } from '@/src/components/InvisibleVaultPanel';
 import { SecondLockPanel } from '@/src/components/SecondLockPanel';
 import { DeleteVaultButton, SecurityPanel } from '@/src/components/SecurityPanel';
@@ -15,7 +16,7 @@ import { useVault } from '@/src/hooks/useVault';
 import { t } from '@/src/i18n';
 
 /**
- * Security (Face ID, auto-lock), Sync (Google Drive or iCloud Drive), Second lock, Invisible lock,
+ * Appearance, Security (Face ID, auto-lock), Sync (Google Drive or iCloud Drive), Second lock, Invisible lock,
  * the library (Tags, Templates, Recently deleted), the manual Lock and, last, deleting the vault.
  */
 export default function SettingsScreen() {
@@ -28,6 +29,7 @@ export default function SettingsScreen() {
           but still React children of this ScrollView, so with "never" its first tap on Submit/Cancel
           only dismissed the keyboard. */}
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+        <AppearancePanel />
         <SecurityPanel vault={vault} />
         <SyncPanel />
         <SecondLockPanel />

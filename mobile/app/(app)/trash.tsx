@@ -2,7 +2,7 @@ import { Stack } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useRef, useState } from 'react';
 import { Alert, FlatList, Platform, Text, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import type { TrashRow } from '@/modules/memlore-core';
 import { ActionButton } from '@/src/components/ActionButton';
@@ -15,6 +15,7 @@ import { FadeIn } from '@/src/components/ui/FadeIn';
 import { useDelayed } from '@/src/hooks/useDelayed';
 import { useLockSession } from '@/src/hooks/useLockSession';
 import { trashDaysLeft, useTrash } from '@/src/hooks/useOrganize';
+import { useTheme } from '@/src/hooks/useTheme';
 import { t } from '@/src/i18n';
 
 /**
@@ -209,7 +210,7 @@ function TrashListRow(props: {
   onRestore: () => void;
   onPurge: () => void;
 }) {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   const { row } = props;
   const daysLeft = t('settings:data_section.trash.days_left', { count: props.daysLeft });
   return (
@@ -246,7 +247,7 @@ function TrashListRow(props: {
           label={t('settings:data_section.trash.restore')}
           symbol="arrow.uturn.backward"
           variant="secondary"
-          compact
+          size="sm"
           onPress={props.onRestore}
         />
         <ActionButton
@@ -254,7 +255,7 @@ function TrashListRow(props: {
           label={t('settings:data_section.trash.delete_forever')}
           symbol="trash"
           variant="danger"
-          compact
+          size="sm"
           onPress={props.onPurge}
         />
       </View>
@@ -320,7 +321,7 @@ const styles = StyleSheet.create((theme, rt) => ({
   lockedTitle: {
     flexShrink: 1,
     ...theme.type.body,
-    top: theme.space(0.5),
+    top: theme.textDrop.md,
     color: theme.colors.fgMuted,
   },
   daysLeft: {

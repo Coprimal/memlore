@@ -1,7 +1,7 @@
 import { type SFSymbol, SymbolView } from 'expo-symbols';
 import { useEffect, useRef, useState } from 'react';
 import { Platform, ScrollView, type ScrollViewInstance, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { ErrorText } from '@/src/components/ErrorText';
 import { PasswordSheet } from '@/src/components/PasswordSheet';
@@ -10,6 +10,7 @@ import { ListRow } from '@/src/components/ui/ListRow';
 import { Sheet } from '@/src/components/ui/Sheet';
 import { useLockSession } from '@/src/hooks/useLockSession';
 import { useJournals } from '@/src/hooks/useOrganize';
+import { useTheme } from '@/src/hooks/useTheme';
 import { t } from '@/src/i18n';
 import { journalColors } from '@/src/lib/journalColors';
 
@@ -36,7 +37,7 @@ type Props = {
 export function JournalPicker(props: Props) {
   const { journals, error, refresh } = useJournals();
   const session = useLockSession();
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   // The covered journal whose reveal sheet is open; the one selected once revealed.
   const [revealFor, setRevealFor] = useState<string | null>(null);
   const selectAfterReveal = useRef<string | null>(null);
@@ -149,7 +150,7 @@ type Option = {
 
 /** The options, scrolled to the checked one. Mounted anew each time the picker opens. */
 function Options(props: { options: Option[] }) {
-  const { theme, rt } = useUnistyles();
+  const { theme, rt } = useTheme();
   const scroll = useRef<ScrollViewInstance>(null);
   const height = useRef(0);
   const checkedBottom = useRef(0);

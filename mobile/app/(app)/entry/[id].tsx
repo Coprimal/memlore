@@ -16,7 +16,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import EntryEditorDom, { type EntryEditorHandle, type FormatState } from '@/editor/EntryEditorDom';
 import type { InsertMediaItem } from '@/editor/editorCommands';
@@ -41,6 +41,7 @@ import { useEntryDoc } from '@/src/hooks/useEntryDoc';
 import { type AddMediaResult, useEntryMedia } from '@/src/hooks/useEntryMedia';
 import { noteActivity, useLockSession } from '@/src/hooks/useLockSession';
 import { useTemplateLookup } from '@/src/hooks/useTemplates';
+import { useTheme } from '@/src/hooks/useTheme';
 import { errorCode, useVault } from '@/src/hooks/useVault';
 import { type PendingRestore, takePendingRestore } from '@/src/hooks/useVersions';
 import { t } from '@/src/i18n';
@@ -154,7 +155,7 @@ export default function EntryScreen() {
   const templateId = typeof params.template === 'string' ? params.template : undefined;
   const router = useRouter();
   const vault = useVault();
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   // The keyboard's frame is in window coordinates; this screen starts below the header.
   const headerHeight = useHeaderHeight();
   const session = useLockSession();
