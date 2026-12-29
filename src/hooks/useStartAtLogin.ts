@@ -1,5 +1,7 @@
 import { disable, enable, isEnabled } from '@tauri-apps/plugin-autostart'
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
+import { osTraits } from '../lib/platform'
+import { enableLinuxAutostart } from '../lib/tauri'
 
 // ── Module singleton ──────────────────────────────────────────────────
 let cached = false
@@ -49,7 +51,7 @@ export function isStartAtLoginHydrated(): boolean {
 /** Imperative setter — for command palette and non-React callers. */
 export async function setStartAtLogin(next: boolean): Promise<void> {
   if (next) {
-    await enable()
+    await (osTraits.os === 'linux' ? enableLinuxAutostart() : enable())
   } else {
     await disable()
   }

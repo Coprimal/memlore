@@ -6,6 +6,7 @@ use tauri::{Emitter, Listener, Manager};
 
 pub mod ai;
 mod app_identity;
+mod child_env;
 pub mod commands;
 #[cfg(target_os = "macos")]
 pub mod macos;
@@ -86,6 +87,9 @@ pub fn run() {
         mcp::bridge::run();
         return;
     }
+
+    #[cfg(target_os = "linux")]
+    child_env::set_gstreamer_env();
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -890,6 +894,9 @@ pub fn run() {
             commands::seed_demo::seed_demo_status,
             // Window chrome
             commands::window_chrome::set_titlebar_row_height,
+            // Linux: in place of two Tauri plugins
+            commands::linux_desktop::show_linux_notification,
+            commands::linux_desktop::enable_linux_autostart,
             // Location Aliases
             commands::location::create_location_alias,
             commands::location::list_location_aliases,

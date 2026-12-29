@@ -34,7 +34,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::download::DownloadState;
 use super::llm_catalog;
-use super::server_binary::{self, ServerBinaryAsset, SERVER_VERSION_TAG};
+use super::server_binary::{self, HostRefusal, ServerBinaryAsset, SERVER_VERSION_TAG};
 
 /// Ready-marker filename written into a model's dir only after a verified
 /// GGUF fetch. Distinct from the embedding manager's `.on_device_ready` so a
@@ -328,8 +328,8 @@ impl LlmAssetManager {
     /// On unix the exec bit (`0o755`) is set on the extracted binary.
     ///
     /// Idempotent: short-circuits to `Ok(())` if the binary is already
-    /// present. Rejects unsupported hosts, a too old glibc included, via
-    /// [`super::server_binary::host_asset`], before anything is downloaded.
+    /// present. Rejects hosts that cannot run it (a too old glibc, no libgomp)
+    /// via [`super::server_binary::host_asset`], before anything is downloaded.
     pub async fn ensure_server_binary(
         &self,
         fetcher: &dyn LlmFetcher,
@@ -342,7 +342,7 @@ impl LlmAssetManager {
     /// [`Self::ensure_server_binary`] for the asset the host was resolved to.
     async fn ensure_binary_of(
         &self,
-        asset: Result<&'static ServerBinaryAsset, String>,
+        asset: Result<&'static ServerBinaryAsset, HostRefusal>,
         fetcher: &dyn LlmFetcher,
         cancel: &CancellationToken,
     ) -> Result<(), String> {
@@ -351,8 +351,8 @@ impl LlmAssetManager {
             return Ok(());
         }
         let asset = asset.map_err(|e| {
-            log::warn!("on-device LLM: {e}");
-            "unsupported_host".to_string()
+            log::warn!("on-device LLM: {}", e.message);
+            e.code.to_string()
         })?;
 
         self.set_state(BINARY_KEY, DownloadState::Downloading { progress: 0 });
@@ -1031,7 +1031,7 @@ mod tests {
         );
     }
 
-    // ─── 5a. a too old glibc is refused before any download ───────────────
+    // ─── 5a. a too old glibc, or no libgomp, is refused before any download ─
 
     #[tokio::test]
     async fn ensure_server_binary_refuses_a_too_old_glibc_before_downloading() {
@@ -1039,19 +1039,25 @@ mod tests {
         let mgr = manager(&tmp);
         let fetcher = FakeFetcher::ok(vec![1]);
 
-        let err = mgr
-            .ensure_binary_of(
-                server_binary::asset_for("linux", "aarch64", Some("2.35")),
-                &fetcher,
-                &CancellationToken::new(),
-            )
-            .await
-            .expect_err("glibc 2.35 is below the arm64 asset's floor");
+        for (glibc, libgomp, code) in [
+            // Below the arm64 asset's floor.
+            ("2.35", true, "unsupported_host"),
+            ("2.38", false, "missing_libgomp1"),
+        ] {
+            let err = mgr
+                .ensure_binary_of(
+                    server_binary::asset_for("linux", "aarch64", Some(glibc), libgomp),
+                    &fetcher,
+                    &CancellationToken::new(),
+                )
+                .await
+                .expect_err("this host cannot run the arm64 asset");
 
-        assert_eq!(err, "unsupported_host");
-        assert_eq!(fetcher.call_count(), 0, "nothing may be fetched");
-        assert!(!mgr.binary_dir().exists(), "nothing may be written");
-        assert_eq!(mgr.state(BINARY_KEY), DownloadState::NotDownloaded);
+            assert_eq!(err, code);
+            assert_eq!(fetcher.call_count(), 0, "nothing may be fetched");
+            assert!(!mgr.binary_dir().exists(), "nothing may be written");
+            assert_eq!(mgr.state(BINARY_KEY), DownloadState::NotDownloaded);
+        }
     }
 
     // ─── 5b. model_on_disk_bytes: .part / final-gguf / neither ────────────

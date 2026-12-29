@@ -20,6 +20,7 @@ pub(crate) mod import_media_rescue;
 pub mod invisible_lock;
 pub mod journals;
 pub mod keychain;
+pub mod linux_desktop;
 pub mod location;
 pub mod mcp;
 pub mod media;

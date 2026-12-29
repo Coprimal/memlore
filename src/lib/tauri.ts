@@ -1290,6 +1290,14 @@ export const getOpenh264Status = (): Promise<Openh264Status | null> => invoke('g
 export const downloadOpenh264 = (): Promise<void> => invoke('download_openh264')
 export const removeOpenh264 = (): Promise<void> => invoke('remove_openh264')
 
+/** Linux only: in place of the notification plugin, whose notifications vanish
+ * at once there. */
+export const showLinuxNotification = (title: string, body: string): Promise<void> =>
+  invoke('show_linux_notification', { title, body })
+/** Linux only: in place of the autostart plugin's `enable`, which breaks on a
+ * path with a space. */
+export const enableLinuxAutostart = (): Promise<void> => invoke('enable_linux_autostart')
+
 // Google Drive (Chunk 4)
 export interface GDriveStatus {
   connected: boolean

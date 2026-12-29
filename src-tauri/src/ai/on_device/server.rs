@@ -949,6 +949,7 @@ impl ServerRuntime for RealServerRuntime {
         // timeout.
         super::server_binary::host_asset()?;
         let mut cmd = tokio::process::Command::new(binary_path);
+        crate::child_env::use_host_env(cmd.as_std_mut());
         cmd.arg("-m").arg(model_path);
         cmd.arg("--host").arg("127.0.0.1");
         cmd.arg("--port").arg(port.to_string());

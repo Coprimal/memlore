@@ -275,6 +275,7 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   // TODO(later): see docs/LATER.md - Reminders and notifications
   'create_reminder',
   'delete_reminder',
+  'show_linux_notification',
   'update_reminder',
   // TODO(later): see docs/LATER.md - Import and export
   'export_data',
@@ -326,6 +327,7 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   'set_version_retention_days',
   'snapshot_entry_version',
   // TODO(later): see docs/LATER.md - Updater and desktop shell
+  'enable_linux_autostart',
   'install_update',
   'restart_app',
   'seed_demo_data',

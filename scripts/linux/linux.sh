@@ -983,6 +983,50 @@ while IFS= read -r -d "" f; do
   fi
 done < <(find "$tmp/repack/squashfs-root" ! -type d -print0)
 echo "==> repack prune (codecs, test-only):${pruned:- nothing to prune}"
+# The opener plugin starts this xdg-open with the AppImage environment, and the
+# host tools it calls (gio) then load the older bundled libraries and fail. So it
+# first applies the rule of src-tauri/src/child_env.rs, with shell builtins only;
+# change both together. The names are the ones AppRun and its hooks set.
+xdg_open=usr/bin/xdg-open
+cat >"$tmp/xdg-open-prologue" <<"EOF"
+# memlore: from here on the environment of the host, not of the AppImage.
+memlore_appdir="${APPDIR-}"
+memlore_appdir="${memlore_appdir%/}"
+if [ -n "$memlore_appdir" ]; then
+  for memlore_name in LD_LIBRARY_PATH PATH XDG_DATA_DIRS \
+    GTK_PATH GTK_DATA_PREFIX GTK_EXE_PREFIX GTK_IM_MODULE_FILE \
+    GDK_PIXBUF_MODULE_FILE GDK_PIXBUF_MODULEDIR GSETTINGS_SCHEMA_DIR \
+    GI_TYPELIB_PATH GIO_MODULE_DIR GIO_EXTRA_MODULES \
+    GST_PLUGIN_PATH GST_PLUGIN_PATH_1_0 GST_PLUGIN_SYSTEM_PATH GST_PLUGIN_SYSTEM_PATH_1_0 \
+    GST_PLUGIN_SCANNER GST_PLUGIN_SCANNER_1_0 GST_PTP_HELPER GST_PTP_HELPER_1_0 \
+    PYTHONPATH PYTHONHOME PERLLIB QT_PLUGIN_PATH; do
+    eval "memlore_rest=\${$memlore_name-}:"
+    memlore_kept=
+    while [ -n "$memlore_rest" ]; do
+      memlore_entry="${memlore_rest%%:*}"
+      memlore_rest="${memlore_rest#*:}"
+      case "$memlore_entry" in
+        "" | "$memlore_appdir" | "$memlore_appdir"/* | .mount_* | */.mount_*) continue ;;
+        /*) ;;
+        *) case "$memlore_name" in LD_LIBRARY_PATH | PATH) continue ;; esac ;;
+      esac
+      memlore_kept="${memlore_kept:+$memlore_kept:}$memlore_entry"
+    done
+    if [ -n "$memlore_kept" ]; then
+      eval "$memlore_name=\$memlore_kept"
+    else
+      unset "$memlore_name"
+    fi
+  done
+  case "${GST_REGISTRY_1_0-}" in
+    */gstreamer-registry.*) unset GST_REGISTRY_1_0 ;;
+  esac
+  unset APPIMAGE APPDIR ARGV0 OWD GDK_BACKEND GTK_THEME
+fi
+EOF
+[ "$(head -n 1 "$tmp/repack/squashfs-root/$xdg_open")" = "#!/bin/sh" ] ||
+  fail "the AppImage has no $xdg_open that starts with #!/bin/sh"
+sed -i "1r $tmp/xdg-open-prologue" "$tmp/repack/squashfs-root/$xdg_open"
 chmod -R a+rX "$tmp/repack/squashfs-root"
 rm -f "$appimage"
 (
@@ -1001,6 +1045,9 @@ provides "$tmp/check-appimage/squashfs-root" >"$listings/appdir-after-$mode-$arc
 echo "==> listings: $listings/appdir-{before,after,usrlib}-$mode-$arch.txt"
 wayland="$(find "$tmp/check-appimage/squashfs-root" -name "libwayland-client*.so*" ! -type d)"
 [ -z "$wayland" ] || fail "the AppImage still bundles: $wayland"
+sed -n "2,$(($(wc -l <"$tmp/xdg-open-prologue") + 1))p" "$tmp/check-appimage/squashfs-root/$xdg_open" |
+  cmp -s - "$tmp/xdg-open-prologue" ||
+  fail "$xdg_open of the AppImage does not start with the host environment prologue"
 app_bin="$(tauri_bin "$tmp/check-appimage/squashfs-root/usr/bin" APP)"
 
 dpkg-deb -x "$deb" "$tmp/check-deb"

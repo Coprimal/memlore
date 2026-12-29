@@ -2,6 +2,8 @@ import { isPermissionGranted, sendNotification } from '@tauri-apps/plugin-notifi
 import { listen } from '@tauri-apps/api/event'
 import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
+import { osTraits } from '../lib/platform'
+import { showLinuxNotification } from '../lib/tauri'
 
 interface ReminderFirePayload {
   id: string
@@ -25,6 +27,12 @@ export function useReminderNotifications(): void {
         }
         const body = event.payload.label.trim() || t('notification_default_body')
         console.log('[reminder] sending notification', { title: 'Memlore', body })
+        if (osTraits.os === 'linux') {
+          await showLinuxNotification('Memlore', body).catch((error) => {
+            console.error('[reminder] notification failed', error)
+          })
+          return
+        }
         sendNotification({
           title: 'Memlore',
           body,

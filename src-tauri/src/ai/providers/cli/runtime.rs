@@ -141,7 +141,7 @@ fn is_executable(path: &std::path::Path) -> bool {
 /// directory) are dropped. If joining still fails (an entry holding the
 /// separator or a quote), the inherited PATH is returned unchanged.
 pub fn augmented_path() -> String {
-    let inherited = std::env::var("PATH").unwrap_or_default();
+    let inherited = crate::child_env::host_path();
     let entries = well_known_prefixes()
         .into_iter()
         .chain(std::env::split_paths(&inherited).filter(|p| !p.as_os_str().is_empty()));
@@ -247,6 +247,7 @@ pub async fn spawn_jsonl<F>(
 where
     F: FnMut(Value) -> Result<bool, AiError> + Send,
 {
+    crate::child_env::use_host_env(cmd.as_std_mut());
     cmd.env("PATH", augmented_path());
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())

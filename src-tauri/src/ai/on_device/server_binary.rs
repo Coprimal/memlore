@@ -54,7 +54,8 @@
 //! llama.cpp builds its Linux assets on different Ubuntu releases, so each one
 //! has its own oldest glibc ([`ServerBinaryAsset::min_glibc`]), and the arm64
 //! one is newer than the app's own 2.35 baseline. [`host_asset`] refuses an
-//! asset the running glibc cannot load, before a download and before a start.
+//! asset the running glibc cannot load, before a download and before a start,
+//! and so it does without `libgomp.so.1`, which the archives do not ship.
 
 /// The pinned llama.cpp release tag this catalog points at. Baked into both
 /// the asset URLs and the on-disk install dir name so upgrades re-download
@@ -181,41 +182,76 @@ pub fn find_asset(os: &str, arch: &str) -> Option<&'static ServerBinaryAsset> {
     CATALOG.iter().find(|a| a.os == os && a.arch == arch)
 }
 
+/// Why this host cannot run a `llama-server` asset.
+#[derive(Debug, PartialEq)]
+pub struct HostRefusal {
+    /// Stable code; the UI shows it next to its error message.
+    pub code: &'static str,
+    /// For the log.
+    pub message: String,
+}
+
+impl HostRefusal {
+    fn unsupported(message: String) -> Self {
+        Self {
+            code: "unsupported_host",
+            message,
+        }
+    }
+}
+
+impl From<HostRefusal> for String {
+    fn from(refusal: HostRefusal) -> Self {
+        refusal.message
+    }
+}
+
 /// The asset this host can download **and run**: a catalog entry for
-/// `std::env::consts::{OS, ARCH}` whose glibc floor the running glibc meets.
-/// Returns `Err` with a descriptive message otherwise.
+/// `std::env::consts::{OS, ARCH}` whose glibc floor the running glibc meets,
+/// and on Linux only with `libgomp.so.1` installed.
 ///
 /// Gates two things: the download of a missing binary
-/// (`LlmAssetManager::ensure_server_binary`, as `unsupported_host`) and every
-/// start of a real one (`RealServerRuntime::spawn`, as `start_failed`). Only
-/// glibc is checked, no other library the archive needs from the system.
+/// (`LlmAssetManager::ensure_server_binary`, with the refusal's code) and every
+/// start of a real one (`RealServerRuntime::spawn`, as `start_failed`). The
+/// Linux archives also need OpenSSL 3 from the system, which is not checked:
+/// see [`has_libgomp`].
 ///
-/// TODO(later): tell the user why (the UI shows a generic error), and check for
-/// `libgomp.so.1`, which the Linux archives also need (docs/LATER.md, "Linux
-/// plan — Phase 2 notes").
-pub fn host_asset() -> Result<&'static ServerBinaryAsset, String> {
+/// TODO(later): tell the user why in a sentence, not only by the code
+/// (docs/LATER.md, "Linux plan — Phase 2 notes").
+pub fn host_asset() -> Result<&'static ServerBinaryAsset, HostRefusal> {
     asset_for(
         std::env::consts::OS,
         std::env::consts::ARCH,
         running_glibc().as_deref(),
+        has_libgomp(),
     )
 }
 
-/// [`host_asset`] for a given host; `glibc` is `None` when unknown.
+/// [`host_asset`] for a given host; `glibc` is `None` when unknown. `libgomp`
+/// counts on Linux only.
 pub(crate) fn asset_for(
     os: &str,
     arch: &str,
     glibc: Option<&str>,
-) -> Result<&'static ServerBinaryAsset, String> {
-    let asset = find_asset(os, arch)
-        .ok_or_else(|| format!("no llama-server asset for os={os} arch={arch}"))?;
+    libgomp: bool,
+) -> Result<&'static ServerBinaryAsset, HostRefusal> {
+    let asset = find_asset(os, arch).ok_or_else(|| {
+        HostRefusal::unsupported(format!("no llama-server asset for os={os} arch={arch}"))
+    })?;
     match asset.min_glibc {
-        Some(floor) if !glibc.is_some_and(|v| glibc_at_least(v, floor)) => Err(format!(
-            "llama-server for {os}/{arch} needs glibc {}.{}, this host has {}",
-            floor.0,
-            floor.1,
-            glibc.unwrap_or("an unknown one")
-        )),
+        Some(floor) if !glibc.is_some_and(|v| glibc_at_least(v, floor)) => {
+            Err(HostRefusal::unsupported(format!(
+                "llama-server for {os}/{arch} needs glibc {}.{}, this host has {}",
+                floor.0,
+                floor.1,
+                glibc.unwrap_or("an unknown one")
+            )))
+        }
+        _ if os == "linux" && !libgomp => Err(HostRefusal {
+            // Names the package to install.
+            code: "missing_libgomp1",
+            message: "llama-server needs libgomp.so.1 (package libgomp1)".to_string(),
+        }),
         _ => Ok(asset),
     }
 }
@@ -248,6 +284,30 @@ fn running_glibc() -> Option<String> {
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 fn running_glibc() -> Option<String> {
     None
+}
+
+/// Whether the system has `libgomp.so.1`.
+///
+/// This process also searches the AppImage's own libraries, which the sidecar
+/// does not (`child_env`). So the answer is right only as long as the AppImage
+/// ships no `libgomp.so.1` (`scripts/linux/appdir-usrlib-*.txt`). It does ship
+/// OpenSSL, so the same check for `libssl.so.3` would always say yes.
+#[cfg(target_os = "linux")]
+fn has_libgomp() -> bool {
+    // SAFETY: the name is NUL-terminated, and the handle is closed only once,
+    // and only when it is not null.
+    unsafe {
+        let handle = libc::dlopen(c"libgomp.so.1".as_ptr(), libc::RTLD_LAZY);
+        !handle.is_null() && {
+            libc::dlclose(handle);
+            true
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn has_libgomp() -> bool {
+    false
 }
 
 #[cfg(test)]
@@ -402,7 +462,7 @@ mod tests {
                 a.os,
                 a.arch
             );
-            let on = |glibc: Option<&str>| asset_for(a.os, a.arch, glibc).is_ok();
+            let on = |glibc: Option<&str>| asset_for(a.os, a.arch, glibc, true).is_ok();
             let Some((major, minor)) = a.min_glibc else {
                 assert!(on(None), "{}/{} has no glibc", a.os, a.arch);
                 continue;

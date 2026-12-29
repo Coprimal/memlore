@@ -35,7 +35,7 @@
           "libasound2 | libasound2t64",
           "libheif1"
         ],
-        "recommends": ["gstreamer1.0-plugins-bad", "libheif-plugin-libde265"]
+        "recommends": ["gstreamer1.0-plugins-bad", "libheif-plugin-libde265", "libgomp1"]
       },
       "appimage": {
         "bundleMediaFramework": true
