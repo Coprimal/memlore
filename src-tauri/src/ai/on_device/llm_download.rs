@@ -918,10 +918,6 @@ mod tests {
         all(target_os = "linux", target_arch = "aarch64"),
         ignore = "no llama-server catalog asset for linux/aarch64 yet (Linux plan); see docs/LATER.md"
     )]
-    #[cfg_attr(
-        all(windows, target_arch = "aarch64"),
-        ignore = "Windows plan task 4.6"
-    )]
     async fn ensure_server_binary_extracts_and_is_idempotent() {
         let tmp = tempfile::tempdir().unwrap();
         let mgr = manager(&tmp);
@@ -1000,10 +996,6 @@ mod tests {
     #[cfg_attr(
         all(target_os = "linux", target_arch = "aarch64"),
         ignore = "no llama-server catalog asset for linux/aarch64 yet (Linux plan); see docs/LATER.md"
-    )]
-    #[cfg_attr(
-        all(windows, target_arch = "aarch64"),
-        ignore = "Windows plan task 4.6"
     )]
     async fn ensure_server_binary_error_state_and_no_binary() {
         let tmp = tempfile::tempdir().unwrap();

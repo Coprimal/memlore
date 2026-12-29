@@ -3014,9 +3014,11 @@ export interface UninstallPreview {
   skipped: string[]
   /** Total on-disk size of `paths`. */
   totalBytes: number
-  /** The application bundle, when this platform + install can remove it. */
+  /** The application bundle (macOS) or install folder (Windows), when this
+   *  platform + install can remove it. */
   appPath: string | null
-  /** `true` only when `appPath` is present and its parent is writable. */
+  /** `true` only when `appPath` is present and can be removed: a writable
+   *  parent on macOS, an uninstaller on Windows. */
   appRemovable: boolean
   platform: 'macos' | 'windows' | 'linux' | 'other'
 }

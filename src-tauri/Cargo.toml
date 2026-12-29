@@ -183,14 +183,20 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 libc = "0.2"
 
 # The MCP named pipe (`mcp::pipe_windows`): the owner-only DACL, the current
-# user's SID and the bridge's check of the pipe server's identity. Same
-# version tokio already pulls in.
+# user's SID and the bridge's check of the pipe server's identity. The CLI
+# providers' Job Object (`ai::providers::cli::runtime`). The uninstaller's
+# registry lookup and Store package check (`commands::uninstall`). Same version
+# tokio already pulls in.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Security",
   "Win32_Security_Authorization",
+  "Win32_Storage_Packaging_Appx",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_JobObjects",
   "Win32_System_Pipes",
+  "Win32_System_Registry",
   "Win32_System_Threading",
 ] }
 # One process per vault: a second launch focuses the running app (`lib.rs`).

@@ -112,6 +112,8 @@ Keep that profile identical to `src-tauri/Cargo.toml`. Why these flags are set i
 
 Each checkout builds on an external SSD: copy `.cargo/config.toml.example` to `.cargo/config.toml` (gitignored) and set its folder. Every build, `pnpm tauri build` included, then goes there, and the bundle lands at `<target-dir>/release/bundle/macos/Memlore.app`. Without that file, builds use `src-tauri/target`. See [CONTRIBUTING.md](CONTRIBUTING.md#target-on-the-external-ssd-one-folder-per-checkout).
 
+Windows targets build on the Mac into the same target folder, under `<triple>/`. Two caches sit next to it: `/Volumes/Thi2TB/cargo-target/xwin-cache` (MSVC CRT and Windows SDK) and `/Volumes/Thi2TB/cargo-target/memlore-openssl` (prebuilt OpenSSL). See [Windows development](CONTRIBUTING.md#windows-development).
+
 Optional `.env` (copy `.env.example`): [Google Drive OAuth](docs/gdrive-oauth-setup.md) and [MapKit JS](docs/mapkit-js-setup.md).
 
 ### Cross-platform development

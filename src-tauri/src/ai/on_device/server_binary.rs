@@ -19,18 +19,19 @@
 //! - Every `sha256` below is the per-asset digest published on the GitHub
 //!   release (the `digest` field on each release asset), cross-validated at
 //!   pin time by re-downloading the asset and matching `shasum -a 256` for
-//!   every platform whose CDN was reachable (3 of 4 matched byte-for-byte;
-//!   the 4th uses the published digest, which matched for the other 3).
+//!   every platform whose CDN was reachable (3 of the first 4 matched
+//!   byte-for-byte; the 4th uses the published digest, which matched for the
+//!   other 3). The Windows arm64 asset was matched the same way on 2026-12-28.
 //! - Asset names use llama.cpp's actual release naming: the macOS/Linux
 //!   builds are `.tar.gz` with a top-level `llama-b<tag>/` dir; Windows is a
 //!   flat `.zip` (`llama-server.exe` at the archive root).
 //! - Extraction strategy is encoded per-asset in [`ServerBinaryAsset::archive_member`],
-//!   which is `None` for **every** platform — all four archives are extracted
+//!   which is `None` for **every** platform — all archives are extracted
 //!   whole into `bin/{SERVER_VERSION_TAG}/`. On Windows the `llama-server.exe`
 //!   is a thin (~9 KB) launcher shim that depends on a large DLL bundle
 //!   shipped alongside it in the same flat archive (`llama-server-impl.dll`,
 //!   `llama.dll`, `ggml-base.dll`, the `ggml-cpu-*.dll` variants,
-//!   `libomp140.x86_64.dll`, `mtmd.dll`, ...). On macOS/Linux `llama-server`
+//!   `libomp140.<arch>.dll`, `mtmd.dll`, ...). On macOS/Linux `llama-server`
 //!   is likewise dynamically linked against companion shared libraries
 //!   shipped in the same archive dir (`libllama.dylib`/`.so`,
 //!   `libggml.dylib`/`.so`, `libggml-base`, `libggml-cpu`, `libmtmd`, ...).
@@ -96,8 +97,9 @@ pub struct ServerBinaryAsset {
     pub display_name: &'static str,
 }
 
-/// The full per-platform catalog, covering the four supported (os, arch)
-/// combos: macos-aarch64, macos-x86_64, windows-x86_64, linux-x86_64.
+/// The full per-platform catalog, covering the five supported (os, arch)
+/// combos: macos-aarch64, macos-x86_64, windows-x86_64, windows-aarch64,
+/// linux-x86_64.
 pub const CATALOG: &[ServerBinaryAsset] = &[
     // macOS (Apple Silicon). Archive layout: llama-b10107/{llama-server,
     // lib*.dylib}. Whole-archive extraction (with top-dir strip) — see
@@ -134,6 +136,15 @@ pub const CATALOG: &[ServerBinaryAsset] = &[
         archive_member: None,
         display_name: "Windows (x64)",
     },
+    // Windows arm64 (CPU build). Same flat zip layout as x64.
+    ServerBinaryAsset {
+        os: "windows",
+        arch: "aarch64",
+        asset_url: "https://github.com/ggml-org/llama.cpp/releases/download/b10107/llama-b10107-bin-win-cpu-arm64.zip",
+        sha256: "5fc3757d28de88902665091c27d34011fa4fe569d7b57b19fcc9c3431bb02a06",
+        archive_member: None,
+        display_name: "Windows (ARM64)",
+    },
     // Linux x64 (Ubuntu CPU build). Same tar.gz layout as macOS.
     ServerBinaryAsset {
         os: "linux",
@@ -154,7 +165,7 @@ pub fn find_asset(os: &str, arch: &str) -> Option<&'static ServerBinaryAsset> {
 
 /// Resolve the catalog asset for the **current host** (`std::env::consts::OS`
 /// / `ARCH`). Returns `Err` with a descriptive message when the host isn't one
-/// of the four supported combos.
+/// of the supported combos.
 pub fn current_platform_asset() -> Result<&'static ServerBinaryAsset, String> {
     match find_asset(std::env::consts::OS, std::env::consts::ARCH) {
         Some(a) => Ok(a),
@@ -170,11 +181,12 @@ pub fn current_platform_asset() -> Result<&'static ServerBinaryAsset, String> {
 mod tests {
     use super::*;
 
-    /// The four (os, arch) combos this catalog must cover.
+    /// The (os, arch) combos this catalog must cover.
     const EXPECTED_COMBOS: &[(&str, &str)] = &[
         ("macos", "aarch64"),
         ("macos", "x86_64"),
         ("windows", "x86_64"),
+        ("windows", "aarch64"),
         ("linux", "x86_64"),
     ];
 
@@ -241,7 +253,7 @@ mod tests {
 
     #[test]
     fn every_asset_uses_whole_archive_extraction() {
-        // All four platforms extract the whole archive — macOS/Linux
+        // All platforms extract the whole archive — macOS/Linux
         // `llama-server` is dynamically linked against companion .dylib/.so
         // libraries shipped in the same archive, exactly like Windows'
         // llama-server.exe + DLL bundle. archive_member must be None

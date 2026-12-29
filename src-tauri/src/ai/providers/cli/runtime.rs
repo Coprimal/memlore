@@ -5,13 +5,15 @@
 //! 1. **`resolve_binary`** — find a CLI binary on PATH or in well-known
 //!    install prefixes. Tauri apps launched from Finder on macOS inherit
 //!    a sparse PATH that misses Homebrew / nvm, so a `which`-only lookup
-//!    is not enough.
+//!    is not enough. On Windows an npm `.cmd` shim is resolved to the
+//!    program it starts (`windows_shim`): a batch file is never spawned.
 //! 2. **`spawn_jsonl`** — spawn a configured `tokio::process::Command`,
 //!    pump its stdout as line-delimited JSON into a caller-supplied
 //!    event handler, honour a `CancellationToken` (explicit
 //!    `start_kill` — `Drop` on `Child` does NOT kill on Unix), and
 //!    surface stderr only on non-zero exit.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
@@ -32,32 +34,158 @@ const STDERR_CAP_BYTES: usize = 16 * 1024;
 /// the read-end open indefinitely.
 const STDERR_DRAIN_GRACE: Duration = Duration::from_millis(100);
 
+/// A CLI ready to spawn: the program, and the arguments that must come before
+/// the caller's. Only [`resolve_binary`] makes one in production, so no caller
+/// can start a Windows batch file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliBinary {
+    /// The file found on disk, for display (a `.cmd` shim on Windows).
+    found: PathBuf,
+    program: PathBuf,
+    prefix_args: Vec<OsString>,
+}
+
+impl CliBinary {
+    /// The file the CLI was found at, to show to the user.
+    pub fn found(&self) -> &std::path::Path {
+        &self.found
+    }
+
+    /// A command that starts the CLI. Add the CLI's own arguments to it.
+    pub fn command(&self) -> Command {
+        let mut cmd = Command::new(&self.program);
+        cmd.args(&self.prefix_args);
+        // The app has no console, so Windows would open one for the child.
+        #[cfg(windows)]
+        cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        cmd
+    }
+
+    #[cfg(not(windows))]
+    fn from_file(found: PathBuf) -> Result<Self, AiError> {
+        Ok(Self {
+            program: found.clone(),
+            found,
+            prefix_args: Vec::new(),
+        })
+    }
+
+    /// An `.exe` runs as it is; a `.cmd` or `.bat` runs as the program its npm
+    /// shim names. Everything else is refused.
+    #[cfg(windows)]
+    fn from_file(found: PathBuf) -> Result<Self, AiError> {
+        let resolved = if !found.is_absolute() {
+            None
+        } else if has_extension(&found, &["exe"]) {
+            Some((found.clone(), Vec::new()))
+        } else if has_extension(&found, &["cmd", "bat"]) {
+            super::windows_shim::resolve(&found, find_node)
+        } else {
+            None
+        };
+        match resolved {
+            Some((program, prefix_args)) => Ok(Self {
+                found,
+                program,
+                prefix_args,
+            }),
+            None => Err(AiError::ProviderUnsupported(format!(
+                "Memlore cannot run {} safely: it is not an .exe or an npm shim Memlore knows. \
+                 Install the CLI with npm 7 or newer, or put the folder of its .exe on PATH.",
+                found.display()
+            ))),
+        }
+    }
+
+    /// Test constructor: `path` run as it is.
+    #[cfg(all(test, unix))]
+    pub fn direct(path: PathBuf) -> Self {
+        Self::from_file(path).expect("any file is accepted on unix")
+    }
+
+    /// Test constructor: `program` run with `prefix_args` first.
+    #[cfg(test)]
+    pub fn with_prefix_args(program: PathBuf, prefix_args: Vec<OsString>) -> Self {
+        Self {
+            found: program.clone(),
+            program,
+            prefix_args,
+        }
+    }
+}
+
 /// Find a CLI binary by name. Search order:
-/// 1. `which::which(name)` — honours the inherited `PATH`.
+/// 1. The inherited `PATH`.
 /// 2. A curated list of well-known install prefixes (Homebrew, cargo,
 ///    nvm latest, volta, npm-global, …). Picks the first that exists
 ///    AND is executable.
 ///
+/// On Windows a file that cannot be run safely is skipped, so an `.exe` later
+/// in the search still wins; when nothing else is found, its refusal is the
+/// error (`AiError::ProviderUnsupported`).
+///
 /// On failure, the error message lists every path we tried so the user
 /// can copy a hint into the bug report.
-pub fn resolve_binary(name: &str) -> Result<PathBuf, AiError> {
-    if let Ok(p) = which::which(name) {
-        return Ok(p);
-    }
-    let mut tried: Vec<String> = Vec::new();
-    for prefix in well_known_prefixes() {
-        let candidate = prefix.join(name);
-        tried.push(candidate.display().to_string());
-        if is_executable(&candidate) {
-            return Ok(candidate);
+pub fn resolve_binary(name: &str) -> Result<CliBinary, AiError> {
+    let in_prefixes = prefix_candidates(name);
+    let mut refused = None;
+    let on_path = which::which_all(name).into_iter().flatten();
+    for found in on_path.chain(in_prefixes.iter().filter(|p| is_executable(p)).cloned()) {
+        match CliBinary::from_file(found) {
+            Ok(binary) => return Ok(binary),
+            Err(e) => {
+                refused.get_or_insert(e);
+            }
         }
     }
+    if let Some(e) = refused {
+        return Err(e);
+    }
+    let tried: Vec<String> = in_prefixes
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
     Err(AiError::ProviderError(format!(
         "binary '{name}' not found on PATH or in standard install prefixes. Tried: {}",
         tried.join(", ")
     )))
 }
 
+/// Where `name` may sit in the well-known prefixes.
+#[cfg(not(windows))]
+fn prefix_candidates(name: &str) -> Vec<PathBuf> {
+    well_known_prefixes()
+        .into_iter()
+        .map(|prefix| prefix.join(name))
+        .collect()
+}
+
+/// Where `name` may sit in the well-known prefixes. Never the bare name: npm
+/// writes a shell script there.
+#[cfg(windows)]
+fn prefix_candidates(name: &str) -> Vec<PathBuf> {
+    well_known_prefixes()
+        .into_iter()
+        .flat_map(|prefix| ["exe", "cmd"].map(|ext| prefix.join(format!("{name}.{ext}"))))
+        .collect()
+}
+
+#[cfg(windows)]
+fn has_extension(path: &std::path::Path, exts: &[&str]) -> bool {
+    path.extension()
+        .is_some_and(|e| exts.iter().any(|ext| e.eq_ignore_ascii_case(ext)))
+}
+
+/// The `node.exe` on the PATH, for an npm shim with none next to it.
+#[cfg(windows)]
+fn find_node() -> Option<PathBuf> {
+    which::which_all("node")
+        .into_iter()
+        .flatten()
+        .find(|p| p.is_absolute() && has_extension(p, &["exe"]))
+}
+
+#[cfg(not(windows))]
 fn well_known_prefixes() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = vec![
         PathBuf::from("/opt/homebrew/bin"),
@@ -82,6 +210,28 @@ fn well_known_prefixes() -> Vec<PathBuf> {
     out
 }
 
+/// npm, the native Claude installer, WinGet, per-user programs, Scoop and Bun.
+/// The Unix prefixes stay out: `/usr/bin` on Windows means `\usr\bin` on the
+/// current drive, a folder any local user may create.
+#[cfg(windows)]
+fn well_known_prefixes() -> Vec<PathBuf> {
+    [
+        ("APPDATA", r"npm"),
+        ("USERPROFILE", r".local\bin"),
+        ("LOCALAPPDATA", r"Microsoft\WinGet\Links"),
+        ("LOCALAPPDATA", r"Programs"),
+        ("USERPROFILE", r"scoop\shims"),
+        ("USERPROFILE", r".bun\bin"),
+    ]
+    .into_iter()
+    .filter_map(|(var, dir)| {
+        let base = PathBuf::from(std::env::var_os(var)?);
+        base.is_absolute().then(|| base.join(dir))
+    })
+    .collect()
+}
+
+#[cfg(not(windows))]
 fn dirs_home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
@@ -89,6 +239,7 @@ fn dirs_home() -> Option<PathBuf> {
 /// Scan `~/.nvm/versions/node/*/bin` and return the highest-version dir.
 /// nvm sorts versions lexically; that breaks down across major versions
 /// (`v9` > `v10`). We split on `.` and compare numerically.
+#[cfg(not(windows))]
 fn latest_nvm_bin(home: &std::path::Path) -> Option<PathBuf> {
     let root = home.join(".nvm/versions/node");
     let entries = std::fs::read_dir(&root).ok()?;
@@ -167,13 +318,140 @@ fn kill_process_group(pid: Option<i32>, signal: libc::c_int) {
     }
 }
 
+/// What a cancel kills beside the child itself: its process group on Unix
+/// (led by this PID), its Job Object on Windows.
+#[cfg(unix)]
+type ProcessTree = Option<i32>;
+#[cfg(windows)]
+type ProcessTree = win_job::Job;
+
+/// The Job Object that holds a CLI and everything it starts (`node` starts
+/// `codex.exe`), so that a cancel leaves no orphan.
+#[cfg(windows)]
+pub(crate) mod win_job {
+    use std::io::{Error, Result};
+    use std::mem::size_of;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+    };
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
+
+    /// Dropping it closes the only handle to the job, which kills whatever
+    /// still runs in it (`KILL_ON_JOB_CLOSE`).
+    pub(crate) struct Job(OwnedHandle);
+
+    impl Job {
+        pub(crate) fn new() -> Result<Self> {
+            // SAFETY: null attributes and name are allowed; the returned handle
+            // is checked and owned here. It is not inheritable, so no child
+            // can keep the job open.
+            let job = unsafe {
+                let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if handle.is_null() {
+                    return Err(Error::last_os_error());
+                }
+                OwnedHandle::from_raw_handle(handle)
+            };
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // SAFETY: `limits` is the struct this information class takes, and
+            // its exact size is passed.
+            let ok = unsafe {
+                SetInformationJobObject(
+                    job.as_raw_handle(),
+                    JobObjectExtendedLimitInformation,
+                    (&raw const limits).cast(),
+                    size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                )
+            };
+            if ok == 0 {
+                return Err(Error::last_os_error());
+            }
+            Ok(Self(job))
+        }
+
+        /// Put a child started with `CREATE_SUSPENDED` in the job, then let it
+        /// run. Suspended until then, it cannot start a process outside the
+        /// job. On an error the child is still suspended: kill it.
+        pub(crate) fn adopt(&self, child: &tokio::process::Child) -> Result<()> {
+            let (Some(process), Some(pid)) = (child.raw_handle(), child.id()) else {
+                return Err(Error::other("the child already exited"));
+            };
+            // SAFETY: both handles are open: `self` and `child` own them.
+            if unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), process) } == 0 {
+                return Err(Error::last_os_error());
+            }
+            resume_threads(pid)
+        }
+
+        pub(super) fn terminate(&self) {
+            // SAFETY: the job handle is open. Failure is harmless: the drop
+            // closes the job, which kills its processes too.
+            unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) };
+        }
+    }
+
+    /// Resume the threads of process `pid` (one, for a suspended new process).
+    /// `Child` does not expose the main thread's handle, hence the snapshot.
+    /// The caller holds the process open, so `pid` cannot be reused.
+    fn resume_threads(pid: u32) -> Result<()> {
+        // SAFETY: a thread snapshot takes no pointer; the handle is checked and
+        // owned here.
+        let snapshot = unsafe {
+            let handle = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+            if handle == INVALID_HANDLE_VALUE {
+                return Err(Error::last_os_error());
+            }
+            OwnedHandle::from_raw_handle(handle)
+        };
+        let mut entry = THREADENTRY32 {
+            dwSize: size_of::<THREADENTRY32>() as u32,
+            ..Default::default()
+        };
+        let mut resumed = false;
+        // SAFETY: `entry` is a valid THREADENTRY32 with `dwSize` set.
+        let mut more = unsafe { Thread32First(snapshot.as_raw_handle(), &mut entry) };
+        while more != 0 {
+            if entry.th32OwnerProcessID == pid {
+                // SAFETY: the thread handle is checked, used while owned, then
+                // closed by the drop.
+                unsafe {
+                    let handle = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID);
+                    if handle.is_null() {
+                        return Err(Error::last_os_error());
+                    }
+                    let thread = OwnedHandle::from_raw_handle(handle);
+                    if ResumeThread(thread.as_raw_handle()) == u32::MAX {
+                        return Err(Error::last_os_error());
+                    }
+                }
+                resumed = true;
+            }
+            // SAFETY: as for Thread32First.
+            more = unsafe { Thread32Next(snapshot.as_raw_handle(), &mut entry) };
+        }
+        if resumed {
+            Ok(())
+        } else {
+            Err(Error::other("the child has no thread to resume"))
+        }
+    }
+}
+
 /// Cancel path shared by the read loop and the post-loop wait: kill the
-/// process group, reap the child, give the stderr drain a short grace,
+/// process tree, reap the child, give the stderr drain a short grace,
 /// stop the stdin writer, and hand back `AiError::Cancelled`.
-#[cfg_attr(not(unix), allow(unused_variables))]
 async fn cancel_child(
     child: &mut tokio::process::Child,
-    child_pid: Option<i32>,
+    tree: &ProcessTree,
     stderr_handle: Option<tokio::task::JoinHandle<Vec<u8>>>,
     writer_handle: Option<tokio::task::JoinHandle<()>>,
 ) -> AiError {
@@ -181,11 +459,14 @@ async fn cancel_child(
     // start_kill (which targets the direct PID — by now
     // the group SIGTERM has had a moment to fan out).
     #[cfg(unix)]
-    kill_process_group(child_pid, libc::SIGTERM);
+    kill_process_group(*tree, libc::SIGTERM);
+    // Every process of the job at once, the child included.
+    #[cfg(windows)]
+    tree.terminate();
     let _ = child.start_kill();
     let _ = child.wait().await;
     #[cfg(unix)]
-    kill_process_group(child_pid, libc::SIGKILL);
+    kill_process_group(*tree, libc::SIGKILL);
 
     // Give the stderr drain a short window to surface any
     // bytes already buffered, then abort. A grandchild
@@ -209,6 +490,26 @@ async fn cancel_child(
     AiError::Cancelled
 }
 
+/// Run a short CLI check to its end and collect its output. `None` when it
+/// cannot start or takes longer than `budget`. On Windows it runs in a Job
+/// Object, so nothing it started outlives this call.
+pub async fn probe_output(mut cmd: Command, budget: Duration) -> Option<std::process::Output> {
+    #[cfg(windows)]
+    let (output, _job) = {
+        use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+        cmd.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.kill_on_drop(true);
+        let job = win_job::Job::new().ok()?;
+        let child = cmd.spawn().ok()?;
+        job.adopt(&child).ok()?;
+        (child.wait_with_output(), job)
+    };
+    #[cfg(not(windows))]
+    let output = cmd.output();
+    tokio::time::timeout(budget, output).await.ok()?.ok()
+}
+
 /// Stream the stdout of a child process as line-delimited JSON.
 ///
 /// Behaviour:
@@ -227,7 +528,9 @@ async fn cancel_child(
 /// - **On Unix, the child is placed in its own process group** so a
 ///   cancel kills the whole group (including grandchildren — e.g.
 ///   `node` spawned by `claude`). `tokio::process::Child::start_kill`
-///   only signals the direct PID.
+///   only signals the direct PID. On Windows it runs in a Job Object
+///   instead, which also kills whatever is left when this function returns
+///   or its future is dropped.
 /// - On `cancel` (while reading, or while waiting for the child to
 ///   exit after the loop stopped): the process group is signalled
 ///   SIGTERM, then SIGKILL after a short grace, and the function
@@ -253,13 +556,28 @@ where
         .stderr(Stdio::piped());
     #[cfg(unix)]
     cmd.process_group(0);
+    #[cfg(windows)]
+    let tree: ProcessTree = {
+        use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+        cmd.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
+        win_job::Job::new()
+            .map_err(|e| AiError::ProviderError(format!("failed to create a job object: {e}")))?
+    };
     let mut child = cmd
         .spawn()
         .map_err(|e| AiError::ProviderError(format!("failed to spawn CLI: {e}")))?;
 
     // PID captured pre-wait so we can signal the process group on
     // cancel even after a partial reap.
-    let child_pid: Option<i32> = child.id().map(|p| p as i32);
+    #[cfg(unix)]
+    let tree: ProcessTree = child.id().map(|p| p as i32);
+    #[cfg(windows)]
+    if let Err(e) = tree.adopt(&child) {
+        let _ = child.kill().await;
+        return Err(AiError::ProviderError(format!(
+            "failed to put the CLI in a job object: {e}"
+        )));
+    }
 
     // Spawn the stdin writer in the background so the parent can start
     // reading stdout immediately. Writer drops its end of the pipe on
@@ -315,7 +633,7 @@ where
         tokio::select! {
             biased;
             _ = cancel.cancelled() => {
-                return Err(cancel_child(&mut child, child_pid, stderr_handle, writer_handle).await);
+                return Err(cancel_child(&mut child, &tree, stderr_handle, writer_handle).await);
             }
             line = reader.next_line() => {
                 match line {
@@ -364,10 +682,14 @@ where
         res = child.wait() => Some(res),
     };
     drain_handle.abort();
+    // The CLI is done. A process it left behind may hold the stderr pipe, and
+    // the read below would wait for it.
+    #[cfg(windows)]
+    tree.terminate();
     let exit = match waited {
         Some(res) => res.map_err(|e| AiError::ProviderError(format!("wait failed: {e}")))?,
         None => {
-            return Err(cancel_child(&mut child, child_pid, stderr_handle, writer_handle).await);
+            return Err(cancel_child(&mut child, &tree, stderr_handle, writer_handle).await);
         }
     };
 
@@ -402,7 +724,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
+    use crate::ai::providers::cli::test_stub;
     use std::time::Duration;
 
     // Not `-lc`: a login shell sources the user's profile (e.g. a conda
@@ -423,7 +745,8 @@ mod tests {
             other => panic!("unexpected error variant: {other:?}"),
         };
         assert!(msg.contains("definitely-not-a-real-binary-zzz"));
-        assert!(msg.contains("/opt/homebrew/bin") || msg.contains("/usr/local/bin"));
+        let prefix = well_known_prefixes().remove(0);
+        assert!(msg.contains(&prefix.display().to_string()), "{msg}");
     }
 
     #[cfg(unix)]
@@ -431,7 +754,10 @@ mod tests {
     fn resolve_binary_finds_bash() {
         // bash is virtually guaranteed on dev machines and CI.
         let p = resolve_binary("bash").expect("bash must be resolvable");
-        assert!(p.is_absolute(), "resolved path must be absolute: {p:?}");
+        assert!(
+            p.found().is_absolute(),
+            "resolved path must be absolute: {p:?}"
+        );
     }
 
     #[cfg(unix)]
@@ -480,12 +806,11 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn spawn_jsonl_cancellation_kills_child() {
-        let mut cmd = bash();
         // Emit one event then sleep — cancel should fire mid-sleep.
-        cmd.arg(r#"printf '{"a":1}\n'; sleep 30"#);
+        let stub = test_stub::Stub::new(&[r#"out {"a":1}"#, "sleep 30000"]);
+        let cmd = stub.binary.command();
         let cancel = CancellationToken::new();
         let cancel_clone = cancel.clone();
         let received_one = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -761,11 +1086,162 @@ mod tests {
         );
     }
 
+    /// The same guarantee on Windows, where the Job Object gives it: also when
+    /// the future is dropped instead of cancelled.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn spawn_jsonl_kills_grandchild_on_cancel_and_on_drop() {
+        for drop_it in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let marker = tmp.path().join("grandchild-alive");
+            let grandchild =
+                test_stub::Stub::new(&["sleep 4000", &format!("touch {}", marker.display())]);
+            let stub = test_stub::Stub::new(&[
+                &format!("spawn {}", grandchild.script().display()),
+                r#"out {"ready":true}"#,
+                "sleep 30000",
+            ]);
+            let cancel = CancellationToken::new();
+            let ready = std::sync::Arc::new(tokio::sync::Notify::new());
+            let ready_tx = ready.clone();
+            let run = tokio::spawn(spawn_jsonl(
+                stub.binary.command(),
+                None,
+                move |_v| {
+                    ready_tx.notify_one();
+                    Ok(true)
+                },
+                cancel.clone(),
+            ));
+            tokio::time::timeout(Duration::from_secs(20), ready.notified())
+                .await
+                .expect("the stub must start its grandchild");
+            if drop_it {
+                run.abort();
+                assert!(run.await.unwrap_err().is_cancelled());
+            } else {
+                cancel.cancel();
+                let result = tokio::time::timeout(Duration::from_secs(8), run).await;
+                assert!(matches!(result, Ok(Ok(Err(AiError::Cancelled)))));
+            }
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            assert!(!marker.exists(), "grandchild survived (drop: {drop_it})");
+        }
+    }
+
+    /// Regression: a process the CLI leaves behind holds the stderr pipe.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn spawn_jsonl_does_not_wait_for_a_leftover_process() {
+        let leftover = test_stub::Stub::new(&["sleep 30000"]);
+        let stub = test_stub::Stub::new(&[
+            &format!("spawn {}", leftover.script().display()),
+            r#"out {"done":true}"#,
+        ]);
+        let run = spawn_jsonl(
+            stub.binary.command(),
+            None,
+            |_v| Ok(false),
+            CancellationToken::new(),
+        );
+        let result = tokio::time::timeout(Duration::from_secs(15), run).await;
+        assert!(matches!(result, Ok(Ok(()))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn probe_output_returns_the_output_or_gives_up() {
+        let stub = test_stub::Stub::new(&["out 1.2.3"]);
+        let out = probe_output(stub.binary.command(), Duration::from_secs(15))
+            .await
+            .expect("the probe must run");
+        assert!(out.status.success());
+        assert!(String::from_utf8_lossy(&out.stdout).contains("1.2.3"));
+
+        let stub = test_stub::Stub::new(&["sleep 30000"]);
+        let mut hung = stub.binary.command();
+        hung.kill_on_drop(true);
+        assert!(probe_output(hung, Duration::from_millis(300))
+            .await
+            .is_none());
+    }
+
+    /// The probe starts `node`, which starts `codex.exe`: a timeout ends both.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn probe_output_timeout_kills_the_whole_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = tmp.path().join("grandchild-alive");
+        let grandchild =
+            test_stub::Stub::new(&["sleep 6000", &format!("touch {}", marker.display())]);
+        let stub = test_stub::Stub::new(&[
+            &format!("spawn {}", grandchild.script().display()),
+            "sleep 30000",
+        ]);
+        let out = probe_output(stub.binary.command(), Duration::from_secs(3)).await;
+        assert!(out.is_none());
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        assert!(!marker.exists(), "the grandchild survived the timeout");
+    }
+
+    /// Security (CVE-2024-24576 class): what a user types reaches the CLI as
+    /// one argument, whatever it holds.
+    #[tokio::test]
+    async fn a_hostile_argument_arrives_as_one_argv() {
+        let hostile = [r#"" & calc"#, r#"%PATH% ^& calc | "x\" "#, "a\nb", r"tail\"];
+        let stub = test_stub::Stub::new(&["args"]);
+        let mut cmd = stub.binary.command();
+        cmd.args(hostile);
+        let mut got = Value::Null;
+        spawn_jsonl(
+            cmd,
+            None,
+            |v| {
+                got = v;
+                Ok(true)
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(got, serde_json::json!(hostile));
+    }
+
+    /// Security: a batch file is never the program, with or without arguments.
+    #[cfg(windows)]
+    #[test]
+    fn a_batch_file_is_never_the_program() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["codex.cmd", "codex.CMD", "codex.bat", "codex.ps1", "codex"] {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, "@echo off\r\necho hi %*\r\n").unwrap();
+            let err = CliBinary::from_file(path).expect_err(name);
+            assert!(
+                matches!(&err, AiError::ProviderUnsupported(m) if m.contains("not an .exe or an npm shim")),
+                "{name}: {err:?}"
+            );
+        }
+        assert!(CliBinary::from_file(PathBuf::from("codex.exe")).is_err());
+        assert!(CliBinary::from_file(tmp.path().join("codex.EXE")).is_ok());
+    }
+
     #[test]
     fn augmented_path_prepends_well_known_prefixes() {
         let p = augmented_path();
         let entries: Vec<PathBuf> = std::env::split_paths(&p).collect();
-        assert!(entries.contains(&PathBuf::from("/opt/homebrew/bin")));
-        assert!(entries.contains(&PathBuf::from("/usr/local/bin")));
+        #[cfg(not(windows))]
+        let expected = ["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from);
+        #[cfg(windows)]
+        let expected = {
+            let dir = |var: &str| PathBuf::from(std::env::var_os(var).unwrap());
+            [
+                dir("APPDATA").join(r"npm"),
+                dir("USERPROFILE").join(r".local\bin"),
+                dir("LOCALAPPDATA").join(r"Microsoft\WinGet\Links"),
+                dir("LOCALAPPDATA").join(r"Programs"),
+                dir("USERPROFILE").join(r"scoop\shims"),
+                dir("USERPROFILE").join(r".bun\bin"),
+            ]
+        };
+        assert_eq!(entries[..expected.len()], expected);
     }
 }

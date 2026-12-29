@@ -12,12 +12,10 @@
 //! `gpt-5.5` is unavailable to ChatGPT-account users — pass `--model`
 //! explicitly).
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde_json::Value;
-use tokio::process::Command;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
@@ -25,7 +23,7 @@ use crate::ai::error::AiError;
 use crate::ai::provider::{AIProvider, ChatOpts, EndpointClass, Message};
 use crate::ai::providers::cli::{
     prompt::{build_prompt, fold_system_into_body},
-    runtime::{resolve_binary, spawn_jsonl},
+    runtime::{resolve_binary, spawn_jsonl, CliBinary},
 };
 
 pub use crate::ai::provider_ids::CODEX_CLI_ID as PROVIDER_ID;
@@ -36,7 +34,7 @@ pub use crate::ai::provider_ids::CODEX_CLI_ID as PROVIDER_ID;
 pub struct CodexCliProvider {
     chat_model: String,
     concurrency: Arc<Semaphore>,
-    binary_override: Option<PathBuf>,
+    binary_override: Option<CliBinary>,
 }
 
 impl CodexCliProvider {
@@ -49,17 +47,17 @@ impl CodexCliProvider {
     }
 
     #[cfg(test)]
-    pub fn with_binary(chat_model: impl Into<String>, path: PathBuf) -> Self {
+    pub fn with_binary(chat_model: impl Into<String>, binary: CliBinary) -> Self {
         Self {
             chat_model: chat_model.into(),
             concurrency: Arc::new(Semaphore::new(1)),
-            binary_override: Some(path),
+            binary_override: Some(binary),
         }
     }
 
-    fn resolve_binary(&self) -> Result<PathBuf, AiError> {
-        if let Some(p) = &self.binary_override {
-            return Ok(p.clone());
+    fn resolve_binary(&self) -> Result<CliBinary, AiError> {
+        if let Some(b) = &self.binary_override {
+            return Ok(b.clone());
         }
         resolve_binary("codex")
     }
@@ -166,7 +164,7 @@ impl AIProvider for CodexCliProvider {
         })?;
         let last_message_path = last_message_file.path().to_path_buf();
 
-        let mut cmd = Command::new(binary);
+        let mut cmd = binary.command();
         cmd.arg("exec")
             .arg("--json")
             .arg("--skip-git-repo-check")
@@ -179,6 +177,8 @@ impl AIProvider for CodexCliProvider {
             .arg(&model)
             .arg("--output-last-message")
             .arg(&last_message_path)
+            // TODO(later): a prompt over Windows' 32,767-character command line
+            // fails to spawn; see docs/LATER.md, "Windows plan — Phase 4 notes".
             .arg(&prompt_arg);
 
         // Codex 0.122 emits the full reply as a single `item.completed`
@@ -448,7 +448,7 @@ mod tests {
         tmp: &tempfile::TempDir,
         stdout_lines: &[&str],
         last_message_text: Option<&str>,
-    ) -> PathBuf {
+    ) -> CliBinary {
         let path = tmp.path().join("codex-stub");
         let mut f = std::fs::File::create(&path).unwrap();
         writeln!(f, "#!/bin/bash").unwrap();
@@ -479,10 +479,24 @@ done"#
         let mut perms = std::fs::metadata(&path).unwrap().permissions();
         perms.set_mode(0o755);
         std::fs::set_permissions(&path, perms).unwrap();
-        path
+        CliBinary::direct(path)
     }
 
-    #[cfg(unix)]
+    #[cfg(windows)]
+    fn write_codex_stub(
+        tmp: &tempfile::TempDir,
+        stdout_lines: &[&str],
+        last_message_text: Option<&str>,
+    ) -> CliBinary {
+        let steps: Vec<String> = last_message_text
+            .map(|text| format!("last-message {text}"))
+            .into_iter()
+            .chain(stdout_lines.iter().map(|l| format!("out {l}")))
+            .collect();
+        let steps: Vec<&str> = steps.iter().map(String::as_str).collect();
+        crate::ai::providers::cli::test_stub::write(tmp.path(), &steps)
+    }
+
     #[tokio::test]
     async fn chat_forwards_agent_message_text() {
         let tmp = tempfile::tempdir().unwrap();
@@ -504,7 +518,6 @@ done"#
         assert_eq!(out, "hello from codex");
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn chat_falls_back_to_output_file_when_no_agent_message() {
         let tmp = tempfile::tempdir().unwrap();
@@ -525,7 +538,6 @@ done"#
         assert_eq!(out, "fallback answer from file");
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn chat_surfaces_auth_failure_with_friendly_message() {
         let tmp = tempfile::tempdir().unwrap();
@@ -551,7 +563,6 @@ done"#
         }
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn chat_surfaces_model_unavailable_with_hint() {
         let tmp = tempfile::tempdir().unwrap();
@@ -575,7 +586,6 @@ done"#
         }
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn chat_ignores_unknown_top_level_event_types() {
         // Defensive parser: unknown top-level event types must not
@@ -605,7 +615,6 @@ done"#
     /// item.completed surfaces anyway (MCP server in user config,
     /// model hallucinating an unsandboxed call, schema drift), the
     /// provider must abort rather than silently relay the answer.
-    #[cfg(unix)]
     #[tokio::test]
     async fn chat_aborts_when_cli_emits_command_executed_item() {
         let tmp = tempfile::tempdir().unwrap();
@@ -633,7 +642,6 @@ done"#
         }
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn chat_aborts_when_cli_emits_mcp_tool_call_item() {
         let tmp = tempfile::tempdir().unwrap();
@@ -658,7 +666,6 @@ done"#
     /// Empty reply on a clean stream must surface as a typed error
     /// so the UI doesn't show a blank assistant message with no
     /// explanation.
-    #[cfg(unix)]
     #[tokio::test]
     async fn chat_errors_on_empty_reply() {
         let tmp = tempfile::tempdir().unwrap();
@@ -686,7 +693,6 @@ done"#
 
     /// turn.completed with status=failed must surface as a fatal,
     /// not be treated as clean.
-    #[cfg(unix)]
     #[tokio::test]
     async fn chat_surfaces_failed_turn_completed() {
         let tmp = tempfile::tempdir().unwrap();

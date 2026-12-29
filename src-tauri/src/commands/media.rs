@@ -1673,11 +1673,13 @@ fn validate_export_dest_path(dest_path: &str) -> Result<(), String> {
     if dest_path.is_empty() {
         return Err("INVALID_DEST_PATH: destination path must not be empty".to_string());
     }
-    if !dest_path.starts_with('/') || dest_path.starts_with("~/") {
+    if !Path::new(dest_path).is_absolute() {
         return Err(format!(
             "INVALID_DEST_PATH: destination path must be absolute: {dest_path}"
         ));
     }
+    #[cfg(windows)]
+    check_windows_folder(dest_path, &windows_user_folders(|p| Some(p.to_owned()))?)?;
 
     // 2. Reject known-sensitive system paths (case-insensitive prefix match).
     let lower = dest_path.to_lowercase();
@@ -1742,7 +1744,195 @@ fn validate_export_dest_path(dest_path: &str) -> Result<(), String> {
         ));
     }
 
+    // 6. Windows: check where the parent really is. Junctions, `subst` drives
+    //    and 8.3 short names (`C:\PROGRA~1`) hide a denied folder from step 1.
+    #[cfg(windows)]
+    {
+        let real = std::fs::canonicalize(parent).map_err(|e| {
+            format!("INVALID_DEST_PATH: cannot resolve the destination's folder: {e}")
+        })?;
+        // Resolve the user's folders the same way, so that both sides of the
+        // comparison are real paths. One that does not exist holds nothing.
+        let folders = windows_user_folders(|p| std::fs::canonicalize(p).ok())?;
+        check_windows_resolved_parent(&real.to_string_lossy(), &folders)?;
+    }
+
     Ok(())
+}
+
+/// The user folders [`check_windows_folder`] protects, as cleaned-up names.
+#[cfg(any(windows, test))]
+struct WindowsUserFolders {
+    profile: Vec<String>,
+    /// `%APPDATA%` and `%LOCALAPPDATA%`: an administrator can move them out of
+    /// the profile.
+    app_data: Vec<Vec<String>>,
+}
+
+/// Fails closed: without a profile folder, nothing can be exported.
+#[cfg(windows)]
+fn windows_user_folders(
+    resolve: impl Fn(&Path) -> Option<PathBuf>,
+) -> Result<WindowsUserFolders, String> {
+    let names = |var: &str| {
+        let real = resolve(Path::new(&std::env::var_os(var)?))?;
+        let names = windows_names(&real.to_string_lossy());
+        (!names.is_empty()).then_some(names)
+    };
+    Ok(WindowsUserFolders {
+        profile: names("USERPROFILE")
+            .ok_or("INVALID_DEST_PATH: cannot find the user's profile folder")?,
+        app_data: ["APPDATA", "LOCALAPPDATA"]
+            .into_iter()
+            .filter_map(names)
+            .collect(),
+    })
+}
+
+/// The folder names of a path as Win32 compares them, without its drive or
+/// `\\?\` prefix. A share path keeps its share: `\\server\Users\x` is `users\x`.
+#[cfg(any(windows, test))]
+fn windows_names(path: &str) -> Vec<String> {
+    let path = path.replace('/', "\\").to_lowercase();
+    let path = path.strip_prefix(r"\\?\").unwrap_or(&path);
+    let rest = match path.strip_prefix(r"unc\").or(path.strip_prefix(r"\\")) {
+        Some(share) => share.split_once('\\').map_or("", |(_server, rest)| rest),
+        None => path.split_once(":\\").map_or("", |(_drive, rest)| rest),
+    };
+    rest.split('\\')
+        .map(|part| part.trim_end_matches(['.', ' ']).to_owned())
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
+/// Windows: a stored file is saved under its own extension (`report.pdf` as
+/// `*.pdf`), so that an export never turns stored bytes into a program, a
+/// script or a shortcut. Pure text, so its test also runs on macOS and Linux.
+// TODO(later): Rust-owned save dialogs replace this stopgap, see docs/LATER.md
+// ("Windows plan — Phase 4 notes").
+#[cfg(any(windows, test))]
+fn check_windows_dest_extension(dest_path: &str, file_name: &str) -> Result<(), String> {
+    fn ext(name: &str) -> &str {
+        name.rsplit_once('.').map_or("", |(_, ext)| ext)
+    }
+    let dest_names = windows_names(dest_path);
+    let dest_name = dest_names.last().map_or("", String::as_str);
+    let stored_name = file_name.trim_end_matches(['.', ' ']).to_lowercase();
+    if ext(dest_name) == ext(&stored_name) {
+        Ok(())
+    } else {
+        Err(format!(
+            "INVALID_DEST_PATH: destination must keep the file's extension: {dest_path}"
+        ))
+    }
+}
+
+/// Only a plain `<drive>:\…` path passes. Win32 reads `/` as `\`, ignores case
+/// and drops trailing dots and spaces, so the denylist compares names after
+/// the same clean-up.
+#[cfg(any(windows, test))]
+fn check_windows_folder(dest_path: &str, folders: &WindowsUserFolders) -> Result<(), String> {
+    let refuse = |why: &str| Err(format!("INVALID_DEST_PATH: destination {why}: {dest_path}"));
+
+    let path = dest_path.replace('/', "\\").to_lowercase();
+    // `\\server\share`, `\\.\device` and `\\?\verbatim`.
+    if path.starts_with("\\\\") {
+        return refuse("must not be a network, device or verbatim path");
+    }
+    let rest = match path.split_once(":\\") {
+        Some((drive, rest)) if drive.len() == 1 && drive.as_bytes()[0].is_ascii_lowercase() => rest,
+        _ => return refuse("path must be absolute"),
+    };
+    // A second `:` names an NTFS stream; the rest cannot be in a file name.
+    if rest.contains(|c: char| c.is_control() || r#":"<>|?*"#.contains(c)) {
+        return refuse("has a character Windows does not allow in file names");
+    }
+
+    let mut names = Vec::new();
+    for part in rest.split('\\') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        let name = part.trim_end_matches(['.', ' ']);
+        // `..`, and names Win32 may read as one (`.. `, `...`).
+        if name.is_empty() {
+            return refuse("must not contain `..`");
+        }
+        if crate::import_apple_journal::is_windows_reserved_device_name(name) {
+            return refuse("uses a Windows device name");
+        }
+        names.push(name);
+    }
+
+    if matches!(
+        names.first(),
+        Some(
+            &("windows"
+                | "program files"
+                | "program files (x86)"
+                | "program files (arm)"
+                | "programdata")
+        )
+    ) {
+        return refuse("is inside a protected system path");
+    }
+    let denied: [&[&str]; 5] = [
+        &["start menu", "programs", "startup"],
+        &["appdata", "roaming", "microsoft", "credentials"],
+        &["appdata", "roaming", "microsoft", "protect"],
+        &[".ssh"],
+        &[".aws"],
+    ];
+    if denied
+        .iter()
+        .any(|dirs| names.windows(dirs.len()).any(|w| w == *dirs))
+    {
+        return refuse("is inside a protected home directory path");
+    }
+
+    // Where Memlore and other apps keep programs, credentials and settings, and
+    // where `resolve_binary` looks for the CLIs: AppData, Scoop and the dot
+    // folders (`.local`, `.bun`, `.claude`, …) of a profile.
+    let below = |root: &[String]| {
+        (names.len() >= root.len() && root.iter().zip(&names).all(|(r, n)| r == n))
+            .then(|| &names[root.len()..])
+    };
+    let in_profile = below(&folders.profile)
+        // Any other user's profile, also through the `Users` share.
+        .or_else(|| (names.first() == Some(&"users")).then(|| names.get(2..).unwrap_or(&[])));
+    let private = in_profile
+        .and_then(|rest| rest.first())
+        .is_some_and(|name| name.starts_with('.') || matches!(*name, "appdata" | "scoop"))
+        || folders.app_data.iter().any(|root| below(root).is_some())
+        || names
+            .windows(2)
+            .any(|w| w[0] == "appdata" && matches!(w[1], "local" | "locallow" | "roaming"));
+    if private {
+        return refuse("is inside a protected home directory path");
+    }
+    Ok(())
+}
+
+/// [`check_windows_folder`] for `std::fs::canonicalize`'s output, a verbatim
+/// path. A folder on a mapped network drive resolves to `\\?\UNC\<server>\<share>\…`.
+/// The user mapped that drive, so it passes, unless the path in the share is a
+/// denied one (a drive can be mapped to `\\localhost\C$` or `\\localhost\Users`).
+#[cfg(any(windows, test))]
+fn check_windows_resolved_parent(real: &str, folders: &WindowsUserFolders) -> Result<(), String> {
+    match real.strip_prefix(r"\\?\") {
+        Some(rest) => match rest.strip_prefix(r"UNC\") {
+            Some(unc) => {
+                let from_share = unc.split_once('\\').map_or("", |(_server, rest)| rest);
+                let in_share = from_share
+                    .split_once('\\')
+                    .map_or("", |(_share, rest)| rest);
+                check_windows_folder(&format!(r"C:\{from_share}"), folders)?;
+                check_windows_folder(&format!(r"C:\{in_share}"), folders)
+            }
+            None => check_windows_folder(rest, folders),
+        },
+        None => check_windows_folder(real, folders),
+    }
 }
 
 /// Inner (testable) implementation for `export_media_to_path`.  Takes a direct
@@ -1758,6 +1948,8 @@ fn export_media_to_path_inner(
     let media = crate::db::get_media(conn, media_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Media not found: {media_id}"))?;
+    #[cfg(windows)]
+    check_windows_dest_extension(dest_path, &media.file_name)?;
     if media.storage_path.is_empty() || !Path::new(&media.storage_path).exists() {
         return Err(format!("Media file not cached locally: {media_id}"));
     }
@@ -4114,11 +4306,16 @@ mod tests {
         (media.id, src_file)
     }
 
+    fn home_dir() -> String {
+        let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        std::env::var(var).expect("the home variable must be set")
+    }
+
     /// Create a temporary directory rooted under $HOME so the dest path is
     /// not inside a system-sensitive location (macOS TempDir resolves to
     /// /var/folders/… which is blocked by path validation).
     fn home_tempdir() -> TempDir {
-        let home = std::env::var("HOME").expect("HOME must be set");
+        let home = home_dir();
         tempfile::Builder::new()
             .prefix("memlore_test_")
             .tempdir_in(&home)
@@ -4126,7 +4323,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(windows, ignore = "Windows plan task 4.7")]
     fn export_media_to_path_copies_bytes() {
         let conn = setup_db();
         let src_dir = home_tempdir();
@@ -4141,7 +4337,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(windows, ignore = "Windows plan task 4.7")]
     fn export_media_to_path_errors_when_storage_path_missing() {
         let conn = setup_db();
         let jid = crate::db::create_journal(&conn, "J3", None).unwrap().id;
@@ -4218,10 +4413,9 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(windows, ignore = "Windows plan task 4.7")]
     fn export_media_to_path_rejects_missing_parent_dir() {
         let conn = setup_db();
-        let home = std::env::var("HOME").unwrap();
+        let home = home_dir();
         // Parent dir does not exist.
         let dest = format!("{home}/memlore_test_nonexistent_dir_xyz/output.txt");
         let result = export_media_to_path_inner(&conn, "any-id", &dest);
@@ -4266,7 +4460,12 @@ mod tests {
         let conn = setup_db();
         // /etc exists as a directory on macOS — parent check would pass if we
         // didn't do the sensitive-prefix check first.
-        let result = export_media_to_path_inner(&conn, "any-id", "/etc/foo.txt");
+        let dest = if cfg!(windows) {
+            r"C:\Windows\foo.txt"
+        } else {
+            "/etc/foo.txt"
+        };
+        let result = export_media_to_path_inner(&conn, "any-id", dest);
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert!(
@@ -4280,10 +4479,9 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(windows, ignore = "Windows plan task 4.7")]
     fn export_media_to_path_rejects_ssh_dir() {
         let conn = setup_db();
-        let home = std::env::var("HOME").unwrap();
+        let home = home_dir();
         let dest = format!("{home}/.ssh/authorized_keys_memlore_test");
         let result = export_media_to_path_inner(&conn, "any-id", &dest);
         assert!(result.is_err());
@@ -4296,6 +4494,195 @@ mod tests {
             err.contains("protected home directory path"),
             "expected 'protected home directory path' in message: {err}"
         );
+    }
+
+    fn windows_folders() -> WindowsUserFolders {
+        WindowsUserFolders {
+            profile: windows_names(r"C:\Users\x"),
+            app_data: vec![windows_names(r"D:\Roaming\x")],
+        }
+    }
+
+    #[test]
+    fn windows_dest_path_denylist() {
+        let folders = windows_folders();
+        let check_windows_dest_path = |p: &str| check_windows_folder(p, &folders);
+        let check_windows_resolved_parent = |p: &str| check_windows_resolved_parent(p, &folders);
+        for ok in [
+            r"C:\Users\x\Documents\photo.jpg",
+            r"D:\backup\photo.v2.jpg",
+            "c:/Users/x/Pictures/photo.jpg",
+            r"C:\Users\x\Documents\Windows\startup.jpg",
+            r"C:\Users\Đinh Thị\Tài liệu\ảnh.jpg",
+            r"C:\Users\x\Pictures\photo.jpg",
+            r"C:\Users\x\OneDrive\Pictures\photo.jpg",
+            r"C:\Users\x\OneDrive - Work\scoop\photo.jpg",
+            r"Z:\photos\photo.jpg",
+        ] {
+            assert_eq!(check_windows_dest_path(ok), Ok(()), "{ok}");
+        }
+        for refused in [
+            // Network, device and verbatim forms, with either separator.
+            r"\\server\share\a.jpg",
+            "//server/share/a.jpg",
+            r"\/server\share\a.jpg",
+            r"\\?\C:\Users\x\a.jpg",
+            r"\\?\UNC\server\share\a.jpg",
+            r"\\.\PhysicalDrive0",
+            "//./C:/Users/x/a.jpg",
+            r"\??\C:\Users\x\a.jpg",
+            // Not absolute.
+            r"C:Users\x\a.jpg",
+            r"\Users\x\a.jpg",
+            "/etc/passwd",
+            r"CC:\Users\x\a.jpg",
+            // Protected folders: any case, separator or drive.
+            r"C:\Windows\a.jpg",
+            r"C:\Windows",
+            "c:/wInDoWs/System32/a.dll",
+            r"D:\Windows\a.jpg",
+            r"C:\Program Files\App\a.dll",
+            r"C:\Program Files (x86)\App\a.dll",
+            r"C:\ProgramData\a.jpg",
+            r"C:\Users\x\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\a.bat",
+            r"C:\Users\x\AppData\Roaming\Microsoft\Credentials\a",
+            r"C:\Users\x\AppData\Roaming\Microsoft\Protect\a",
+            r"C:\Users\x\.ssh\authorized_keys",
+            r"C:\Users\x\.aws\credentials",
+            // Spellings Win32 folds back to a protected folder.
+            r"C:\Windows.\a.jpg",
+            r"C:\Windows \a.jpg",
+            r"C:\\Windows\a.jpg",
+            r"C:\.\Windows\a.jpg",
+            r"C:\Users\..\Windows\a.jpg",
+            r"C:\Users\x\.ssh.\authorized_keys",
+            r"C:\Users\.. \Windows\a.jpg",
+            // Streams and devices.
+            r"C:\Users\x\a.jpg:hidden",
+            r"C:\Windows::$INDEX_ALLOCATION\a.jpg",
+            r"C:\Users\x\NUL",
+            r"C:\Users\x\com1.txt",
+            "C:\\Users\\x\\a\0.jpg",
+            // Private user folders, with a media extension: the folder alone
+            // refuses them.
+            r"C:\Users\x\AppData\Local\Programs\a.jpg",
+            r"C:\Users\x\AppData\LocalLow\a.jpg",
+            r"C:\Users\x\AppData\a.jpg",
+            r"C:\Users\x\APPDATA.\Roaming\npm\a.jpg",
+            r"C:\Users\other\AppData\Roaming\npm\a.jpg",
+            r"E:\Profiles\x\AppData\Roaming\npm\a.jpg",
+            r"D:\Roaming\x\npm\a.jpg",
+            r"C:\Users\x\.local\bin\a.jpg",
+            r"C:\Users\x\.bun\bin\a.jpg",
+            r"C:\Users\x\.claude\a.jpg",
+            r"C:\Users\x\.codex\a.jpg",
+            r"C:\Users\x\Scoop\shims\a.jpg",
+            // What a CLI check would run, or the app would load.
+            r"C:\Users\x\AppData\Local\Programs\claude.exe",
+            r"C:\Users\x\AppData\Local\Microsoft\WindowsApps\claude.exe",
+            r"C:\Users\x\AppData\Roaming\npm\node_modules\@openai\codex\bin\codex.js",
+            r"C:\Users\x\AppData\Roaming\app.memlore\on-device-llm\bin\b1\llama-server.exe",
+            r"C:\Users\x\AppData\Roaming\app.memlore\memlore.db",
+            r"C:\Users\x\AppData\Local\Memlore\version.dll",
+        ] {
+            let err = check_windows_dest_path(refused).expect_err(refused);
+            assert!(err.starts_with("INVALID_DEST_PATH:"), "{refused}: {err}");
+        }
+
+        // Program and script names pass the folder check in a folder that is
+        // not protected: the extension rule below is what refuses them.
+        assert_eq!(
+            check_windows_dest_path(r"C:\Users\x\go\bin\claude.exe"),
+            Ok(())
+        );
+
+        // What `canonicalize` gives for a junction or a short name.
+        assert!(check_windows_resolved_parent(r"\\?\C:\Program Files\App").is_err());
+        assert!(check_windows_resolved_parent(r"\\?\C:\Users\x\Documents").is_ok());
+        assert!(check_windows_resolved_parent(r"\\?\UNC\nas\photos").is_ok());
+        assert!(check_windows_resolved_parent(r"\\?\UNC\nas\photos\2026").is_ok());
+        assert!(check_windows_resolved_parent(r"\\?\UNC\localhost\C$\Windows").is_err());
+        assert!(check_windows_resolved_parent(r"\\?\GLOBALROOT\Device\x").is_err());
+        assert!(check_windows_resolved_parent(r"\\?\C:\Users\x\AppData\Roaming\npm").is_err());
+        assert!(check_windows_resolved_parent(r"\\?\C:\Users\x\.local\bin").is_err());
+        assert!(check_windows_resolved_parent(r"\\?\C:\Users\x\Pictures").is_ok());
+        assert!(check_windows_resolved_parent(r"\\?\UNC\localhost\Users\x\.claude").is_err());
+        assert!(check_windows_resolved_parent(r"\\?\UNC\localhost\C$\Users\x\.claude").is_err());
+    }
+
+    /// Security: on Windows a stored file is only saved under its own
+    /// extension, so pasted bytes cannot become `claude.exe` in a `PATH` folder.
+    #[test]
+    fn windows_dest_extension_must_match_the_stored_file() {
+        let saved_as = |dest: &str, stored: &str| {
+            check_windows_dest_extension(&format!(r"C:\Users\x\Documents\{dest}"), stored)
+        };
+        for (dest, stored) in [
+            ("report.pdf", "report.pdf"),
+            ("Kế hoạch 2026.PDF", "report.pdf"),
+            ("copy.pdf", "REPORT.PDF"),
+            ("notes.v2.txt", "notes.txt"),
+            ("archive.tar.gz", "backup.tar.gz"),
+            ("script.js", "script.js"),
+            ("LICENSE", "LICENSE"),
+            ("gitignore", "gitignore"),
+            ("report.pdf.", "report.pdf"),
+            ("report.pdf ", "report.pdf"),
+            ("a.exe.png", "0f3c.png"),
+        ] {
+            assert_eq!(saved_as(dest, stored), Ok(()), "{dest} from {stored}");
+        }
+        for (dest, stored) in [
+            ("claude.exe", "0f3c.png"),
+            ("claude.EXE", "0f3c.png"),
+            ("claude.cmd", "0f3c.png"),
+            ("claude.bat", "report.pdf"),
+            ("a.ps1", "notes.txt"),
+            ("codex.js", "0f3c.png"),
+            ("a.dll", "report.pdf"),
+            ("a.lnk", "report.pdf"),
+            ("a.png.exe", "0f3c.png"),
+            ("a.png.exe. .", "0f3c.png"),
+            ("claude", "0f3c.png"),
+            ("png", "0f3c.png"),
+            ("report.pdf", "LICENSE"),
+            ("report.exe", "exe"),
+        ] {
+            let err = saved_as(dest, stored).expect_err(dest);
+            assert!(err.starts_with("INVALID_DEST_PATH:"), "{dest}: {err}");
+        }
+    }
+
+    /// Security: a denied folder reached under another name.
+    #[cfg(windows)]
+    #[test]
+    fn export_media_to_path_rejects_aliases_of_protected_folders() {
+        let conn = setup_db();
+        let dir = home_tempdir();
+        let ssh = dir.path().join(".ssh");
+        std::fs::create_dir(&ssh).unwrap();
+        // A directory junction needs no privilege.
+        let junction = dir.path().join("holiday");
+        let to_app_data = dir.path().join("summer");
+        let app_data = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+        for (link, target) in [(&junction, &ssh), (&to_app_data, &app_data)] {
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .status()
+                .unwrap();
+            assert!(made.success());
+        }
+        for dest in [
+            junction.join("a.jpg").to_string_lossy().into_owned(),
+            // The 8.3 name of `C:\Program Files`.
+            r"C:\PROGRA~1\a.jpg".to_string(),
+            to_app_data.join("a.jpg").to_string_lossy().into_owned(),
+        ] {
+            let err = export_media_to_path_inner(&conn, "any-id", &dest).expect_err(&dest);
+            assert!(err.contains("protected"), "{dest}: {err}");
+        }
     }
 
     // ── media upload limits (get/set command-level roundtrip) ───────────────

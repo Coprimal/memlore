@@ -49,6 +49,8 @@ use tokio::net::TcpListener;
 
 use super::llm_catalog;
 use super::llm_download::LlmAssetManager;
+#[cfg(windows)]
+use crate::ai::providers::cli::runtime::win_job::Job;
 
 /// Stderr buffer cap for the real runtime's background drain task. 16 KiB is
 /// enough to surface a `llama-server` startup stack trace without growing
@@ -896,6 +898,10 @@ pub struct ServerChild {
 /// error string. The drain locks briefly per chunk (never across `.await`).
 pub struct RealServerRuntime {
     owned_child: StdMutex<Option<tokio::process::Child>>,
+    /// Holds the child on Windows, so that it dies with the app, also when the
+    /// app crashes: closing the last handle to the job kills it.
+    #[cfg(windows)]
+    job: StdMutex<Option<Job>>,
     /// Bounded capture of the child's stderr, appended to by the background
     /// drain task in `spawn`. Read (and cleared) on the failure path by
     /// [`Self::take_stderr`]. Behind `Arc` so the drain task can hold a clone.
@@ -906,6 +912,8 @@ impl RealServerRuntime {
     pub fn new() -> Self {
         Self {
             owned_child: StdMutex::new(None),
+            #[cfg(windows)]
+            job: StdMutex::new(None),
             stderr_buf: Arc::new(StdMutex::new(Vec::with_capacity(STDERR_CAP_BYTES))),
         }
     }
@@ -955,10 +963,29 @@ impl ServerRuntime for RealServerRuntime {
             .stderr(Stdio::piped());
         #[cfg(unix)]
         cmd.process_group(0);
+        #[cfg(windows)]
+        let job = {
+            use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+            // The app has no console, so Windows would open one for the server.
+            cmd.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
+            // Windows also looks for DLLs in the current folder.
+            if let Some(dir) = binary_path.parent() {
+                cmd.current_dir(dir);
+            }
+            Job::new().map_err(|e| format!("failed to create a job object: {e}"))?
+        };
 
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("failed to spawn llama-server: {e}"))?;
+        #[cfg(windows)]
+        {
+            if let Err(e) = job.adopt(&child) {
+                let _ = child.start_kill();
+                return Err(format!("failed to put llama-server in a job object: {e}"));
+            }
+            *self.job.lock().unwrap() = Some(job);
+        }
 
         #[cfg(unix)]
         let pid = child.id().map(|p| p as i32);
@@ -2159,5 +2186,26 @@ mod tests {
         //  would add test machinery for little extra signal; the structural
         //  guarantee — capture_stderr is read on the spawn-error branch — is
         //  what this test pins.)
+    }
+
+    /// Windows starts the server suspended: it must be let run, and the job
+    /// must end it when the runtime goes away.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn the_server_process_runs_and_is_held_by_a_job() {
+        let runtime = RealServerRuntime::new();
+        // Any program that exits on arguments it does not know.
+        let program =
+            Path::new(&std::env::var_os("SystemRoot").unwrap()).join(r"System32\PING.EXE");
+        runtime
+            .spawn(&program, Path::new("model.gguf"), 1, 1)
+            .await
+            .unwrap();
+        assert!(runtime.job.lock().unwrap().is_some());
+        let mut child = runtime.owned_child.lock().unwrap().take().unwrap();
+        tokio::time::timeout(Duration::from_secs(10), child.wait())
+            .await
+            .expect("a suspended process never exits")
+            .unwrap();
     }
 }

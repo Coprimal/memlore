@@ -1624,7 +1624,7 @@ fn is_filesystem_metadata_name(name: &str) -> bool {
 /// `CONIN$`, `CONOUT$`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`
 /// (superscript 1-3 count as digits), in any case, with any extension or
 /// stream, trailing dots or spaces.
-fn is_windows_reserved_device_name(name: &str) -> bool {
+pub fn is_windows_reserved_device_name(name: &str) -> bool {
     let base = name.split(['.', ':']).next().unwrap_or(name);
     let base = base.trim_end_matches(' ').to_ascii_uppercase();
     if matches!(
