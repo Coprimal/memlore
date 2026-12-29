@@ -25,6 +25,7 @@ pub mod mcp;
 pub mod media;
 pub mod on_device_llm;
 pub(crate) mod pending_drive_session;
+pub mod quit;
 pub mod recovery_sheet;
 pub mod reminders;
 pub mod search;
