@@ -1,6 +1,7 @@
 import { useCallback } from 'react'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import type { Editor } from '@tiptap/react'
+import { insertMediaNodes } from '../lib/insertMediaNodes'
 import { pickVideo } from '../lib/tauri'
 import type { PickMediaResult } from '../lib/tauri'
 
@@ -26,13 +27,7 @@ export function useVideoPicker() {
       const result = await pickVideo(entryId, 'inline')
       if (!result) return null
       const src = convertFileSrc(result.localPath)
-      editor
-        .chain()
-        .focus()
-        .setVideo({ src, 'data-media-id': result.mediaId } as Parameters<
-          ReturnType<typeof editor.chain>['setVideo']
-        >[0])
-        .run()
+      insertMediaNodes(editor, [{ type: 'video', src, mediaId: result.mediaId }])
       return result
     },
     [],

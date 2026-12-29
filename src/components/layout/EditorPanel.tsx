@@ -41,6 +41,7 @@ import {
   emitEntryDocDetached,
   emitEntryDocSaved,
 } from '../../lib/inlineMediaDeletionTracker'
+import { insertMediaNodes } from '../../lib/insertMediaNodes'
 import { bumpSaveGeneration, isLatestSaveGenerationForEntry } from '../../lib/saveGeneration'
 import type { RestoreEntryVersionDetail } from '../../lib/versionEvents'
 import { setPendingRestore, getPendingRestore } from '../../lib/pendingRestore'
@@ -1222,25 +1223,27 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
       .catch(() => {})
     return () => {
       cancelled = true
+      // Or "Recover" would insert this entry's media into the next one.
+      setOrphanedMedia([])
     }
   }, [doc, entryId, activeVaultId])
 
   const handleRecoverMedia = useCallback(() => {
     const editor = editorRef.current
     if (!editor || orphanedMedia.length === 0) return
-    editor.chain().focus('end').run()
-    for (const row of orphanedMedia) {
-      const src = convertFileSrc(row.storage_path)
-      const nodeType = row.file_type.startsWith('video/')
-        ? 'video'
-        : row.file_type.startsWith('audio/')
-          ? 'audio'
-          : 'image'
-      editor.commands.insertContent({
-        type: nodeType,
-        attrs: { src, 'data-media-id': row.id },
-      })
-    }
+    insertMediaNodes(
+      editor,
+      orphanedMedia.map((row) => ({
+        type: row.file_type.startsWith('video/')
+          ? 'video'
+          : row.file_type.startsWith('audio/')
+            ? 'audio'
+            : 'image',
+        src: convertFileSrc(row.storage_path),
+        mediaId: row.id,
+      })),
+      'end',
+    )
     setOrphanedMedia([])
     // Recovery only re-inserts existing media rows — cover_media_id was
     // already set (or not) when those rows were originally created — so
@@ -1463,17 +1466,9 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
       if (result.insertionMode === 'inline') {
         const editor = editorRef.current
         if (!editor) return
-        editor
-          .chain()
-          .focus()
-          .insertContent({
-            type: 'image',
-            attrs: {
-              src: convertFileSrc(result.localPath),
-              'data-media-id': result.mediaId,
-            },
-          })
-          .run()
+        insertMediaNodes(editor, [
+          { type: 'image', src: convertFileSrc(result.localPath), mediaId: result.mediaId },
+        ])
       }
       void handleCoverMaybeChanged()
     },

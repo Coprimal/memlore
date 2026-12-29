@@ -22,6 +22,9 @@
  *   sweeps a blob once its local row is gone.
  */
 
+// TODO(later): a cut to another entry, a version restore or an undone "Recover"
+// still loses media here — see docs/LATER.md
+
 export const ENTRY_DOC_SAVED_EVENT = 'memlore:entry-doc-saved'
 
 export interface EntryDocSavedDetail {

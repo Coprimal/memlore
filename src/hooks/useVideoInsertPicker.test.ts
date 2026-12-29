@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
+import type { Editor } from '@tiptap/react'
+import { insertMediaNodes } from '../lib/insertMediaNodes'
 import { parseVideoError, useVideoInsertPicker } from './useVideoInsertPicker'
 import type { VideoActionResult } from './useVideoInsertPicker'
 import * as tauri from '../lib/tauri'
@@ -18,6 +20,8 @@ vi.mock('../lib/platform', () => ({
   detectPlatform: vi.fn(() => 'macos' as const),
 }))
 
+vi.mock('../lib/insertMediaNodes', () => ({ insertMediaNodes: vi.fn() }))
+
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(),
   convertFileSrc: (p: string) => `asset://localhost/${p}`,
@@ -25,24 +29,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 
 const mockPickVideosFromLibrary = vi.mocked(tauri.pickVideosFromLibrary)
 
-type EditorStub = {
-  chain: () => {
-    focus: () => { setVideo: (opts: unknown) => { run: () => boolean } }
-    setVideo: (opts: unknown) => { run: () => boolean }
-  }
-}
-
-function makeEditorStub(): { editor: EditorStub; setVideo: ReturnType<typeof vi.fn> } {
-  const setVideo = vi.fn(() => ({ run: () => true }))
-  const chainObj = {
-    focus: () => ({ setVideo }),
-    setVideo,
-  }
-  return {
-    editor: { chain: () => chainObj },
-    setVideo,
-  }
-}
+const editor = {} as Editor
 
 // `parseVideoError` is load-bearing: the right-split on `:` exists precisely
 // because filenames may contain colons. These tests pin that contract.
@@ -72,33 +59,42 @@ describe('useVideoInsertPicker', () => {
 
   it('insertInlineFromPhotoLibrary forwards rejected and leaves error null on a partial batch', async () => {
     mockPickVideosFromLibrary.mockResolvedValueOnce({
-      saved: [{ mediaId: 'm1', localPath: '/tmp/a.mp4' }],
+      saved: [
+        { mediaId: 'm1', localPath: '/tmp/a.mp4' },
+        { mediaId: 'm2', localPath: '/tmp/b.mp4' },
+      ],
       rejected: ['oversized.mp4'],
     })
-    const { editor, setVideo } = makeEditorStub()
     const { result } = renderHook(() => useVideoInsertPicker())
 
     let out: VideoActionResult = { saved: -1, insertedInline: false, rejected: [], error: null }
     await act(async () => {
-      out = await result.current.insertInlineFromPhotoLibrary(editor as never, 'e1')
+      out = await result.current.insertInlineFromPhotoLibrary(editor, 'e1')
     })
     expect(out).toEqual({
-      saved: 1,
+      saved: 2,
       insertedInline: true,
       rejected: ['oversized.mp4'],
       error: null,
     })
-    expect(setVideo).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(insertMediaNodes).mock.calls).toEqual([
+      [
+        editor,
+        [
+          { type: 'video', src: 'asset://localhost//tmp/a.mp4', mediaId: 'm1' },
+          { type: 'video', src: 'asset://localhost//tmp/b.mp4', mediaId: 'm2' },
+        ],
+      ],
+    ])
   })
 
   it('insertInlineFromPhotoLibrary maps an all-rejected Err through parseVideoError with rejected: []', async () => {
     mockPickVideosFromLibrary.mockRejectedValueOnce('VIDEO_TOO_LARGE:clip.mp4:100')
-    const { editor, setVideo } = makeEditorStub()
     const { result } = renderHook(() => useVideoInsertPicker())
 
     let out: VideoActionResult = { saved: -1, insertedInline: false, rejected: [], error: null }
     await act(async () => {
-      out = await result.current.insertInlineFromPhotoLibrary(editor as never, 'e1')
+      out = await result.current.insertInlineFromPhotoLibrary(editor, 'e1')
     })
     expect(out).toEqual({
       saved: 0,
@@ -106,7 +102,7 @@ describe('useVideoInsertPicker', () => {
       rejected: [],
       error: { kind: 'video-too-large', filename: 'clip.mp4', maxSizeMb: 100 },
     })
-    expect(setVideo).not.toHaveBeenCalled()
+    expect(insertMediaNodes).not.toHaveBeenCalled()
   })
 
   it('attachFromPhotoLibrary returns zero-saved on cancel (empty saved+rejected)', async () => {
