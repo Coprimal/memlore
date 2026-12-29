@@ -518,7 +518,10 @@ build_bundles() {
 # A bundle that will be signed: its tools were pinned and its guards ran.
 check_build_log() {
   local line
-  for line in "$PINNED_LINE" "$GUARD_LINE" "LINUX OK bundle $2"; do
+  # The whole line, once: linux.sh prints it after its last check of the tools.
+  [ "$(grep -cxF -- "==> $PINNED_LINE" "$1")" = 1 ] ||
+    die "the $2 build did not print the line \"==> $PINNED_LINE\" exactly once; log: $1"
+  for line in "$GUARD_LINE" "LINUX OK bundle $2"; do
     grep -qF -- "$line" "$1" || die "the $2 build did not print \"$line\"; log: $1"
   done
 }

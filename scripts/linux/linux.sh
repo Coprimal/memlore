@@ -68,6 +68,27 @@ TEST_ONLY_PACKAGES="gnome-keyring dbus-x11 gstreamer1.0-plugins-ugly gstreamer1.
 # installs or pulls in (core, base, good, bad, x, gl). The build VMs are shared,
 # so a plugin another project installed is skipped, never staged.
 GSTREAMER_PLUGIN_PACKAGES="libgstreamer1.0-0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-x gstreamer1.0-gl"
+# Every tool the AppImage bundler runs or copies into the AppImage, one
+# "<SHA256> <URL>" per line; the tool is the file name at the end of the URL.
+# tauri-bundler 2.8.1 (tauri-cli 2.10.1) would fetch the same files unverified,
+# some from moving URLs (src/bundle/linux/appimage/linuxdeploy.rs,
+# prepare_tools): on a CLI update, compare this list with that function. The
+# runtime becomes the executable header of the shipped AppImage.
+# The two .sh URLs name a commit, so their content cannot change. All the others
+# are release assets: their owners can replace a file under the same tag and
+# name, dated tags included. There only the SHA256 protects, and a replaced file
+# stops the build.
+APPIMAGE_TOOL_PINS="\
+072f17c0895a85c490282fe5395c5007e5fc75da727e553b3b8fb680feb11578 https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-aarch64
+f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+b12b5cc57bd0921e1f98d73f58aa364503bc1a27f54b7a69fd2870bce7fa2f55 https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy/linuxdeploy-aarch64.AppImage
+e762bea85c8eb0d4b3508d46e5c1f037f717d0f9303ae3b4aafc8b04991fa1ef https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy/linuxdeploy-x86_64.AppImage
+83c292149274965a865dcd44c135cfca8ba28c6b7de3eb628d4b8b5f248af17c https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-appimage-aarch64.AppImage
+992d502a248e14ab185448ddf6f6e7d25558cb84d4623c354c3af350c25fccb3 https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-appimage-x86_64.AppImage
+7804c9eef13e59bf2783aad9882ef9db8f3f3f9e8d631874b1d348d550a3693f https://raw.githubusercontent.com/tauri-apps/linuxdeploy-plugin-gtk/596310ad881b83cabe8cb47b032232a250ebe5ec/linuxdeploy-plugin-gtk.sh
+c107b49d84edbffc6ab226ed1007e0626a4f7aa2c3a36b7782bef62351d49e94 https://raw.githubusercontent.com/tauri-apps/linuxdeploy-plugin-gstreamer/2a2e67491c32995a3f279ad0ecbe77abd512b42a/linuxdeploy-plugin-gstreamer.sh
+00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-aarch64
+2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64"
 # The fixed update-test endpoint, exported inside the VM in
 # `bundle --mode update-test` only; never taken from the caller.
 UPDATE_TEST_ENDPOINT="http://127.0.0.1:8765/latest.json"
@@ -797,12 +818,13 @@ do_sweep() {
 # version, $4 productName, $5 deb package name, $6 mode (dev|rc|update-test),
 # $7 tauri.linux.conf.json's deb depends (", "-joined, for the guards), $8 the
 # fixed update-test endpoint, $9 1 to write the usr/lib allow-list (dev only),
-# ${10} the packages whose GStreamer plugins may ship.
+# ${10} the packages whose GStreamer plugins may ship, ${11} APPIMAGE_TOOL_PINS.
 # The modes differ only in data: profile dir, cargo args, identity, version.
 # shellcheck disable=SC2016 # expanded inside the VM
 BUNDLE_SCRIPT='
 triple="$1"; arch="$2"; version="$3"; product="$4"; package="$5"; mode="$6"
 deb_depends="$7"; endpoint="$8"; write_allowlist="$9"; plugin_packages="${10}"
+tool_pins="${11}"
 case "$mode" in dev) profile_name=debug ;; *) profile_name=release ;; esac
 profile="$CARGO_TARGET_DIR/$triple/$profile_name"
 bundle_dir="$profile/bundle"
@@ -932,21 +954,70 @@ else
   unset MEMLORE_UPDATE_ENDPOINT_TEST
 fi
 
-# The bundler zeroes the AppImage marker of linuxdeploy but not of its appimage
-# plugin, which the amd64 VM then cannot execute (appimage-exec.sh). It keeps a
-# cached plugin, so fetch it here when missing (the bundler URL) and zero it.
-plugin="$XDG_CACHE_HOME/tauri/linuxdeploy-plugin-appimage.AppImage"
-# TODO(later): pin this tool and the AppImage type2-runtime by URL + SHA256 before task 8.1 (docs/LATER.md).
-if [ "$arch" = x86_64 ]; then
-  if [ ! -f "$plugin" ]; then
-    mkdir -p "${plugin%/*}"
-    curl --proto "=https" --tlsv1.2 -sSfL -o "$plugin.part" \
-      "https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-$arch.AppImage"
-    chmod 770 "$plugin.part"
-    mv "$plugin.part" "$plugin"
-  fi
-  zero_appimage_marker "$plugin"
-fi
+# Fills directory $1 with the tools of this arch, under the names the bundler
+# looks for, from pristine copies kept under their SHA256 and hashed on every
+# call. A missing copy is downloaded; one that does not match its pin is deleted
+# and fails the run, and so does a tool without a pin.
+# linuxdeploy loses its AppImage marker because the bundler zeroes it anyway; the
+# amd64 VM cannot execute the appimage plugin with it (appimage-exec.sh).
+verify_tools() {
+  local pristine="$XDG_CACHE_HOME/appimage-tools" tool sha url file got
+  rm -rf "$1"
+  mkdir -p "$1" "$pristine"
+  for tool in "AppRun-$arch" "linuxdeploy-$arch.AppImage" "linuxdeploy-plugin-appimage-$arch.AppImage" \
+    linuxdeploy-plugin-gtk.sh linuxdeploy-plugin-gstreamer.sh "runtime-$arch"; do
+    sha="" url=""
+    read -r sha url < <(grep "/$tool\$" <<<"$tool_pins") || true
+    [[ "$sha" =~ ^[0-9a-f]{64}$ && "$url" == https://* ]] ||
+      fail "AppImage build tool $tool has no URL + SHA256 pin (APPIMAGE_TOOL_PINS in linux.sh)"
+    file="$pristine/$sha-$tool"
+    if [ ! -f "$file" ]; then
+      curl --proto "=https" --tlsv1.2 -sSfL -o "$file.part" "$url" || fail "downloading $url failed"
+      mv "$file.part" "$file"
+    fi
+    got="$(sha256sum <"$file" | cut -d " " -f 1)"
+    if [ "$got" != "$sha" ]; then
+      rm -f "$file"
+      fail "AppImage build tool $tool has SHA256 $got, pinned $sha ($url); deleted $file"
+    fi
+    # The bundler names the appimage plugin without the arch.
+    file="$1/${tool/-appimage-$arch/-appimage}"
+    cp "$pristine/$sha-$tool" "$file"
+    chmod 770 "$file"
+    case "$tool" in
+      "linuxdeploy-$arch.AppImage" | linuxdeploy-plugin-appimage-x86_64.AppImage) zero_appimage_marker "$file" ;;
+    esac
+  done
+}
+
+# Fails unless AppImage $1 starts with the pinned runtime. appimagetool copies the
+# runtime there and then writes only its .digest_md5 section (an MD5 of the
+# AppImage), so the comparison ignores those bytes. The .upd_info, .sha256_sig
+# and .sig_key sections must stay as pinned: they are written only for update
+# information or a signature, and nothing here asks for either.
+check_runtime() {
+  local runtime="$LDAI_RUNTIME_FILE" header="$tmp/header" off="" len="" rc=0
+  read -r off len < <(readelf -SW "$runtime" |
+    sed -n "s/^.* \.digest_md5  *PROGBITS  *[0-9a-f]*  *\([0-9a-f]*\)  *\([0-9a-f]*\) .*/\1 \2/p") || true
+  [ -n "$off" ] && [ -n "$len" ] || fail "readelf finds no .digest_md5 section in $runtime"
+  off=$((16#$off)) len=$((16#$len))
+  head -c "$(stat -c %s "$runtime")" "$1" >"$header" || fail "could not read the header of $1"
+  dd if="$runtime" of="$header" bs=1 skip="$off" seek="$off" count="$len" conv=notrunc status=none
+  cmp "$runtime" "$header" || rc=$?
+  case "$rc" in
+    0) ;;
+    1) fail "$1 does not start with the pinned AppImage runtime $runtime" ;;
+    *) fail "could not compare the header of $1 with $runtime (cmp exit $rc)" ;;
+  esac
+}
+
+# The bundler downloads only what its cache lacks. LDAI_RUNTIME_FILE makes the
+# appimage plugin use this runtime instead of downloading one, here and in the
+# repack below.
+tools="$XDG_CACHE_HOME/tauri"
+plugin="$tools/linuxdeploy-plugin-appimage.AppImage"
+export LDAI_RUNTIME_FILE="$tools/runtime-$arch"
+verify_tools "$tools"
 
 echo "==> cargo tauri build $profile_name --target $triple ($mode)"
 (
@@ -955,6 +1026,14 @@ echo "==> cargo tauri build $profile_name --target $triple ($mode)"
 ) 2>&1 | tee "$tmp/build.out"
 if grep -q "Failed to add bundler type" "$tmp/build.out"; then
   fail "the bundler could not stamp the binary (\"Failed to add bundler type\")"
+fi
+# A tool the bundler replaced, added or removed fails here, before the repack.
+verify_tools "$tmp/tools"
+diff -r "$tmp/tools" "$tools" || fail "the AppImage build tools in $tools changed during the build"
+# The cache was complete, so a download means a tool that is not pinned here. The
+# bundler logs "Downloading <URL>"; the "Downloading crates" of cargo has no URL.
+if grep -E "Downloading.*https?://" "$tmp/build.out"; then
+  fail "the bundler downloaded a tool itself (the lines above): pin it in APPIMAGE_TOOL_PINS"
 fi
 
 appimage="$(one "$bundle_dir/appimage" "*.AppImage")"
@@ -969,9 +1048,10 @@ done
 # GOTCHA 3: drop the bundled jammy libwayland-* (they clash with a newer
 # host mesa: blank webview, EGL_BAD_PARAMETER) and repack over the same name.
 # The same repack prunes every excluded codec and test-only library (second layer).
-[ -x "$plugin" ] || fail "no $plugin (the AppImage bundler downloads it)"
 echo "==> repacking $appimage without libwayland-*, excluded codecs and test-only libraries"
 mkdir "$tmp/repack"
+# Extracting runs the AppImage, so its header is checked first.
+check_runtime "$appimage"
 (cd "$tmp/repack" && extract_appimage "$appimage" "$arch")
 provides "$tmp/repack/squashfs-root" >"$listings/appdir-before-$mode-$arch.txt"
 rm -f "$tmp"/repack/squashfs-root/usr/lib/libwayland-*
@@ -1037,6 +1117,9 @@ rm -f "$appimage"
 [ -f "$appimage" ] || fail "the repack wrote no $appimage"
 
 echo "==> checking the packages"
+check_runtime "$appimage"
+# release-linux.sh needs this exact line, once, in the log.
+echo "==> AppImage build tools verified (URL + SHA256)"
 mkdir "$tmp/check-appimage" "$tmp/check-deb"
 (cd "$tmp/check-appimage" && extract_appimage "$appimage" "$arch")
 provides "$tmp/check-appimage/squashfs-root" >"$listings/appdir-after-$mode-$arch.txt"
@@ -1070,6 +1153,7 @@ echo "==> identity: package $(dpkg-deb -f "$deb" Package) $(dpkg-deb -f "$deb" V
 
 set -- "$bundle_dir"
 [ "$mode" != update-test ] || set -- "$@" --update-test
+[ "$mode" != rc ] || set -- "$@" --release
 [ "$write_allowlist" != 1 ] || set -- "$@" --write-allowlist
 echo "==> bundle-guards.sh $*"
 MEMLORE_GUARD_VERSION="$version" MEMLORE_GUARD_DEB_DEPENDS="$deb_depends" MEMLORE_GUARD_LISTINGS="$listings" \
@@ -1196,7 +1280,7 @@ do_bundle() {
     "$VM_BASE/listings/test-only-libs.txt" "$arch" || die "$role_name has no test-only library listing"
   sync_src
 
-  local args=("$triple" "$arch" "$version" "$product" "$package" "$mode" "$deb_depends" "$UPDATE_TEST_ENDPOINT" "$write_allowlist" "$GSTREAMER_PLUGIN_PACKAGES")
+  local args=("$triple" "$arch" "$version" "$product" "$package" "$mode" "$deb_depends" "$UPDATE_TEST_ENDPOINT" "$write_allowlist" "$GSTREAMER_PLUGIN_PACKAGES" "$APPIMAGE_TOOL_PINS")
   local brc=0
   if [ "$mode" = dev ] && [ "$any" = 0 ]; then
     # Dev convenience: none of the four is set here, so load just those names
