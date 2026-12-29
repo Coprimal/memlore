@@ -6,7 +6,7 @@ import { useTheme } from '@/src/hooks/useTheme';
 import { type DiscHue, discHue } from '@/src/theme/discHues';
 
 /**
- * A symbol on a circle of its own hue (as strong as the skin tints it, or bare):
+ * A symbol on its own hue, in the skin's way (a filled squircle, a tinted circle, bare):
  * section headers, rows, empty states.
  * Decorative: the text beside it says what it is.
  */
@@ -15,28 +15,30 @@ export function Disc(props: {
   /** Defaults to the hue of the symbol's meaning (`discHues.ts`). */
   hue?: DiscHue;
   /**
-   * A colour of the user's own (a journal's), instead of a hue. The symbol is then
-   * in the text colour: many of those colours are too faint on their own tint.
+   * A colour of the user's own (a journal's), instead of a hue: always a tint, with the
+   * symbol in the text colour. Many of those colours are too faint for a symbol on them.
    */
   color?: string;
   /** For an empty state. */
   large?: boolean;
 }) {
   const { theme } = useTheme();
-  const { discTint, discOwnTint } = theme.material;
-  const color = props.color ?? theme.material.hues[props.hue ?? discHue(props.symbol)];
+  const { discs, ownTint } = theme.material;
+  const { base, ink } = discs[props.hue ?? discHue(props.symbol)];
   return (
     // Hidden: the row's own label would begin with the symbol's name ("trash, Move to Trash").
     <View accessibilityElementsHidden style={[styles.disc, props.large && styles.large]}>
       <View
         style={[
           StyleSheet.absoluteFill,
-          { backgroundColor: color, opacity: props.color === undefined ? discTint : discOwnTint },
+          styles.base,
+          props.large && styles.baseLarge,
+          props.color === undefined ? base : { backgroundColor: props.color, opacity: ownTint },
         ]}
       />
       <SymbolView
         name={props.symbol}
-        tintColor={props.color === undefined ? color : theme.colors.fg}
+        tintColor={props.color === undefined ? ink : theme.colors.fg}
         size={(props.large ? theme.disc.lg : theme.disc.md) / 2}
       />
     </View>
@@ -49,12 +51,16 @@ const styles = StyleSheet.create((theme) => ({
     height: theme.disc.md,
     alignItems: 'center',
     justifyContent: 'center',
-    overflow: 'hidden',
-    borderRadius: theme.disc.md / 2,
   },
   large: {
     width: theme.disc.lg,
     height: theme.disc.lg,
-    borderRadius: theme.disc.lg / 2,
+  },
+  base: {
+    borderRadius: theme.shape.disc,
+  },
+  // The same corner at the larger size.
+  baseLarge: {
+    borderRadius: (theme.shape.disc * theme.disc.lg) / theme.disc.md,
   },
 }));

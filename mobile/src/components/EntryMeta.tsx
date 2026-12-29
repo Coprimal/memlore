@@ -58,7 +58,7 @@ type Props = {
 
 /**
  * The entry's meta rows under its title: date, emotion and favorite, then the
- * journal and the tags (outlined), each opening its sheet or picker.
+ * journal and the tags, each opening its sheet or picker.
  * Changes do not touch the document, so they stay on for a read-only entry too.
  */
 export function EntryMeta({ meta, actions, canAddTags }: Props) {
@@ -198,7 +198,7 @@ export function EntryMeta({ meta, actions, canAddTags }: Props) {
 /** Makes the 10 pt cross a 44 pt target, up to the next chip and no further. */
 const REMOVE_HIT_SLOP = { top: 17, bottom: 17, left: 19, right: 18 };
 
-/** A tag: an outline chip that is not pressed itself, with the cross that takes it off. */
+/** A tag: a chip that is not pressed itself, with the cross that takes it off. */
 function TagChip(props: {
   testID: string;
   name: string;
@@ -264,7 +264,7 @@ const styles = StyleSheet.create((theme, rt) => {
       fontSize: 17,
       lineHeight: 22,
     },
-    // The outline chip of `Pill`, at rest for good.
+    // The `outline` chip of `Pill`, at rest for good.
     tag: {
       maxWidth: '100%',
       paddingBottom: theme.rise.sm,
@@ -272,7 +272,7 @@ const styles = StyleSheet.create((theme, rt) => {
     tagShadow: {
       ...under,
       bottom: theme.rise.sm,
-      ...theme.material.ambientSmall,
+      ...theme.material.slab.outline.ambient.small,
     },
     tagLip: {
       ...under,

@@ -1,17 +1,28 @@
+import { SymbolView } from 'expo-symbols';
 import { Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-/** A message in a box, with a coloured bar before it. `testID` is on the text. */
+import { useTheme } from '@/src/hooks/useTheme';
+
+/** A message in a box of its tone, after a symbol. `testID` is on the text. */
 export function NoticeBox(props: {
   tone: 'warning' | 'danger';
   text: string;
   testID?: string;
   numberOfLines?: number;
 }) {
+  const { theme } = useTheme();
   const warning = props.tone === 'warning';
   return (
-    <View style={styles.box}>
-      <View style={[styles.bar, warning ? styles.warningBar : styles.dangerBar]} />
+    <View style={[styles.box, warning ? styles.warning : styles.danger]}>
+      {/* Hidden: the text says it. */}
+      <View accessibilityElementsHidden style={styles.symbol}>
+        <SymbolView
+          name={warning ? 'exclamationmark.triangle.fill' : 'exclamationmark.circle.fill'}
+          tintColor={warning ? theme.colors.warningText : theme.colors.dangerText}
+          size={theme.symbol.sm}
+        />
+      </View>
       <Text
         testID={props.testID}
         numberOfLines={props.numberOfLines}
@@ -25,22 +36,17 @@ export function NoticeBox(props: {
 
 const styles = StyleSheet.create((theme) => ({
   box: {
-    ...theme.material.well.rest,
     flexDirection: 'row',
-    gap: theme.space(3),
+    gap: theme.space(2.5),
     padding: theme.space(3.5),
     borderRadius: theme.shape.area,
   },
-  // As tall as the text.
-  bar: {
-    width: theme.space(1),
-    borderRadius: theme.space(0.5),
-  },
-  warningBar: {
-    backgroundColor: theme.colors.warningText,
-  },
-  dangerBar: {
-    backgroundColor: theme.colors.dangerText,
+  warning: theme.material.notice.warning,
+  danger: theme.material.notice.danger,
+  // In the middle of the first line.
+  symbol: {
+    justifyContent: 'center',
+    height: theme.type.label.lineHeight,
   },
   text: {
     flex: 1,

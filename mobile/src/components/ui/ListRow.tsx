@@ -152,10 +152,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.space(2.5),
     paddingHorizontal: theme.layout.card,
   },
-  separated: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: theme.colors.borderSubtle,
-  },
+  separated: theme.material.divider,
   pressed: {
     backgroundColor: theme.colors.rowPressed,
   },

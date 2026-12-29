@@ -297,10 +297,7 @@ const styles = StyleSheet.create((theme, rt) => ({
     paddingBottom: theme.space(4),
     marginHorizontal: theme.layout.card,
   },
-  divider: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: theme.colors.borderSubtle,
-  },
+  divider: theme.material.divider,
   rowText: {
     gap: theme.space(0.5),
   },

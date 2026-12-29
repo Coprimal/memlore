@@ -1,17 +1,21 @@
 import type { SFSymbol } from 'expo-symbols';
 
-/** The keys of `theme.material.hues`. */
-export type DiscHue =
-  | 'ochre'
-  | 'violet'
-  | 'teal'
-  | 'green'
-  | 'rose'
-  | 'blue'
-  | 'accent'
-  | 'danger'
-  | 'success'
-  | 'warning';
+/** The hues of `theme.material.discs`. */
+export const DISC_HUES = [
+  'ochre',
+  'violet',
+  'teal',
+  'green',
+  'rose',
+  'pink',
+  'blue',
+  'accent',
+  'danger',
+  'success',
+  'warning',
+] as const;
+
+export type DiscHue = (typeof DISC_HUES)[number];
 
 /**
  * One hue per meaning, wherever its symbol shows in a disc (`ui/Disc.tsx`).
@@ -19,7 +23,7 @@ export type DiscHue =
  */
 const HUES: Partial<Record<SFSymbol, DiscHue>> = {
   // The app's look.
-  'paintpalette.fill': 'green',
+  'paintpalette.fill': 'pink',
   // Security: this phone's lock, the second one, the invisible one.
   faceid: 'violet',
   touchid: 'violet',
@@ -34,7 +38,7 @@ const HUES: Partial<Record<SFSymbol, DiscHue>> = {
   // Sync.
   icloud: 'blue',
   'icloud.fill': 'blue',
-  'arrow.triangle.2.circlepath': 'blue',
+  'arrow.triangle.2.circlepath': 'green',
   'externaldrive.badge.icloud': 'blue',
   // The library.
   'books.vertical': 'ochre',

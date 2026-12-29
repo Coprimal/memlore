@@ -385,10 +385,7 @@ const styles = StyleSheet.create((theme, rt) => ({
     gap: theme.space(0.5),
     paddingVertical: theme.space(3.5),
   },
-  divider: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: theme.colors.borderSubtle,
-  },
+  divider: theme.material.divider,
   title: {
     ...theme.type.rowTitle,
     color: theme.colors.fg,

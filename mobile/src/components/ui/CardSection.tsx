@@ -13,7 +13,7 @@ export function CardSection(props: {
   title?: string;
   body?: string;
   warning?: string;
-  /** The card's first block: no separator above it. */
+  /** The card's first block: nothing sets it apart from what is above. */
   first?: boolean;
   children?: ReactNode;
 }) {
@@ -36,10 +36,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space(3),
     padding: theme.layout.card,
   },
-  separated: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: theme.colors.borderSubtle,
-  },
+  separated: theme.material.blockDivider,
   text: {
     gap: theme.space(1),
   },

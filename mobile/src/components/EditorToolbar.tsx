@@ -140,7 +140,7 @@ function ToolbarButton(props: {
   onPress: () => void;
 }) {
   const { theme } = useTheme();
-  const slab = props.selected ? 'toggled' : 'secondary';
+  const slab = props.selected ? 'toggled' : 'raised';
   return (
     <Slab
       variant={slab}
@@ -168,10 +168,10 @@ function AttachButton(props: { adding: boolean; onPress: () => void }) {
   const { theme } = useTheme();
   const { adding } = props;
   const spinner = useDelayed(adding);
-  const tint = theme.material.slab.secondary.label;
+  const tint = theme.material.slab.raised.label;
   return (
     <Slab
-      variant="secondary"
+      variant="raised"
       small
       shape="chip"
       testID="toolbar-attach"

@@ -241,7 +241,6 @@ export function SyncPanel() {
               <>
                 <ActionButton
                   testID="sync-connect"
-                  variant="secondary"
                   symbol={PROVIDER_SYMBOL.gdrive}
                   label={
                     action === 'connect'

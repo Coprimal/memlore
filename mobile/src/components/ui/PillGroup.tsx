@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { useWindowDimensions, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { useTheme } from '@/src/hooks/useTheme';
+
 import { Pill } from './Pill';
 import { type ChoiceOption, Segmented } from './Segmented';
 
@@ -18,10 +20,16 @@ export function PillGroup<T extends number>(props: {
   /** Also called for the option that is already selected. */
   onSelect: (value: T) => void;
 }) {
+  const { theme } = useTheme();
   const { width, fontScale } = useWindowDimensions();
-  // The labels that did not fit; other ones, or another text size, are tried again.
+  // The labels that did not fit; other ones, another text size or another face are tried again.
   const [tooWide, setTooWide] = useState<string | null>(null);
-  const labels = [width, fontScale, ...props.options.map(({ label }) => label)].join('|');
+  const labels = [
+    width,
+    fontScale,
+    theme.type.buttonSmall.fontFamily,
+    ...props.options.map(({ label }) => label),
+  ].join('|');
 
   function select(value: T) {
     if (!props.disabled) props.onSelect(value);

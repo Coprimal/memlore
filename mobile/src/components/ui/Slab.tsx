@@ -74,12 +74,12 @@ export function Slab({
                 style={[
                   layers.fill,
                   corner,
-                  small ? theme.material.ambientSmall : theme.material.ambient,
+                  small ? material.ambient.small : material.ambient.rest,
                 ]}
               />
             </Animated.View>
             <Animated.View pointerEvents="none" style={[layers.fill, { top: rise }, pressShade]}>
-              <View style={[layers.fill, corner, theme.material.ambientPressed]} />
+              <View style={[layers.fill, corner, material.ambient.pressed]} />
             </Animated.View>
             <View pointerEvents="none" style={[layers.fill, { top: rise }, corner, material.lip]} />
           </>

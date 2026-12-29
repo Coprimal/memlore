@@ -12,7 +12,7 @@ import { ErrorText } from '@/src/components/ErrorText';
 import { JournalPicker } from '@/src/components/JournalPicker';
 import { PasswordSheet } from '@/src/components/PasswordSheet';
 import { TemplatePicker } from '@/src/components/TemplatePicker';
-import { CardSlice } from '@/src/components/ui/CardSlice';
+import { Card } from '@/src/components/ui/Card';
 import { EmptyState } from '@/src/components/ui/EmptyState';
 import { FadeIn } from '@/src/components/ui/FadeIn';
 import { IconButton } from '@/src/components/ui/IconButton';
@@ -62,7 +62,7 @@ function dayTitle(key: DayKey, now: Date): { title: string; caption: string } {
 
 /**
  * The entries of every listed journal, or of the one in the `journal` param
- * (set by the Journals tab and the filter picker), newest first, one card per day.
+ * (set by the Journals tab and the filter picker), newest first, one card each under its day.
  * While an invisible vault is open, an eye in the header closes it; a new
  * entry goes into the filtered journal (a vault journal included).
  */
@@ -289,25 +289,28 @@ export default function EntriesScreen() {
         renderItem={({ item }) => {
           const { row } = item;
           return (
-            <CardSlice first={item.first} last={item.last}>
+            <Card
+              style={[styles.card, item.first && styles.cardFirst, item.last && styles.cardLast]}
+            >
               {row.isLocked && !session.revealed ? (
                 // The tap shows the reveal sheet at once (no data needed).
-                <CoveredRow row={row} divided={!item.first} onPress={() => askReveal(row.id)} />
+                <CoveredRow row={row} onPress={() => askReveal(row.id)} />
               ) : (
                 <EntryListRow
                   row={row}
                   index={item.index}
                   journal={rowJournals?.get(row.journalId)}
                   reduceMotion={reduceMotion}
-                  divided={!item.first}
                   onPress={() => open(row.id)}
                 />
               )}
-            </CardSlice>
+            </Card>
           );
         }}
         renderSectionHeader={({ section }) => (
           <View accessible accessibilityRole="header" style={styles.sectionHeader}>
+            <View pointerEvents="none" style={styles.fadeAbove} />
+            <View pointerEvents="none" style={styles.fadeBelow} />
             <Text style={[styles.dayTitle, section.key === 'today' && styles.today]}>
               {section.title}
             </Text>
@@ -404,8 +407,6 @@ function EntryListRow(props: {
   /** Named after the time when given. */
   journal?: { name: string; color: string };
   reduceMotion: boolean;
-  /** A line above, for every row but the day's first. */
-  divided: boolean;
   onPress: () => void;
 }) {
   const { row, journal } = props;
@@ -418,9 +419,7 @@ function EntryListRow(props: {
       onPress={props.onPress}
       style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
     >
-      <View
-        style={[styles.rowBody, props.divided && styles.divider, thumb && styles.rowBodyPictured]}
-      >
+      <View style={[styles.rowBody, thumb && styles.rowBodyPictured]}>
         <EntryRowTop
           when={timeFormat.format(row.entryDate * 1000)}
           journal={journal}
@@ -451,7 +450,7 @@ function EntryListRow(props: {
 }
 
 /** A locked entry shown redacted (Covered): a lock and its time, nothing else. */
-function CoveredRow(props: { row: EntryRow; divided: boolean; onPress: () => void }) {
+function CoveredRow(props: { row: EntryRow; onPress: () => void }) {
   const { theme } = useTheme();
   return (
     <Pressable
@@ -460,7 +459,7 @@ function CoveredRow(props: { row: EntryRow; divided: boolean; onPress: () => voi
       onPress={props.onPress}
       style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
     >
-      <View style={[styles.rowBody, props.divided && styles.divider]}>
+      <View style={styles.rowBody}>
         <View style={styles.rowTop}>
           <SymbolView name="lock.fill" tintColor={theme.colors.fgMuted} size={14} />
           <Text style={styles.lockedTitle} numberOfLines={1}>
@@ -522,6 +521,24 @@ const styles = StyleSheet.create((theme, rt) => ({
     // Opaque: the cards scroll under the sticky label.
     backgroundColor: theme.colors.page,
   },
+  // The label's edges are soft where they cut a card's shadow, or a card that scrolls under it.
+  fadeAbove: {
+    position: 'absolute',
+    bottom: '100%',
+    left: 0,
+    right: 0,
+    height: theme.space(6),
+    transform: [{ scaleY: -1 }],
+    experimental_backgroundImage: theme.material.fadeDown,
+  },
+  fadeBelow: {
+    position: 'absolute',
+    top: '100%',
+    left: 0,
+    right: 0,
+    height: theme.space(2),
+    experimental_backgroundImage: theme.material.fadeDown,
+  },
   dayTitle: {
     ...theme.type.section,
     color: theme.colors.fg,
@@ -532,6 +549,17 @@ const styles = StyleSheet.create((theme, rt) => ({
   dayCaption: {
     ...theme.type.caption,
     color: theme.colors.fgMuted,
+  },
+  card: {
+    marginBottom: theme.layout.gap,
+    marginHorizontal: theme.layout.gutter,
+  },
+  // Clear of the fades of its day's label and of the next one's.
+  cardFirst: {
+    marginTop: theme.space(2),
+  },
+  cardLast: {
+    marginBottom: theme.space(6),
   },
   row: {
     paddingHorizontal: theme.layout.card,
@@ -546,10 +574,6 @@ const styles = StyleSheet.create((theme, rt) => ({
   // Room for the picture, which is absolute.
   rowBodyPictured: {
     paddingRight: theme.space(20) + theme.space(3.5),
-  },
-  divider: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: theme.colors.borderSubtle,
   },
   rowTop: {
     flexDirection: 'row',

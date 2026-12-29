@@ -60,8 +60,6 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: theme.colors.borderCard,
     borderRadius: theme.shape.tile,
     backgroundColor: theme.colors.surfaceControl,
   },

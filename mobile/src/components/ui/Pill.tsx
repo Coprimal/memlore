@@ -16,7 +16,7 @@ export function Pill(props: {
   testID: string;
   label: string;
   selected: boolean;
-  /** At rest an outline instead of a plain chip: a tag. */
+  /** At rest in the accent's wash (or its outline) instead of a plain chip: a tag. */
   outline?: boolean;
   /** Shares the line's width with the chips beside it, and pads its label less. */
   fill?: boolean;

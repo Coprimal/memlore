@@ -18,11 +18,13 @@
 // radius ladder Signature does not restate) below it. A custom property an
 // exported token needs that no block defines is an error.
 //
-// Two parts of a skin are not plain token blocks. Clay's accent: the desktop
-// writes it inline at runtime, so it is read from `CLAY_ACCENTS` in
-// src/lib/themeColors.ts (see CLAY_ACCENT_TOKENS). The materials: each theme
-// also gets a `material` object with the flat colours its controls and surfaces
-// are made of (RECIPES); the style sets are composed from them in
+// Clay's colours are mobile's own (CLAY_PALETTE): the desktop's Clay is warm
+// paper with muted accents, and on the phone the user asked for a brighter, livelier
+// app with fewer outlines (2026-12-29). Its radii and fonts still are the desktop's,
+// and so are all the values of Signature and Clean.
+//
+// Each theme also gets a `material` object with the flat colours its controls and
+// surfaces are made of (RECIPES); the style sets are composed from them in
 // mobile/src/theme/unistyles.ts.
 //
 // Colours outside sRGB: a browser clips each channel, which is what the desktop's
@@ -45,8 +47,6 @@ import {
 } from 'culori'
 
 const GLOBALS_CSS = new URL('../../src/styles/globals.css', import.meta.url)
-const THEME_COLORS_TS = new URL('../../src/lib/themeColors.ts', import.meta.url)
-const ACCENT_PRESETS_TS = new URL('../../src/lib/accentPresets.ts', import.meta.url)
 const TAILWIND_THEME_CSS = new URL('../../node_modules/tailwindcss/theme.css', import.meta.url)
 const OUT = new URL('../src/theme/tokens.generated.json', import.meta.url)
 const check = process.argv.includes('--check')
@@ -97,33 +97,169 @@ const FONTS = {
   mono: '--font-mono',
 }
 
-/**
- * Clay's accent tokens as `buildClayTokens` (src/lib/themeColors.ts) maps the
- * kit palette. globals.css alone would give Clay the Signature blue.
- */
-const CLAY_ACCENT_TOKENS = {
-  light: (p) => ({
-    '--color-accent': p.acc,
-    '--color-accent-hover': p.deep,
-    '--color-accent-soft': p.ghost,
-    '--color-editor-selection': `color-mix(in srgb, ${p.acc} 35%, transparent)`,
-    '--color-accent-text': p.text,
-    '--color-focus-ring': p.text,
-    '--color-accent-fill': p.acc,
-    '--color-accent-deep': p.deep,
-    '--color-accent-wash': p.wash,
-  }),
-  dark: (p) => ({
-    ...CLAY_ACCENT_TOKENS.light(p),
-    '--color-accent-hover': `color-mix(in oklab, ${p.acc} 88%, #ffffff)`,
-    '--color-focus-ring': p.acc,
-  }),
+/** The bright hues of Clay: under a white symbol, and a journal's colour when it has none of its own. */
+const CLAY_HUES = {
+  '--hue-grape': '#8b5cf6',
+  '--hue-mint': '#10a56f',
+  '--hue-pink': '#ec4899',
+  '--hue-sky': '#3b82f6',
+  '--hue-sunflower': '#cc8500',
+  '--hue-coral': '#f2545b',
+  '--color-viz-1': 'var(--hue-sunflower)',
+  '--color-viz-2': 'var(--hue-grape)',
+  '--color-viz-3': 'var(--hue-coral)',
+  '--color-viz-4': 'var(--hue-mint)',
+  '--color-viz-5': 'var(--hue-pink)',
+  '--color-viz-6': 'var(--hue-sky)',
+  '--color-success': 'var(--hue-mint)',
+  '--color-warning': 'var(--hue-sunflower)',
+  '--color-danger': 'var(--hue-coral)',
 }
 
 /**
- * What a skin's controls and surfaces are made of, as flat colours read from
- * its rules in globals.css; mobile/src/theme/unistyles.ts composes the style
- * sets from them. These keys every skin has (the WCAG pairs below use them):
+ * Clay on mobile: milky lilac, white cards in soft violet shadows, a vivid indigo.
+ * Set over the desktop's values before anything resolves, so the recipe and the
+ * WCAG pairs below see these. Every colour the app reads is here; a token that is
+ * not keeps the desktop's Clay value and must not be drawn.
+ */
+const CLAY_PALETTE = {
+  light: {
+    ...CLAY_HUES,
+    '--color-app': '#f3f1ff',
+    '--color-panel-1': '#f3f1ff',
+    '--color-panel-2': '#f8f7ff',
+    '--color-panel-3': '#ffffff',
+    '--color-elevated': '#ffffff',
+    '--color-selected-tab': '#ffffff',
+    '--color-chrome': '#f3f1ff',
+    '--color-surface-hi': '#ffffff',
+    '--color-surface-subtle': '#f8f7ff',
+    '--color-surface-row-hover': '#f5f3ff',
+    '--color-surface-control': '#eeecfb',
+    '--color-surface-control-hover': '#e6e3f8',
+    '--paper': '#ffffff',
+    '--color-fg': '#1d1a3b',
+    '--color-fg-secondary': '#57537a',
+    '--color-fg-muted': '#6b6790',
+    '--color-fg-inverse': '#ffffff',
+    '--color-border-subtle': 'rgb(76 70 170 / 0.08)',
+    '--color-border-default': 'rgb(76 70 170 / 0.14)',
+    '--color-border-card': 'rgb(76 70 170 / 0.1)',
+    '--color-border-strong': 'rgb(76 70 170 / 0.28)',
+    // The accent: the primary slab, its lip and its ink; then text, washes, focus.
+    '--cta-face': '#5b5bf0',
+    '--cta-lip': '#3d3dc2',
+    '--cta-ink': '#ffffff',
+    '--color-accent': 'var(--cta-face)',
+    '--color-accent-fill': 'var(--cta-face)',
+    '--color-accent-hover': '#4b4be0',
+    '--color-accent-text': '#4646dc',
+    '--color-accent-soft': 'rgb(91 91 240 / 0.14)',
+    '--color-accent-wash': '#eae8ff',
+    '--wash-lip': '#cfcbfa',
+    '--toggled': 'var(--color-accent-wash)',
+    '--color-focus-ring': 'var(--cta-face)',
+    '--color-editor-selection': 'rgb(91 91 240 / 0.28)',
+    '--color-editor-highlight': '#ffe58a',
+    '--danger-face': '#d9394a',
+    '--danger-lip': '#a3222f',
+    '--color-danger-text': '#c02a3c',
+    '--color-success-text': '#0b7a50',
+    '--color-warning-text': '#8a5a00',
+    // Fills on a card: a field, a track, a notice, the round buttons.
+    '--well': '#eeecfb',
+    '--track': '#eeecfb',
+    '--raised': '#ffffff',
+    '--raised-lip': '#e2dff7',
+    '--notice-warning': 'color-mix(in srgb, #f5b301 16%, var(--color-elevated))',
+    '--notice-danger': 'color-mix(in srgb, var(--hue-coral) 12%, var(--color-elevated))',
+    '--mood': 'color-mix(in srgb, #f5b301 20%, var(--color-elevated))',
+    '--star': '#cc8500',
+    '--knob': '#ffffff',
+    '--bar': 'rgb(255 255 255 / 0.86)',
+    // Light and shade: never grey, always the accent's violet.
+    '--shine': 'rgb(255 255 255 / 0.28)',
+    '--press': 'rgb(76 70 170 / 0.14)',
+    // What the desktop's `--elev-*` are made of.
+    '--neu-hi': 'var(--shine)',
+    '--amb': 'var(--shade-button)',
+    '--shade-card': 'rgb(76 70 170 / 0.11)',
+    '--shade-near': 'rgb(76 70 170 / 0.06)',
+    '--shade-button': 'rgb(76 70 170 / 0.14)',
+    '--shade-bar': 'rgb(76 70 170 / 0.18)',
+    '--glow': 'rgb(91 91 240 / 0.38)',
+    '--glow-danger': 'rgb(217 57 74 / 0.28)',
+  },
+  dark: {
+    ...CLAY_HUES,
+    '--color-app': '#121127',
+    '--color-panel-1': '#121127',
+    '--color-panel-2': '#17152f',
+    '--color-panel-3': '#1f1d42',
+    '--color-elevated': '#1f1d42',
+    '--color-selected-tab': '#1f1d42',
+    '--color-chrome': '#121127',
+    '--color-surface-hi': '#27254f',
+    '--color-surface-subtle': '#17152f',
+    '--color-surface-row-hover': '#27254f',
+    '--color-surface-control': '#262452',
+    '--color-surface-control-hover': '#2f2c61',
+    '--paper': '#17152f',
+    '--color-fg': '#f4f2ff',
+    '--color-fg-secondary': '#bfbbe2',
+    '--color-fg-muted': '#9a96c2',
+    '--color-fg-inverse': '#ffffff',
+    '--color-border-subtle': 'rgb(194 192 255 / 0.1)',
+    '--color-border-default': 'rgb(194 192 255 / 0.16)',
+    '--color-border-card': 'rgb(194 192 255 / 0.12)',
+    '--color-border-strong': 'rgb(194 192 255 / 0.3)',
+    '--cta-face': '#6363f2',
+    '--cta-lip': '#4040be',
+    '--cta-ink': '#ffffff',
+    '--color-accent': 'var(--cta-face)',
+    '--color-accent-fill': 'var(--cta-face)',
+    '--color-accent-hover': '#7776f7',
+    '--color-accent-text': '#c2c0ff',
+    '--color-accent-soft': 'rgb(120 118 255 / 0.28)',
+    '--color-accent-wash': '#2e2b68',
+    '--wash-lip': '#1c1a49',
+    // Stronger than the wash, which is close to the keys beside it.
+    '--toggled': '#3d3a8f',
+    '--color-focus-ring': '#8f8dff',
+    '--color-editor-selection': 'rgb(120 118 255 / 0.4)',
+    '--color-editor-highlight': '#6b5310',
+    '--danger-face': '#d9394a',
+    '--danger-lip': '#8f1f2c',
+    '--color-danger-text': '#ff9aa4',
+    '--color-success-text': '#5fd6a4',
+    '--color-warning-text': '#ffcf6b',
+    '--well': '#161533',
+    '--track': '#161533',
+    '--raised': '#27254f',
+    '--raised-lip': '#1a1838',
+    '--notice-warning': 'color-mix(in srgb, #f5b301 16%, var(--color-elevated))',
+    '--notice-danger': 'color-mix(in srgb, var(--hue-coral) 18%, var(--color-elevated))',
+    '--mood': 'color-mix(in srgb, #f5b301 20%, var(--color-elevated))',
+    '--star': '#f5b301',
+    '--knob': '#d9d7f2',
+    '--bar': 'rgb(38 36 82 / 0.9)',
+    '--shine': 'rgb(255 255 255 / 0.25)',
+    '--press': 'rgb(0 0 0 / 0.28)',
+    '--neu-hi': 'var(--shine)',
+    '--amb': 'var(--shade-button)',
+    '--shade-card': 'rgb(0 0 0 / 0.36)',
+    '--shade-near': 'rgb(0 0 0 / 0.12)',
+    '--shade-button': 'rgb(0 0 0 / 0.35)',
+    '--shade-bar': 'rgb(0 0 0 / 0.5)',
+    '--glow': 'rgb(99 99 242 / 0.5)',
+    '--glow-danger': 'rgb(217 57 74 / 0.36)',
+  },
+}
+
+/**
+ * What a skin's controls and surfaces are made of, as flat colours: Clay's from
+ * CLAY_PALETTE, the others' from their rules in globals.css; mobile/src/theme/unistyles.ts
+ * composes the style sets from them. These keys every skin has (the WCAG pairs below use them):
  *
  * `page` is a screen's background, `card` a group's, `paper` the one an entry is
  * written on, `rowPressed` a row under the finger. `secondary` is the plain
@@ -133,33 +269,49 @@ const CLAY_ACCENT_TOKENS = {
 const CLAY_RECIPE = {
   page: 'var(--color-panel-1)',
   card: 'var(--color-elevated)',
-  paper: 'var(--color-panel-1)',
+  paper: 'var(--paper)',
   rowPressed: 'var(--color-surface-row-hover)',
   ctaFace: 'var(--cta-face)',
   ctaInk: 'var(--cta-ink)',
   dangerFace: 'var(--danger-face)',
   dangerInk: 'var(--cta-ink)',
-  secondary: 'var(--color-button-slab)',
-  secondaryInk: 'var(--color-fg-secondary)',
-  raised: 'var(--color-button-slab)',
-  raisedInk: 'var(--color-fg-secondary)',
-  well: 'var(--color-app)',
-  track: 'var(--color-app)',
+  secondary: 'var(--color-accent-wash)',
+  secondaryInk: 'var(--color-accent-text)',
+  raised: 'var(--raised)',
+  raisedInk: 'var(--color-fg)',
+  well: 'var(--well)',
+  track: 'var(--track)',
   thumb: 'var(--cta-face)',
   thumbInk: 'var(--cta-ink)',
-  // `warningText` is too brown on Clay, `warning` too pale.
-  star: 'var(--color-emotion-neutral)',
-  // Clay's own: the lips under its slabs, the shades of its wells and faces.
+  star: 'var(--star)',
+  accentWash: 'var(--color-accent-wash)',
+  // Clay's own: the lips under its slabs, tinted fills, its light and its shadows.
   ctaLip: 'var(--cta-lip)',
   dangerLip: 'var(--danger-lip)',
-  slabDeep: 'var(--slab-deep)',
-  neu: 'var(--neu)',
-  neuHi: 'var(--neu-hi)',
-  neuPress: 'var(--neu-press)',
-  amb: 'var(--amb)',
-  accentWash: 'var(--color-accent-wash)',
-  outlineRing: 'color-mix(in srgb, var(--color-accent) 55%, transparent)',
-  outlineLip: 'color-mix(in srgb, var(--color-accent-deep) 50%, var(--neu-deep))',
+  washLip: 'var(--wash-lip)',
+  raisedLip: 'var(--raised-lip)',
+  toggled: 'var(--toggled)',
+  noticeWarning: 'var(--notice-warning)',
+  noticeDanger: 'var(--notice-danger)',
+  mood: 'var(--mood)',
+  knob: 'var(--knob)',
+  bar: 'var(--bar)',
+  shine: 'var(--shine)',
+  press: 'var(--press)',
+  shadeCard: 'var(--shade-card)',
+  shadeNear: 'var(--shade-near)',
+  shadeButton: 'var(--shade-button)',
+  shadeBar: 'var(--shade-bar)',
+  glow: 'var(--glow)',
+  glowDanger: 'var(--glow-danger)',
+  // Its icon squircles: a white symbol on a full hue.
+  discInk: 'var(--cta-ink)',
+  hueGrape: 'var(--hue-grape)',
+  hueMint: 'var(--hue-mint)',
+  huePink: 'var(--hue-pink)',
+  hueSky: 'var(--hue-sky)',
+  hueSunflower: 'var(--hue-sunflower)',
+  hueCoral: 'var(--hue-coral)',
 }
 
 /** What Signature and Clean share: flat controls with a line inside their edge. */
@@ -298,15 +450,23 @@ const SHIPPED_PAIRS = [
   ['fgSecondary', 'm.track'],
   ['m.thumbInk', 'm.thumb'],
 ]
-/** A flat button while it is pressed. */
 const CLAY_PAIRS = [
-  ['accentText', 'm.neu'],
-  ['dangerText', 'm.neu'],
+  // The plain button, a selected chip or tab, a flat button while it is pressed.
+  ['accentText', 'm.accentWash'],
+  // A format key that is on.
+  ['accentText', 'm.toggled'],
+  ['fgMuted', 'm.track'],
+  // The tab bar's own labels, over what scrolls under it.
+  ['fgMuted', 'm.bar', 'm.page'],
+  ['fgMuted', 'm.bar', 'm.card'],
+  ['warningText', 'm.noticeWarning'],
+  ['dangerText', 'm.noticeDanger'],
 ]
-/** The same, then a selected chip or tab. */
+/** A flat button while it is pressed, a selected chip or tab, a skin's tile. */
 const FLAT_PAIRS = [
   ['accentText', 'surfaceControl'],
   ['accentText', 'm.accentWash'],
+  ['fgSecondary', 'surfaceControl'],
 ]
 /** Both ends of Signature's gradient, under the primary button's label. */
 const SIGNATURE_PAIRS = [
@@ -314,7 +474,7 @@ const SIGNATURE_PAIRS = [
   ['m.ctaInk', 'm.ctaEnd'],
 ]
 
-/** Symbols need 3:1 (WCAG 1.4.11). On Clay dark the first two are under 4.5: no label in these colours. */
+/** Symbols need 3:1 (WCAG 1.4.11). */
 const SYMBOL_MIN = 3
 const SYMBOL_PAIRS = [
   ['dangerText', 'm.secondary'],
@@ -323,24 +483,29 @@ const SYMBOL_PAIRS = [
   ['m.star', 'm.raised'],
   ['m.star', 'm.card'],
 ]
-/** A format key that is on. */
-const CLAY_SYMBOL_PAIRS = [['accentText', 'm.accentWash']]
+/** The white symbol on each of Clay's squircles. */
+const CLAY_SYMBOL_PAIRS = [
+  'm.ctaFace',
+  'm.dangerFace',
+  'm.hueGrape',
+  'm.hueMint',
+  'm.huePink',
+  'm.hueSky',
+  'm.hueSunflower',
+  'm.hueCoral',
+].map((fill) => ['m.discInk', fill])
 /** A switch's knob while it is off. */
 const FLAT_SYMBOL_PAIRS = [['fgMuted', 'surfaceHi']]
 
 /**
- * The icon discs of Clay and Signature: a symbol on its own hue at this opacity,
- * over the page or a card. `DISC_TINT` in mobile/src/theme/unistyles.ts has the
- * same two values.
+ * How strong a hue is under what stands on it, over the page or a card: the symbol in
+ * Signature's icon discs, a journal's name on its colour. `DISC_TINT` in
+ * mobile/src/theme/unistyles.ts has the same two values.
  */
 const DISC_TINT = { light: 0.16, dark: 0.22 }
+const JOURNAL_HUES = ['viz1', 'viz2', 'viz3', 'viz4', 'viz5', 'viz6']
 const DISC_HUES = [
-  'viz1',
-  'viz2',
-  'viz3',
-  'viz4',
-  'viz5',
-  'viz6',
+  ...JOURNAL_HUES,
   'accentText',
   'dangerText',
   'successText',
@@ -348,10 +513,9 @@ const DISC_HUES = [
 ]
 
 /**
- * Mobile-only overrides, applied after the desktop values resolve. Desktop
- * tokens are never retuned for mobile; an entry here exists only because the
- * desktop value fails a WCAG pair above (or, once, cannot be seen), and is recorded
- * in docs/LATER.md.
+ * Mobile-only overrides of Signature and Clean, applied after the desktop values
+ * resolve. An entry here exists only because the desktop value fails a WCAG pair
+ * above (or, once, cannot be seen), and is recorded in docs/LATER.md.
  * The value is another token of the same theme.
  *
  * `accent` (Signature and Clean): in the dark themes the chrome accent is art-directed light
@@ -364,14 +528,6 @@ const DISC_HUES = [
  *
  * `borderSubtle` (Signature dark): the token is one step off the card (#2a2a2a on
  * #292929), so the lines between mobile's rows would not show.
- *
- * Clay: both `accent` and `accentFill` are the kit's pastel, under 3:1 with
- * white. The desktop darkens it to `--cta-face` (L 0.52) for every labelled
- * slab; so do these two.
- *
- * `fgInverse` (Clay dark): the Clay dark inverse `#f0ebe3` stays below 4.5:1
- * even on that face. The desktop Clay primary button labels its face with
- * `--cta-ink` (white), not `--color-fg-inverse`; mobile does the same.
  */
 const MOBILE_OVERRIDES = {
   signatureLight: { accent: '--color-accent-fill' },
@@ -380,8 +536,6 @@ const MOBILE_OVERRIDES = {
   signatureDarkLumen: { accent: '--color-accent-fill' },
   cleanLight: { accent: '--color-accent-fill' },
   cleanDark: { accent: '--color-accent-fill' },
-  clayLight: { accent: '--cta-face', accentFill: '--cta-face' },
-  clayDark: { accent: '--cta-face', accentFill: '--cta-face', fgInverse: '--cta-ink' },
 }
 
 // ── CSS parsing ─────────────────────────────────────────────────────────────
@@ -492,24 +646,6 @@ function cascade(decls, classes) {
     if (beats) winners.set(d.name, d)
   }
   return new Map([...winners].map(([name, d]) => [name, d.value]))
-}
-
-/** The default accent's Clay palette for a mode, from CLAY_ACCENTS in themeColors.ts. */
-function clayAccent(mode) {
-  const preset = readFileSync(ACCENT_PRESETS_TS, 'utf8').match(
-    /DEFAULT_ACCENT_PRESET: AccentPreset = '(\w+)'/,
-  )?.[1]
-  const sheet = readFileSync(THEME_COLORS_TS, 'utf8').split('export const CLAY_ACCENTS')[1] ?? ''
-  const block = sheet.match(
-    new RegExp(`\\n  ${preset}: \\{[\\s\\S]*?\\n    ${mode}: \\{([\\s\\S]*?)\\n    \\}`),
-  )?.[1]
-  const palette = Object.fromEntries(
-    [...(block ?? '').matchAll(/(\w+): '([^']+)'/g)].map((m) => [m[1], m[2]]),
-  )
-  for (const key of ['acc', 'deep', 'wash', 'ghost', 'text']) {
-    if (!palette[key]) throw new Error(`themeColors.ts: no ${key} in CLAY_ACCENTS.${preset}.${mode}`)
-  }
-  return palette
 }
 
 /** Value of `name` with every var() resolved; throws on a missing property. */
@@ -665,10 +801,7 @@ for (const [theme, classes] of Object.entries(THEMES)) {
   const mode = classes.includes('dark') ? 'dark' : 'light'
   clips = skin !== 'clay'
   if (skin === 'clay') {
-    // Inline styles on the desktop, so they win over every rule.
-    for (const [name, css] of Object.entries(CLAY_ACCENT_TOKENS[mode](clayAccent(mode)))) {
-      props.set(name, css)
-    }
+    for (const [name, css] of Object.entries(CLAY_PALETTE[mode])) props.set(name, css)
   }
   const value = (name) => resolve(props, name, theme)
 
@@ -706,14 +839,14 @@ for (const [theme, classes] of Object.entries(THEMES)) {
       ...symbols(SYMBOL_PAIRS),
       ...symbols(skin === 'clay' ? CLAY_SYMBOL_PAIRS : FLAT_SYMBOL_PAIRS),
     )
-    // Clean's symbols stand on no disc, in `fgSecondary`.
-    if (skin !== 'clean') {
-      const alpha = Math.round(DISC_TINT[mode] * 255).toString(16)
-      for (const hue of DISC_HUES) {
-        desktop[`disc.${hue}`] = mobile[`disc.${hue}`] = mobile[hue] + alpha
-        pairs.push(...symbols([[hue, `disc.${hue}`, 'm.page'], [hue, `disc.${hue}`, 'm.card']]))
-      }
-    }
+    const alpha = Math.round(DISC_TINT[mode] * 255).toString(16)
+    for (const hue of DISC_HUES) desktop[`disc.${hue}`] = mobile[`disc.${hue}`] = mobile[hue] + alpha
+    const onTint = (fg, hue) => [[fg, `disc.${hue}`, 'm.page'], [fg, `disc.${hue}`, 'm.card']]
+    // Clean's symbols stand on no disc, in `fgSecondary`; Clay's on a full hue.
+    if (skin === 'signature') pairs.push(...DISC_HUES.flatMap((hue) => symbols(onTint(hue, hue))))
+    // A journal's name on its colour is mixed toward `fg` until it passes (`journalChip` in
+    // src/lib/journalColors.ts, whose test has the names themselves): `fg` must pass.
+    pairs.push(...JOURNAL_HUES.flatMap((hue) => labels(onTint('fg', hue))))
   }
   for (const { fg, bg, under, min } of pairs) {
     const contrast = (set) =>
@@ -762,7 +895,7 @@ function opaque(color, theme, key) {
 const json = `${JSON.stringify(
   {
     $comment:
-      'Generated by mobile/scripts/export-design-tokens.mjs from src/styles/globals.css (`pnpm tokens:export`). Do not edit.',
+      'Generated by mobile/scripts/export-design-tokens.mjs from src/styles/globals.css and its own Clay palette (`pnpm tokens:export`). Do not edit.',
     mobileOverrides: MOBILE_OVERRIDES,
     themes,
   },

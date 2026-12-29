@@ -49,21 +49,17 @@ function SkinTile(props: { skin: Skin; selected: boolean; onPress: () => void })
       onPress={props.onPress}
       style={({ pressed }) => [styles.tile, pressed && styles.pressed]}
     >
-      <View style={[styles.frame, props.selected && styles.frameSelected]}>
-        <SkinPreview skin={props.skin} />
-      </View>
-      <View style={styles.name}>
-        {props.selected ? (
-          <SymbolView
-            name="checkmark.circle.fill"
-            tintColor={theme.colors.accentText}
-            size={theme.symbol.sm}
-          />
-        ) : null}
-        <Text numberOfLines={1} style={[styles.label, props.selected && styles.labelSelected]}>
-          {t(`settings:appearance.design_system.${props.skin}.label`)}
-        </Text>
-      </View>
+      {/* Its own view: iOS draws a view's inner ring over what is in it. */}
+      <View style={[styles.plate, props.selected && styles.plateSelected]} />
+      <SkinPreview skin={props.skin} />
+      <Text numberOfLines={1} style={[styles.label, props.selected && styles.labelSelected]}>
+        {t(`settings:appearance.design_system.${props.skin}.label`)}
+      </Text>
+      {props.selected ? (
+        <View style={styles.check}>
+          <SymbolView name="checkmark" tintColor={theme.colors.fgInverse} size={12} />
+        </View>
+      ) : null}
     </Pressable>
   );
 }
@@ -109,32 +105,28 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: 'row',
     gap: theme.space(2),
   },
+  // The ring of the selected one takes no room, so nothing moves with the choice.
   tile: {
     flex: 1,
     gap: theme.space(1.5),
+    padding: theme.space(2),
   },
+  plate: {
+    ...StyleSheet.absoluteFill,
+    borderRadius: theme.shape.tile + theme.space(1),
+    ...theme.material.tile.rest,
+  },
+  plateSelected: theme.material.tile.selected,
   pressed: {
     opacity: 0.6,
   },
-  // As wide on every tile, so nothing moves with the choice.
-  frame: {
-    padding: theme.space(0.75),
-    borderWidth: 2,
-    borderColor: 'transparent',
-    // Around the canvas's corners, past the padding and the line.
-    borderRadius: theme.shape.tile + 5,
-  },
-  frameSelected: {
-    borderColor: theme.colors.accentText,
-  },
+  // Its corners follow the tile's.
   canvas: {
     gap: theme.space(2.5),
     overflow: 'hidden',
-    padding: theme.space(2.5),
-    paddingBottom: theme.space(3.5),
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: theme.colors.borderStrong,
-    borderRadius: theme.shape.tile,
+    padding: theme.space(2),
+    paddingBottom: theme.space(3),
+    borderRadius: theme.shape.tile - theme.space(1),
   },
   sample: {
     gap: theme.space(1),
@@ -168,20 +160,26 @@ const styles = StyleSheet.create((theme) => ({
     height: 3,
     borderRadius: theme.shape.chip,
   },
-  name: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: theme.space(1),
-  },
   label: {
-    flexShrink: 1,
+    textAlign: 'center',
     ...theme.type.label,
-    top: theme.textDrop.md,
+    top: theme.textDrop.sm,
     color: theme.colors.fgSecondary,
   },
   labelSelected: {
-    color: theme.colors.fg,
+    color: theme.colors.accentText,
+  },
+  // On the tile's corner.
+  check: {
+    position: 'absolute',
+    top: -theme.space(1.5),
+    right: -theme.space(1.5),
+    width: theme.space(5.5),
+    height: theme.space(5.5),
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: theme.shape.chip,
+    backgroundColor: theme.colors.accent,
   },
   hint: {
     ...theme.type.label,
