@@ -1,12 +1,12 @@
 //! Linux replacements for two calls of Tauri plugins that do not work there:
 //! `sendNotification` and the autostart plugin's `enable`. The other OSes use
-//! the plugins.
+//! the plugins. Also ends WebKit's web process when the app quits.
 //!
 //! TODO(later): remove both commands once the app is on Tauri 2.12 or newer,
 //! with `tauri-plugin-notification` and `tauri-plugin-autostart` 2.7 or newer,
 //! which fix them (docs/LATER.md, "Linux plan — Phase 7b notes").
 
-use tauri::AppHandle;
+use tauri::{AppHandle, Runtime};
 
 /// Shows a desktop notification.
 ///
@@ -40,6 +40,54 @@ pub async fn enable_linux_autostart(app: AppHandle) -> Result<(), String> {
         let _ = app;
         Err("only for Linux".to_string())
     }
+}
+
+/// Kills WebKit's web process as soon as its webview is destroyed. Call it once
+/// at setup, when the windows exist. Does nothing off Linux.
+///
+/// Left alone, that process returns from `main` and runs the exit handlers of
+/// its libraries (Mesa) while WebKit's GPU threads still end: about one quit in
+/// five crashed there, with a crash dialog from the system. SIGKILL skips those
+/// handlers. Keep it on `destroy`: at `CloseRequested` the page still has to
+/// save its state.
+pub(crate) fn kill_web_process_on_destroy<R: Runtime>(app: &AppHandle<R>) {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::WidgetExt;
+        use tauri::Manager;
+        use webkit2gtk::WebViewExt;
+
+        for window in app.webview_windows().values() {
+            let hooked = window.with_webview(|webview| {
+                webview
+                    .inner()
+                    .connect_destroy(|view| view.terminate_web_process());
+            });
+            if let Err(e) = hooked {
+                log::warn!("quit: no hook on the webview: {e}");
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = app;
+}
+
+/// The same for an exit that destroys no webview (restart, uninstall). Call it
+/// on the main thread, right before the process ends: only there does
+/// `with_webview` run at once instead of queueing. Does nothing off Linux, and
+/// for windows that are gone already.
+pub(crate) fn kill_web_process_for_quit<R: Runtime>(app: &AppHandle<R>) {
+    #[cfg(target_os = "linux")]
+    {
+        use tauri::Manager;
+        use webkit2gtk::WebViewExt;
+
+        for window in app.webview_windows().values() {
+            let _ = window.with_webview(|webview| webview.inner().terminate_web_process());
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = app;
 }
 
 #[cfg(target_os = "linux")]

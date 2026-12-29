@@ -300,6 +300,7 @@ pub fn restart_app<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
         queue.stop();
     }
     crate::video_backend::stop_for_quit();
+    crate::commands::linux_desktop::kill_web_process_for_quit(&app);
     #[cfg(target_os = "linux")]
     crate::child_env::restart_appimage(&app);
     app.restart()

@@ -204,6 +204,12 @@ bzip2 = "0.6"
 # (`commands::heic_preview`), so the app starts without it. Same version as the
 # `openh264` crate uses.
 libloading = "0.8"
+# Ends WebKit's web process at quit (`commands::linux_desktop`). Same versions
+# as Tauri and wry use; `v2_34` has `terminate_web_process`, and Tauri turns on
+# `v2_40` anyway.
+# Bump them together with Tauri: a second copy cannot be in the tree.
+gtk = "0.18"
+webkit2gtk = { version = "2", features = ["v2_34"] }
 
 # Used by the CLI-provider subprocess runtime: `killpg(pgid, SIGTERM)` so
 # we reap grandchildren (e.g. `node` spawned by `claude`) on cancel.

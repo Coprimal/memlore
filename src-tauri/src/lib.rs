@@ -535,6 +535,7 @@ pub fn run() {
                 // Control and the Window menu.
                 let _ = main.set_title(&app_name);
             }
+            commands::linux_desktop::kill_web_process_on_destroy(app.handle());
 
             // Phase 6 v2: idle-eviction tasks for the on-device embedder
             // and summary LLM are gone. Remote providers don't keep
@@ -1130,6 +1131,8 @@ pub fn run() {
                     queue.stop();
                 }
                 video_backend::stop_for_quit();
+                // `AppHandle::exit` ends the loop with the windows still open.
+                commands::linux_desktop::kill_web_process_for_quit(app);
             }
         });
 }
