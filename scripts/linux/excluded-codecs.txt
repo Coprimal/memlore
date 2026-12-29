@@ -39,3 +39,10 @@ libfaad*
 libmfx*
 libdca*
 libvo-aacenc*
+libgstjack.so
+libgstfluidsynthmidi.so
+libgstaasink.so
+libgstcacasink.so
+libgstresindvd.so
+libgstmpeg2enc.so
+libgstmplex.so

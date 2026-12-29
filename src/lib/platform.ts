@@ -67,6 +67,8 @@ export interface OsTraits {
   unlockKind: 'touch_id' | 'system_keyring' | 'windows_hello' | null
   photoLibrary: 'photos-app' | 'pictures-folder'
   modKey: 'meta' | 'ctrl'
+  /** Apple Maps (MapKit JS) may be offered as a map source; it also needs the compile-time token. */
+  mapkit: boolean
 }
 
 function traitsFor(os: DesktopOs | 'other'): OsTraits {
@@ -78,6 +80,7 @@ function traitsFor(os: DesktopOs | 'other'): OsTraits {
         unlockKind: 'touch_id',
         photoLibrary: 'photos-app',
         modKey: 'meta',
+        mapkit: true,
       }
     // Linux leaves unlockKind null until the Linux plan sets 'system_keyring';
     // Windows until its Hello phase sets 'windows_hello'.
@@ -89,6 +92,8 @@ function traitsFor(os: DesktopOs | 'other'): OsTraits {
         unlockKind: null,
         photoLibrary: 'pictures-folder',
         modKey: 'ctrl',
+        // TODO(later): re-check MapKit JS on Linux once a token can be tested (docs/LATER.md).
+        mapkit: os !== 'linux',
       }
     case 'other':
       // Web on a Mac keeps its ⌘ labels.
@@ -98,6 +103,7 @@ function traitsFor(os: DesktopOs | 'other'): OsTraits {
         unlockKind: null,
         photoLibrary: 'pictures-folder',
         modKey: sniffNavigator() === 'macos' ? 'meta' : 'ctrl',
+        mapkit: true,
       }
   }
 }

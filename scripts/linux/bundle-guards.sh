@@ -23,9 +23,9 @@
 # Tools: bash, coreutils, dpkg-deb, strings/objdump (binutils), ldd. No VM, no vmpal.
 set -euo pipefail
 
-# Orphan libraries are report-only until STOP L1; task 2.1 sets this to 1.
+# An orphan library fails the guard (STOP L1, 2026-12-28).
 # linux.sh never overrides it.
-ORPHANS_FAIL=0
+ORPHANS_FAIL=1
 
 fail() {
   echo "error: bundle guard: $*" >&2
@@ -140,7 +140,8 @@ wayland="$(find "$A" -name 'libwayland-client*' ! -type d)"
 [ -z "$wayland" ] || fail "the AppImage still bundles: $wayland"
 say "no libwayland-client"
 
-# 3. No file matching excluded-codecs.txt.
+# 3. No file matching excluded-codecs.txt (encumbered codecs, and plugins the
+# app cannot use: STOP L1 (h), 2026-12-28).
 : >"$tmp/codecs"
 while IFS= read -r -d '' f; do
   if is_codec "${f##*/}"; then printf '%s\n' "${f#"$A"/}" >>"$tmp/codecs"; fi
@@ -221,7 +222,13 @@ say "repack pruned $(wc -l <"$tmp/gone") file(s); none is needed by a remaining 
 
 # 9. No orphan: every *.so* file outside the dlopen module dirs is a DT_NEEDED
 # (by SONAME, or file name without one) of some AppDir ELF.
+# kept: deployed for a library linuxdeploy then leaves to the host; STOP L1 (h), 2026-12-28
+kept_orphans=(libXau.so.6 libXdmcp.so.6 libgraphite2.so.3 libxcb-randr.so.0)
 exempt() {
+  local name
+  for name in "${kept_orphans[@]}"; do
+    [ "$1" != "usr/lib/$name" ] || return 0
+  done
   case "$1" in
     usr/lib/gstreamer-1.0/* | usr/lib/*/gstreamer1.0/* | \
       usr/lib/gtk-3.0/*/immodules/* | usr/lib/gtk-3.0/*/printbackends/* | usr/lib/gtk-3.0/*/modules/* | \
@@ -247,6 +254,8 @@ else
 fi
 
 # 10. usr/lib allow-list (per arch, committed).
+# TODO(later): also fail when a listed file is missing from the AppDir (two-way
+# compare). See docs/LATER.md, "Linux plan — Phase 2 notes".
 listing="$listings/appdir-usrlib-$mode-$arch.txt"
 [ -f "$listing" ] || fail "no $listing (linux.sh writes it)"
 if [ "$write_allowlist" = 1 ]; then

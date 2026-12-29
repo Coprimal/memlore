@@ -91,16 +91,38 @@ macOS is the shipping desktop OS. Linux and Windows plug into the same code thro
 | Update feed                      | `update_endpoint()` in `src-tauri/src/commands/updater.rs`, `scripts/update-feed.ts`         | GitHub `latest.json` on macOS, `https://memlore.app/updates/<os>/latest.json` elsewhere    |
 | CLI `PATH`                       | `src-tauri/src/ai/providers/cli/runtime.rs`                                                  | Per-OS install prefixes                                                                    |
 
-### Linux builds and tests
+### Linux development
 
-Linux builds and tests (arm64 and x64) run locally on the maintainer's Mac through `scripts/linux/linux.sh`, in two shared VMPal build VMs (Ubuntu 22.04): the arm64 build VM and the amd64 build VM, which runs through Rosetta and is about 5× slower. Their disks live on the external SSD, like the macOS build cache above. The script copies the tracked sources in (no dotenv file, no build output) to `/build/Memlore/src`, builds there as a non-root account, and copies logs, listings and bundles back to `/Volumes/Thi2TB/vmpal-build/Memlore/<arm64|amd64>/`. Every run holds `~/.vmpal-locks/linux.lock`, so only one Linux VM runs at a time; a held lock exits with 75 (wait and re-run). It needs bash 5 or newer (Homebrew bash):
+**On a Linux machine.** Ubuntu 22.04 or newer. Install the native packages, then Rust, Node and pnpm as in [Setup](#setup), and run `pnpm install` and `pnpm tauri dev` (the same "Memlore Dev" identity, with its data in `~/.local/share/app.memlore.dev`):
 
 ```sh
-bash scripts/linux/linux.sh aarch64 test    # build + tests, zero warnings
-bash scripts/linux/linux.sh x86_64 test     # x64, slower (Rosetta)
+sudo apt install build-essential pkg-config curl file git perl patchelf xdg-utils \
+  libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev \
+  libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev libssl-dev libxdo-dev libasound2-dev \
+  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
 ```
 
-GUI smoke tests of those builds run in a separate, test-only Linux VM through `scripts/linux/smoke-vm.sh` (`lock --purpose <text>` first, `unlock` when done); nothing is ever built there.
+**On the maintainer's Mac.** Linux builds and tests (arm64 and x64) run through `scripts/linux/linux.sh`, in two shared VMPal build VMs (Ubuntu 22.04, the glibc 2.35 baseline): the arm64 build VM, and the amd64 build VM, which runs through Rosetta and is about 5× slower. Their ids are in `/Volumes/Thi2TB/vmpal-build/linux-vms.conf` (outside git), and their disks live on the external SSD, like the macOS build cache above. It needs bash 5 or newer (Homebrew bash):
+
+```sh
+bash scripts/linux/linux.sh aarch64 setup              # apt packages and toolchain in the existing build VM
+bash scripts/linux/linux.sh aarch64 check              # cargo check, then clippy (report only)
+bash scripts/linux/linux.sh aarch64 test               # build + tests, zero warnings
+bash scripts/linux/linux.sh aarch64 bundle --mode dev  # AppImage + .deb of Memlore Dev; also rc and update-test
+bash scripts/linux/linux.sh aarch64 sweep              # clean old build output (cargo sweep)
+```
+
+Use `x86_64` for x64. Two more subcommands, `test-keyring` and `test-media`, come with the Secret Service and GStreamer work.
+
+- **Nothing is mounted.** Each run copies in the tracked and not-ignored files of `src-tauri`, `scripts/linux` and `package.json`, plus the Mac-built `dist/` (no dotenv file, no build output). It builds in the VM under `/build/Memlore/` as a non-root account, and copies logs, listings and bundles back to `/Volumes/Thi2TB/vmpal-build/Memlore/<arm64|amd64>/`.
+- **pnpm and Node run only on the Mac**: Vitest, and the frontend build before a bundle.
+- **One Linux VM at a time.** Every run holds `~/.vmpal-locks/linux.lock`. A held lock exits with 75: wait, then run it again.
+- **Bundle guards.** `bundle` fails on a file outside the committed list `scripts/linux/appdir-usrlib-<arch>.txt`, and on anything named in `scripts/linux/excluded-codecs.txt`. A deliberate change to that list is written by a dev bundle run with `MEMLORE_WRITE_APPDIR_ALLOWLIST=1` and reviewed by a person.
+- **Signing stays on the Mac.** Build-VM bundles are unsigned and the updater key never enters a VM. The Linux release script (to come) signs after the AppImage is repacked.
+
+GUI smoke tests of those builds run in a separate, test-only Linux VM through `scripts/linux/smoke-vm.sh`: `lock --purpose <text>` first, `unlock` when done, with `MEMLORE_VMPAL_SESSION` on every call and `--vm` or `MEMLORE_LINUX_VM` for `cp` and `exec`. Nothing is ever built there.
+
+**Video playback on Linux.** The AppImage uses only the GStreamer plugins it ships: it plays VP9/WebM, not H.264 or HEVC, and no package installed on the system changes that. The `.deb` uses the system's plugins, so what it plays depends on them.
 
 There is no CI for Linux, x64 or Windows checks: every check runs on the maintainer's Mac (Windows builds per its own port plan). Maintainers keep a feature × OS parity table locally and update it with every desktop change.
 

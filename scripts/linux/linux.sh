@@ -686,7 +686,9 @@ source "$root/scripts/linux/appimage-exec.sh"
 mapfile -t globs < <(grep -v "^$" "$codecs" || true)
 [ "${#globs[@]}" -gt 0 ] || fail "$codecs is empty"
 
-# Is file name $1 never shipped: an excluded codec or a test-only library?
+# Is file name $1 never shipped: listed in excluded-codecs.txt (encumbered
+# codecs, and plugins the app cannot use: STOP L1 (h), 2026-12-28) or a
+# test-only library?
 never_shipped() {
   local g
   for g in "${globs[@]}"; do
@@ -769,11 +771,14 @@ echo "staged plugins: $(cd "$stage" && find . -mindepth 1 | sed "s|^\./||" | LC_
 [ -n "$(find "$stage" -mindepth 1 -print -quit)" ] || fail "no GStreamer plugin was staged"
 allowlist="$root/scripts/linux/appdir-usrlib-$arch.txt"
 if [ "$write_allowlist" != 1 ] && [ -f "$allowlist" ]; then
+  grep -q "^usr/lib/gstreamer-1.0/" "$allowlist" ||
+    fail "$allowlist names no GStreamer plugin (usr/lib/gstreamer-1.0/), so the staging guard cannot check anything"
   missing=""
   while IFS= read -r p; do
     [ -e "$stage/${p##*/}" ] || missing="$missing ${p##*/}"
   done < <(grep "^usr/lib/gstreamer-1.0/" "$allowlist" || true)
-  [ -z "$missing" ] || fail "GStreamer plugins of $allowlist not staged:$missing"
+  [ -z "$missing" ] || fail "GStreamer plugins of $allowlist not staged:$missing
+(a plugin left out on purpose, through excluded-codecs.txt or as test-only, while its line is still in the allow-list needs a deliberate dev write run, reviewed by a human: MEMLORE_WRITE_APPDIR_ALLOWLIST=1 bash scripts/linux/linux.sh $arch bundle --mode dev)"
 fi
 
 set -- --target "$triple" --bundles appimage,deb

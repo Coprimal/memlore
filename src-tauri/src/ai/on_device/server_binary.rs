@@ -48,6 +48,13 @@
 //! on the release but require host GPU drivers/CUDA runtimes the app can't
 //! assume. CPU builds run everywhere; a future GPU-autoselect tier can layer
 //! on top without changing this catalog's shape.
+//!
+//! # Linux glibc floors
+//!
+//! llama.cpp builds its Linux assets on different Ubuntu releases, so each one
+//! has its own oldest glibc ([`ServerBinaryAsset::min_glibc`]), and the arm64
+//! one is newer than the app's own 2.35 baseline. [`host_asset`] refuses an
+//! asset the running glibc cannot load, before a download and before a start.
 
 /// The pinned llama.cpp release tag this catalog points at. Baked into both
 /// the asset URLs and the on-disk install dir name so upgrades re-download
@@ -94,10 +101,14 @@ pub struct ServerBinaryAsset {
     pub archive_member: Option<&'static str>,
     /// Human-readable label for the install UI, e.g. `"macOS (Apple Silicon)"`.
     pub display_name: &'static str,
+    /// Linux only: the oldest glibc the archive runs on, as (major, minor). It
+    /// is the highest `GLIBC_x.y` version need over every ELF file in the
+    /// archive (`objdump -p`); measure it again on every tag bump.
+    pub min_glibc: Option<(u32, u32)>,
 }
 
-/// The full per-platform catalog, covering the four supported (os, arch)
-/// combos: macos-aarch64, macos-x86_64, windows-x86_64, linux-x86_64.
+/// The full per-platform catalog, one asset per supported (os, arch) combo:
+/// macos-aarch64, macos-x86_64, windows-x86_64, linux-x86_64, linux-aarch64.
 pub const CATALOG: &[ServerBinaryAsset] = &[
     // macOS (Apple Silicon). Archive layout: llama-b10107/{llama-server,
     // lib*.dylib}. Whole-archive extraction (with top-dir strip) — see
@@ -109,6 +120,7 @@ pub const CATALOG: &[ServerBinaryAsset] = &[
         sha256: "b9554ab4c9f6e91199f48387cb4ab27466fb1d724881f81463ef03f6370cfa32",
         archive_member: None,
         display_name: "macOS (Apple Silicon)",
+        min_glibc: None,
     },
     // macOS (Intel). Same archive layout as arm64.
     ServerBinaryAsset {
@@ -120,6 +132,7 @@ pub const CATALOG: &[ServerBinaryAsset] = &[
         sha256: "6f35c90a6e9f33c905d09694946b82a29b4ab530a358226d95d832262f526ea2",
         archive_member: None,
         display_name: "macOS (Intel)",
+        min_glibc: None,
     },
     // Windows x64 (CPU build — see module doc on GPU variants). Flat zip:
     // llama-server.exe sits at the archive root alongside its companion DLLs
@@ -133,6 +146,7 @@ pub const CATALOG: &[ServerBinaryAsset] = &[
         sha256: "52133a0a5a8f6035b1bdd2f89c3425ea8b742413d9bdb9a2dee30e3a1681b18c",
         archive_member: None,
         display_name: "Windows (x64)",
+        min_glibc: None,
     },
     // Linux x64 (Ubuntu CPU build). Same tar.gz layout as macOS.
     ServerBinaryAsset {
@@ -142,6 +156,21 @@ pub const CATALOG: &[ServerBinaryAsset] = &[
         sha256: "afe1ae0b706c4a0830b218a9249037b7a6cc723f81deb78825662128b25453e6",
         archive_member: None,
         display_name: "Linux (x64)",
+        // Measured 2026-12-28: GLIBC_2.34, GLIBCXX_3.4.30 (Ubuntu 22.04 and newer).
+        min_glibc: Some((2, 34)),
+    },
+    // Linux arm64 (Ubuntu CPU build). Same layout as x64.
+    ServerBinaryAsset {
+        os: "linux",
+        arch: "aarch64",
+        asset_url: "https://github.com/ggml-org/llama.cpp/releases/download/b10107/llama-b10107-bin-ubuntu-arm64.tar.gz",
+        // Byte-verified 2026-12-28: `shasum -a 256` of the download equals the
+        // GitHub release digest.
+        sha256: "1f93c35122865287824ef0dc040e24190b18edc6e163152be9ac10b8aaeafeef",
+        archive_member: None,
+        display_name: "Linux (arm64)",
+        // Measured 2026-12-28: GLIBC_2.38, GLIBCXX_3.4.32 (Ubuntu 24.04 and newer).
+        min_glibc: Some((2, 38)),
     },
 ];
 
@@ -152,30 +181,86 @@ pub fn find_asset(os: &str, arch: &str) -> Option<&'static ServerBinaryAsset> {
     CATALOG.iter().find(|a| a.os == os && a.arch == arch)
 }
 
-/// Resolve the catalog asset for the **current host** (`std::env::consts::OS`
-/// / `ARCH`). Returns `Err` with a descriptive message when the host isn't one
-/// of the four supported combos.
-pub fn current_platform_asset() -> Result<&'static ServerBinaryAsset, String> {
-    match find_asset(std::env::consts::OS, std::env::consts::ARCH) {
-        Some(a) => Ok(a),
-        None => Err(format!(
-            "no llama-server asset for os={} arch={}",
-            std::env::consts::OS,
-            std::env::consts::ARCH
+/// The asset this host can download **and run**: a catalog entry for
+/// `std::env::consts::{OS, ARCH}` whose glibc floor the running glibc meets.
+/// Returns `Err` with a descriptive message otherwise.
+///
+/// Gates two things: the download of a missing binary
+/// (`LlmAssetManager::ensure_server_binary`, as `unsupported_host`) and every
+/// start of a real one (`RealServerRuntime::spawn`, as `start_failed`). Only
+/// glibc is checked, no other library the archive needs from the system.
+///
+/// TODO(later): tell the user why (the UI shows a generic error), and check for
+/// `libgomp.so.1`, which the Linux archives also need (docs/LATER.md, "Linux
+/// plan — Phase 2 notes").
+pub fn host_asset() -> Result<&'static ServerBinaryAsset, String> {
+    asset_for(
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        running_glibc().as_deref(),
+    )
+}
+
+/// [`host_asset`] for a given host; `glibc` is `None` when unknown.
+pub(crate) fn asset_for(
+    os: &str,
+    arch: &str,
+    glibc: Option<&str>,
+) -> Result<&'static ServerBinaryAsset, String> {
+    let asset = find_asset(os, arch)
+        .ok_or_else(|| format!("no llama-server asset for os={os} arch={arch}"))?;
+    match asset.min_glibc {
+        Some(floor) if !glibc.is_some_and(|v| glibc_at_least(v, floor)) => Err(format!(
+            "llama-server for {os}/{arch} needs glibc {}.{}, this host has {}",
+            floor.0,
+            floor.1,
+            glibc.unwrap_or("an unknown one")
         )),
+        _ => Ok(asset),
     }
+}
+
+/// Is glibc version `running` ("2.38", or "2.40.9000" on a development glibc)
+/// at least `floor`? Anything that is not dot-separated numbers is not.
+fn glibc_at_least(running: &str, floor: (u32, u32)) -> bool {
+    // Digits only: `u32::from_str` alone also takes a leading '+'.
+    let parts: Option<Vec<u32>> = running
+        .split('.')
+        .map(|p| {
+            let digits = !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+            digits.then(|| p.parse().ok()).flatten()
+        })
+        .collect();
+    match parts.as_deref() {
+        Some([major, minor, ..]) => (*major, *minor) >= floor,
+        _ => false,
+    }
+}
+
+/// The version of the glibc this process runs on.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn running_glibc() -> Option<String> {
+    // SAFETY: takes no argument and returns a static NUL-terminated string.
+    let version = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) };
+    version.to_str().ok().map(str::to_owned)
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn running_glibc() -> Option<String> {
+    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The four (os, arch) combos this catalog must cover.
+    /// The (os, arch) combos this catalog must cover.
     const EXPECTED_COMBOS: &[(&str, &str)] = &[
         ("macos", "aarch64"),
         ("macos", "x86_64"),
         ("windows", "x86_64"),
         ("linux", "x86_64"),
+        ("linux", "aarch64"),
     ];
 
     #[test]
@@ -241,7 +326,7 @@ mod tests {
 
     #[test]
     fn every_asset_uses_whole_archive_extraction() {
-        // All four platforms extract the whole archive — macOS/Linux
+        // Every platform extracts the whole archive — macOS/Linux
         // `llama-server` is dynamically linked against companion .dylib/.so
         // libraries shipped in the same archive, exactly like Windows'
         // llama-server.exe + DLL bundle. archive_member must be None
@@ -272,6 +357,60 @@ mod tests {
                 a.arch,
                 a.asset_url
             );
+        }
+    }
+
+    #[test]
+    fn glibc_versions_compare_by_number_and_fail_closed() {
+        for (running, floor, want) in [
+            ("2.38", (2, 38), true),
+            ("2.39", (2, 38), true),
+            ("3.0", (2, 38), true),
+            ("2.40.9000", (2, 38), true),
+            ("2.35", (2, 38), false),
+            // By number, not by text: 2.4 is older than 2.38.
+            ("2.4", (2, 38), false),
+            ("2.35", (2, 34), true),
+            // Malformed: never good enough, whatever the floor.
+            ("", (0, 0), false),
+            ("2", (0, 0), false),
+            ("2.", (0, 0), false),
+            (".38", (0, 0), false),
+            ("2.x", (0, 0), false),
+            ("2.+38", (0, 0), false),
+            ("2.-1", (0, 0), false),
+            (" 2.38", (0, 0), false),
+            ("2.38-ubuntu", (0, 0), false),
+            ("glibc 2.38", (0, 0), false),
+            ("2.99999999999", (0, 0), false),
+        ] {
+            assert_eq!(
+                glibc_at_least(running, floor),
+                want,
+                "{running:?} against {floor:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_linux_asset_has_a_floor_and_an_older_or_unknown_glibc_is_refused() {
+        for a in CATALOG {
+            assert_eq!(
+                a.min_glibc.is_some(),
+                a.os == "linux",
+                "{}/{}",
+                a.os,
+                a.arch
+            );
+            let on = |glibc: Option<&str>| asset_for(a.os, a.arch, glibc).is_ok();
+            let Some((major, minor)) = a.min_glibc else {
+                assert!(on(None), "{}/{} has no glibc", a.os, a.arch);
+                continue;
+            };
+            assert!(on(Some(&format!("{major}.{minor}"))));
+            assert!(!on(Some(&format!("{major}.{}", minor - 1))));
+            assert!(!on(Some("not a version")));
+            assert!(!on(None));
         }
     }
 

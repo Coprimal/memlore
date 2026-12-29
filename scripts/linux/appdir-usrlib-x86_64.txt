@@ -71,7 +71,6 @@ usr/lib/girepository-1.0/xft-2.0.typelib
 usr/lib/girepository-1.0/xlib-2.0.typelib
 usr/lib/girepository-1.0/xrandr-1.3.typelib
 usr/lib/gstreamer-1.0/libgst1394.so
-usr/lib/gstreamer-1.0/libgstaasink.so
 usr/lib/gstreamer-1.0/libgstaccurip.so
 usr/lib/gstreamer-1.0/libgstadder.so
 usr/lib/gstreamer-1.0/libgstadpcmdec.so
@@ -106,7 +105,6 @@ usr/lib/gstreamer-1.0/libgstbayer.so
 usr/lib/gstreamer-1.0/libgstbluez.so
 usr/lib/gstreamer-1.0/libgstbs2b.so
 usr/lib/gstreamer-1.0/libgstbz2.so
-usr/lib/gstreamer-1.0/libgstcacasink.so
 usr/lib/gstreamer-1.0/libgstcairo.so
 usr/lib/gstreamer-1.0/libgstcamerabin.so
 usr/lib/gstreamer-1.0/libgstcdparanoia.so
@@ -141,7 +139,6 @@ usr/lib/gstreamer-1.0/libgstfestival.so
 usr/lib/gstreamer-1.0/libgstfieldanalysis.so
 usr/lib/gstreamer-1.0/libgstflac.so
 usr/lib/gstreamer-1.0/libgstflite.so
-usr/lib/gstreamer-1.0/libgstfluidsynthmidi.so
 usr/lib/gstreamer-1.0/libgstflv.so
 usr/lib/gstreamer-1.0/libgstflxdec.so
 usr/lib/gstreamer-1.0/libgstfreeverb.so
@@ -167,7 +164,6 @@ usr/lib/gstreamer-1.0/libgstipcpipeline.so
 usr/lib/gstreamer-1.0/libgstisomp4.so
 usr/lib/gstreamer-1.0/libgstivfparse.so
 usr/lib/gstreamer-1.0/libgstivtc.so
-usr/lib/gstreamer-1.0/libgstjack.so
 usr/lib/gstreamer-1.0/libgstjp2kdecimator.so
 usr/lib/gstreamer-1.0/libgstjpeg.so
 usr/lib/gstreamer-1.0/libgstjpegformat.so
@@ -184,13 +180,11 @@ usr/lib/gstreamer-1.0/libgstmatroska.so
 usr/lib/gstreamer-1.0/libgstmidi.so
 usr/lib/gstreamer-1.0/libgstmodplug.so
 usr/lib/gstreamer-1.0/libgstmonoscope.so
-usr/lib/gstreamer-1.0/libgstmpeg2enc.so
 usr/lib/gstreamer-1.0/libgstmpegpsdemux.so
 usr/lib/gstreamer-1.0/libgstmpegpsmux.so
 usr/lib/gstreamer-1.0/libgstmpegtsdemux.so
 usr/lib/gstreamer-1.0/libgstmpegtsmux.so
 usr/lib/gstreamer-1.0/libgstmpg123.so
-usr/lib/gstreamer-1.0/libgstmplex.so
 usr/lib/gstreamer-1.0/libgstmulaw.so
 usr/lib/gstreamer-1.0/libgstmultifile.so
 usr/lib/gstreamer-1.0/libgstmultipart.so
@@ -224,7 +218,6 @@ usr/lib/gstreamer-1.0/libgstqroverlay.so
 usr/lib/gstreamer-1.0/libgstrawparse.so
 usr/lib/gstreamer-1.0/libgstremovesilence.so
 usr/lib/gstreamer-1.0/libgstreplaygain.so
-usr/lib/gstreamer-1.0/libgstresindvd.so
 usr/lib/gstreamer-1.0/libgstrfbsrc.so
 usr/lib/gstreamer-1.0/libgstrist.so
 usr/lib/gstreamer-1.0/libgstrsvg.so
@@ -345,7 +338,6 @@ usr/lib/libIlmImf-2_5.so.25
 usr/lib/libIlmThread-2_5.so.25
 usr/lib/libImath-2_5.so.25
 usr/lib/libOpenNI2.so.0
-usr/lib/libSDL2-2.0.so.0
 usr/lib/libSoundTouch.so.1
 usr/lib/libWildMidi.so.2
 usr/lib/libXau.so.6
@@ -359,11 +351,8 @@ usr/lib/libXi.so.6
 usr/lib/libXinerama.so.1
 usr/lib/libXrandr.so.2
 usr/lib/libXrender.so.1
-usr/lib/libXss.so.1
 usr/lib/libXv.so.1
-usr/lib/libXxf86vm.so.1
 usr/lib/libZXing.so.1
-usr/lib/libaa.so.1
 usr/lib/libaom.so.3
 usr/lib/libapparmor.so.1
 usr/lib/libass.so.9
@@ -381,7 +370,6 @@ usr/lib/libbrotlidec.so.1
 usr/lib/libbs2b.so.0
 usr/lib/libbsd.so.0
 usr/lib/libbz2.so.1.0
-usr/lib/libcaca.so.0
 usr/lib/libcairo-gobject.so.2
 usr/lib/libcairo.so.2
 usr/lib/libcap.so.2
@@ -392,14 +380,10 @@ usr/lib/libcrypto.so.3
 usr/lib/libcups.so.2
 usr/lib/libcurl-gnutls.so.4
 usr/lib/libdatrie.so.1
-usr/lib/libdb-5.3.so
 usr/lib/libdbus-1.so.3
 usr/lib/libdc1394.so.25
-usr/lib/libdecor-0.so.0
 usr/lib/libdeflate.so.0
 usr/lib/libdv.so.4
-usr/lib/libdvdnav.so.4
-usr/lib/libdvdread.so.8
 usr/lib/libdw.so.1
 usr/lib/libelf.so.1
 usr/lib/libenchant-2.so.2
@@ -410,7 +394,6 @@ usr/lib/libflite.so.1
 usr/lib/libflite_cmu_us_kal.so.1
 usr/lib/libflite_cmulex.so.1
 usr/lib/libflite_usenglish.so.1
-usr/lib/libfluidsynth.so.3
 usr/lib/libfreeaptx.so.0
 usr/lib/libgcrypt.so.20
 usr/lib/libgdk-3.so.0
@@ -427,8 +410,6 @@ usr/lib/libgnutls.so.30
 usr/lib/libgobject-2.0.so
 usr/lib/libgobject-2.0.so.0
 usr/lib/libgobject-2.0.so.0.7200.4
-usr/lib/libgomp.so.1
-usr/lib/libgpm.so.2
 usr/lib/libgraphene-1.0.so.0
 usr/lib/libgraphite2.so.3
 usr/lib/libgsm.so.1
@@ -474,7 +455,6 @@ usr/lib/libicui18n.so.70
 usr/lib/libicuuc.so.70
 usr/lib/libidn2.so.0
 usr/lib/libiec61883.so.0
-usr/lib/libinstpatch-1.0.so.2
 usr/lib/libjavascriptcoregtk-4.1.so.0
 usr/lib/libjbig.so.0
 usr/lib/libjpeg.so.8
@@ -494,16 +474,11 @@ usr/lib/liblz4.so.1
 usr/lib/liblzma.so.5
 usr/lib/libmanette-0.2.so.0
 usr/lib/libmd.so.0
-usr/lib/libmjpegutils-2.1.so.0
 usr/lib/libmodplug.so.1
 usr/lib/libmount.so.1
 usr/lib/libmp3lame.so.0
 usr/lib/libmpcdec.so.6
-usr/lib/libmpeg2encpp-2.1.so.0
 usr/lib/libmpg123.so.0
-usr/lib/libmplex2-2.1.so.0
-usr/lib/libncurses.so.6
-usr/lib/libncursesw.so.6
 usr/lib/libnettle.so.8
 usr/lib/libnghttp2.so.14
 usr/lib/libnice.so.10
@@ -549,12 +524,10 @@ usr/lib/libprintbackend-file.so
 usr/lib/libprintbackend-lpr.so
 usr/lib/libprintbackend-test.so
 usr/lib/libpsl.so.5
-usr/lib/libpulse-simple.so.0
 usr/lib/libpulse.so.0
 usr/lib/libpulsecommon-15.99.so
 usr/lib/libqrencode.so.4
 usr/lib/libraw1394.so.11
-usr/lib/libreadline.so.8
 usr/lib/librom1394.so.0
 usr/lib/librsvg-2.so
 usr/lib/librsvg-2.so.2
@@ -567,7 +540,6 @@ usr/lib/libsecret-1.so.0
 usr/lib/libselinux.so.1
 usr/lib/libserd-0.so.0
 usr/lib/libshout.so.3
-usr/lib/libslang.so.2
 usr/lib/libsndfile.so.1
 usr/lib/libsndio.so.7
 usr/lib/libsord-0.so.0
@@ -589,7 +561,6 @@ usr/lib/libtheora.so.0
 usr/lib/libtheoradec.so.1
 usr/lib/libtheoraenc.so.1
 usr/lib/libtiff.so.5
-usr/lib/libtinfo.so.6
 usr/lib/libtwolame.so.0
 usr/lib/libudev.so.1
 usr/lib/libunistring.so.2

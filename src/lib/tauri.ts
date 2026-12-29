@@ -3010,11 +3010,15 @@ export interface UninstallPreview {
   skipped: string[]
   /** Total on-disk size of `paths`. */
   totalBytes: number
-  /** The application bundle, when this platform + install can remove it. */
+  /** The application itself (`.app` bundle or AppImage file), when this
+   *  platform + install can remove it. */
   appPath: string | null
   /** `true` only when `appPath` is present and its parent is writable. */
   appRemovable: boolean
   platform: 'macos' | 'windows' | 'linux' | 'other'
+  /** The command that removes the application itself, when a package manager
+   *  owns it (a Linux `.deb` install). */
+  packageManagerHint?: string | null
 }
 
 /** Read-only: exactly what an uninstall would erase. */
