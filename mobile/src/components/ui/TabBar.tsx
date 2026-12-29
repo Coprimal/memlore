@@ -24,7 +24,7 @@ export function TabBar(props: BottomTabBarProps & { symbols: Record<string, TabS
       pointerEvents={docked ? 'auto' : 'box-none'}
       style={[styles.root, docked && styles.rootDocked]}
     >
-      {docked ? null : <View pointerEvents="none" style={styles.fade} />}
+      <View pointerEvents="none" style={styles.fade} />
       <View role="tablist" style={[styles.panel, !docked && styles.panelFloating]}>
         {state.routes.map((route, index) => {
           const selected = index === state.index;
@@ -32,6 +32,8 @@ export function TabBar(props: BottomTabBarProps & { symbols: Record<string, TabS
           const label = options.title ?? route.name;
           const symbols = props.symbols[route.name];
           const slab = selected ? 'tab' : 'ghost';
+          // From the live theme, as in `Slab`.
+          const color = selected ? theme.material.slab.tab.label : theme.colors.fgMuted;
           return (
             <Slab
               key={route.key}
@@ -58,18 +60,10 @@ export function TabBar(props: BottomTabBarProps & { symbols: Record<string, TabS
             >
               <SymbolView
                 name={selected ? symbols.selected : symbols.rest}
-                tintColor={selected ? theme.colors.accentText : theme.colors.fgMuted}
+                tintColor={color}
                 size={theme.symbol.md}
               />
-              <Text
-                allowFontScaling={false}
-                numberOfLines={1}
-                // From the live theme, as in `Slab`.
-                style={[
-                  styles.label,
-                  { color: selected ? theme.material.slab.tab.label : theme.colors.fgMuted },
-                ]}
-              >
+              <Text allowFontScaling={false} numberOfLines={1} style={[styles.label, { color }]}>
                 {label}
               </Text>
             </Slab>
@@ -90,8 +84,7 @@ const styles = StyleSheet.create((theme, rt) => ({
     paddingHorizontal: theme.layout.gutter,
   },
   rootDocked: {
-    paddingHorizontal: 0,
-    ...theme.material.dock,
+    backgroundColor: theme.colors.page,
   },
   // The rows go out softly above and under the bar, before they show through its labels.
   fade: {

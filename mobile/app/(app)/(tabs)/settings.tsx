@@ -39,7 +39,6 @@ export default function SettingsScreen() {
           <Card>
             <ListRow
               testID="tags-row"
-              first
               symbol="tag"
               label={t('nav:tags')}
               onPress={() => router.push('/tags')}

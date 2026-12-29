@@ -204,7 +204,6 @@ export default function OnboardScreen() {
           <Card>
             <ListRow
               testID="onboard-provider-gdrive"
-              first
               symbol={PROVIDER_SYMBOL.gdrive}
               label={providerName('gdrive')}
               onPress={() => void start('gdrive')}

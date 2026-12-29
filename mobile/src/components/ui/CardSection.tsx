@@ -13,7 +13,7 @@ export function CardSection(props: {
   title?: string;
   body?: string;
   warning?: string;
-  /** The card's first block: nothing sets it apart from what is above. */
+  /** The card's first block: the others stand closer to what is above (their paddings add up). */
   first?: boolean;
   /** Under a `ListRow`, which has less room below its text than a section. */
   afterRow?: boolean;
@@ -41,7 +41,9 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space(3),
     padding: theme.layout.card,
   },
-  separated: theme.material.blockDivider,
+  separated: {
+    marginTop: -theme.space(4),
+  },
   afterRow: {
     marginTop: 0,
   },

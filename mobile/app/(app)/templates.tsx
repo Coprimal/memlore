@@ -131,7 +131,6 @@ export default function TemplatesScreen() {
                     named
                     hint={tpl.description ?? undefined}
                     clamped
-                    first={index === 0}
                     accessibilityActions={[
                       { name: 'delete', label: t('settings:templates_section.delete') },
                     ]}
@@ -157,7 +156,7 @@ export default function TemplatesScreen() {
               symbol="sparkles"
             />
             <Card>
-              {builtIns.map((tpl, index) => {
+              {builtIns.map((tpl) => {
                 const { label, description } = templateLabel(tpl);
                 return (
                   <ListRow
@@ -167,7 +166,6 @@ export default function TemplatesScreen() {
                     named
                     hint={description ?? undefined}
                     clamped
-                    first={index === 0}
                   />
                 );
               })}

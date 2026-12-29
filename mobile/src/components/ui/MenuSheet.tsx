@@ -63,13 +63,12 @@ export function MenuSheet(props: { testID: string; menu: Menu | null; onClose: (
       onDismissed={run}
     >
       <Card>
-        {shown.current?.menu.items.map((item, index) => (
+        {shown.current?.menu.items.map((item) => (
           <ListRow
             key={item.label}
             symbol={item.symbol}
             hue={item.hue}
             label={item.label}
-            first={index === 0}
             // It acts here: no chevron.
             checked={false}
             onPress={() => choose(item)}

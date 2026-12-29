@@ -81,7 +81,6 @@ export function TemplatePicker(props: Props) {
                 named
                 hint={description ?? undefined}
                 clamped
-                first={index === 0}
                 // An option, but a tap uses it at once: none is ever the current one.
                 checked={false}
                 onPress={() => props.onSelect(tpl)}

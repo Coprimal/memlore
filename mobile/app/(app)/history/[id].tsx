@@ -189,7 +189,6 @@ export default function VersionHistoryScreen() {
               hint={item.previewText || undefined}
               hintIsText
               clamped
-              first={index === 0}
               onPress={() => setSelected({ version: item, generation: session.generation })}
             />
           </CardSlice>

@@ -364,7 +364,6 @@ export default function JournalsScreen() {
                   // Its line is kept from the first frame, so no row grows when the counts arrive.
                   hint={count !== undefined ? t('nav:entry_list.entry_count', { count }) : '\u00a0'}
                   clamped
-                  first={index === 0}
                   accessibilityValue={
                     item.isLocked ? { text: t('nav:media_gallery.badge.locked') } : undefined
                   }

@@ -118,7 +118,6 @@ export default function TagsScreen() {
               label={item.name}
               named
               clamped
-              first={index === 0}
               accessibilityActions={[
                 { name: 'rename', label: t('mobile.journal.rename') },
                 { name: 'delete', label: t('nav:tag_editor.delete') },

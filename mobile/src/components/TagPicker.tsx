@@ -119,7 +119,6 @@ function TagPickerContent(props: Props) {
               label={item.name}
               named
               clamped
-              first={index === 0}
               role="checkbox"
               checked={selected.has(item.id)}
               onPress={() => toggle(item)}
@@ -134,7 +133,6 @@ function TagPickerContent(props: Props) {
                 symbol="plus"
                 label={t('editor:tags_popover.create', { name: trimmed })}
                 clamped
-                first
                 // No chevron: it acts here.
                 checked={false}
                 disabled={creating}

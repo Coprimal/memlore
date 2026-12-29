@@ -260,13 +260,12 @@ export default function SearchScreen() {
         onClose={() => setRangeOpen(false)}
       >
         <Card>
-          {RANGE_PRESETS.map((range, index) => (
+          {RANGE_PRESETS.map((range) => (
             <ListRow
               key={range}
               testID={`search-range-${range}`}
               symbol="calendar"
               label={t(`nav:entry_list.filter.range.${range}`)}
-              first={index === 0}
               checked={filters.range === range}
               onPress={() => selectRange(range)}
             />

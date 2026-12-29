@@ -171,7 +171,6 @@ function BiometricRow({ vault }: { vault: Vault }) {
   return (
     <ListRow
       testID="biometric-row"
-      first
       symbol={kind === 'touchID' ? 'touchid' : 'faceid'}
       label={t('mobile.unlock_with_biometric', { kind: name })}
       trailing={

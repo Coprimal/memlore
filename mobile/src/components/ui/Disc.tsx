@@ -6,7 +6,7 @@ import { useTheme } from '@/src/hooks/useTheme';
 import { type DiscHue, discHue } from '@/src/theme/discHues';
 
 /**
- * A symbol on its own hue, in the skin's way (a filled squircle, a tinted circle, bare):
+ * A symbol on its own hue, in the skin's way (a full colour in a squircle, or in a circle that glows):
  * section headers, rows, empty states.
  * Decorative: the text beside it says what it is.
  */

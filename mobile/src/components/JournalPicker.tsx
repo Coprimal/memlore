@@ -178,7 +178,7 @@ function Options(props: { options: Option[] }) {
       }}
     >
       <Card>
-        {props.options.map((option, index) => (
+        {props.options.map((option) => (
           <View
             key={option.id}
             onLayout={(event) => {
@@ -195,7 +195,6 @@ function Options(props: { options: Option[] }) {
               label={option.label}
               named
               clamped
-              first={index === 0}
               checked={option.checked}
               accessibilityValue={
                 option.locked ? { text: t('nav:media_gallery.badge.locked') } : undefined

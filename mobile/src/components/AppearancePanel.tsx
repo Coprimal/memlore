@@ -32,7 +32,7 @@ export function AppearancePanel() {
             />
           ))}
         </View>
-        <Text style={styles.hint}>{t('settings:appearance.design_system.hint')}</Text>
+        <Text style={styles.hint}>{t('mobile.design_system_hint')}</Text>
       </Card>
     </View>
   );

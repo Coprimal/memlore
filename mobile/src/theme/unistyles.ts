@@ -10,10 +10,9 @@ import tokens from './tokens.generated.json';
 
 // Mobile themes from the desktop design tokens (plan phase 16.2).
 // tokens.generated.json is written by `pnpm tokens:export` from
-// src/styles/globals.css and, for Clay's colours, from the palette in the script
+// src/styles/globals.css and, for the skins' colours, from the palettes in the script
 // itself; never edit it by hand. Colour keys are the desktop `--color-*` names in
-// camelCase (`--color-fg-secondary` → `fgSecondary`), with the mobile-only WCAG
-// overrides of Signature and Clean listed in its `mobileOverrides`.
+// camelCase (`--color-fg-secondary` → `fgSecondary`).
 //
 // A skin (Clay, Clean, Signature) is data in here and nothing else: a component
 // draws what the theme says and never asks which skin it is.
@@ -133,10 +132,10 @@ const disc = { md: 40, lg: 72, mood: 28 } as const;
 /** The screen's side margins, a card's padding, a row's least height, the space between two cards of a list. */
 const layout = { gutter: 20, card: 20, row: 64, gap: 12 } as const;
 
-/** How strong a hue is under what stands on it: `DISC_TINT` in export-design-tokens.mjs checks it. */
-const DISC_TINT = { light: 0.16, dark: 0.22 } as const;
+/** How strong a journal's colour is under its name: `OWN_TINT` in export-design-tokens.mjs checks it. */
+const OWN_TINT = { light: 0.16, dark: 0.22 } as const;
 
-export type Scheme = keyof typeof DISC_TINT;
+export type Scheme = keyof typeof OWN_TINT;
 
 /** What a surface is painted with: none of it takes room. */
 type Paint = {
@@ -154,9 +153,6 @@ type Surface = Required<Pick<Paint, 'backgroundColor' | 'boxShadow'>>;
 
 /** What lies around a slab with a lip: at rest, at rest when `small`, and what is left once it is sunk. */
 type Ambient = Record<'rest' | 'small' | 'pressed', Surface>;
-
-/** A line above what is not the first in its card; its width is 0 where space alone separates. */
-type Divider = { borderTopWidth: number; borderTopColor: string };
 
 /** A symbol's disc: what is under it, and the symbol's own colour. */
 type DiscMaterial = { base: Surface; ink: string };
@@ -212,12 +208,6 @@ type Material = {
   scrim: string;
   /** What stands over a screen: the tab bar, the editor's toolbar. */
   bar: Surface;
-  /** A bar that is docked: the page, with a line where it meets it. */
-  dock: Divider & { backgroundColor: string };
-  /** Between two rows of a card. */
-  divider: Divider;
-  /** Between two blocks of a card: without a line, they stand closer (their paddings add up). */
-  blockDivider: Divider & { marginTop: number };
   /** A choice shown as a picture (the skins): the ring is the choice's only line. */
   tile: { rest: Surface; selected: Surface };
   /** From the page's colour to nothing, over what scrolls out under a header or a bar. */
@@ -281,9 +271,6 @@ const alpha = (color: string, opacity: number) =>
   Math.round(opacity * 255)
     .toString(16)
     .padStart(2, '0');
-
-const NO_LINE: Divider = { borderTopWidth: 0, borderTopColor: 'transparent' };
-const LINE = StyleSheet.hairlineWidth;
 
 /**
  * Clay: white cards in soft violet shadows on a milky page, and fills instead of
@@ -380,9 +367,6 @@ function clayMaterial({ colors: c, material: m }: ClayTokens, scheme: Scheme): M
     sheet: { backgroundColor: m.sheet, boxShadow: panel.boxShadow },
     scrim: m.scrim,
     bar: { backgroundColor: m.bar, boxShadow: [drop(14, 34, m.shadeBar)] },
-    dock: { ...NO_LINE, backgroundColor: m.page },
-    divider: NO_LINE,
-    blockDivider: { ...NO_LINE, marginTop: -16 },
     tile: {
       rest: plain(m.track),
       selected: { backgroundColor: m.accentWash, boxShadow: [ring(2.5, c.accent)] },
@@ -409,22 +393,29 @@ function clayMaterial({ colors: c, material: m }: ClayTokens, scheme: Scheme): M
       filled(fills[hue], fills[hue] === m.hueSunflower ? m.discInkDark : m.discInk),
     ),
     ownDisc: (color) => filled(color, symbolInk(color, m.discInk, m.discInkDark)),
-    ownTint: DISC_TINT[scheme],
+    ownTint: OWN_TINT[scheme],
   };
 }
 
 /**
- * The flat controls of Signature and Clean: a face with a line inside its edge,
- * and a shade over it while it is pressed. `primary` is what their skin fills
- * its main button with, `danger` its last one.
+ * The flat controls of Signature and Clean: a face and no lip, with a shade over it while
+ * it is pressed. `primary` is what their skin fills its main button with, `danger` its last
+ * one, `chosen` what is selected among others; `cast` is under what stands out (`raised`).
  */
 function flatControls(
   { colors: c, material: m }: CleanTokens | SignatureTokens,
   scheme: Scheme,
-  primary: Paint,
-  danger: Paint,
+  {
+    primary,
+    danger,
+    chosen,
+    cast,
+  }: Record<'primary' | 'danger' | 'chosen', Paint> & {
+    cast: BoxShadowValue[];
+  },
 ) {
-  const none: Surface = { backgroundColor: 'transparent', boxShadow: [] };
+  const plain = (backgroundColor: string): Surface => ({ backgroundColor, boxShadow: [] });
+  const none = plain('transparent');
   const flat = (face: Paint, label: string, pressed: Paint): SlabMaterial => ({
     face,
     lip: null,
@@ -432,132 +423,135 @@ function flatControls(
     pressed,
     label,
   });
-  const line = [ring(1, m.controlRing)];
-  const shade = { backgroundColor: m.pressShade };
-  const fill = { backgroundColor: c.surfaceControl, boxShadow: line };
-  const raised = flat({ backgroundColor: m.raised, boxShadow: line }, m.raisedInk, fill);
-  const well = { backgroundColor: m.well, boxShadow: line };
-  const field = { rest: well, focus: { ...well, boxShadow: [ring(2, c.focusRing)] } };
-  const divider = { borderTopWidth: LINE, borderTopColor: c.borderSubtle };
+  const shade = { backgroundColor: m.press };
+  const wash = flat(plain(m.secondary), m.secondaryInk, shade);
+  const selected = flat(chosen, m.ctaInk, shade);
+  const well = plain(m.well);
+  const knob = { backgroundColor: m.knob };
   return {
     slab: {
       primary: flat(primary, m.ctaInk, shade),
-      secondary: flat({ backgroundColor: m.secondary, boxShadow: line }, m.secondaryInk, shade),
-      raised,
-      selected: flat(
-        { backgroundColor: m.accentWash, boxShadow: [ring(1, m.selectedRing)] },
-        c.accentText,
-        shade,
-      ),
+      secondary: wash,
+      raised: flat({ backgroundColor: m.raised, boxShadow: cast }, m.raisedInk, shade),
+      selected,
       danger: flat(danger, m.dangerInk, shade),
-      outline: raised,
-      toggled: flat({ backgroundColor: m.accentWash }, c.accentText, {}),
-      tab: flat({ backgroundColor: m.accentWash }, c.accentText, shade),
-      ghost: flat({}, c.accentText, { backgroundColor: c.surfaceControl }),
+      outline: wash,
+      toggled: { ...selected, pressed: {} },
+      tab: wash,
+      ghost: flat({}, c.accentText, { backgroundColor: m.accentWash }),
     },
     pressScale: 0.97,
-    well: field,
-    search: field,
-    // The darkest colour of the theme.
-    scrim: scheme === 'dark' ? alpha(c.app, 0.7) : alpha(c.fg, 0.4),
-    notice: { warning: well, danger: well },
-    dock: { borderTopWidth: LINE, borderTopColor: c.borderStrong, backgroundColor: m.page },
-    divider,
-    blockDivider: { ...divider, marginTop: 0 },
+    well: { rest: well, focus: { ...well, boxShadow: [ring(2, c.focusRing)] } },
+    scrim: m.scrim,
+    notice: { warning: plain(m.noticeWarning), danger: plain(m.noticeDanger) },
     tile: {
-      rest: { backgroundColor: c.surfaceControl, boxShadow: [] },
-      selected: { backgroundColor: m.accentWash, boxShadow: [ring(2.5, c.accentText)] },
+      rest: plain(m.track),
+      selected: { backgroundColor: m.accentWash, boxShadow: [ring(2.5, c.accent)] },
     },
+    ...fades(m.page),
     star: m.star,
-    mood: alpha(m.star, 0.2),
+    mood: m.mood,
     segmented: {
-      track: { backgroundColor: m.track, boxShadow: [ring(1, c.borderDefault)] },
-      thumb: { backgroundColor: m.thumb, boxShadow: line },
+      track: plain(m.track),
+      thumb: chosen,
       thumbLip: null,
       label: c.fgSecondary,
       selected: m.thumbInk,
     },
     toggle: {
-      track: { backgroundColor: c.surfaceHi, boxShadow: line },
-      trackOn: primary,
-      knob: { backgroundColor: c.fgMuted },
-      knobOn: { backgroundColor: c.fgInverse },
+      track: plain(m.toggleTrack),
+      trackOn: chosen,
+      knob,
+      knobOn: knob,
       lip: null,
       lipOn: null,
     },
-    // Most of those colours are too faint for a symbol on their own tint: it is in the text's.
-    ownDisc: (color: string): DiscMaterial => ({
-      base: { backgroundColor: alpha(color, DISC_TINT[scheme]), boxShadow: [] },
-      ink: c.fg,
-    }),
-    ownTint: DISC_TINT[scheme],
+    ownTint: OWN_TINT[scheme],
   } satisfies Partial<Material>;
 }
 
-/** Signature: cards lifted off a tinted canvas, pills, and the accent's gradient on what is primary. */
+/**
+ * Signature: white cards that float over a blue-white canvas in blue shadows, pills, and the
+ * accent's gradient on what is primary or chosen.
+ */
 function signatureMaterial(t: SignatureTokens, scheme: Scheme): Material {
-  const { colors: c, material: m, elevation } = t;
-  const sweep = `linear-gradient(${m.ctaAngle}deg, ${m.ctaStart} 0%, ${m.ctaEnd} 100%)`;
-  const line = ring(1, c.borderCard);
-  const hues: Record<DiscHue, string> = {
-    ochre: c.viz1,
-    violet: c.viz2,
-    teal: c.viz3,
-    green: c.viz4,
-    rose: c.viz5,
-    pink: c.viz5,
-    blue: c.viz6,
-    accent: c.accentText,
-    danger: c.dangerText,
-    success: c.successText,
-    warning: c.warningText,
+  const { colors: c, material: m } = t;
+  const sweep = {
+    backgroundColor: m.ctaFace,
+    experimental_backgroundImage: `linear-gradient(${m.ctaAngle}deg, ${m.ctaStart} 0%, ${m.ctaEnd} 100%)`,
   };
-  const controls = flatControls(
-    t,
-    scheme,
-    { backgroundColor: m.ctaFace, experimental_backgroundImage: sweep, boxShadow: m.glow },
-    { backgroundColor: m.dangerFace, boxShadow: [ring(1, m.dangerRing)] },
-  );
+  const fills: Record<DiscHue, string> = {
+    ochre: m.hueAmber,
+    violet: m.hueViolet,
+    teal: m.hueTeal,
+    green: m.hueGreen,
+    rose: m.hueRose,
+    pink: m.huePink,
+    blue: m.hueBlue,
+    accent: m.ctaFace,
+    danger: m.dangerFace,
+    success: m.hueGreen,
+    warning: m.hueAmber,
+  };
+  /** A circle that glows in its own colour. */
+  const lit = (color: string, ink: string): DiscMaterial => ({
+    base: { backgroundColor: color, boxShadow: [drop(4, 10, alpha(color, 0.32))] },
+    ink,
+  });
+  const lifted = [drop(10, 26, m.shadeCard), drop(2, 6, m.shadeNear)];
+  const controls = flatControls(t, scheme, {
+    primary: { ...sweep, boxShadow: [drop(8, 18, m.glow)] },
+    danger: { backgroundColor: m.dangerFace, boxShadow: [drop(8, 18, m.glowDanger)] },
+    chosen: { ...sweep, boxShadow: [drop(3, 8, m.glow)] },
+    cast: [drop(4, 12, m.shadeButton)],
+  });
+  const search = { backgroundColor: m.card, boxShadow: lifted };
   return {
     ...controls,
-    toggle: {
-      ...controls.toggle,
-      trackOn: { backgroundColor: m.ctaFace, experimental_backgroundImage: sweep },
-    },
-    panel: { backgroundColor: m.card, boxShadow: [line, ...elevation[2]] },
-    // The canvas again, so that the groups in a sheet are cards on it too.
-    sheet: { backgroundColor: m.page, boxShadow: elevation[4] },
-    bar: { backgroundColor: m.card, boxShadow: [line, ...elevation[3]] },
-    ...fades(m.page),
-    discs: discs((hue) => ({
-      base: { backgroundColor: alpha(hues[hue], DISC_TINT[scheme]), boxShadow: [] },
-      ink: hues[hue],
-    })),
+    // The bar's one bright spot.
+    slab: { ...controls.slab, tab: controls.slab.selected },
+    search: { rest: search, focus: { ...search, boxShadow: [ring(2, c.focusRing), ...lifted] } },
+    panel: { backgroundColor: m.card, boxShadow: lifted },
+    sheet: { backgroundColor: m.sheet, boxShadow: lifted },
+    bar: { backgroundColor: m.bar, boxShadow: [drop(12, 32, m.shadeBar)] },
+    discs: discs((hue) => lit(fills[hue], fills[hue] === m.hueAmber ? m.discInkDark : m.discInk)),
+    ownDisc: (color) => lit(color, symbolInk(color, m.discInk, m.discInkDark)),
   };
 }
 
-/** Clean: one surface, groups in an outline, one solid accent. */
+/** Clean: flat pale fills on a white page, one solid accent; nothing is cast. */
 function cleanMaterial(t: CleanTokens, scheme: Scheme): Material {
-  const { colors: c, material: m, elevation } = t;
-  const controls = flatControls(
-    t,
-    scheme,
-    { backgroundColor: m.ctaFace },
-    { backgroundColor: m.dangerFace },
-  );
-  const panel = { backgroundColor: m.card, boxShadow: [ring(1, c.borderCard)] };
+  const { colors: c, material: m } = t;
+  const plain = (backgroundColor: string): Surface => ({ backgroundColor, boxShadow: [] });
+  const accent = plain(m.ctaFace);
+  const controls = flatControls(t, scheme, {
+    primary: accent,
+    danger: plain(m.dangerFace),
+    chosen: accent,
+    cast: [],
+  });
+  const card = plain(m.card);
+  const fills: Record<DiscHue, string> = {
+    ochre: m.hueAzure,
+    violet: m.hueViolet,
+    teal: m.hueTeal,
+    green: m.hueTeal,
+    rose: m.hueViolet,
+    pink: m.hueAzure,
+    blue: m.hueAzure,
+    accent: m.hueAzure,
+    danger: m.dangerFace,
+    success: m.hueTeal,
+    warning: m.hueSlate,
+  };
   return {
     ...controls,
-    slab: { ...controls.slab, tab: { ...controls.slab.ghost, label: c.fg } },
-    panel,
-    sheet: { backgroundColor: m.page, boxShadow: elevation[4] },
-    bar: panel,
-    ...fades(m.page),
-    // Bare symbols in one grey; what deletes stays red. A journal's own colour says which it is.
-    discs: discs((hue) => ({
-      base: { backgroundColor: 'transparent', boxShadow: [] },
-      ink: hue === 'danger' ? c.dangerText : c.fgSecondary,
-    })),
+    search: { rest: card, focus: { ...card, boxShadow: [ring(2, c.focusRing)] } },
+    panel: card,
+    sheet: plain(m.sheet),
+    bar: plain(m.bar),
+    discs: discs((hue) => ({ base: plain(fills[hue]), ink: m.discInk })),
+    ownDisc: (color) => ({ base: plain(color), ink: symbolInk(color, m.discInk, m.discInkDark) }),
   };
 }
 
@@ -642,21 +636,19 @@ function clayTheme(t: ClayTokens, scheme: Scheme): AppTheme {
 }
 
 function cleanTheme(t: CleanTokens, scheme: Scheme): AppTheme {
-  // The desktop's middle level: its `high` one would make every button a pill, as Signature's are.
-  const { button, sm } = t.radii.medium;
   return makeTheme(t, {
     ...FLAT,
     name: 'clean',
     material: cleanMaterial(t, scheme),
     shape: {
-      control: button,
-      field: button,
-      area: button,
+      control: 16,
+      field: 16,
+      area: 16,
       chip: 999,
-      panel: 14,
-      sheet: 20,
-      tile: sm,
-      disc: 999,
+      panel: 22,
+      sheet: 28,
+      tile: 14,
+      disc: 10,
     },
     type: geistType('500'),
     tabBar: DOCKED,
@@ -664,7 +656,7 @@ function cleanTheme(t: CleanTokens, scheme: Scheme): AppTheme {
 }
 
 function signatureTheme(t: SignatureTokens, scheme: Scheme): AppTheme {
-  const { button, xl, '2xl': area } = t.radii.high;
+  const { button } = t.radii.high;
   return makeTheme(t, {
     ...FLAT,
     name: 'signature',
@@ -672,11 +664,11 @@ function signatureTheme(t: SignatureTokens, scheme: Scheme): AppTheme {
     shape: {
       control: button,
       field: button,
-      area,
+      area: 22,
       chip: 999,
-      panel: 20,
-      sheet: 28,
-      tile: xl,
+      panel: 26,
+      sheet: 34,
+      tile: 16,
       disc: 999,
     },
     type: geistType('600'),

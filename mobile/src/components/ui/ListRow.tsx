@@ -38,8 +38,6 @@ export function ListRow(props: {
   /** The label is a name the user gave: in the face of the entries' titles. */
   named?: boolean;
   trailing?: ReactNode;
-  /** The card's first row: no separator above it. */
-  first?: boolean;
   /** Cuts a label the user typed to one line and its hint to two. */
   clamped?: boolean;
   /** The hint is an entry's own text: in the face of the entries' previews. */
@@ -108,11 +106,7 @@ export function ListRow(props: {
   );
   if (!props.onPress && !props.onLongPress) {
     return (
-      <View
-        testID={props.testID}
-        accessible={props.trailing === undefined}
-        style={[styles.row, !props.first && styles.separated]}
-      >
+      <View testID={props.testID} accessible={props.trailing === undefined} style={styles.row}>
         {content}
       </View>
     );
@@ -133,7 +127,6 @@ export function ListRow(props: {
       onLongPress={props.onLongPress}
       style={({ pressed }) => [
         styles.row,
-        !props.first && styles.separated,
         pressed && styles.pressed,
         props.disabled && styles.disabled,
       ]}
@@ -152,7 +145,6 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.space(2.5),
     paddingHorizontal: theme.layout.card,
   },
-  separated: theme.material.divider,
   pressed: {
     backgroundColor: theme.colors.rowPressed,
   },
