@@ -446,6 +446,22 @@ pub fn run() {
                 commands::ai::start_indexing_worker(unlock_app_handle.clone());
             });
 
+            // Clean up after an Apple Journal import that a crash cut off. Off
+            // the unlock path: it lists the whole media folder.
+            let reaper_app_handle = app.handle().clone();
+            let reaper_media_dir = data_dir.join("media");
+            app.handle().listen("app:unlocked", move |_event| {
+                let app = reaper_app_handle.clone();
+                let media_dir = reaper_media_dir.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    commands::import::reap_stale_apple_import_manifests_on_unlock(
+                        &app.state::<AppState>(),
+                        &media_dir,
+                        commands::import::is_vault_on_disk,
+                    );
+                });
+            });
+
             if cfg!(debug_assertions) {
                 app.handle().plugin(
                     tauri_plugin_log::Builder::default()

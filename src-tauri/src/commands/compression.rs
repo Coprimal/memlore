@@ -134,8 +134,9 @@ impl CompressionQueue {
 
     /// Start the worker task and run the resume sweep on every `app:unlocked`,
     /// which each unlock command emits once the real database and the keys are
-    /// in place. Returns immediately; the loop runs until `stop()` or the
-    /// channel closes.
+    /// in place. The sweep runs in the background, after the temp-folder rescue
+    /// (`import_media_rescue`). Returns immediately; the loop runs until
+    /// `stop()` or the channel closes.
     pub fn start<R: Runtime>(app: AppHandle<R>, data_dir: &Path) -> Arc<Self> {
         crate::video_backend::prepare_temp_dir(data_dir);
         let (queue, rx) = Self::new(data_dir.join(CRASH_MARKER_FILE));
@@ -147,8 +148,25 @@ impl CompressionQueue {
         let queue = Arc::new(queue);
         let queue_for_unlock = Arc::clone(&queue);
         let app_for_unlock = app.clone();
+        let media_dir = data_dir.join("media");
         app.listen("app:unlocked", move |_event| {
-            queue_for_unlock.resume_pending(&app_for_unlock);
+            let queue = Arc::clone(&queue_for_unlock);
+            let app = app_for_unlock.clone();
+            let media_dir = media_dir.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                use crate::commands::import_media_rescue as rescue;
+                let state = app.state::<AppState>();
+                // Before the sweep: a job keeps the source path it was queued
+                // with, and writes its result beside that source.
+                let moved = rescue::rescue_after_unlock(&state, &app.state(), &media_dir);
+                queue.resume_pending(&app);
+                rescue::delete_rescued_sources(
+                    &state,
+                    &moved,
+                    crate::app_identity::APP_IDENTIFIER,
+                    crate::commands::import::is_vault_on_disk,
+                );
+            });
         });
         queue
     }
@@ -345,8 +363,8 @@ fn install_transcode(
 /// * `None` — no size win / failure / pass-through: just clear the upload hold
 ///   so the ORIGINAL becomes uploadable; return `None` (no swap, no event).
 ///
-/// A row that is gone or no longer held (deleted during the transcode, or
-/// already compressed) gets nothing: the transcode is deleted, so no copy of a
+/// A row that is gone, no longer held (deleted during the transcode, or already
+/// compressed) or on another file than `src_path` gets nothing: the transcode is deleted, so no copy of a
 /// deleted video stays behind.
 pub(crate) fn commit_compression_swap(
     conn: &Connection,
@@ -367,6 +385,17 @@ pub(crate) fn commit_compression_swap(
             let _ = std::fs::remove_file(tmp);
         }
         return still_held.map(|_| None);
+    }
+
+    // The temp-folder rescue of a second unlock moved the original meanwhile.
+    // The outcome is about the old path, so the row stays held and the next
+    // sweep compresses the file it points at now.
+    let row = crate::db::get_media(conn, media_id).map_err(|e| e.to_string());
+    if !matches!(&row, Ok(Some(row)) if Path::new(&row.storage_path) == src_path) {
+        if let Some(tmp) = transcoded {
+            let _ = std::fs::remove_file(tmp);
+        }
+        return row.map(|_| None);
     }
 
     match transcoded {
@@ -491,6 +520,39 @@ mod tests {
             .unwrap()
             .iter()
             .any(|p| p.id == media_id));
+    }
+
+    /// A second unlock moved the clip out of the temp folder during the
+    /// transcode. Neither outcome may touch the row, or the original at its new
+    /// place would be orphaned or uploaded uncompressed.
+    #[test]
+    fn clip_moved_during_the_transcode_is_left_for_the_next_sweep() {
+        for compressed in [true, false] {
+            let (conn, eid, dir) = setup();
+            let (id, moved) = make_held_video(&conn, dir.path(), &eid);
+            let old = TempDir::new().unwrap();
+            let src = old.path().join("clip.mov");
+            let tmp = dir.path().join("transcode.tmp");
+            std::fs::write(&tmp, b"small").unwrap();
+            let before = format!("{:?}", db::get_media(&conn, &id).unwrap());
+
+            let result =
+                commit_compression_swap(&conn, &id, &src, compressed.then(|| tmp.clone())).unwrap();
+
+            assert!(result.is_none());
+            assert_eq!(
+                format!("{:?}", db::get_media(&conn, &id).unwrap()),
+                before,
+                "compressed={compressed}"
+            );
+            assert!(moved.exists());
+            assert_eq!(
+                db::queries::list_media_ids_awaiting_compression(&conn).unwrap(),
+                [id]
+            );
+            assert!(!compressed || !tmp.exists());
+            assert_eq!(std::fs::read_dir(old.path()).unwrap().count(), 0);
+        }
     }
 
     #[test]

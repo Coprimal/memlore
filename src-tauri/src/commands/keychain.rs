@@ -294,9 +294,9 @@ impl memlore_engine::vault::VaultPlatformHooks for DesktopVaultHooks {
         wipe_biometric_keychain()
     }
 
-    fn post_unlock(&self, state: &AppState) {
-        crate::commands::import::reap_stale_apple_import_manifests_on_unlock(state);
-    }
+    /// Nothing here: the desktop's file sweeps need the app data dir, so they
+    /// run on the `app:unlocked` event (`lib.rs`, `CompressionQueue::start`).
+    fn post_unlock(&self, _state: &AppState) {}
 
     fn is_os_kek_available(&self) -> bool {
         is_os_kek_available()
