@@ -1285,7 +1285,13 @@
       "hint_system": "Unlock with your OS instead of typing your password.",
       "aria": "Biometric unlock",
       "failed": "Failed to update biometric unlock",
-      "unavailable": "Biometric unlock is not available on this device."
+      "unavailable": "Biometric unlock is not available on this device.",
+      "title_keyring": "System keyring unlock",
+      "failed_keyring": "Could not update system keyring unlock. Check that your keyring is unlocked, then try again.",
+      "unavailable_keyring": "No system keyring found. Use your password.",
+      "confirm_title_keyring": "Turn on system keyring unlock?",
+      "confirm_body_keyring": "Memlore stores a key in your system keyring to open your journal. Your password keeps working.",
+      "confirm_enable_keyring": "Turn on"
     },
     "devices": {
       "title": "Connected devices",

@@ -112,7 +112,7 @@ bash scripts/linux/linux.sh aarch64 bundle --mode dev  # AppImage + .deb of Meml
 bash scripts/linux/linux.sh aarch64 sweep              # clean old build output (cargo sweep)
 ```
 
-Use `x86_64` for x64. Two more subcommands, `test-keyring` and `test-media`, come with the Secret Service and GStreamer work.
+Use `x86_64` for x64. `linux.sh aarch64 test-keyring` runs the ignored Secret Service tests on a throwaway keyring. One more subcommand, `test-media`, comes with the GStreamer work.
 
 - **Nothing is mounted.** Each run copies in the tracked and not-ignored files of `src-tauri`, `scripts/linux` and `package.json`, plus the Mac-built `dist/` (no dotenv file, no build output). It builds in the VM under `/build/Memlore/` as a non-root account, and copies logs, listings and bundles back to `/Volumes/Thi2TB/vmpal-build/Memlore/<arm64|amd64>/`.
 - **pnpm and Node run only on the Mac**: Vitest, and the frontend build before a bundle.

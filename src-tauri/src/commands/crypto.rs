@@ -988,7 +988,8 @@ pub async fn confirm_first_time_setup(
         session_id.as_deref(),
         unlock_method.as_deref(),
         &DesktopVaultHooks,
-    )?;
+    )
+    .map_err(mark_os_unlock_failure)?;
 
     // Best-effort Drive publish: if connected, upload V2 keyring now.
     // Failure is non-fatal — the dirty flag will cause a retry on next sync.
@@ -1011,6 +1012,22 @@ pub async fn confirm_first_time_setup(
     }
 
     Ok(())
+}
+
+/// Starts the error of `confirm_first_time_setup` when the os_kek step failed.
+/// That step runs after the words and the password were accepted and before
+/// anything is written, so the same setup can be resubmitted password-only.
+/// Matched in `RecoveryPassphraseConfirmScreen.tsx`.
+const OS_UNLOCK_SETUP_FAILED: &str = "OS_UNLOCK_SETUP_FAILED";
+
+/// Every os_kek failure of the engine names `os_kek`; a wrong word or a wrong
+/// password never does (`only_os_kek_failures_are_marked`).
+fn mark_os_unlock_failure(error: String) -> String {
+    if error.contains("os_kek") {
+        format!("{OS_UNLOCK_SETUP_FAILED}: {error}")
+    } else {
+        error
+    }
 }
 
 /// Test shim: the engine's `confirm_first_time_setup_inner` with the
@@ -4981,6 +4998,51 @@ mod tests {
         );
     }
 
+    /// The confirm screen offers to finish password-only on this marker, and says
+    /// "wrong words" or "wrong password" without it.
+    #[test]
+    fn only_os_kek_failures_are_marked() {
+        use memlore_engine::vault::biometric::FakeKeystoreHooks;
+
+        let password = "correct-pass12";
+        let confirm = |word: Option<&str>, typed: &str| {
+            let conn = setup();
+            let handle =
+                begin_first_time_setup_inner(&conn, password, "Device", KdfParams::FAST).unwrap();
+            let mut answers: Vec<String> = handle
+                .challenge_indices
+                .iter()
+                .map(|&i| handle.mnemonic[i].clone())
+                .collect();
+            if let Some(word) = word {
+                answers[0] = word.to_string();
+            }
+            let hooks = FakeKeystoreHooks::default();
+            hooks
+                .fail_generate
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            memlore_engine::vault::setup::confirm_first_time_setup_inner(
+                conn,
+                &EncryptionKeyState::new(),
+                &handle.setup_id,
+                &answers,
+                typed,
+                std::path::Path::new("/tmp/unused.db"),
+                None,
+                None,
+                Some("both"),
+                &hooks,
+            )
+            .map(drop)
+            .map_err(mark_os_unlock_failure)
+            .unwrap_err()
+        };
+
+        assert!(confirm(None, password).starts_with(OS_UNLOCK_SETUP_FAILED));
+        assert!(!confirm(Some("not-a-word"), password).contains(OS_UNLOCK_SETUP_FAILED));
+        assert!(!confirm(None, "wrong-password12").contains(OS_UNLOCK_SETUP_FAILED));
+    }
+
     /// `confirm_first_time_setup_inner` rejects stale setup_id.
     #[test]
     fn confirm_rejects_stale_setup_id() {
@@ -8457,14 +8519,13 @@ mod tests {
 
     /// Task 5(b): an os_kek-unavailable platform exposes password only — an
     /// explicit request for os_kek must be a clear, loud error, never a
-    /// silent downgrade. Ignored on macOS because `is_os_kek_available()` is
-    /// `true` there, so the platform-specific contract under test does not
-    /// hold on this machine; it is exercised on non-macOS CI instead.
+    /// silent downgrade. Ignored on the three desktop OSes: each has (or gets)
+    /// an OS key store, so the contract does not hold there.
     #[test]
     #[cfg_attr(
-        target_os = "macos",
-        ignore = "is_os_kek_available() is true on macOS — this contract is for \
-                  platforms without an os_kek backend; see non-macOS CI"
+        any(target_os = "macos", target_os = "linux", target_os = "windows"),
+        ignore = "this OS has an os_kek backend, so an os_kek request could reach \
+                  the user's real key store"
     )]
     fn phase3_os_kek_unavailable_platform_rejects_explicit_os_kek_request() {
         let master = [3u8; 32];

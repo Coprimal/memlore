@@ -26,7 +26,8 @@
 //! ## Platform gating
 //!
 //! Every function checks `os_key_store::backend()` plus `is_available()`;
-//! only macOS has a backend today. Without one:
+//! macOS (Touch ID) and Linux (Secret Service, when one answers) have a
+//! backend. Without one:
 //! * `is_biometric_available` / `is_os_kek_available` return `false` cleanly.
 //! * `is_biometric_unlock_enabled` reads the setting and the boot file but is
 //!   meaningful only when combined with a real Keychain.
@@ -36,8 +37,8 @@
 //!   `false`.
 //! * `generate_os_kek` / `get_os_kek` return `OsKekError::Unavailable`.
 //!
-//! TODO(later): Windows Hello (DPAPI / KeyCredentialManager) + Linux Secret
-//! Service (libsecret) — see docs/LATER.md.
+//! TODO(later): Windows Hello (DPAPI / KeyCredentialManager) — see
+//! docs/LATER.md.
 //!
 //! ## Password-change interaction
 //!
@@ -102,8 +103,8 @@ fn available_store() -> Option<&'static dyn OsKeyStore> {
 ///
 /// This is a coarse check: `true` on macOS (actual Touch ID hardware /
 /// enrollment is verified lazily by the OS when the Keychain item is accessed),
-/// `false` everywhere else. The call must never panic — callers include
-/// settings screens that render on every platform.
+/// on Linux whether a Secret Service answers, `false` elsewhere. The call must
+/// never panic — callers include settings screens that render on every platform.
 #[tauri::command(async)]
 pub fn is_biometric_available() -> Result<bool, String> {
     Ok(is_os_kek_available())
@@ -195,7 +196,7 @@ pub fn enable_biometric_unlock(
 ) -> Result<(), String> {
     let _op = biometric_op_guard();
     if !is_os_kek_available() {
-        return Err("Biometric unlock is only supported on macOS".to_string());
+        return Err("Biometric unlock is not available on this device".to_string());
     }
     use tauri::Manager;
 
@@ -359,7 +360,7 @@ pub fn unlock_with_biometric(
 ) -> Result<(), String> {
     let _op = biometric_op_guard();
     if !is_os_kek_available() {
-        return Err("Biometric unlock is only supported on macOS".to_string());
+        return Err("Biometric unlock is not available on this device".to_string());
     }
     use tauri::Emitter;
     use tauri::Manager;
@@ -398,6 +399,7 @@ pub fn unlock_with_biometric(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     use super::*;
 
     // Real biometric roundtrip tests are intentionally omitted — they'd
@@ -406,10 +408,15 @@ mod tests {
     // nothing the feature actually depends on. We keep only the checks that
     // run meaningfully in CI. The settings-helper tests moved with the
     // helpers to `memlore_engine::vault::biometric`.
+    //
+    // Not compiled on Linux and Windows, which have a store of their own. The
+    // Linux store is tested in `os_key_store::linux`; `backend()` is `None` in
+    // Linux test builds, so no test reaches a user's real key.
 
     // ─── is_biometric_available ──────────────────────────────────────────────
 
     #[test]
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     fn is_biometric_available_matches_target_os() {
         let expected = cfg!(target_os = "macos");
         assert_eq!(is_biometric_available().unwrap(), expected);
@@ -418,6 +425,7 @@ mod tests {
     // ─── is_os_kek_available ──────────────────────────────────────────────────
 
     #[test]
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     fn is_os_kek_available_matches_target_os() {
         let expected = cfg!(target_os = "macos");
         assert_eq!(is_os_kek_available(), expected);
@@ -432,6 +440,7 @@ mod tests {
     // (always `Unavailable`, never touches anything) is what's under test.
 
     #[test]
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     #[cfg_attr(
         target_os = "macos",
         ignore = "Touches the real Keychain via generate/retrieve/delete — \
@@ -449,6 +458,7 @@ mod tests {
     // ─── wipe_biometric_keychain (non-macOS contract) ────────────────────────
 
     #[test]
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     #[cfg_attr(
         target_os = "macos",
         ignore = "Touches the real Keychain via delete — covered by manual QA on macOS"

@@ -109,7 +109,7 @@ describe('platform', () => {
       os: 'linux',
       chrome: 'custom-controls',
       icloud: false,
-      biometric: false,
+      biometric: true,
     },
     {
       source: 'plugin',
@@ -137,7 +137,7 @@ describe('platform', () => {
       os: 'linux',
       chrome: 'custom-controls',
       icloud: false,
-      biometric: false,
+      biometric: true,
     },
     {
       source: 'navigator',

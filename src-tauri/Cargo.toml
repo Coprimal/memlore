@@ -176,6 +176,14 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
   "NSString",
 ] }
 
+# Secret Service client for `os_key_store::linux`: D-Bus only, no libsecret.
+# Stay on 5.x while the tree is on zbus 5, and on `rt-async-io`: `rt-tokio` would
+# switch the shared zbus to tokio for the notification, dialog and opener crates.
+# The direct zbus builds the connection that is handed to it.
+[target.'cfg(target_os = "linux")'.dependencies]
+secret-service = { version = "5.2", features = ["rt-async-io-crypto-rust"] }
+zbus = { version = "5", default-features = false, features = ["async-io"] }
+
 # Used by the CLI-provider subprocess runtime: `killpg(pgid, SIGTERM)` so
 # we reap grandchildren (e.g. `node` spawned by `claude`) on cancel.
 # `tokio::process::Child::start_kill` only kills the direct PID.

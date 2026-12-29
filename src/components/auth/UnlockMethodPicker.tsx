@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import { Fingerprint, KeyRound } from 'lucide-react'
+import { Callout } from '../common/Callout'
 import { RadioOptionPillGroup } from '../common/RadioOptionPill'
 import type { UnlockMethod } from '../../lib/tauri'
 import { osTraits, unlockLabelKeys } from '../../lib/platform'
@@ -101,6 +102,12 @@ export function UnlockMethodPicker({
       >
         {value === 'both' ? t(UNLOCK_LABELS.note) : t('unlock_method.password_note')}
       </p>
+
+      {!loading && available && UNLOCK_LABELS.warning && (
+        <Callout tone="warning" size="sm">
+          {t(UNLOCK_LABELS.warning)}
+        </Callout>
+      )}
 
       {!loading && !available && (
         <p className="text-fg-muted text-center text-xs leading-relaxed">

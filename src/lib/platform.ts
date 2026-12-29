@@ -82,14 +82,13 @@ function traitsFor(os: DesktopOs | 'other'): OsTraits {
         modKey: 'meta',
         mapkit: true,
       }
-    // Linux leaves unlockKind null until the Linux plan sets 'system_keyring';
-    // Windows until its Hello phase sets 'windows_hello'.
+    // Windows leaves unlockKind null until its Hello phase sets 'windows_hello'.
     case 'linux':
     case 'windows':
       return {
         os,
         windowChrome: 'custom-controls',
-        unlockKind: null,
+        unlockKind: os === 'linux' ? 'system_keyring' : null,
         photoLibrary: 'pictures-folder',
         modKey: 'ctrl',
         // TODO(later): re-check MapKit JS on Linux once a token can be tested (docs/LATER.md).
@@ -134,22 +133,30 @@ export function photoLibraryLabelKeys(kind: OsTraits['photoLibrary']): PhotoLibr
 }
 
 /**
- * i18n keys of the OS-unlock copy. `settingsHint` is in the `settings`
+ * i18n keys of the OS-unlock copy. The `settings*` keys are in the `settings`
  * namespace; every other key is in `auth`.
  */
 export interface UnlockLabelKeys {
   button: string
   waiting: string
+  /** Lock-screen error; `null` keeps the message of `useAuth`. */
+  failed: string | null
+  /** First-time setup: this unlock could not be set up; the answers were right. */
+  setupFailed: string
   option: string
   note: string
   unavailableNote: string
   settingsHint: string
+  settingsTitle: string
+  settingsUnavailable: string
+  /** Shown wherever this unlock is offered, and confirmed before it is turned on. */
+  warning: string | null
 }
 
 /**
  * OS-unlock copy for `osTraits.unlockKind`. `touch_id` keeps the macOS keys
- * as they were; `null` (no OS unlock yet, and web) never names an OS. The OS
- * plans refine the `system_keyring` and `windows_hello` copy.
+ * as they were; `null` (no OS unlock yet, and web) never names an OS. The
+ * Windows plan refines the `windows_hello` copy.
  */
 export function unlockLabelKeys(kind: OsTraits['unlockKind']): UnlockLabelKeys {
   switch (kind) {
@@ -157,37 +164,57 @@ export function unlockLabelKeys(kind: OsTraits['unlockKind']): UnlockLabelKeys {
       return {
         button: 'lock.biometric_unlock',
         waiting: 'lock.biometric_waiting',
+        failed: null,
+        setupFailed: 'recovery.os_unlock_failed',
         option: 'unlock_method.option_os',
         note: 'unlock_method.os_note',
         unavailableNote: 'unlock_method.unavailable_note',
         settingsHint: 'security.biometric.hint',
+        settingsTitle: 'security.biometric.title',
+        settingsUnavailable: 'security.biometric.unavailable',
+        warning: null,
       }
     case 'system_keyring':
       return {
         button: 'lock.keyring_unlock',
         waiting: 'lock.keyring_waiting',
+        failed: 'lock.keyring_failed',
+        setupFailed: 'recovery.keyring_failed',
         option: 'unlock_method.option_keyring',
         note: 'unlock_method.keyring_note',
-        unavailableNote: 'unlock_method.unavailable_note_system',
+        unavailableNote: 'unlock_method.unavailable_note_keyring',
         settingsHint: 'security.biometric.hint_keyring',
+        settingsTitle: 'security.biometric.title_keyring',
+        settingsUnavailable: 'security.biometric.unavailable_keyring',
+        warning: 'unlock_method.keyring_warning',
       }
     case 'windows_hello':
       return {
         button: 'lock.hello_unlock',
         waiting: 'lock.hello_waiting',
+        failed: null,
+        setupFailed: 'recovery.os_unlock_failed',
         option: 'unlock_method.option_hello',
         note: 'unlock_method.hello_note',
         unavailableNote: 'unlock_method.unavailable_note_system',
         settingsHint: 'security.biometric.hint_hello',
+        settingsTitle: 'security.biometric.title',
+        settingsUnavailable: 'security.biometric.unavailable',
+        warning: null,
       }
     case null:
       return {
         button: 'lock.system_unlock',
         waiting: 'lock.system_waiting',
+        failed: null,
+        setupFailed: 'recovery.os_unlock_failed',
         option: 'unlock_method.option_system',
         note: 'unlock_method.system_note',
         unavailableNote: 'unlock_method.unavailable_note_system',
         settingsHint: 'security.biometric.hint_system',
+        settingsTitle: 'security.biometric.title',
+        settingsUnavailable: 'security.biometric.unavailable',
+        warning: null,
       }
   }
 }

@@ -22,7 +22,7 @@
 # Every subcommand prints `LINUX OK <subcommand> <arch>` as its last line on
 # success and exits non-zero otherwise. pnpm/node never run inside a VM:
 # node_modules belongs to the Mac. The repo-root dotenv file never enters a VM
-# (an empty placeholder stands in for it). Only check/test/bundle forward
+# (an empty placeholder stands in for it). Only check/test/test-keyring/bundle forward
 # environment variables: the compile-time secret names in SECRET_NAMES that are
 # set here, by name through `vmpal exec --env NAME` (never a value in argv or
 # output). Every cargo build/check/clippy/test call passes --locked and
@@ -53,13 +53,14 @@ VM_TIMEOUT="12h"
 # (Linux plan 1.3): gstreamer1.0-plugins-good/-bad (h264parse), libfuse2, and
 # binutils (strings/objdump for bundle-guards.sh); `file` and `xdg-utils` are
 # already listed. xvfb (Linux plan 1.4): the x86_64 dev bundle's headless launch.
+# gnome-keyring and dbus-x11 (Linux plan 3.3): test-keyring's throwaway keyring.
 # The build VMs' minimal image lacks ca-certificates (curl over https), xz-utils,
 # procps (ps/pkill/pgrep) and xauth (xvfb-run).
-APT_PACKAGES="build-essential pkg-config ca-certificates curl xz-utils procps xauth file git strace xdg-utils perl patchelf libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev libssl-dev libxdo-dev libasound2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libfuse2 binutils xvfb"
+APT_PACKAGES="build-essential pkg-config ca-certificates curl xz-utils procps xauth file git strace xdg-utils perl patchelf libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev libssl-dev libxdo-dev libasound2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libfuse2 binutils xvfb gnome-keyring dbus-x11"
 # The subset of APT_PACKAGES installed for tests only (keyring, extra codecs,
 # libheif). Every `setup` writes the libraries of their closure to
 # listings/test-only-libs.txt, which `bundle` keeps out of the AppImage.
-TEST_ONLY_PACKAGES=""
+TEST_ONLY_PACKAGES="gnome-keyring dbus-x11"
 # The packages whose GStreamer plugins a bundle may ship: the ones APT_PACKAGES
 # installs or pulls in (core, base, good, bad, x, gl). The build VMs are shared,
 # so a plugin another project installed is skipped, never staged.
@@ -77,6 +78,7 @@ usage:
   bash scripts/linux/linux.sh <aarch64|x86_64> setup            # apt deps, rustup, tauri-cli, cargo-sweep in the existing build VM (idempotent)
   bash scripts/linux/linux.sh <aarch64|x86_64> check            # cargo check --locked --all-targets, then clippy (report-only)
   bash scripts/linux/linux.sh <aarch64|x86_64> test [filter]    # cargo test --locked --workspace
+  bash scripts/linux/linux.sh aarch64 test-keyring             # the ignored Secret Service tests, each session on a throwaway gnome-keyring
   bash scripts/linux/linux.sh <aarch64|x86_64> bundle --mode dev|rc [--out <mac dir>]
   bash scripts/linux/linux.sh <aarch64|x86_64> bundle --mode update-test [--app-version <x.y.z>] [--out <mac dir>]
       (MEMLORE_WRITE_APPDIR_ALLOWLIST=1 with --mode dev rewrites scripts/linux/appdir-usrlib-<arch>.txt)
@@ -107,6 +109,10 @@ out=""
 app_version=""
 case "$sub" in
   setup | check | sweep) [ $# -eq 0 ] || usage ;;
+  test-keyring)
+    [ $# -eq 0 ] || usage
+    [ "$arch" = aarch64 ] || die "test-keyring runs in the arm64 build VM only"
+    ;;
   test)
     [ $# -le 1 ] || usage
     filter="${1:-}"
@@ -132,7 +138,7 @@ case "$sub" in
     # Relative to the caller's directory, before the cd to the checkout below.
     case "$out" in "" | /*) ;; *) out="$PWD/$out" ;; esac
     ;;
-  test-keyring | test-media)
+  test-media)
     die "subcommand '$sub' is not implemented yet in this script"
     ;;
   *) usage ;;
@@ -619,6 +625,8 @@ do_test() {
   local rc=0
   # shellcheck disable=SC2016 # expanded inside the VM
   run_logged in_machine '
+    # No ordinary test may reach a keyring of the build account.
+    export DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/memlore-test-bus
     filter="$1"
     set -- test --locked --workspace --manifest-path src-tauri/Cargo.toml
     [ -z "$filter" ] || set -- "$@" "$filter"
@@ -634,6 +642,77 @@ do_test() {
     return 0
   fi
   die "test is not green in $role_name (cargo exit $rc; a ^warning line, a FAILED result or no passed result fails it); full log: \"$log\""
+}
+
+# --- test-keyring ------------------------------------------------------------
+# The ignored tests of os_key_store::linux, in D-Bus sessions with a throwaway
+# gnome-keyring each: the locked-collection test leaves its keyring locked, and
+# the last session opens that keyring with a daemon that never unlocks it. The daemon, and any service the bus activates, gets a temp HOME, so
+# the build account's own keyring is never opened; cargo gets the real HOME and
+# a dead session bus, and only the tests get the throwaway bus.
+# shellcheck disable=SC2016 # expanded inside the VM
+KEYRING_SCRIPT='
+dpkg -s gnome-keyring dbus-x11 >/dev/null 2>&1 ||
+  { echo "error: gnome-keyring or dbus-x11 is not installed; run: bash scripts/linux/linux.sh aarch64 setup" >&2; exit 1; }
+tmp="$(mktemp -d)"
+trap '\''rm -rf "$tmp"'\'' EXIT
+export CARGO_REAL_HOME="$HOME"
+
+# Runs inside dbus-run-session; "$@" are the test filters and libtest options.
+in_session() {
+  set -euo pipefail
+  unlock=--unlock
+  [ -z "${KEYRING_STAYS_LOCKED:-}" ] || unlock=
+  gnome-keyring-daemon --foreground $unlock --components=secrets \
+    < <(printf memlore-test-keyring) >/dev/null &
+  daemon=$!
+  trap '\''kill "$daemon" 2>/dev/null || true'\'' EXIT
+  i=0
+  until dbus-send --session --print-reply --dest=org.freedesktop.DBus / \
+    org.freedesktop.DBus.NameHasOwner string:org.freedesktop.secrets | grep -q "boolean true"; do
+    i=$((i + 1))
+    [ "$i" -le 50 ] || { echo "error: gnome-keyring did not take org.freedesktop.secrets within 10 s" >&2; exit 1; }
+    sleep 0.2
+  done
+  env HOME="$CARGO_REAL_HOME" MEMLORE_TEST_KEYRING_BUS="$DBUS_SESSION_BUS_ADDRESS" \
+    DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/memlore-test-bus \
+    cargo test --locked --manifest-path src-tauri/Cargo.toml "$@"
+}
+export -f in_session
+
+keyring_session() {
+  local dir="$tmp/$1"
+  shift
+  mkdir -p "$dir/data"
+  [ -d "$dir/run" ] || mkdir -m 0700 "$dir/run"
+  env -u GNOME_KEYRING_CONTROL HOME="$dir" XDG_DATA_HOME="$dir/data" XDG_RUNTIME_DIR="$dir/run" \
+    dbus-run-session -- /bin/bash -c "in_session \"\$@\"" in_session "$@"
+}
+
+echo "==> session 1: round trip, dev and prod"
+keyring_session one os_key_store::linux:: -- --ignored --test-threads=1 --skip locked_collection
+echo "==> session 2: locked collection"
+keyring_session two os_key_store::linux::tests::locked_collection_maps_to_cancelled -- --ignored --exact
+echo "==> session 3: the keyring of session 2, never unlocked"
+KEYRING_STAYS_LOCKED=1 keyring_session two \
+  os_key_store::linux::tests::locked_collection_never_opened_still_shows_the_item -- --ignored --exact
+'
+
+do_test_keyring() {
+  start_log test-keyring
+  vm_preflight
+  require_setup
+  sync_src
+  forward_secrets
+  local rc=0 passed
+  run_logged in_machine "$KEYRING_SCRIPT" || rc=$?
+  # A filter that matches nothing also exits 0, so count what ran.
+  passed="$(sed -n 's/^test result: ok\. \([0-9]*\) passed.*/\1/p' "$log" | awk '{ n += $1 } END { print n + 0 }')"
+  [ "$rc" -eq 0 ] || die "test-keyring failed in $role_name (exit $rc); full log: \"$log\""
+  [ "$passed" -ge 4 ] || die "test-keyring ran only $passed test(s), expected at least 4; full log: \"$log\""
+  say "==> keyring tests: $passed passed"
+  vm_finish
+  say "LINUX OK test-keyring $arch"
 }
 
 # --- sweep -------------------------------------------------------------------
@@ -1134,6 +1213,7 @@ case "$sub" in
   setup) do_setup ;;
   check) do_check ;;
   test) do_test ;;
+  test-keyring) do_test_keyring ;;
   sweep) do_sweep ;;
   bundle) do_bundle ;;
 esac
