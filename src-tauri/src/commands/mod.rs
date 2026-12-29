@@ -14,6 +14,7 @@ pub mod export;
 pub mod fonts;
 pub mod gdrive;
 pub mod geocoding;
+pub mod hello_kek;
 pub mod import;
 pub mod invisible_lock;
 pub mod journals;

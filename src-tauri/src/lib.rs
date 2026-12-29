@@ -20,6 +20,8 @@ pub mod sync;
 #[cfg(test)]
 mod test_support;
 mod video_backend;
+#[cfg(windows)]
+pub mod windows;
 
 // The engine cluster lives in `memlore-engine` (mobile-app plan, phase 10); these
 // re-exports keep every `crate::db`, `crate::utils`, … path in the glue compiling.
