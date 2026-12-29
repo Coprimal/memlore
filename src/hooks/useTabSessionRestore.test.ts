@@ -1,5 +1,6 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { registerEditorFlush } from '../lib/editorFlush'
 import { makeDefaultTab, useTabStore } from '../stores/tabStore'
 import type { Tab } from '../stores/tabStore'
 import {
@@ -9,13 +10,13 @@ import {
 } from './useTabSessionRestore'
 
 const { closeHandlers, unlistenClose } = vi.hoisted(() => ({
-  closeHandlers: [] as Array<() => void>,
+  closeHandlers: [] as Array<() => void | Promise<void>>,
   unlistenClose: vi.fn(),
 }))
 
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => ({
-    onCloseRequested: (handler: () => void) => {
+    onCloseRequested: (handler: () => void | Promise<void>) => {
       closeHandlers.push(handler)
       return Promise.resolve(() => {
         unlistenClose()
@@ -152,6 +153,58 @@ describe('useFlushTabSessionOnClose', () => {
     const parsed = readStoredSession()
     expect(parsed?.tabs[0].id).toBe('close-tab')
     expect(parsed?.activeTabId).toBe('close-tab')
+  })
+
+  // Tauri destroys the window once the handler settles, so pending means "stays open".
+  describe('with unsaved editor text', () => {
+    let unregister = () => {}
+
+    afterEach(() => {
+      vi.useRealTimers()
+      unregister()
+    })
+
+    it('stores the tabs, then keeps the window open until the editors are stored', async () => {
+      seedStore([makeTab({ id: 'close-tab' })], 'close-tab')
+      renderHook(() => useFlushTabSessionOnClose())
+      localStorage.clear()
+      let saved = () => {}
+      let tabAtFlush: string | undefined
+      unregister = registerEditorFlush(() => {
+        tabAtFlush = readStoredSession()?.tabs[0].id
+        return new Promise<void>((resolve) => {
+          saved = resolve
+        })
+      })
+
+      let closed = false
+      const closing = Promise.resolve(closeHandlers[0]()).then(() => {
+        closed = true
+      })
+      await new Promise((resolve) => setTimeout(resolve))
+      expect(tabAtFlush).toBe('close-tab')
+      expect(closed).toBe(false)
+
+      saved()
+      await closing
+      expect(closed).toBe(true)
+    })
+
+    it.each([
+      ['fails', () => Promise.reject(new Error('disk full'))],
+      ['never settles', () => new Promise<void>(() => {})],
+    ])('still closes, with a warning, when a save %s', async (_, flush) => {
+      const warned = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      renderHook(() => useFlushTabSessionOnClose())
+      vi.useFakeTimers()
+      unregister = registerEditorFlush(flush)
+
+      const closing = Promise.resolve(closeHandlers[0]())
+      await vi.advanceTimersByTimeAsync(3000)
+
+      await expect(closing).resolves.toBeUndefined()
+      expect(warned).toHaveBeenCalledTimes(1)
+    })
   })
 
   it('flushes on pagehide', () => {
