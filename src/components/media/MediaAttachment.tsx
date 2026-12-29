@@ -165,7 +165,8 @@ function OpenInViewer({ mediaId }: { mediaId: string }) {
       <Button
         variant="secondary"
         size="sm"
-        className="mt-1"
+        // In a narrow card the label wraps: the button grows with it.
+        className="mt-1 h-auto min-h-8 py-1"
         disabled={opening}
         onClick={() => void open()}
       >
@@ -334,22 +335,30 @@ export function MediaAttachment({
     // A thumbnail is itself something to click, or has no room for a button.
     const canOpen = !useThumbnail && !isCompact
     const hasSize = !!(width && height)
+    // WebKitGTK does not let a box with a ratio grow to hold its content, so
+    // the inline card with a button takes its height from its content.
+    const sizedByContent = canOpen && placeholderVariant === 'inline'
     // Without a size, the full view would make the card as narrow as its text.
     const fallbackShape = placeholderVariant === 'fill' ? '4 / 3' : undefined
     return (
       <div
         role={canOpen ? 'group' : 'img'}
         aria-label={name ? `${name}: ${message}` : message}
-        style={{ aspectRatio: hasSize ? `${width} / ${height}` : fallbackShape }}
+        style={{
+          aspectRatio: sizedByContent
+            ? undefined
+            : hasSize
+              ? `${width} / ${height}`
+              : fallbackShape,
+        }}
         className={cn(
           'flex max-w-full flex-col items-center justify-center gap-1 rounded-xl',
           'border-border-default bg-panel-2 text-fg-secondary border text-center',
-          // With a button, a card with a ratio must grow to hold its content.
-          // `overflow-hidden` turns that off, and so does a `min-h-*`: the one
-          // of `fill` has room for all of it.
+          // With a button the card must show all of its content, the error
+          // line included: no clipping. The `min-h-50` of `fill` has room for it.
           !canOpen && 'overflow-hidden',
           placeholderVariant === 'fill' ? 'h-full min-h-50 w-full min-w-50' : 'w-148',
-          placeholderVariant === 'inline' && !hasSize && 'min-h-40',
+          placeholderVariant === 'inline' && (sizedByContent || !hasSize) && 'min-h-40',
           !isCompact && 'p-3',
           className,
         )}

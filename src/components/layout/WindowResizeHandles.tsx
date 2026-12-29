@@ -41,6 +41,9 @@ function ResizeHandles() {
           aria-hidden="true"
           className={cn('fixed', className)}
           onPointerDown={() => startResize(direction)}
+          // The press must not start a text selection: on XWayland the pointer
+          // move at the end of an outward drag selected the whole page.
+          onMouseDown={(e) => e.preventDefault()}
         />
       ))}
     </>
