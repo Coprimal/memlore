@@ -376,12 +376,30 @@ pub async fn onboard_complete_inner<P: crate::sync::keyring_v2::KeyringV2Io>(
         let _ = conn.execute("DELETE FROM devices WHERE device_id = ?1", [device_id]);
     };
 
+    // Resolve the unlock method before the first settings write, as setup does:
+    // a dismissed keyring prompt must leave the DB as it was. Do not undo with
+    // `rollback_settings` instead: on a device that has a vault it would delete
+    // that vault's settings. With no explicit request this is `(Password, None)`
+    // and never touches the OS keystore.
+    let (resolved_unlock_method, os_kek_wrapped_master_hex) =
+        match super::setup::resolve_unlock_method_with_os_kek(unlock_method, &master_key, hooks) {
+            Ok(v) => v,
+            Err(e) => return Err((conn, e)),
+        };
+    // For every early return until the boot file, which then holds the wrap, is
+    // committed with the rekey.
+    let cleanup_os_kek = || {
+        if os_kek_wrapped_master_hex.is_some() {
+            let _ = hooks.remove_os_kek();
+        }
+    };
+
     // Write all settings to DB.
-    // Helper macro: on error, return Err((conn, msg)) after running rollback.
-    // rollback_settings borrows &conn; the borrow ends before conn moves into the tuple.
+    // Helper macro: on error, remove the os_kek and return Err((conn, msg)).
     macro_rules! db_write {
         ($expr:expr) => {
             if let Err(e) = $expr {
+                cleanup_os_kek();
                 return Err((conn, e.to_string()));
             }
         };
@@ -486,30 +504,12 @@ pub async fn onboard_complete_inner<P: crate::sync::keyring_v2::KeyringV2Io>(
         }
     }
 
-    // Resolve unlock method (Phase 3) — before the boot-file write so an
-    // os_kek failure aborts before any irreversible on-disk change. Resolved
-    // outside the boot-path block because `biometric_unlock_enabled` below is
-    // DB state, not boot-file state, and must be written on every path that
-    // resolves a method. With no explicit request this is `(Password, None)`
-    // and never touches the Keychain.
-    let (resolved_unlock_method, os_kek_wrapped_master_hex) =
-        match super::setup::resolve_unlock_method_with_os_kek(unlock_method, &master_key, hooks) {
-            Ok(v) => v,
-            Err(e) => return Err((conn, e)),
-        };
-    let cleanup_os_kek = || {
-        if os_kek_wrapped_master_hex.is_some() {
-            let _ = hooks.remove_os_kek();
-        }
-    };
-
     // Mirror the resolved unlock method into `biometric_unlock_enabled` — the
     // setting every management surface reads. `enable_biometric_unlock` is the
     // only other writer and join never calls it, so without this an os_kek
     // chosen here would wrap the master invisibly and unmanageably. Rolled
     // back by `rollback_settings`, alongside `cleanup_os_kek`, so the Keychain
-    // and the setting can never disagree in either direction. Not routed
-    // through `db_write!` — that macro returns without removing the os_kek.
+    // and the setting can never disagree in either direction.
     if let Err(e) = hooks.sync_biometric_setting_for_unlock_method(&conn, resolved_unlock_method) {
         rollback_settings(&conn, &device_id);
         cleanup_os_kek();
@@ -1882,5 +1882,108 @@ mod tests {
             Some("false".to_string()),
             "join must state the resolved unlock method in the setting, not leave it absent"
         );
+    }
+
+    /// Every row the join writes: all settings and all devices.
+    fn settings_and_devices(conn: &Connection) -> Vec<(String, String)> {
+        conn.prepare(
+            "SELECT 'setting ' || key, value FROM settings
+             UNION ALL
+             SELECT 'device ' || device_id, name || is_current || is_revoked FROM devices
+             ORDER BY 1",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+    }
+
+    /// A dismissed keyring prompt must leave nothing behind. On a fresh DB the
+    /// written `encryption_mode=password` without a boot file makes the next
+    /// launch set the DB aside; on a device with a vault the settings would
+    /// describe another vault than its boot file and its loaded keys.
+    #[tokio::test]
+    async fn a_failed_os_kek_step_changes_no_setting() {
+        use crate::sync::keyring_v2::io::test_support::InMemoryKeyringProvider;
+        let (_seed_conn, mnemonic, pub_ctx) = seed_v2_vault("seedpass123", "M1");
+        let provider = InMemoryKeyringProvider::new();
+        seed_provider_from_ctx(&provider, &pub_ctx).await;
+        let (existing_vault, _, _) = seed_v2_vault("otherpass123", "Other vault");
+        let hooks = FakeKeystoreHooks::default();
+        hooks
+            .fail_generate
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+
+        for (name, conn) in [("fresh DB", setup()), ("existing vault", existing_vault)] {
+            // Created on demand by the join itself, before the os_kek step.
+            db::get_or_create_device_id(&conn).unwrap();
+            let before = settings_and_devices(&conn);
+
+            let (conn, err) = onboard_complete_inner(
+                conn,
+                &EncryptionKeyState::new(),
+                &provider,
+                &mnemonic,
+                "newdevpassword12",
+                "M2 MacBook",
+                None,
+                None,
+                Some("both"),
+                &hooks,
+            )
+            .await
+            .expect_err("the os_kek failure must be reported");
+
+            assert!(
+                err.starts_with("failed to generate os_kek"),
+                "{name}: {err}"
+            );
+            assert_eq!(settings_and_devices(&conn), before, "{name}");
+        }
+    }
+
+    /// The os_kek is stored before the first settings write, so a write that
+    /// fails must take it out of the keystore again.
+    #[tokio::test]
+    async fn a_failed_settings_write_removes_the_os_kek() {
+        use crate::sync::keyring_v2::io::test_support::InMemoryKeyringProvider;
+        let (_seed_conn, mnemonic, pub_ctx) = seed_v2_vault("seedpass123", "M1");
+        let provider = InMemoryKeyringProvider::new();
+        seed_provider_from_ctx(&provider, &pub_ctx).await;
+        let conn = setup();
+        conn.execute_batch(
+            "CREATE TRIGGER fail_device BEFORE INSERT ON devices
+               BEGIN SELECT RAISE(ABORT, 'injected device write failure'); END;",
+        )
+        .unwrap();
+        let hooks = FakeKeystoreHooks::default();
+        let removed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        *hooks.on_remove.lock().unwrap() = Some(Box::new({
+            let removed = removed.clone();
+            move || {
+                removed.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }
+        }));
+
+        let (_conn, err) = onboard_complete_inner(
+            conn,
+            &EncryptionKeyState::new(),
+            &provider,
+            &mnemonic,
+            "newdevpassword12",
+            "M2 MacBook",
+            None,
+            None,
+            Some("both"),
+            &hooks,
+        )
+        .await
+        .expect_err("the write failure must be reported");
+
+        assert!(err.contains("injected device write failure"), "{err}");
+        assert!(removed.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(hooks.stored_key(), None);
     }
 }
