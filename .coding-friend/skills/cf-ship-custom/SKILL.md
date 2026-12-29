@@ -266,13 +266,28 @@ Both scripts refuse to start unless all of these hold. Each is a stop condition,
 
 ### Step B7b: OS append
 
-Only for a mac release, and only after Step B7's macOS publish passed. Run each OS's append script, which the OS plans add (Linux: `release-linux.sh`). None exists yet: skip this step until one does.
+Only for a mac release. **Order: B7 and B8 for every platform of this run, then `git checkout main`, then this step, then B8.5 and B9.** It is numbered before B8 but runs after it: the append needs a published and verified macOS release, and it commits the feed, so `HEAD` must be `main` at `origin/main`, never the detached tag. Run each OS's append script, one after the other, never in parallel (Linux: `release-linux.sh`, below; Windows: none yet, skip it).
 
-- Every OS append runs locally on this Mac. Linux: `release-linux.sh`, which builds in the Linux build VMs through `scripts/linux/linux.sh` (Linux plan task 8.1; it does not exist yet). Windows: per the Windows plan.
+- Every OS append runs locally on this Mac. Linux: `release-linux.sh`, which builds in the Linux build VMs through `scripts/linux/linux.sh`. Windows: per the Windows plan.
 - An OS append never has a GitHub Actions variant, and this skill never dispatches a workflow. `/cf-ship` has no `--cloud` since 2026-12-05; never reintroduce it for an OS append.
 - The append uploads that OS's bundles into the published `v<version>` with `gh release upload` (never `--clobber` on a live asset, never a per-OS tag), then commits and pushes to `main` `website/updates/<os>-latest.json` written and validated by `scripts/update-feed.ts` (the website deploy only rebuilds on a push, so an unpushed feed never reaches users).
 - Step B8 still verifies only the macOS assets (`.dmg`, `.app.tar.gz`, its `.sig`, `latest.json`); an appended OS's bundles on the same release are not a B8 failure.
 - A failure here never touches macOS: its `latest.json` keeps exactly the `darwin-*` keys and is never rewritten. Report the failed OS; it stays on its previous feed.
+
+**Linux.** `LINUX_RELEASES_ENABLED=0`
+
+While that value is `0`, skip Linux and say so in B9 (`Linux: skipped, not enabled yet`). It becomes `1` after the first Linux release, which is run by hand (Linux plan tasks 11.2 and 11.5). The script itself refuses to publish unless the variable is exactly `1`. With `1`, Linux is part of every `--mac` and `--all` run; there is no Linux flag.
+
+**Tell the user before it starts that it takes hours.** Both architectures are built one at a time, and the amd64 build VM runs under Rosetta, about 5 times slower than the arm64 one, so the x64 bundle takes most of the time (not measured yet: the first `--dry-run`, Linux plan task 9.1, gives the figure to write here). Run it in the background, wait for it to exit, and build nothing else meanwhile.
+
+```bash
+LINUX_RELEASES_ENABLED=<the value above> bash .coding-friend/skills/cf-ship-custom/scripts/release-linux.sh v<version>
+```
+
+- It builds `v<version>` from its own detached worktree on the SSD, so `main` may have moved past the tag: `linux.sh aarch64 bundle --mode rc`, then `linux.sh x86_64 bundle --mode rc`, under one Linux lock. Each architecture's guards run in its build VM. The Mac then signs the bundles; the minisign key never leaves it.
+- It is local only, no cloud variant.
+- **Exit 75:** another session holds the Linux lock; nothing was built or changed. Wait about 20 minutes and run the same command again; never remove the lock.
+- **Any other failure:** report the script's message and its work dir (`~/Library/Application Support/memlore-release/linux/v<version>/`). Fix the cause, then run the same command again; the build uses the tag's own `scripts/linux/`, so a fix there only reaches the next patch. Once the bundles are signed, add `--resume`: it reuses them, uploads only what is missing and never builds or signs. It is safe to repeat. When the script prints a `git push` command, run exactly that one, never a plain `git push`. Pass `--trust-release-assets` only when the user approves the files the script lists. Details: `.github/release-setup.md`, "Linux append".
 
 ### Step B8: Wait for the release, then verify the artifacts
 
@@ -345,6 +360,7 @@ Released:
   mac  Memlore v<version> → tag v<version> pushed → release-mac-local.sh → signed + notarized .dmg
        Release: https://github.com/Coprimal/memlore/releases/tag/v<version>
        Homebrew: brew install --cask coprimal/tap/memlore   (or: not updated: <reason>)
+       Linux: AppImage + .deb (x64, arm64) appended to v<version>, feed live   (or: skipped, not enabled yet; or: failed: <message>, work dir <path>)
   web  Memlore Web <version> → tag web-v<version> pushed → deploy-web-local.sh → web.memlore.app
        Worker: redeployed         (or: unchanged, not deployed)
        Release: https://github.com/Coprimal/memlore/releases/tag/web-v<version>   (or: skipped, with the reason)

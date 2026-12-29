@@ -11,7 +11,8 @@
 # <bundle dir> is <target>/<triple>/<debug|release>/bundle: the debug profile
 # is the dev identity, the release profile rc (update-test with --update-test).
 # --write-allowlist (dev only) copies the usr/lib listing to the committed
-# allow-list instead of comparing. --release is task 8.1's (openh264 check).
+# allow-list instead of comparing. --release (rc only, task 8.1) adds the
+# openh264 static-link check.
 #
 # linux.sh sets:
 #   MEMLORE_GUARD_VERSION      the version both bundle names carry
@@ -20,7 +21,8 @@
 #                              appdir-{before,after,usrlib}-<mode>-<arch>.txt
 #   MEMLORE_GUARD_ARCH         the bundle's arch (aarch64|x86_64): the allow-list and listings
 #
-# Tools: bash, coreutils, dpkg-deb, strings/objdump (binutils), ldd. No VM, no vmpal.
+# Tools: bash, coreutils, dpkg-deb, strings/objdump (binutils), ldd, and cargo
+# for --release. No VM, no vmpal.
 set -euo pipefail
 
 # An orphan library fails the guard (STOP L1, 2026-12-28).
@@ -66,6 +68,7 @@ if [ "$update_test" = 1 ]; then
   [ "$mode" = rc ] || fail "--update-test needs a release-profile bundle dir"
   mode=update-test
 fi
+[ "$release" = 0 ] || [ "$mode" = rc ] || fail "--release is for rc bundles only"
 [ "$write_allowlist" = 0 ] || [ "$mode" = dev ] || fail "--write-allowlist is for dev bundles only"
 [ -f "$codecs" ] || fail "no $codecs"
 
@@ -268,7 +271,16 @@ extra="$(LC_ALL=C comm -23 <(LC_ALL=C sort "$listing") <(LC_ALL=C sort "$allowli
 $extra"
 say "usr/lib allow-list: $(wc -l <"$listing") files, all in $(basename "$allowlist")"
 
+# 11. --release: the openh264 crate only loads Cisco's library at run time: its
+# one feature is `libloading`. `source` would compile the codec into the binary.
+# Same rule as check_openh264_features in linux.sh. release-linux.sh reads the
+# last line.
 if [ "$release" = 1 ]; then
-  say "--release: no release-only check yet (task 8.1 adds the openh264 static-link check)"
+  tree="$(cargo tree --locked --manifest-path "$here/../../src-tauri/Cargo.toml" -e features -i openh264-sys2 \
+    --target "$arch-unknown-linux-gnu")" || fail "cargo tree -i openh264-sys2 failed"
+  features="$(sed -n 's/.*openh264-sys2 feature "\([^"]*\)".*/\1/p' <<<"$tree" | sort -u)"
+  [ "$features" = libloading ] ||
+    fail "openh264-sys2 must have only the feature libloading, found: ${features:-none}"
+  say "--release: openh264-sys2 has only the feature libloading"
 fi
 say "all bundle guards passed ($mode $arch)"
