@@ -183,6 +183,14 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 secret-service = { version = "5.2", features = ["rt-async-io-crypto-rust"] }
 zbus = { version = "5", default-features = false, features = ["async-io"] }
+# Video posters and transcoding (`video_backend::linux`) through the system
+# GStreamer, which WebKitGTK already needs; nothing is linked statically. Stay on
+# 0.21: it is the release built on glib 0.18, the one gtk 0.18 (Tauri) links, and
+# a second glib-sys cannot be in the tree. `v1_20`: Ubuntu 22.04 has 1.20.
+gstreamer = { version = "0.21", features = ["v1_20"] }
+gstreamer-app = { version = "0.21", features = ["v1_20"] }
+gstreamer-video = { version = "0.21", features = ["v1_20"] }
+gstreamer-pbutils = { version = "0.21", features = ["v1_20"] }
 
 # Used by the CLI-provider subprocess runtime: `killpg(pgid, SIGTERM)` so
 # we reap grandchildren (e.g. `node` spawned by `claude`) on cancel.

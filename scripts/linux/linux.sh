@@ -22,13 +22,13 @@
 # Every subcommand prints `LINUX OK <subcommand> <arch>` as its last line on
 # success and exits non-zero otherwise. pnpm/node never run inside a VM:
 # node_modules belongs to the Mac. The repo-root dotenv file never enters a VM
-# (an empty placeholder stands in for it). Only check/test/test-keyring/bundle forward
-# environment variables: the compile-time secret names in SECRET_NAMES that are
-# set here, by name through `vmpal exec --env NAME` (never a value in argv or
-# output). Every cargo build/check/clippy/test call passes --locked and
-# --manifest-path src-tauri/Cargo.toml (or runs from src-tauri): the prologue
-# cds to the copied checkout root, which has no Cargo.toml. Long runs:
-# `caffeinate -i bash scripts/linux/linux.sh …`.
+# (an empty placeholder stands in for it). Only check, test, test-keyring,
+# test-media and bundle forward environment variables: the compile-time secret
+# names in SECRET_NAMES that are set here, by name through `vmpal exec --env
+# NAME` (never a value in argv or output). Every cargo build/check/clippy/test
+# call passes --locked and --manifest-path src-tauri/Cargo.toml (or runs from
+# src-tauri): the prologue cds to the copied checkout root, which has no
+# Cargo.toml. Long runs: `caffeinate -i bash scripts/linux/linux.sh …`.
 set -euo pipefail
 
 # Keep equal to the Mac's Rust toolchain (`rustc -V`).
@@ -54,13 +54,15 @@ VM_TIMEOUT="12h"
 # binutils (strings/objdump for bundle-guards.sh); `file` and `xdg-utils` are
 # already listed. xvfb (Linux plan 1.4): the x86_64 dev bundle's headless launch.
 # gnome-keyring and dbus-x11 (Linux plan 3.3): test-keyring's throwaway keyring.
+# gstreamer1.0-plugins-ugly (x264enc) and gstreamer1.0-libav (avdec_h264) (Linux
+# plan 4.4): test-media's H.264 encoder and decoder.
 # The build VMs' minimal image lacks ca-certificates (curl over https), xz-utils,
 # procps (ps/pkill/pgrep) and xauth (xvfb-run).
-APT_PACKAGES="build-essential pkg-config ca-certificates curl xz-utils procps xauth file git strace xdg-utils perl patchelf libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev libssl-dev libxdo-dev libasound2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libfuse2 binutils xvfb gnome-keyring dbus-x11"
+APT_PACKAGES="build-essential pkg-config ca-certificates curl xz-utils procps xauth file git strace xdg-utils perl patchelf libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev libssl-dev libxdo-dev libasound2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libfuse2 binutils xvfb gnome-keyring dbus-x11 gstreamer1.0-plugins-ugly gstreamer1.0-libav"
 # The subset of APT_PACKAGES installed for tests only (keyring, extra codecs,
 # libheif). Every `setup` writes the libraries of their closure to
 # listings/test-only-libs.txt, which `bundle` keeps out of the AppImage.
-TEST_ONLY_PACKAGES="gnome-keyring dbus-x11"
+TEST_ONLY_PACKAGES="gnome-keyring dbus-x11 gstreamer1.0-plugins-ugly gstreamer1.0-libav"
 # The packages whose GStreamer plugins a bundle may ship: the ones APT_PACKAGES
 # installs or pulls in (core, base, good, bad, x, gl). The build VMs are shared,
 # so a plugin another project installed is skipped, never staged.
@@ -79,6 +81,7 @@ usage:
   bash scripts/linux/linux.sh <aarch64|x86_64> check            # cargo check --locked --all-targets, then clippy (report-only)
   bash scripts/linux/linux.sh <aarch64|x86_64> test [filter]    # cargo test --locked --workspace
   bash scripts/linux/linux.sh aarch64 test-keyring             # the ignored Secret Service tests, each session on a throwaway gnome-keyring
+  bash scripts/linux/linux.sh <aarch64|x86_64> test-media      # the video_backend tests with real codecs; a missing codec fails
   bash scripts/linux/linux.sh <aarch64|x86_64> bundle --mode dev|rc [--out <mac dir>]
   bash scripts/linux/linux.sh <aarch64|x86_64> bundle --mode update-test [--app-version <x.y.z>] [--out <mac dir>]
       (MEMLORE_WRITE_APPDIR_ALLOWLIST=1 with --mode dev rewrites scripts/linux/appdir-usrlib-<arch>.txt)
@@ -113,6 +116,7 @@ case "$sub" in
     [ $# -eq 0 ] || usage
     [ "$arch" = aarch64 ] || die "test-keyring runs in the arm64 build VM only"
     ;;
+  test-media) [ $# -eq 0 ] || usage ;;
   test)
     [ $# -le 1 ] || usage
     filter="${1:-}"
@@ -137,9 +141,6 @@ case "$sub" in
     esac
     # Relative to the caller's directory, before the cd to the checkout below.
     case "$out" in "" | /*) ;; *) out="$PWD/$out" ;; esac
-    ;;
-  test-media)
-    die "subcommand '$sub' is not implemented yet in this script"
     ;;
   *) usage ;;
 esac
@@ -716,6 +717,36 @@ do_test_keyring() {
   say "LINUX OK test-keyring $arch"
 }
 
+# --- test-media --------------------------------------------------------------
+# The video_backend tests, ignored (network) ones included. In the plain `test`
+# run they skip when a codec is missing; MEMLORE_REQUIRE_MEDIA_TESTS makes that
+# a failure here, and the named tests must show up as passed.
+do_test_media() {
+  start_log test-media
+  vm_preflight
+  require_setup
+  sync_src
+  forward_secrets
+  say "==> cargo test --locked video_backend (media tests required)"
+  local rc=0 name
+  # shellcheck disable=SC2016 # expanded inside the VM
+  run_logged in_machine '
+    dpkg -s gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav >/dev/null 2>&1 ||
+      { echo "error: a GStreamer codec package is not installed; run linux.sh setup for this arch" >&2; exit 1; }
+    # No ordinary test may reach a keyring of the build account.
+    export DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/memlore-test-bus
+    export MEMLORE_REQUIRE_MEDIA_TESTS=1
+    cargo test --locked --manifest-path src-tauri/Cargo.toml video_backend -- --include-ignored
+  ' || rc=$?
+  [ "$rc" -eq 0 ] || die "test-media failed in $role_name (exit $rc); full log: \"$log\""
+  for name in gstreamer_poster_from_fixture gstreamer_poster_marker_stops_a_retry \
+    gstreamer_transcode_refuses_truncated_source gstreamer_transcode_shrinks_fixture; do
+    grep -q "$name \.\.\. ok" "$log" || die "test-media did not run $name; full log: \"$log\""
+  done
+  vm_finish
+  say "LINUX OK test-media $arch"
+}
+
 # --- sweep -------------------------------------------------------------------
 do_sweep() {
   local size
@@ -1215,6 +1246,7 @@ case "$sub" in
   check) do_check ;;
   test) do_test ;;
   test-keyring) do_test_keyring ;;
+  test-media) do_test_media ;;
   sweep) do_sweep ;;
   bundle) do_bundle ;;
 esac

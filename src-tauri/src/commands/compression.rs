@@ -2,7 +2,7 @@
 //!
 //! Videos are inserted immediately (original copied in, `media` row created with
 //! `awaiting_compression = 1` so the ORIGINAL is held out of cloud upload), then
-//! this worker transcodes them off the UI path via macOS AVFoundation, swaps the
+//! this worker transcodes them off the UI path via `crate::video_backend`, swaps the
 //! smaller `.mp4` in, clears the hold, and emits `media:compressed` so the editor
 //! re-resolves the swapped file. Mirrors `SyncScheduler`'s worker shape (a
 //! detached tokio task + a cancel flag); jobs arrive over an unbounded channel.
@@ -137,6 +137,7 @@ impl CompressionQueue {
     /// in place. Returns immediately; the loop runs until `stop()` or the
     /// channel closes.
     pub fn start<R: Runtime>(app: AppHandle<R>, data_dir: &Path) -> Arc<Self> {
+        crate::video_backend::prepare_temp_dir(data_dir);
         let (queue, rx) = Self::new(data_dir.join(CRASH_MARKER_FILE));
         let app_for_task = app.clone();
         let jobs = Arc::clone(&queue.jobs);
@@ -410,8 +411,9 @@ pub(crate) fn commit_compression_swap(
 
 /// Whether this machine can transcode videos: `"available"`,
 /// `"needs_codec_download"` or `"unavailable"`. Global (no per-source check)
-/// and returns at once: the backend's answer is a constant or cached.
-#[tauri::command]
+/// and cached. `(async)` keeps it off the main thread: on Linux the first call
+/// scans the GStreamer plugins, which can take seconds.
+#[tauri::command(async)]
 pub fn get_video_transcode_availability() -> crate::video_backend::TranscodeAvailability {
     crate::video_backend::transcode_availability()
 }

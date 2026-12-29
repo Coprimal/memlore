@@ -471,6 +471,8 @@ pub fn run() {
                 reminders::scheduler::ReminderScheduler::start(app.handle().clone());
             app.manage(reminder_scheduler);
 
+            video_backend::warm_up();
+
             // Start the background video-compression queue. Videos are
             // inserted immediately and transcoded off the UI path by this
             // worker; its sweep after each unlock re-enqueues any row still
@@ -1083,6 +1085,7 @@ pub fn run() {
                 {
                     queue.stop();
                 }
+                video_backend::stop_for_quit();
             }
         });
 }

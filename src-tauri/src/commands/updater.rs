@@ -299,6 +299,7 @@ pub fn restart_app<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     if let Some(queue) = app.try_state::<Arc<crate::commands::compression::CompressionQueue>>() {
         queue.stop();
     }
+    crate::video_backend::stop_for_quit();
     app.restart()
 }
 
