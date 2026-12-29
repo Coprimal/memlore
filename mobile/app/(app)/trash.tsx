@@ -9,7 +9,7 @@ import { ActionButton } from '@/src/components/ActionButton';
 import { EntryRowTop } from '@/src/components/EntryRowTop';
 import { ErrorText } from '@/src/components/ErrorText';
 import { PasswordSheet } from '@/src/components/PasswordSheet';
-import { CardSlice } from '@/src/components/ui/CardSlice';
+import { Card } from '@/src/components/ui/Card';
 import { EmptyState } from '@/src/components/ui/EmptyState';
 import { FadeIn } from '@/src/components/ui/FadeIn';
 import { useDelayed } from '@/src/hooks/useDelayed';
@@ -144,6 +144,7 @@ export default function TrashScreen() {
               <ActionButton
                 testID="empty-trash-button"
                 variant="caution"
+                onPage
                 symbol="trash"
                 label={t('settings:data_section.trash.empty_trash')}
                 onPress={confirmEmpty}
@@ -152,7 +153,7 @@ export default function TrashScreen() {
           ) : undefined
         }
         renderItem={({ item, index }) => (
-          <CardSlice first={index === 0} last={index === shown.length - 1}>
+          <Card style={styles.card}>
             <TrashListRow
               row={item}
               index={index}
@@ -162,7 +163,7 @@ export default function TrashScreen() {
               onRestore={() => void run(trash.restore(item.id))}
               onPurge={() => gated(item, () => confirmPurge(item.id))}
             />
-          </CardSlice>
+          </Card>
         )}
         ListEmptyComponent={
           trash.loading ? (
@@ -214,10 +215,7 @@ function TrashListRow(props: {
   const { row } = props;
   const daysLeft = t('settings:data_section.trash.days_left', { count: props.daysLeft });
   return (
-    <View
-      testID={`trash-row-${props.index}`}
-      style={[styles.row, props.index > 0 && styles.divider]}
-    >
+    <View testID={`trash-row-${props.index}`} style={styles.row}>
       {props.covered ? (
         <View>
           <View style={styles.lockedTop}>
@@ -273,7 +271,7 @@ const styles = StyleSheet.create((theme, rt) => ({
     paddingHorizontal: theme.layout.gutter,
   },
   list: {
-    paddingBottom: rt.insets.bottom,
+    paddingBottom: rt.insets.bottom + theme.space(7),
   },
   // An empty state sits in the middle of the free space.
   listEmpty: {
@@ -283,21 +281,24 @@ const styles = StyleSheet.create((theme, rt) => ({
   head: {
     gap: theme.space(3),
     paddingTop: theme.space(2),
-    paddingBottom: theme.space(3),
+    paddingBottom: theme.space(2),
     paddingHorizontal: theme.layout.gutter,
   },
   hint: {
     ...theme.type.label,
     color: theme.colors.fgSecondary,
   },
-  // As in the Entries list ((tabs)/index.tsx), with its two actions under it.
+  // A card of its own, as in the Entries list ((tabs)/index.tsx), with its two actions under it.
+  card: {
+    marginTop: theme.layout.gap,
+    marginHorizontal: theme.layout.gutter,
+  },
   row: {
     gap: theme.space(3),
     paddingTop: theme.space(3.5),
     paddingBottom: theme.space(4),
-    marginHorizontal: theme.layout.card,
+    paddingHorizontal: theme.layout.card,
   },
-  divider: theme.material.divider,
   rowText: {
     gap: theme.space(0.5),
   },

@@ -20,6 +20,7 @@ import {
 } from '@/src/components/SyncPanel';
 import { BrandHeader } from '@/src/components/ui/BrandHeader';
 import { Card } from '@/src/components/ui/Card';
+import { FormCard } from '@/src/components/ui/FormCard';
 import { FadeIn } from '@/src/components/ui/FadeIn';
 import { ListRow } from '@/src/components/ui/ListRow';
 import { useDelayed } from '@/src/hooks/useDelayed';
@@ -261,7 +262,7 @@ export default function OnboardScreen() {
         <>
           {title}
           <Text style={styles.body}>{t('onboard.body', { provider: providerName(provider) })}</Text>
-          <Card style={styles.form}>
+          <FormCard>
             <RecoveryPhraseInput
               testID="onboard-phrase-input"
               value={phrase}
@@ -277,7 +278,7 @@ export default function OnboardScreen() {
               onPress={() => void submitPhrase(provider, sessionId)}
             />
             <FormError message={error} />
-          </Card>
+          </FormCard>
         </>
       );
       break;
@@ -291,7 +292,7 @@ export default function OnboardScreen() {
             <Text style={styles.subtitle}>{t('onboard.set_password_title')}</Text>
             <Text style={styles.body}>{t('onboard.set_password_body')}</Text>
           </View>
-          <Card style={styles.form}>
+          <FormCard>
             <PasswordInput
               testID="onboard-password"
               placeholder={t('set_password.password_label')}
@@ -314,7 +315,7 @@ export default function OnboardScreen() {
               onPress={() => void submitPassword(provider, sessionId)}
             />
             <FormError message={error} />
-          </Card>
+          </FormCard>
         </>
       );
       break;
@@ -354,10 +355,6 @@ export default function OnboardScreen() {
 }
 
 const styles = StyleSheet.create((theme) => ({
-  form: {
-    gap: theme.space(4),
-    padding: theme.layout.card,
-  },
   titleRow: {
     flexDirection: 'row',
     alignItems: 'center',

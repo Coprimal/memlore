@@ -140,10 +140,8 @@ const styles = StyleSheet.create((theme, rt) => ({
     flex: 1,
     justifyContent: 'flex-end',
   },
-  // The darkest colour of each theme.
   backdrop: {
-    backgroundColor: rt.colorScheme === 'dark' ? theme.colors.app : theme.colors.fg,
-    opacity: rt.colorScheme === 'dark' ? 0.7 : 0.4,
+    backgroundColor: theme.material.scrim,
   },
   card: {
     flexShrink: 1,

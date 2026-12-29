@@ -105,6 +105,10 @@ const CLAY_HUES = {
   '--hue-sky': '#3b82f6',
   '--hue-sunflower': '#cc8500',
   '--hue-coral': '#f2545b',
+  // An icon squircle's yellow, which takes a dark symbol: under a white one it has to go down to
+  // the brown of `--hue-sunflower`.
+  '--disc-sunflower': '#f5b301',
+  '--disc-ink-dark': '#1d1a3b',
   '--color-viz-1': 'var(--hue-sunflower)',
   '--color-viz-2': 'var(--hue-grape)',
   '--color-viz-3': 'var(--hue-coral)',
@@ -138,6 +142,10 @@ const CLAY_PALETTE = {
     '--color-surface-control': '#eeecfb',
     '--color-surface-control-hover': '#e6e3f8',
     '--paper': '#ffffff',
+    // A bottom sheet is the page again, so that the white groups in it are cards; and what dims
+    // the screen behind it.
+    '--sheet': 'var(--color-panel-1)',
+    '--scrim': 'rgb(29 26 59 / 0.4)',
     '--color-fg': '#1d1a3b',
     '--color-fg-secondary': '#57537a',
     '--color-fg-muted': '#6b6790',
@@ -176,6 +184,9 @@ const CLAY_PALETTE = {
     '--mood': 'color-mix(in srgb, #f5b301 20%, var(--color-elevated))',
     '--star': '#cc8500',
     '--knob': '#ffffff',
+    // A switch that is off: deeper than the other tracks, for a white knob to show on it.
+    '--toggle-track': '#bbb6e0',
+    '--toggle-lip': '#9c96c9',
     '--bar': 'rgb(255 255 255 / 0.86)',
     // Light and shade: never grey, always the accent's violet.
     '--shine': 'rgb(255 255 255 / 0.28)',
@@ -205,6 +216,9 @@ const CLAY_PALETTE = {
     '--color-surface-control': '#262452',
     '--color-surface-control-hover': '#2f2c61',
     '--paper': '#17152f',
+    // One step above the page, over a darker scrim: page on page would have no edge.
+    '--sheet': '#17152f',
+    '--scrim': 'rgb(3 2 12 / 0.72)',
     '--color-fg': '#f4f2ff',
     '--color-fg-secondary': '#bfbbe2',
     '--color-fg-muted': '#9a96c2',
@@ -237,11 +251,14 @@ const CLAY_PALETTE = {
     '--track': '#161533',
     '--raised': '#27254f',
     '--raised-lip': '#1a1838',
-    '--notice-warning': 'color-mix(in srgb, #f5b301 16%, var(--color-elevated))',
+    // Violet with a warm cast: amber mixed into the indigo card turns brown.
+    '--notice-warning': '#3a3266',
     '--notice-danger': 'color-mix(in srgb, var(--hue-coral) 18%, var(--color-elevated))',
     '--mood': 'color-mix(in srgb, #f5b301 20%, var(--color-elevated))',
     '--star': '#f5b301',
     '--knob': '#d9d7f2',
+    '--toggle-track': '#45427a',
+    '--toggle-lip': '#2d2a5a',
     '--bar': 'rgb(38 36 82 / 0.9)',
     '--shine': 'rgb(255 255 255 / 0.25)',
     '--press': 'rgb(0 0 0 / 0.28)',
@@ -295,6 +312,10 @@ const CLAY_RECIPE = {
   noticeDanger: 'var(--notice-danger)',
   mood: 'var(--mood)',
   knob: 'var(--knob)',
+  toggleTrack: 'var(--toggle-track)',
+  toggleLip: 'var(--toggle-lip)',
+  sheet: 'var(--sheet)',
+  scrim: 'var(--scrim)',
   bar: 'var(--bar)',
   shine: 'var(--shine)',
   press: 'var(--press)',
@@ -304,13 +325,14 @@ const CLAY_RECIPE = {
   shadeBar: 'var(--shade-bar)',
   glow: 'var(--glow)',
   glowDanger: 'var(--glow-danger)',
-  // Its icon squircles: a white symbol on a full hue.
+  // Its icon squircles: a white symbol on a full hue, a dark one on what is too light for that.
   discInk: 'var(--cta-ink)',
+  discInkDark: 'var(--disc-ink-dark)',
   hueGrape: 'var(--hue-grape)',
   hueMint: 'var(--hue-mint)',
   huePink: 'var(--hue-pink)',
   hueSky: 'var(--hue-sky)',
-  hueSunflower: 'var(--hue-sunflower)',
+  hueSunflower: 'var(--disc-sunflower)',
   hueCoral: 'var(--hue-coral)',
 }
 
@@ -461,6 +483,13 @@ const CLAY_PAIRS = [
   ['fgMuted', 'm.bar', 'm.card'],
   ['warningText', 'm.noticeWarning'],
   ['dangerText', 'm.noticeDanger'],
+  // The plain button on the page itself is a raised one.
+  ['accentText', 'm.raised'],
+  // What stands on a sheet beside its cards: its title row, an explanation, a flat button.
+  ['fg', 'm.sheet'],
+  ['fgSecondary', 'm.sheet'],
+  ['fgMuted', 'm.sheet'],
+  ['accentText', 'm.sheet'],
 ]
 /** A flat button while it is pressed, a selected chip or tab, a skin's tile. */
 const FLAT_PAIRS = [
@@ -483,17 +512,24 @@ const SYMBOL_PAIRS = [
   ['m.star', 'm.raised'],
   ['m.star', 'm.card'],
 ]
-/** The white symbol on each of Clay's squircles. */
 const CLAY_SYMBOL_PAIRS = [
-  'm.ctaFace',
-  'm.dangerFace',
-  'm.hueGrape',
-  'm.hueMint',
-  'm.huePink',
-  'm.hueSky',
-  'm.hueSunflower',
-  'm.hueCoral',
-].map((fill) => ['m.discInk', fill])
+  // The symbol on each of Clay's squircles.
+  ...[
+    'm.ctaFace',
+    'm.dangerFace',
+    'm.hueGrape',
+    'm.hueMint',
+    'm.huePink',
+    'm.hueSky',
+    'm.hueCoral',
+  ].map((fill) => ['m.discInk', fill]),
+  ['m.discInkDark', 'm.hueSunflower'],
+  // A selected chip is known by its fill: beside the others, and on what it stands on.
+  ['m.ctaFace', 'm.raised'],
+  ['m.ctaFace', 'm.card'],
+  ['m.ctaFace', 'm.page'],
+  ['m.ctaFace', 'm.sheet'],
+]
 /** A switch's knob while it is off. */
 const FLAT_SYMBOL_PAIRS = [['fgMuted', 'surfaceHi']]
 

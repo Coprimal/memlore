@@ -63,6 +63,7 @@ export default function SettingsScreen() {
             testID="lock-button"
             variant="secondary"
             size="lg"
+            onPage
             symbol="lock.fill"
             label={t('mobile.lock')}
             disabled={vault.busy}

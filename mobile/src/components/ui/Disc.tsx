@@ -15,30 +15,24 @@ export function Disc(props: {
   /** Defaults to the hue of the symbol's meaning (`discHues.ts`). */
   hue?: DiscHue;
   /**
-   * A colour of the user's own (a journal's), instead of a hue: always a tint, with the
-   * symbol in the text colour. Many of those colours are too faint for a symbol on them.
+   * A colour of the user's own (a journal's, `#rrggbb`), instead of a hue. Any colour can be
+   * one: the skin picks a symbol's colour that shows on it.
    */
   color?: string;
   /** For an empty state. */
   large?: boolean;
 }) {
   const { theme } = useTheme();
-  const { discs, ownTint } = theme.material;
-  const { base, ink } = discs[props.hue ?? discHue(props.symbol)];
+  const { discs, ownDisc } = theme.material;
+  const { base, ink } =
+    props.color === undefined ? discs[props.hue ?? discHue(props.symbol)] : ownDisc(props.color);
   return (
     // Hidden: the row's own label would begin with the symbol's name ("trash, Move to Trash").
     <View accessibilityElementsHidden style={[styles.disc, props.large && styles.large]}>
-      <View
-        style={[
-          StyleSheet.absoluteFill,
-          styles.base,
-          props.large && styles.baseLarge,
-          props.color === undefined ? base : { backgroundColor: props.color, opacity: ownTint },
-        ]}
-      />
+      <View style={[StyleSheet.absoluteFill, styles.base, props.large && styles.baseLarge, base]} />
       <SymbolView
         name={props.symbol}
-        tintColor={props.color === undefined ? ink : theme.colors.fg}
+        tintColor={ink}
         size={(props.large ? theme.disc.lg : theme.disc.md) / 2}
       />
     </View>

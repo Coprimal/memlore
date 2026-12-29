@@ -174,6 +174,7 @@ function EnabledControls(props: {
         }
       />
       <CardSection
+        afterRow
         title={t('settings:security.second_lock.auto_lock_title')}
         body={t('settings:security.second_lock.auto_lock_hint')}
       >

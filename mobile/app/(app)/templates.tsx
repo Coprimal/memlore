@@ -11,6 +11,7 @@ import { templateLabel, templateSymbol } from '@/src/components/TemplatePicker';
 import { Card } from '@/src/components/ui/Card';
 import { EmptyState } from '@/src/components/ui/EmptyState';
 import { FadeIn } from '@/src/components/ui/FadeIn';
+import { FormCard } from '@/src/components/ui/FormCard';
 import { IconButton } from '@/src/components/ui/IconButton';
 import { ListRow } from '@/src/components/ui/ListRow';
 import { type Menu, MenuSheet } from '@/src/components/ui/MenuSheet';
@@ -246,40 +247,42 @@ function TemplateForm(props: {
       locked
       tall
     >
-      <View style={styles.field}>
-        <Text style={styles.label}>{t('editor:template_form.name_label')}</Text>
-        <TextField
-          testID="template-name-input"
-          value={name}
-          onChangeText={(value) => {
-            setName(value);
-            setError(null);
-          }}
-          placeholder={t('editor:template_form.name_placeholder')}
-          accessibilityLabel={t('editor:template_form.name_label')}
-          autoFocus
-          returnKeyType="next"
+      <FormCard>
+        <View style={styles.field}>
+          <Text style={styles.label}>{t('editor:template_form.name_label')}</Text>
+          <TextField
+            testID="template-name-input"
+            value={name}
+            onChangeText={(value) => {
+              setName(value);
+              setError(null);
+            }}
+            placeholder={t('editor:template_form.name_placeholder')}
+            accessibilityLabel={t('editor:template_form.name_label')}
+            autoFocus
+            returnKeyType="next"
+          />
+        </View>
+        <View style={styles.field}>
+          <Text style={styles.label}>{t('editor:template_form.description_label')}</Text>
+          <TextField
+            testID="template-description-input"
+            value={description}
+            onChangeText={setDescription}
+            placeholder={t('editor:template_form.description_placeholder')}
+            accessibilityLabel={t('editor:template_form.description_label')}
+            multiline
+          />
+        </View>
+        <ActionButton
+          testID="template-save-button"
+          size="lg"
+          label={editing ? t('editor:template_form.save') : t('editor:template_form.create')}
+          disabled={saving}
+          onPress={() => void save()}
         />
-      </View>
-      <View style={styles.field}>
-        <Text style={styles.label}>{t('editor:template_form.description_label')}</Text>
-        <TextField
-          testID="template-description-input"
-          value={description}
-          onChangeText={setDescription}
-          placeholder={t('editor:template_form.description_placeholder')}
-          accessibilityLabel={t('editor:template_form.description_label')}
-          multiline
-        />
-      </View>
-      <ActionButton
-        testID="template-save-button"
-        size="lg"
-        label={editing ? t('editor:template_form.save') : t('editor:template_form.create')}
-        disabled={saving}
-        onPress={() => void save()}
-      />
-      <FormError message={error} />
+        <FormError message={error} />
+      </FormCard>
     </Sheet>
   );
 }

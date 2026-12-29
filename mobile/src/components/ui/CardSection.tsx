@@ -15,10 +15,15 @@ export function CardSection(props: {
   warning?: string;
   /** The card's first block: nothing sets it apart from what is above. */
   first?: boolean;
+  /** Under a `ListRow`, which has less room below its text than a section. */
+  afterRow?: boolean;
   children?: ReactNode;
 }) {
   return (
-    <View testID={props.testID} style={[styles.section, !props.first && styles.separated]}>
+    <View
+      testID={props.testID}
+      style={[styles.section, !props.first && styles.separated, props.afterRow && styles.afterRow]}
+    >
       {props.title || props.body ? (
         <View style={styles.text}>
           {props.title ? <Text style={styles.title}>{props.title}</Text> : null}
@@ -37,6 +42,9 @@ const styles = StyleSheet.create((theme) => ({
     padding: theme.layout.card,
   },
   separated: theme.material.blockDivider,
+  afterRow: {
+    marginTop: 0,
+  },
   text: {
     gap: theme.space(1),
   },

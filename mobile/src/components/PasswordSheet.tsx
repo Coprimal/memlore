@@ -5,6 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { ActionButton } from '@/src/components/ActionButton';
 import { FormError } from '@/src/components/FormScreen';
 import { PasswordInput } from '@/src/components/PasswordInput';
+import { FormCard } from '@/src/components/ui/FormCard';
 import { NoticeBox } from '@/src/components/ui/NoticeBox';
 import { Sheet } from '@/src/components/ui/Sheet';
 import { useDelayed } from '@/src/hooks/useDelayed';
@@ -145,41 +146,43 @@ export function PasswordSheet(props: PasswordSheetProps) {
       {props.warning ? (
         <NoticeBox tone={props.destructive ? 'danger' : 'warning'} text={props.warning} />
       ) : null}
-      {props.currentPlaceholder !== undefined ? (
+      <FormCard>
+        {props.currentPlaceholder !== undefined ? (
+          <PasswordInput
+            testID="password-sheet-current"
+            placeholder={props.currentPlaceholder}
+            value={current}
+            onChangeText={setCurrent}
+            autoFocus
+          />
+        ) : null}
         <PasswordInput
-          testID="password-sheet-current"
-          placeholder={props.currentPlaceholder}
-          value={current}
-          onChangeText={setCurrent}
-          autoFocus
+          testID="password-sheet-input"
+          placeholder={props.placeholder}
+          value={password}
+          onChangeText={setPassword}
+          autoFocus={props.currentPlaceholder === undefined}
+          onSubmitEditing={props.confirmPlaceholder === undefined ? () => void submit() : undefined}
         />
-      ) : null}
-      <PasswordInput
-        testID="password-sheet-input"
-        placeholder={props.placeholder}
-        value={password}
-        onChangeText={setPassword}
-        autoFocus={props.currentPlaceholder === undefined}
-        onSubmitEditing={props.confirmPlaceholder === undefined ? () => void submit() : undefined}
-      />
-      {props.confirmPlaceholder !== undefined ? (
-        <PasswordInput
-          testID="password-sheet-confirm"
-          placeholder={props.confirmPlaceholder}
-          value={confirm}
-          onChangeText={setConfirm}
-          onSubmitEditing={() => void submit()}
+        {props.confirmPlaceholder !== undefined ? (
+          <PasswordInput
+            testID="password-sheet-confirm"
+            placeholder={props.confirmPlaceholder}
+            value={confirm}
+            onChangeText={setConfirm}
+            onSubmitEditing={() => void submit()}
+          />
+        ) : null}
+        <ActionButton
+          testID="password-sheet-submit"
+          variant={props.destructive ? 'danger' : 'primary'}
+          size="lg"
+          label={props.submitLabel}
+          disabled={busy}
+          onPress={() => void submit()}
         />
-      ) : null}
-      <ActionButton
-        testID="password-sheet-submit"
-        variant={props.destructive ? 'danger' : 'primary'}
-        size="lg"
-        label={props.submitLabel}
-        disabled={busy}
-        onPress={() => void submit()}
-      />
-      <FormError message={error} />
+        <FormError message={error} />
+      </FormCard>
     </Sheet>
   );
 }

@@ -156,7 +156,12 @@ export default function EntriesScreen() {
   const colors = journalColors(listedJournals, theme.colors);
   const rowJournals =
     journalId === null && listedJournals.length > 1
-      ? new Map(listedJournals.map(({ id, name }) => [id, { name, color: colors.get(id) ?? '' }]))
+      ? new Map(
+          listedJournals.map(({ id, name }) => [
+            id,
+            { name, color: colors.get(id) ?? theme.colors.viz1 },
+          ]),
+        )
       : null;
 
   function selectJournal(id: string | null) {

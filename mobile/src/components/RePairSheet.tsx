@@ -11,6 +11,7 @@ import {
   phraseWordCount,
   RecoveryPhraseInput,
 } from '@/src/components/RecoveryPhraseInput';
+import { FormCard } from '@/src/components/ui/FormCard';
 import { Sheet } from '@/src/components/ui/Sheet';
 import { useDelayed } from '@/src/hooks/useDelayed';
 import { useSync } from '@/src/hooks/useSync';
@@ -116,34 +117,36 @@ export function RePairSheet(props: { visible: boolean; onClose: () => void }) {
       tall
     >
       <Text style={styles.description}>{t('mobile.sync.re_pair_body')}</Text>
-      <RecoveryPhraseInput
-        testID="re-pair-phrase-input"
-        value={phrase}
-        onChangeText={setPhrase}
-        autoFocus
-      />
-      <Text style={styles.label}>{t('force_re_pair.new_password_label')}</Text>
-      <PasswordInput
-        testID="re-pair-password"
-        placeholder={t('force_re_pair.new_password_placeholder')}
-        value={password}
-        onChangeText={setPassword}
-      />
-      <PasswordInput
-        testID="re-pair-password-confirm"
-        placeholder={t('force_re_pair.confirm_password_placeholder')}
-        value={confirm}
-        onChangeText={setConfirm}
-        onSubmitEditing={() => void submit()}
-      />
-      <ActionButton
-        testID="re-pair-submit"
-        size="lg"
-        label={t('mobile.sync.re_pair_submit')}
-        disabled={busy}
-        onPress={() => void submit()}
-      />
-      <FormError message={error} />
+      <FormCard>
+        <RecoveryPhraseInput
+          testID="re-pair-phrase-input"
+          value={phrase}
+          onChangeText={setPhrase}
+          autoFocus
+        />
+        <Text style={styles.label}>{t('force_re_pair.new_password_label')}</Text>
+        <PasswordInput
+          testID="re-pair-password"
+          placeholder={t('force_re_pair.new_password_placeholder')}
+          value={password}
+          onChangeText={setPassword}
+        />
+        <PasswordInput
+          testID="re-pair-password-confirm"
+          placeholder={t('force_re_pair.confirm_password_placeholder')}
+          value={confirm}
+          onChangeText={setConfirm}
+          onSubmitEditing={() => void submit()}
+        />
+        <ActionButton
+          testID="re-pair-submit"
+          size="lg"
+          label={t('mobile.sync.re_pair_submit')}
+          disabled={busy}
+          onPress={() => void submit()}
+        />
+        <FormError message={error} />
+      </FormCard>
     </Sheet>
   );
 }

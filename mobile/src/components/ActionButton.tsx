@@ -9,7 +9,8 @@ import { useTheme } from '@/src/hooks/useTheme';
  * The app's one text button. `ghost` is flat, for what leaves a
  * screen or stands beside a stronger button. `danger` is for the one action of
  * a screen that cannot be undone; the others that take something away are
- * `caution`, the plain button with a red `symbol`.
+ * `caution`, the plain button with a red `symbol`. A plain button that stands on
+ * the page itself and not in a card is `onPage`: a wash hardly shows there.
  */
 export function ActionButton(props: {
   testID: string;
@@ -18,6 +19,7 @@ export function ActionButton(props: {
   /** `lg` is a form's main button, `sm` fits a list row or a header. */
   size?: 'sm' | 'md' | 'lg';
   symbol?: SFSymbol;
+  onPage?: boolean;
   disabled?: boolean;
   onPress: () => void;
 }) {
@@ -30,7 +32,7 @@ export function ActionButton(props: {
   const small = size === 'sm';
   return (
     <Slab
-      variant={slab}
+      variant={props.onPage ? 'raised' : slab}
       small={small}
       testID={props.testID}
       accessibilityLabel={props.label}

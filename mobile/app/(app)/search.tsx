@@ -11,7 +11,6 @@ import { ErrorText } from '@/src/components/ErrorText';
 import { JournalPicker } from '@/src/components/JournalPicker';
 import { TagPicker } from '@/src/components/TagPicker';
 import { Card } from '@/src/components/ui/Card';
-import { CardSlice } from '@/src/components/ui/CardSlice';
 import { EmptyState } from '@/src/components/ui/EmptyState';
 import { FadeIn } from '@/src/components/ui/FadeIn';
 import { ListRow } from '@/src/components/ui/ListRow';
@@ -69,7 +68,9 @@ export default function SearchScreen() {
   // Rows name their journal only where the results may mix several.
   const rowJournals =
     filters.journalId === null && listed.length > 1
-      ? new Map(listed.map(({ id, name }) => [id, { name, color: colors.get(id) ?? '' }]))
+      ? new Map(
+          listed.map(({ id, name }) => [id, { name, color: colors.get(id) ?? theme.colors.viz1 }]),
+        )
       : null;
 
   function selectJournal(id: string | null) {
@@ -101,83 +102,81 @@ export default function SearchScreen() {
       <Stack.Screen options={{ title: t('mobile.search.title') }} />
       <View style={styles.head}>
         <View pointerEvents="none" style={styles.fade} />
-        <Card style={styles.panel}>
-          <TextField
-            testID="search-input"
-            symbol="magnifyingglass"
-            value={query}
-            onChangeText={setQuery}
-            autoFocus
-            placeholder={t('mobile.search.input_placeholder')}
-            accessibilityLabel={t('mobile.search.input_aria')}
-            autoCapitalize="none"
-            autoCorrect={false}
-            clearButtonMode="while-editing"
-            returnKeyType="search"
+        <TextField
+          testID="search-input"
+          symbol="magnifyingglass"
+          value={query}
+          onChangeText={setQuery}
+          autoFocus
+          placeholder={t('mobile.search.input_placeholder')}
+          accessibilityLabel={t('mobile.search.input_aria')}
+          autoCapitalize="none"
+          autoCorrect={false}
+          clearButtonMode="while-editing"
+          returnKeyType="search"
+        />
+        <View style={styles.pills}>
+          <Pill
+            testID="search-journal-filter"
+            label={journalName ?? t('mobile.search.filter.journal')}
+            symbol="chevron.down"
+            fill
+            selected={filters.journalId !== null}
+            onPress={() => setJournalPickerOpen(true)}
           />
-          <View style={styles.pills}>
-            <Pill
-              testID="search-journal-filter"
-              label={journalName ?? t('mobile.search.filter.journal')}
-              symbol="chevron.down"
-              fill
-              selected={filters.journalId !== null}
-              onPress={() => setJournalPickerOpen(true)}
-            />
-            <Pill
-              testID="search-tag-filter"
-              label={
-                tagCount > 0
-                  ? t('mobile.search.filter.tags_count', { count: tagCount })
-                  : t('mobile.search.filter.tags')
-              }
-              symbol="chevron.down"
-              fill
-              selected={tagCount > 0}
-              onPress={() => setTagPickerOpen(true)}
-            />
-            <Pill
-              testID="search-range-filter"
-              label={rangeLabel}
-              accessibilityLabel={`${t('nav:entry_list.filter.range_menu_label')}, ${rangeLabel}`}
-              leading={
-                <SymbolView
-                  name="calendar"
-                  tintColor={
-                    theme.material.slab[filters.range === 'all' ? 'raised' : 'selected'].label
-                  }
-                  size={15}
-                />
-              }
-              symbol="chevron.down"
-              fill
-              selected={filters.range !== 'all'}
-              onPress={() => setRangeOpen(true)}
-            />
-          </View>
-          <View style={styles.pills}>
-            {EMOTIONS.map((emotion) => {
-              const on = filters.emotions.includes(emotion);
-              return (
-                <Pill
-                  key={emotion}
-                  testID={`search-emotion-${emotion}`}
-                  label={t(`editor:emotion.${emotion}`)}
-                  leading={
-                    <Text allowFontScaling={false} style={styles.face}>
-                      {EMOTION_EMOJI[emotion]}
-                    </Text>
-                  }
-                  fill
-                  role="checkbox"
-                  accessibilityState={{ checked: on }}
-                  selected={on}
-                  onPress={() => toggleEmotion(emotion)}
-                />
-              );
-            })}
-          </View>
-        </Card>
+          <Pill
+            testID="search-tag-filter"
+            label={
+              tagCount > 0
+                ? t('mobile.search.filter.tags_count', { count: tagCount })
+                : t('mobile.search.filter.tags')
+            }
+            symbol="chevron.down"
+            fill
+            selected={tagCount > 0}
+            onPress={() => setTagPickerOpen(true)}
+          />
+          <Pill
+            testID="search-range-filter"
+            label={rangeLabel}
+            accessibilityLabel={`${t('nav:entry_list.filter.range_menu_label')}, ${rangeLabel}`}
+            leading={
+              <SymbolView
+                name="calendar"
+                tintColor={
+                  theme.material.slab[filters.range === 'all' ? 'raised' : 'selected'].label
+                }
+                size={15}
+              />
+            }
+            symbol="chevron.down"
+            fill
+            selected={filters.range !== 'all'}
+            onPress={() => setRangeOpen(true)}
+          />
+        </View>
+        <View style={styles.pills}>
+          {EMOTIONS.map((emotion) => {
+            const on = filters.emotions.includes(emotion);
+            return (
+              <Pill
+                key={emotion}
+                testID={`search-emotion-${emotion}`}
+                label={t(`editor:emotion.${emotion}`)}
+                leading={
+                  <Text allowFontScaling={false} style={styles.face}>
+                    {EMOTION_EMOJI[emotion]}
+                  </Text>
+                }
+                fill
+                role="checkbox"
+                accessibilityState={{ checked: on }}
+                selected={on}
+                onPress={() => toggleEmotion(emotion)}
+              />
+            );
+          })}
+        </View>
       </View>
       {search.error ? (
         <View style={styles.error}>
@@ -197,7 +196,7 @@ export default function SearchScreen() {
           keyboardDismissMode="on-drag"
           contentContainerStyle={[styles.list, search.results.length === 0 && styles.listEmpty]}
           renderItem={({ item, index }) => (
-            <CardSlice first={index === 0} last={index === search.results.length - 1}>
+            <Card>
               <ResultRow
                 result={item}
                 index={index}
@@ -205,7 +204,7 @@ export default function SearchScreen() {
                 journal={rowJournals?.get(item.journalId)}
                 onPress={() => open(item.id)}
               />
-            </CardSlice>
+            </Card>
           )}
           ListEmptyComponent={
             !search.active ? (
@@ -307,7 +306,7 @@ function ResultRow(props: {
       onPress={props.onPress}
       style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
     >
-      <View style={[styles.rowBody, props.index > 0 && styles.divider]}>
+      <View style={styles.rowBody}>
         {/* No star or mood: the engine's search answer does not carry them. */}
         <EntryRowTop when={dateFormat.format(result.entryDate * 1000)} journal={props.journal} />
         <Text style={styles.title} numberOfLines={1}>
@@ -331,14 +330,16 @@ const styles = StyleSheet.create((theme, rt) => ({
   screen: {
     flex: 1,
   },
-  // Over the list, which would cut the panel's shadow.
+  // Over the list, which would cut the shadows of the chips.
   head: {
     zIndex: 1,
+    gap: theme.space(3),
     paddingTop: theme.space(2),
+    paddingBottom: theme.space(1),
     paddingHorizontal: theme.layout.gutter,
     backgroundColor: theme.colors.page,
   },
-  // What scrolls out under the panel goes softly.
+  // What scrolls out under it goes softly.
   fade: {
     position: 'absolute',
     top: '100%',
@@ -346,10 +347,6 @@ const styles = StyleSheet.create((theme, rt) => ({
     right: 0,
     height: theme.space(3),
     experimental_backgroundImage: theme.material.fadeDown,
-  },
-  panel: {
-    gap: theme.space(3),
-    padding: theme.space(3.5),
   },
   // It wraps only for larger text.
   pills: {
@@ -367,14 +364,17 @@ const styles = StyleSheet.create((theme, rt) => ({
     paddingHorizontal: theme.layout.gutter,
   },
   list: {
-    paddingBottom: rt.insets.bottom,
+    gap: theme.layout.gap,
+    paddingTop: theme.space(3),
+    paddingBottom: rt.insets.bottom + theme.space(7),
+    paddingHorizontal: theme.layout.gutter,
   },
   // An empty state sits in the middle of the free space.
   listEmpty: {
     flexGrow: 1,
     justifyContent: 'center',
   },
-  // The same row as in the Entries list ((tabs)/index.tsx).
+  // The same card as in the Entries list ((tabs)/index.tsx).
   row: {
     paddingHorizontal: theme.layout.card,
   },
@@ -385,7 +385,6 @@ const styles = StyleSheet.create((theme, rt) => ({
     gap: theme.space(0.5),
     paddingVertical: theme.space(3.5),
   },
-  divider: theme.material.divider,
   title: {
     ...theme.type.rowTitle,
     color: theme.colors.fg,

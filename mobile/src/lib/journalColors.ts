@@ -51,6 +51,11 @@ export function contrast(a: string, b: string): number {
   return (high + 0.05) / (low + 0.05);
 }
 
+/** The symbol on a full colour: `light` where it is at 3:1 on it (WCAG 1.4.11), else `dark`. Every argument is `#rrggbb`. */
+export function symbolInk(fill: string, light: string, dark: string): string {
+  return contrast(light, fill) >= 3 ? light : dark;
+}
+
 /**
  * A journal's chip: its colour at `tint` over `under`, and its name in the same colour,
  * mixed toward the text's `fg` only as far as WCAG AA (4.5:1) asks. The colour can be any

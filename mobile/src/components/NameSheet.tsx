@@ -6,6 +6,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { ActionButton } from '@/src/components/ActionButton';
 import { FormError } from '@/src/components/FormScreen';
 import { Disc } from '@/src/components/ui/Disc';
+import { FormCard } from '@/src/components/ui/FormCard';
 import { Sheet } from '@/src/components/ui/Sheet';
 import { TextField } from '@/src/components/ui/TextField';
 import { useDelayed } from '@/src/hooks/useDelayed';
@@ -87,27 +88,29 @@ export function NameSheet(props: {
       <View style={styles.disc}>
         <Disc symbol={props.symbol} color={props.color} large />
       </View>
-      <TextField
-        testID="name-sheet-input"
-        value={name}
-        onChangeText={(value) => {
-          setName(value);
-          setError(null);
-        }}
-        placeholder={props.placeholder}
-        accessibilityLabel={props.accessibilityLabel}
-        autoFocus
-        returnKeyType="done"
-        onSubmitEditing={() => void submit()}
-      />
-      <ActionButton
-        testID="name-sheet-submit"
-        size="lg"
-        label={props.submitLabel}
-        disabled={busy}
-        onPress={() => void submit()}
-      />
-      <FormError message={error} />
+      <FormCard>
+        <TextField
+          testID="name-sheet-input"
+          value={name}
+          onChangeText={(value) => {
+            setName(value);
+            setError(null);
+          }}
+          placeholder={props.placeholder}
+          accessibilityLabel={props.accessibilityLabel}
+          autoFocus
+          returnKeyType="done"
+          onSubmitEditing={() => void submit()}
+        />
+        <ActionButton
+          testID="name-sheet-submit"
+          size="lg"
+          label={props.submitLabel}
+          disabled={busy}
+          onPress={() => void submit()}
+        />
+        <FormError message={error} />
+      </FormCard>
     </Sheet>
   );
 }

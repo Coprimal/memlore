@@ -8,7 +8,8 @@ import { useTheme } from '@/src/hooks/useTheme';
 /**
  * A text field: one line unless `multiline`. Focus colours
  * the line inside its edge, with no glow around it. With a `symbol` before the
- * text it is a search field: lower, as it sits above a list and not in a form.
+ * text it is a search field: lower, and a surface of its own, as it sits above a
+ * list and not in a form's card.
  */
 export function TextField({
   symbol,
@@ -33,7 +34,7 @@ export function TextField({
         styles.field,
         props.multiline && styles.multiline,
         symbol && styles.search,
-        focused && styles.focused,
+        focused && (symbol ? styles.searchFocused : styles.focused),
       ]}
     />
   );
@@ -66,6 +67,7 @@ const styles = StyleSheet.create((theme) => ({
     textAlignVertical: 'top',
   },
   search: {
+    ...theme.material.search.rest,
     minHeight: theme.control.md,
     paddingLeft: theme.space(12),
     paddingRight: theme.space(3),
@@ -78,4 +80,5 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: 'center',
   },
   focused: theme.material.well.focus,
+  searchFocused: theme.material.search.focus,
 }));

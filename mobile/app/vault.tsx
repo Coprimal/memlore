@@ -10,6 +10,7 @@ import { PasswordInput } from '@/src/components/PasswordInput';
 import { biometricName } from '@/src/components/SecurityPanel';
 import { BrandHeader } from '@/src/components/ui/BrandHeader';
 import { Card } from '@/src/components/ui/Card';
+import { FormCard } from '@/src/components/ui/FormCard';
 import { NoticeBox } from '@/src/components/ui/NoticeBox';
 import { useScreenPrivacy } from '@/src/hooks/useScreenPrivacy';
 import { useTheme } from '@/src/hooks/useTheme';
@@ -98,7 +99,7 @@ function CreateVault({ vault }: { vault: Vault }) {
   return (
     <>
       <BrandHeader title={t('set_password.title')} subtitle={t('set_password.description')} />
-      <Card style={styles.form}>
+      <FormCard>
         <PasswordInput
           testID="password-input"
           placeholder={t('set_password.password_label')}
@@ -120,7 +121,7 @@ function CreateVault({ vault }: { vault: Vault }) {
         />
         <FormError message={invalid ?? errorMessage(vault.error)} />
         <NoticeBox testID="backup-notice" tone="warning" text={t('mobile.backup_notice')} />
-      </Card>
+      </FormCard>
       {/* Joins the vault another device syncs through Google Drive or iCloud Drive (app/onboard.tsx). */}
       <ActionButton
         testID="onboard-start"
@@ -187,7 +188,7 @@ function Unlock({ vault }: { vault: Vault }) {
   return (
     <>
       <BrandHeader title={t('lock.welcome_back')} subtitle={t('lock.encrypted_device')} />
-      <Card style={styles.form}>
+      <FormCard>
         <PasswordInput
           testID="password-input"
           placeholder={t('lock.password_placeholder')}
@@ -218,7 +219,7 @@ function Unlock({ vault }: { vault: Vault }) {
           />
         ) : null}
         <FormError message={errorMessage(vault.error)} />
-      </Card>
+      </FormCard>
     </>
   );
 }
@@ -231,10 +232,6 @@ const styles = StyleSheet.create((theme) => ({
   body: {
     ...theme.type.label,
     color: theme.colors.fgSecondary,
-  },
-  form: {
-    gap: theme.space(4),
-    padding: theme.layout.card,
   },
   phraseCard: {
     paddingTop: theme.space(4) + theme.textDrop.md * 2,

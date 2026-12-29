@@ -3,6 +3,7 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import type { Skin } from '@/src/lib/skin';
 import { readSkin } from '@/src/lib/skinStorage';
+import { symbolInk } from '@/src/lib/journalColors';
 import { DISC_HUES, type DiscHue } from '@/src/theme/discHues';
 
 import tokens from './tokens.generated.json';
@@ -197,13 +198,18 @@ type Material = {
   slab: Record<SlabVariant, SlabMaterial>;
   /** The size of a pressed control: a flat one shrinks a little, a clay one sinks (`rise`). */
   pressScale: number;
+  /** A field in a card. */
   well: { rest: Surface; focus: Surface };
+  /** A search field, which stands on the page or on a sheet, above its results. */
+  search: { rest: Surface; focus: Surface };
   /** A message in a box: its tone is in its fill and its symbol. */
   notice: { warning: Surface; danger: Surface };
   /** A group of rows: not pressable. */
   panel: Surface;
-  /** The card of a bottom sheet. */
+  /** A bottom sheet: groups in it are `panel`s, and its fields stand in one. */
   sheet: Surface;
+  /** Over the screen behind a sheet. */
+  scrim: string;
   /** What stands over a screen: the tab bar, the editor's toolbar. */
   bar: Surface;
   /** A bar that is docked: the page, with a line where it meets it. */
@@ -238,7 +244,9 @@ type Material = {
   };
   /** The discs by hue: which meaning has which is in `discHues.ts`. */
   discs: Record<DiscHue, DiscMaterial>;
-  /** How strong a colour of the user's own (a journal's) is under a symbol or its name. */
+  /** A disc in a colour of the user's own (a journal's), `#rrggbb`. */
+  ownDisc: (color: string) => DiscMaterial;
+  /** How strong such a colour is under the journal's name. */
   ownTint: number;
 };
 
@@ -325,7 +333,16 @@ function clayMaterial({ colors: c, material: m }: ClayTokens, scheme: Scheme): M
     backgroundColor: m.card,
     boxShadow: [drop(14, 30, m.shadeCard), drop(2, 6, m.shadeNear)],
   };
+  const search: Surface = {
+    backgroundColor: m.card,
+    boxShadow: [drop(8, 20, m.shadeCard), drop(2, 6, m.shadeNear)],
+  };
   const knob = { backgroundColor: m.knob, boxShadow: [drop(2, 5, m.shadeButton)] };
+  /** A squircle in a full colour. */
+  const filled = (color: string, ink: string): DiscMaterial => ({
+    base: { backgroundColor: color, boxShadow: [inset(2, 0, m.shine)] },
+    ink,
+  });
   const fills: Record<DiscHue, string> = {
     ochre: m.hueSunflower,
     violet: m.hueGrape,
@@ -344,8 +361,8 @@ function clayMaterial({ colors: c, material: m }: ClayTokens, scheme: Scheme): M
       primary: cta,
       secondary: wash,
       raised,
-      // The toggled face, not the wash: dark, the wash is one step off a chip that is off.
-      selected: { ...wash, face: plain(m.toggled) },
+      // As a segmented control's thumb: a wash is too close to the chips that are off.
+      selected: cta,
       danger: bright(m.dangerFace, m.dangerLip, m.dangerInk, m.glowDanger),
       outline: wash,
       toggled: { ...wash, face: plain(m.toggled), pressed: {} },
@@ -354,9 +371,14 @@ function clayMaterial({ colors: c, material: m }: ClayTokens, scheme: Scheme): M
     },
     pressScale: 1,
     well: { rest: well, focus: { ...well, boxShadow: [ring(2, c.focusRing)] } },
+    search: {
+      rest: search,
+      focus: { ...search, boxShadow: [ring(2, c.focusRing), ...search.boxShadow] },
+    },
     notice: { warning: plain(m.noticeWarning), danger: plain(m.noticeDanger) },
     panel,
-    sheet: panel,
+    sheet: { backgroundColor: m.sheet, boxShadow: panel.boxShadow },
+    scrim: m.scrim,
     bar: { backgroundColor: m.bar, boxShadow: [drop(14, 34, m.shadeBar)] },
     dock: { ...NO_LINE, backgroundColor: m.page },
     divider: NO_LINE,
@@ -376,17 +398,17 @@ function clayMaterial({ colors: c, material: m }: ClayTokens, scheme: Scheme): M
       selected: m.thumbInk,
     },
     toggle: {
-      track: plain(m.track),
+      track: plain(m.toggleTrack),
       trackOn: { backgroundColor: m.ctaFace },
       knob,
       knobOn: knob,
-      lip: { backgroundColor: m.raisedLip },
+      lip: { backgroundColor: m.toggleLip },
       lipOn: { backgroundColor: m.ctaLip },
     },
-    discs: discs((hue) => ({
-      base: { backgroundColor: fills[hue], boxShadow: [inset(2, 0, m.shine)] },
-      ink: m.discInk,
-    })),
+    discs: discs((hue) =>
+      filled(fills[hue], fills[hue] === m.hueSunflower ? m.discInkDark : m.discInk),
+    ),
+    ownDisc: (color) => filled(color, symbolInk(color, m.discInk, m.discInkDark)),
     ownTint: DISC_TINT[scheme],
   };
 }
@@ -398,6 +420,7 @@ function clayMaterial({ colors: c, material: m }: ClayTokens, scheme: Scheme): M
  */
 function flatControls(
   { colors: c, material: m }: CleanTokens | SignatureTokens,
+  scheme: Scheme,
   primary: Paint,
   danger: Paint,
 ) {
@@ -414,6 +437,7 @@ function flatControls(
   const fill = { backgroundColor: c.surfaceControl, boxShadow: line };
   const raised = flat({ backgroundColor: m.raised, boxShadow: line }, m.raisedInk, fill);
   const well = { backgroundColor: m.well, boxShadow: line };
+  const field = { rest: well, focus: { ...well, boxShadow: [ring(2, c.focusRing)] } };
   const divider = { borderTopWidth: LINE, borderTopColor: c.borderSubtle };
   return {
     slab: {
@@ -432,10 +456,10 @@ function flatControls(
       ghost: flat({}, c.accentText, { backgroundColor: c.surfaceControl }),
     },
     pressScale: 0.97,
-    well: {
-      rest: well,
-      focus: { ...well, boxShadow: [ring(2, c.focusRing)] },
-    },
+    well: field,
+    search: field,
+    // The darkest colour of the theme.
+    scrim: scheme === 'dark' ? alpha(c.app, 0.7) : alpha(c.fg, 0.4),
     notice: { warning: well, danger: well },
     dock: { borderTopWidth: LINE, borderTopColor: c.borderStrong, backgroundColor: m.page },
     divider,
@@ -461,6 +485,12 @@ function flatControls(
       lip: null,
       lipOn: null,
     },
+    // Most of those colours are too faint for a symbol on their own tint: it is in the text's.
+    ownDisc: (color: string): DiscMaterial => ({
+      base: { backgroundColor: alpha(color, DISC_TINT[scheme]), boxShadow: [] },
+      ink: c.fg,
+    }),
+    ownTint: DISC_TINT[scheme],
   } satisfies Partial<Material>;
 }
 
@@ -484,6 +514,7 @@ function signatureMaterial(t: SignatureTokens, scheme: Scheme): Material {
   };
   const controls = flatControls(
     t,
+    scheme,
     { backgroundColor: m.ctaFace, experimental_backgroundImage: sweep, boxShadow: m.glow },
     { backgroundColor: m.dangerFace, boxShadow: [ring(1, m.dangerRing)] },
   );
@@ -502,7 +533,6 @@ function signatureMaterial(t: SignatureTokens, scheme: Scheme): Material {
       base: { backgroundColor: alpha(hues[hue], DISC_TINT[scheme]), boxShadow: [] },
       ink: hues[hue],
     })),
-    ownTint: DISC_TINT[scheme],
   };
 }
 
@@ -511,6 +541,7 @@ function cleanMaterial(t: CleanTokens, scheme: Scheme): Material {
   const { colors: c, material: m, elevation } = t;
   const controls = flatControls(
     t,
+    scheme,
     { backgroundColor: m.ctaFace },
     { backgroundColor: m.dangerFace },
   );
@@ -527,7 +558,6 @@ function cleanMaterial(t: CleanTokens, scheme: Scheme): Material {
       base: { backgroundColor: 'transparent', boxShadow: [] },
       ink: hue === 'danger' ? c.dangerText : c.fgSecondary,
     })),
-    ownTint: DISC_TINT[scheme],
   };
 }
 
