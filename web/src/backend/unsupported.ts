@@ -322,6 +322,7 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   'snapshot_entry_version',
   // TODO(later): see docs/LATER.md - Updater and desktop shell
   'install_update',
+  'quit_app',
   'restart_app',
   'seed_demo_data',
   'uninstall_app',
