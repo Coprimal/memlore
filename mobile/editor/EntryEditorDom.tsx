@@ -111,6 +111,13 @@ export type MediaTheme = {
   radius: number
 }
 
+/** Theme colours for the entry's text, the page behind it and the caret. */
+export type TextTheme = {
+  text: string
+  page: string
+  caret: string
+}
+
 interface Props {
   /** The entry's Yjs full state (base64); '' for an entry with no body yet. */
   initialStateB64: string
@@ -156,6 +163,8 @@ interface Props {
   mediaLabels?: MediaLabels
   /** Without it, media nodes use shades of the text colour and square corners. */
   mediaTheme?: MediaTheme
+  /** Without it, the WebView's own colours: black text on a clear page. */
+  textTheme?: TextTheme
   /**
    * Any change drops the pictures at once and asks `loadMedia` again: what
    * native may show has changed (a reveal or a re-lock).
@@ -193,6 +202,7 @@ export default function EntryEditorDom({
   openMedia,
   mediaLabels,
   mediaTheme,
+  textTheme,
   mediaEpoch,
   readOnly,
   ref,
@@ -413,6 +423,9 @@ export default function EntryEditorDom({
         minWidth: 0,
         fontFamily: '-apple-system, system-ui, sans-serif',
         padding: 12,
+        color: textTheme?.text,
+        backgroundColor: textTheme?.page,
+        caretColor: textTheme?.caret,
         ...(mediaTheme && mediaVariables(mediaTheme)),
       }}
     >

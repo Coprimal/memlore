@@ -1,23 +1,21 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
-import { useEffect, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Animated,
-  Platform,
-  Pressable,
-  RefreshControl,
-  SectionList,
-  Text,
-  View,
-} from 'react-native';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { Platform, Pressable, RefreshControl, SectionList, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { EntryRow, Template } from '@/modules/memlore-core';
+import { ActionButton } from '@/src/components/ActionButton';
 import { ErrorText } from '@/src/components/ErrorText';
 import { JournalPicker } from '@/src/components/JournalPicker';
 import { PasswordSheet } from '@/src/components/PasswordSheet';
 import { TemplatePicker } from '@/src/components/TemplatePicker';
+import { Card } from '@/src/components/ui/Card';
+import { EmptyState } from '@/src/components/ui/EmptyState';
+import { FadeIn } from '@/src/components/ui/FadeIn';
+import { IconButton } from '@/src/components/ui/IconButton';
+import { ScreenHeader } from '@/src/components/ui/ScreenHeader';
+import { useDelayed } from '@/src/hooks/useDelayed';
 import { useEntries } from '@/src/hooks/useEntries';
 import { useLockSession } from '@/src/hooks/useLockSession';
 import { useSync, useSyncRefresh } from '@/src/hooks/useSync';
@@ -38,9 +36,6 @@ const dayYearFormat = new Intl.DateTimeFormat(activeLocale, {
   day: 'numeric',
 });
 
-/** How long a load runs before its spinner shows (fast loads never flash it). */
-const SPINNER_DELAY_MS = 150;
-
 function dayLabel(key: DayKey, now: Date): string {
   if (key === 'today') return t('nav:entry_list.today');
   if (key === 'yesterday') return t('nav:entry_list.yesterday');
@@ -51,7 +46,7 @@ function dayLabel(key: DayKey, now: Date): string {
 
 /**
  * The entries of every listed journal, or of the one in the `journal` param
- * (set by the Journals tab and the filter picker), newest first, grouped by day.
+ * (set by the Journals tab and the filter picker), newest first, one card per day.
  * While an invisible vault is open, an eye in the header closes it; a new
  * entry goes into the filtered journal (a vault journal included).
  */
@@ -74,9 +69,10 @@ export default function EntriesScreen() {
   const [revealFor, setRevealFor] = useState<string | null>(null);
   const openAfterReveal = useRef<string | null>(null);
   // The first sync after onboarding may still bring the entries: the empty
-  // list shows the loading placeholder, not "no entries".
-  const waiting = list.loading || sync.awaitingFirstSync;
-  const showSpinner = useDelayed(waiting && list.rows.length === 0, SPINNER_DELAY_MS);
+  // list shows the loading placeholder, not "no entries". A reload of a list
+  // already read as empty (each focus) keeps "no entries" up.
+  const waiting = (list.loading && list.total !== 0) || sync.awaitingFirstSync;
+  const showSpinner = useDelayed(waiting && list.rows.length === 0);
   // The vault indicator was tapped: it and the vault's rows go in the tap's
   // frame, while the close saves the open edits first.
   const [closingVault, setClosingVault] = useState(false);
@@ -95,7 +91,12 @@ export default function EntriesScreen() {
     key: group.key,
     title: dayLabel(group.key, now),
     // The flat index across sections, for `entry-row-<index>`.
-    data: group.items.map((row) => ({ row, index: index++ })),
+    data: group.items.map((row, i) => ({
+      row,
+      index: index++,
+      first: i === 0,
+      last: i === group.items.length - 1,
+    })),
   }));
 
   // The journal the list last started loading, so an older failure never counts.
@@ -126,6 +127,11 @@ export default function EntriesScreen() {
   const filterLabel =
     listedJournals.find((journal) => journal.id === journalId)?.name ??
     t('nav:entry_list.filter.journal.all');
+  // Rows name their journal only where the list mixes several.
+  const journalNames =
+    journalId === null && listedJournals.length > 1
+      ? new Map(listedJournals.map((journal) => [journal.id, journal.name]))
+      : null;
 
   function selectJournal(id: string | null) {
     setPickerOpen(false);
@@ -197,8 +203,8 @@ export default function EntriesScreen() {
 
   return (
     <View style={styles.screen}>
-      <View style={styles.header}>
-        <View style={styles.headerStart}>
+      <ScreenHeader
+        title={
           <Pressable
             testID="journal-filter-button"
             accessibilityRole="button"
@@ -206,78 +212,78 @@ export default function EntriesScreen() {
             accessibilityValue={{ text: filterLabel }}
             hitSlop={8}
             onPress={() => setPickerOpen(true)}
-            style={styles.filter}
+            style={({ pressed }) => [styles.filter, pressed && styles.filterPressed]}
           >
             <Text style={styles.filterLabel} numberOfLines={1}>
               {filterLabel}
             </Text>
             <FilterChevron />
           </Pressable>
+        }
+        caption={
           <Text testID="entry-count" style={styles.count}>
             {list.total === null ? '…' : t('nav:entry_list.entry_count', { count: list.total })}
           </Text>
+        }
+        right={
+          <>
+            {vaultShown ? (
+              <IconButton
+                testID="invisible-vault-indicator"
+                symbol="eye"
+                variant="accent"
+                accessibilityLabel={t('nav:sidebar.lock_invisible')}
+                onPress={() => void closeVault()}
+              />
+            ) : null}
+            <IconButton
+              testID="search-button"
+              symbol="magnifyingglass"
+              accessibilityLabel={t('mobile.search.title')}
+              onPress={() => router.push('/search')}
+            />
+            <IconButton
+              testID="new-from-template-button"
+              symbol="doc.badge.plus"
+              accessibilityLabel={t('editor:templates.modal_title')}
+              disabled={creating}
+              onPress={() => setTemplatePickerOpen(true)}
+            />
+          </>
+        }
+      />
+      {list.error ? (
+        <View style={styles.error}>
+          <ErrorText message={t('mobile.error')} />
         </View>
-        <View style={styles.headerEnd}>
-          {vaultShown ? (
-            <Pressable
-              testID="invisible-vault-indicator"
-              accessibilityRole="button"
-              accessibilityLabel={t('nav:sidebar.lock_invisible')}
-              hitSlop={8}
-              onPress={() => void closeVault()}
-            >
-              <VaultOpenIcon />
-            </Pressable>
-          ) : null}
-          <Pressable
-            testID="search-button"
-            accessibilityRole="button"
-            accessibilityLabel={t('mobile.search.title')}
-            hitSlop={8}
-            onPress={() => router.push('/search')}
-          >
-            <SearchIcon />
-          </Pressable>
-          <Pressable
-            testID="new-from-template-button"
-            accessibilityRole="button"
-            accessibilityLabel={t('editor:templates.modal_title')}
-            hitSlop={8}
-            disabled={creating}
-            onPress={() => setTemplatePickerOpen(true)}
-            style={creating ? styles.busy : undefined}
-          >
-            <NewFromTemplateIcon />
-          </Pressable>
-          <Pressable
-            testID="new-entry-button"
-            accessibilityRole="button"
-            accessibilityLabel={t('nav:new_entry')}
-            hitSlop={8}
-            disabled={creating}
-            onPress={() => void newEntry()}
-            style={creating ? styles.busy : undefined}
-          >
-            <NewEntryIcon />
-          </Pressable>
-        </View>
-      </View>
-      <ErrorText message={list.error ? t('mobile.error') : null} />
+      ) : null}
       <SectionList
         sections={sections}
         keyExtractor={(item) => item.row.id}
         renderItem={({ item }) => {
           const { row } = item;
-          if (row.isLocked && !session.revealed) {
-            // The tap shows the reveal sheet at once (no data needed).
-            return <CoveredRow row={row} onPress={() => askReveal(row.id)} />;
-          }
-          return <EntryListRow row={row} index={item.index} onPress={() => open(row.id)} />;
+          return (
+            <DayCardSlice first={item.first} last={item.last}>
+              {row.isLocked && !session.revealed ? (
+                // The tap shows the reveal sheet at once (no data needed).
+                <CoveredRow row={row} divided={!item.first} onPress={() => askReveal(row.id)} />
+              ) : (
+                <EntryListRow
+                  row={row}
+                  index={item.index}
+                  journalName={journalNames?.get(row.journalId)}
+                  divided={!item.first}
+                  onPress={() => open(row.id)}
+                />
+              )}
+            </DayCardSlice>
+          );
         }}
         renderSectionHeader={({ section }) => (
           <Text style={styles.sectionHeader}>{section.title}</Text>
         )}
         stickySectionHeadersEnabled
+        contentContainerStyle={styles.listContent}
         onEndReached={() => void list.loadMore()}
         onEndReachedThreshold={0.5}
         refreshControl={
@@ -291,11 +297,35 @@ export default function EntriesScreen() {
           waiting ? (
             <FadeIn visible={showSpinner} />
           ) : list.error ? undefined : (
-            <Text style={styles.empty}>{t('nav:entry_list.empty.no_entries')}</Text>
+            <EmptyState
+              image={require('@/assets/images/mascot.png')}
+              title={t('mobile.entries.empty_title')}
+              hint={t('mobile.entries.empty_hint')}
+              action={
+                <ActionButton
+                  testID="entries-empty-create"
+                  label={t('nav:new_entry')}
+                  disabled={creating}
+                  onPress={() => void newEntry()}
+                />
+              }
+            />
           )
         }
         ListFooterComponent={list.loadingMore ? <DelayedFooterSpinner /> : undefined}
       />
+      {/* The screen ends at the tab bar's top: no safe-area inset to add. */}
+      <View style={styles.compose}>
+        <IconButton
+          testID="new-entry-button"
+          symbol="square.and.pencil"
+          variant="accent"
+          size={56}
+          accessibilityLabel={t('nav:new_entry')}
+          disabled={creating}
+          onPress={() => void newEntry()}
+        />
+      </View>
       <JournalPicker
         visible={pickerOpen}
         title={t('nav:entry_list.filter.journal.menu_label')}
@@ -330,30 +360,33 @@ export default function EntriesScreen() {
 
 function FilterChevron() {
   const { theme } = useUnistyles();
-  return <SymbolView name="chevron.down" tintColor={theme.colors.fgSecondary} size={13} />;
+  return <SymbolView name="chevron.down" tintColor={theme.colors.fgSecondary} size={16} />;
 }
 
-function VaultOpenIcon() {
-  const { theme } = useUnistyles();
-  return <SymbolView name="eye" tintColor={theme.colors.accentText} size={22} />;
+/**
+ * One row's slice of its day's card. Each row stays its own list cell (a day
+ * may hold hundreds), so the card of a row that is not the first or last runs
+ * past the slice, which clips it: the slices join into one card.
+ */
+function DayCardSlice(props: { first: boolean; last: boolean; children: ReactNode }) {
+  return (
+    <View style={[styles.slice, props.first && styles.sliceFirst, props.last && styles.sliceLast]}>
+      <Card style={[!props.first && styles.joinAbove, !props.last && styles.joinBelow]}>
+        {props.children}
+      </Card>
+    </View>
+  );
 }
 
-function SearchIcon() {
-  const { theme } = useUnistyles();
-  return <SymbolView name="magnifyingglass" tintColor={theme.colors.accentText} size={22} />;
-}
-
-function NewFromTemplateIcon() {
-  const { theme } = useUnistyles();
-  return <SymbolView name="doc.badge.plus" tintColor={theme.colors.accentText} size={22} />;
-}
-
-function NewEntryIcon() {
-  const { theme } = useUnistyles();
-  return <SymbolView name="square.and.pencil" tintColor={theme.colors.accentText} size={24} />;
-}
-
-function EntryListRow(props: { row: EntryRow; index: number; onPress: () => void }) {
+function EntryListRow(props: {
+  row: EntryRow;
+  index: number;
+  /** Shown under the preview when given. */
+  journalName?: string;
+  /** A line above, for every row but the day's first. */
+  divided: boolean;
+  onPress: () => void;
+}) {
   const { theme } = useUnistyles();
   const { row } = props;
   return (
@@ -361,160 +394,161 @@ function EntryListRow(props: { row: EntryRow; index: number; onPress: () => void
       testID={`entry-row-${props.index}`}
       accessibilityRole="button"
       onPress={props.onPress}
-      style={styles.row}
+      style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
     >
-      <View style={styles.rowTop}>
-        <Text style={styles.title} numberOfLines={1}>
-          {row.title?.trim() || t('nav:media_gallery.untitled')}
-        </Text>
-        {row.emotion ? (
-          <View
-            accessibilityLabel={t('editor:entry_card.mood_aria', {
-              mood: t(`editor:emotion.${row.emotion}`),
-            })}
-            style={[
-              styles.dot,
-              row.emotion === 'good'
-                ? styles.dotGood
-                : row.emotion === 'neutral'
-                  ? styles.dotNeutral
-                  : styles.dotBad,
-            ]}
-          />
+      <View style={[styles.rowBody, props.divided && styles.divider]}>
+        <View style={styles.rowTop}>
+          <Text style={styles.title} numberOfLines={1}>
+            {row.title?.trim() || t('nav:media_gallery.untitled')}
+          </Text>
+          {row.emotion ? (
+            <View
+              accessibilityLabel={t('editor:entry_card.mood_aria', {
+                mood: t(`editor:emotion.${row.emotion}`),
+              })}
+              style={[
+                styles.dot,
+                row.emotion === 'good'
+                  ? styles.dotGood
+                  : row.emotion === 'neutral'
+                    ? styles.dotNeutral
+                    : styles.dotBad,
+              ]}
+            />
+          ) : null}
+          {row.isFavorite && (
+            <SymbolView
+              accessibilityLabel={t('editor:entry_card.favorite_aria')}
+              name="star.fill"
+              tintColor={theme.colors.warning}
+              size={14}
+            />
+          )}
+          <Text style={styles.time}>{timeFormat.format(row.entryDate * 1000)}</Text>
+        </View>
+        {row.previewText ? (
+          <Text style={styles.preview} numberOfLines={2}>
+            {row.previewText}
+          </Text>
         ) : null}
-        {row.isFavorite && (
-          <SymbolView
-            accessibilityLabel={t('editor:entry_card.favorite_aria')}
-            name="star.fill"
-            tintColor={theme.colors.warning}
-            size={14}
-          />
-        )}
-        <Text style={styles.time}>{timeFormat.format(row.entryDate * 1000)}</Text>
+        {props.journalName ? (
+          <Text style={styles.journalName} numberOfLines={1}>
+            {props.journalName}
+          </Text>
+        ) : null}
       </View>
-      {row.previewText ? (
-        <Text style={styles.preview} numberOfLines={2}>
-          {row.previewText}
-        </Text>
-      ) : null}
     </Pressable>
   );
 }
 
 /** A locked entry shown redacted (Covered): a lock and its time, nothing else. */
-function CoveredRow(props: { row: EntryRow; onPress: () => void }) {
+function CoveredRow(props: { row: EntryRow; divided: boolean; onPress: () => void }) {
   const { theme } = useUnistyles();
   return (
     <Pressable
       testID="entry-row-locked"
       accessibilityRole="button"
       onPress={props.onPress}
-      style={styles.row}
+      style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
     >
-      <View style={styles.rowTop}>
-        <SymbolView name="lock.fill" tintColor={theme.colors.fgMuted} size={14} />
-        <Text style={styles.lockedTitle} numberOfLines={1}>
-          {t('editor:entry_card.locked_entry')}
-        </Text>
-        <Text style={styles.time}>{timeFormat.format(props.row.entryDate * 1000)}</Text>
+      <View style={[styles.rowBody, props.divided && styles.divider]}>
+        <View style={styles.rowTop}>
+          <SymbolView name="lock.fill" tintColor={theme.colors.fgMuted} size={14} />
+          <Text style={styles.lockedTitle} numberOfLines={1}>
+            {t('editor:entry_card.locked_entry')}
+          </Text>
+          <Text style={styles.time}>{timeFormat.format(props.row.entryDate * 1000)}</Text>
+        </View>
       </View>
     </Pressable>
   );
 }
 
 function DelayedFooterSpinner() {
-  const visible = useDelayed(true, SPINNER_DELAY_MS);
+  const visible = useDelayed(true);
   return <FadeIn visible={visible} />;
-}
-
-/** A spinner that fades in once `visible` turns true. */
-function FadeIn({ visible }: { visible: boolean }) {
-  const { theme } = useUnistyles();
-  const opacity = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    if (!visible) {
-      opacity.setValue(0);
-      return;
-    }
-    const fade = Animated.timing(opacity, { toValue: 1, duration: 200, useNativeDriver: true });
-    fade.start();
-    return () => fade.stop();
-  }, [visible, opacity]);
-  if (!visible) return null;
-  return (
-    <Animated.View style={[styles.spinner, { opacity }]}>
-      <ActivityIndicator color={theme.colors.fgMuted} />
-    </Animated.View>
-  );
-}
-
-/** `on`, but only once it has stayed true for `ms`. */
-function useDelayed(on: boolean, ms: number): boolean {
-  const [shown, setShown] = useState(false);
-  useEffect(() => {
-    if (!on) {
-      setShown(false);
-      return;
-    }
-    const timer = setTimeout(() => setShown(true), ms);
-    return () => clearTimeout(timer);
-  }, [on, ms]);
-  return on && shown;
 }
 
 const styles = StyleSheet.create((theme) => ({
   screen: {
     flex: 1,
   },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: theme.space(2),
-    paddingHorizontal: theme.space(4),
-  },
-  headerStart: {
-    flex: 1,
-    gap: theme.space(0.5),
-  },
-  headerEnd: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space(5),
-  },
   filter: {
     flexDirection: 'row',
     alignItems: 'center',
     alignSelf: 'flex-start',
-    gap: theme.space(1),
+    gap: theme.space(1.5),
+  },
+  filterPressed: {
+    opacity: 0.6,
   },
   filterLabel: {
     flexShrink: 1,
-    fontSize: 17,
-    fontWeight: '600',
+    ...theme.type.screenTitle,
+    // As in ScreenHeader: Baloo 2 sits high in its line.
+    top: theme.space(1.5),
     color: theme.colors.fg,
   },
   count: {
-    fontSize: 15,
-    color: theme.colors.fgSecondary,
+    ...theme.type.caption,
+    top: theme.space(0.5),
+    color: theme.colors.fgMuted,
   },
-  busy: {
-    opacity: 0.4,
+  error: {
+    paddingBottom: theme.space(2),
+    paddingHorizontal: theme.space(5),
+  },
+  // The last row scrolls clear of the compose button.
+  listContent: {
+    paddingBottom: theme.space(14) + theme.space(8),
+  },
+  compose: {
+    position: 'absolute',
+    right: theme.space(5),
+    bottom: theme.space(5),
   },
   sectionHeader: {
-    paddingVertical: theme.space(1.5),
-    paddingHorizontal: theme.space(4),
-    fontSize: 13,
-    fontWeight: '600',
+    ...theme.type.section,
+    paddingTop: theme.space(2),
+    paddingBottom: theme.space(1),
+    paddingHorizontal: theme.space(5),
     color: theme.colors.fgMuted,
-    backgroundColor: theme.colors.surfaceGroupHeader,
+    // Opaque: the cards scroll under the sticky label.
+    backgroundColor: theme.colors.panel1,
+  },
+  slice: {
+    overflow: 'hidden',
+    paddingHorizontal: theme.space(5),
+  },
+  // Room for the card's shadow, above and below.
+  sliceFirst: {
+    paddingTop: theme.space(2),
+  },
+  sliceLast: {
+    paddingBottom: theme.space(4),
+  },
+  // Longer than the card's corner radius plus its shadow, so neither shows at a joint.
+  joinAbove: {
+    marginTop: -theme.space(9),
+    paddingTop: theme.space(9),
+  },
+  joinBelow: {
+    marginBottom: -theme.space(9),
+    paddingBottom: theme.space(9),
   },
   row: {
+    paddingHorizontal: theme.space(4),
+  },
+  rowPressed: {
+    backgroundColor: theme.colors.surfaceRowHover,
+  },
+  rowBody: {
     gap: theme.space(1),
     paddingVertical: theme.space(3),
-    paddingHorizontal: theme.space(4),
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: theme.colors.borderSubtle,
+  },
+  divider: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: theme.colors.borderSubtle,
   },
   rowTop: {
     flexDirection: 'row',
@@ -523,14 +557,14 @@ const styles = StyleSheet.create((theme) => ({
   },
   title: {
     flex: 1,
-    fontSize: 17,
-    fontWeight: '600',
+    ...theme.type.rowTitle,
     color: theme.colors.fg,
   },
+  // The UI face: it is the app's label, not an entry's title.
   lockedTitle: {
     flex: 1,
-    fontSize: 17,
-    fontWeight: '600',
+    ...theme.type.body,
+    top: theme.space(0.5),
     color: theme.colors.fgMuted,
   },
   dot: {
@@ -548,22 +582,16 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.emotionBad,
   },
   time: {
-    fontSize: 13,
+    ...theme.type.caption,
+    top: theme.space(0.5),
     color: theme.colors.fgMuted,
   },
   preview: {
-    fontSize: 15,
-    lineHeight: 20,
+    ...theme.type.preview,
     color: theme.colors.fgSecondary,
   },
-  empty: {
-    paddingVertical: theme.space(10),
-    textAlign: 'center',
-    fontSize: 15,
+  journalName: {
+    ...theme.type.caption,
     color: theme.colors.fgMuted,
-  },
-  spinner: {
-    paddingVertical: theme.space(6),
-    alignItems: 'center',
   },
 }));

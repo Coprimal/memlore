@@ -126,6 +126,20 @@ const loadJournals = () => MemloreCore.listJournals();
 const loadTags = () => MemloreCore.listTags();
 
 /**
+ * How many entries the Entries tab lists for the journal now: a hidden locked
+ * entry, or an invisible one outside its open vault, is not counted. For a
+ * caption, never for the delete confirmation (`entryCount`). Null when it
+ * could not be read: no reload and no lock screen, the list's own reads do that.
+ */
+async function visibleEntryCount(id: string): Promise<number | null> {
+  try {
+    return (await MemloreCore.listEntries(id, 1)).total;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Changes with each reveal or re-lock and each lock change of an entry or
  * journal (`markEntryListsDirty`): a list read before it may show a row
  * that is locked now, or invisible after its vault closed.
@@ -350,6 +364,7 @@ export function useJournals() {
     refresh,
     createJournal,
     renameJournal,
+    visibleEntryCount,
     entryCount,
     deleteJournal,
     setLocked,

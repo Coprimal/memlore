@@ -239,6 +239,7 @@ function VersionPreview(props: {
   onClose: () => void;
 }) {
   const { version, content } = props;
+  const { theme } = useUnistyles();
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [readyId, setReadyId] = useState<string | null>(null);
   const versionId = version?.id ?? null;
@@ -302,6 +303,11 @@ function VersionPreview(props: {
               onLinkPress={noop}
               onRestored={noop}
               {...props.editorMedia}
+              textTheme={{
+                text: theme.colors.fg,
+                page: theme.colors.panel1,
+                caret: theme.colors.accent,
+              }}
               readOnly
               dom={{ style: { flex: 1 } }}
             />

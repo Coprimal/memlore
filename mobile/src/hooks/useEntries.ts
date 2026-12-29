@@ -70,7 +70,8 @@ const NO_ROWS: EntryRow[] = [];
  * Rows read before the last reveal, re-lock or lock change
  * (`markEntryListsDirty`) are never returned (fail closed): `rows` is empty,
  * `total` null and `loading` true until a read in the current state succeeds,
- * or empty with `error` when it failed.
+ * or empty with `error` when it failed. The same goes for rows read for
+ * another `journalId`.
  */
 export function useEntries(journalId: string | null) {
   const vault = useVault();
@@ -78,7 +79,8 @@ export function useEntries(journalId: string | null) {
   // the focus effect below reloads at once (or on the next focus).
   const { generation: lockGeneration } = useLockSession();
   const dirty = useEntryListsDirty();
-  const lockState = `${lockGeneration}:${dirty}`;
+  // The journal counts too: another journal's rows and total are as stale.
+  const lockState = `${lockGeneration}:${dirty}:${journalId ?? ''}`;
   // The same, for a read that must say which lock state it ran in.
   const lockStateRef = useRef(lockState);
   lockStateRef.current = lockState;
@@ -221,7 +223,7 @@ export function useEntries(journalId: string | null) {
     }
   }, [journalId]);
 
-  // Read before the last lock change: never shown.
+  // Read before the last lock change, or for another journal: never shown.
   const stale = readIn !== lockState;
   return {
     rows: stale ? NO_ROWS : rows,

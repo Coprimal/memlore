@@ -1,3 +1,4 @@
+import type { TextStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import tokens from './tokens.generated.json';
@@ -17,16 +18,34 @@ type ThemeTokens = (typeof tokens.themes)[ThemeName];
 /** Mirrors src/lib/designSystem.ts DEFAULT_CORNER_RADIUS. */
 const DEFAULT_CORNER_RADIUS = 'high';
 
+/**
+ * Type scale, the same in every theme: Baloo 2 for the UI, Fraunces for the
+ * wordmark and entry titles, Nunito for entry text. Spread one and add a colour.
+ */
+const type = {
+  wordmark: { fontFamily: 'Fraunces', fontWeight: '600', fontSize: 34, lineHeight: 40 },
+  entryTitle: { fontFamily: 'Fraunces', fontWeight: '600', fontSize: 26, lineHeight: 32 },
+  rowTitle: { fontFamily: 'Fraunces', fontWeight: '600', fontSize: 18, lineHeight: 24 },
+  screenTitle: { fontFamily: 'Baloo 2', fontWeight: '700', fontSize: 28, lineHeight: 34 },
+  section: { fontFamily: 'Baloo 2', fontWeight: '600', fontSize: 15, lineHeight: 20 },
+  body: { fontFamily: 'Baloo 2', fontWeight: '400', fontSize: 17, lineHeight: 24 },
+  bodyStrong: { fontFamily: 'Baloo 2', fontWeight: '600', fontSize: 17, lineHeight: 24 },
+  label: { fontFamily: 'Baloo 2', fontWeight: '500', fontSize: 15, lineHeight: 20 },
+  caption: { fontFamily: 'Baloo 2', fontWeight: '400', fontSize: 13, lineHeight: 18 },
+  tab: { fontFamily: 'Baloo 2', fontWeight: '500', fontSize: 11, lineHeight: 14 },
+  prose: { fontFamily: 'Nunito', fontWeight: '400', fontSize: 17, lineHeight: 25.5 },
+  preview: { fontFamily: 'Nunito', fontWeight: '400', fontSize: 15, lineHeight: 21 },
+} as const satisfies Record<string, TextStyle>;
+
 function makeTheme(t: ThemeTokens) {
   return {
     colors: t.colors,
     radii: t.radii[DEFAULT_CORNER_RADIUS],
     // RN `boxShadow` arrays (elev-1 … elev-4).
     elevation: t.elevation,
-    // Family stacks only: Geist, Baloo 2 and Fraunces are not bundled in the
-    // app yet, so text renders in the system font.
-    // TODO(later): bundle fonts for mobile, see docs/LATER.md.
+    // The desktop's family stacks; the font files are embedded by the `expo-font` plugin (app.config.ts).
     fonts: t.fonts,
+    type,
     // Spacing scale step, the same 0.25rem (4px) as the desktop's Tailwind.
     space: (n: number) => n * 4,
   };

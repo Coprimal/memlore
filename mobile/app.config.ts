@@ -1,5 +1,7 @@
 import type { ExpoConfig } from 'expo/config';
 
+import tokens from './src/theme/tokens.generated.json';
+
 // The single app config (the template's app.json is folded in here).
 // Store compliance: docs/mobile/adr-0001-mobile-architecture.md, section 7.
 
@@ -30,7 +32,7 @@ const config: ExpoConfig = {
   scheme: 'memlore',
   userInterfaceStyle: 'automatic',
   ios: {
-    icon: './assets/expo.icon',
+    icon: './assets/memlore.icon',
     bundleIdentifier: 'app.memlore.mobile',
     // iPad layout is a roadmap item.
     supportsTablet: false,
@@ -102,9 +104,31 @@ const config: ExpoConfig = {
     [
       'expo-splash-screen',
       {
-        backgroundColor: '#208AEF',
+        // Clay's `app` colour in light and dark, from the design tokens.
+        backgroundColor: tokens.themes.clayLight.colors.app,
+        dark: { backgroundColor: tokens.themes.clayDark.colors.app },
         image: './assets/images/splash-icon.png',
-        imageWidth: 76,
+        imageWidth: 120,
+      },
+    ],
+    [
+      'expo-font',
+      {
+        // Embedded at build time; `theme.type` (src/theme/unistyles.ts) picks a
+        // face by family name and weight.
+        ios: {
+          fonts: [
+            './node_modules/@expo-google-fonts/baloo-2/400Regular/Baloo2_400Regular.ttf',
+            './node_modules/@expo-google-fonts/baloo-2/500Medium/Baloo2_500Medium.ttf',
+            './node_modules/@expo-google-fonts/baloo-2/600SemiBold/Baloo2_600SemiBold.ttf',
+            './node_modules/@expo-google-fonts/baloo-2/700Bold/Baloo2_700Bold.ttf',
+            './node_modules/@expo-google-fonts/fraunces/600SemiBold/Fraunces_600SemiBold.ttf',
+            './node_modules/@expo-google-fonts/nunito/400Regular/Nunito_400Regular.ttf',
+            './node_modules/@expo-google-fonts/nunito/400Regular_Italic/Nunito_400Regular_Italic.ttf',
+            './node_modules/@expo-google-fonts/nunito/700Bold/Nunito_700Bold.ttf',
+            './node_modules/@expo-google-fonts/nunito/700Bold_Italic/Nunito_700Bold_Italic.ttf',
+          ],
+        },
       },
     ],
     [

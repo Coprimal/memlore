@@ -3,12 +3,11 @@ import { SymbolView } from 'expo-symbols';
 import { useEffect, useRef, useState } from 'react';
 import {
   ActionSheetIOS,
-  ActivityIndicator,
   Alert,
-  FlatList,
   Platform,
   Pressable,
   RefreshControl,
+  ScrollView,
   Text,
   View,
 } from 'react-native';
@@ -17,14 +16,20 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { Journal, MemloreErrorCode } from '@/modules/memlore-core';
 import { ErrorText } from '@/src/components/ErrorText';
 import { PasswordSheet } from '@/src/components/PasswordSheet';
+import { Card } from '@/src/components/ui/Card';
+import { FadeIn } from '@/src/components/ui/FadeIn';
+import { IconButton } from '@/src/components/ui/IconButton';
+import { ScreenHeader } from '@/src/components/ui/ScreenHeader';
+import { useDelayed } from '@/src/hooks/useDelayed';
 import { useLockSession } from '@/src/hooks/useLockSession';
 import { useJournals } from '@/src/hooks/useOrganize';
 import { useSync, useSyncRefresh } from '@/src/hooks/useSync';
 import { errorCode } from '@/src/hooks/useVault';
 import { t } from '@/src/i18n';
 
-/** How long a load runs before its spinner shows (fast loads never flash it). */
-const SPINNER_DELAY_MS = 150;
+/** Entry counts by journal id. */
+type Counts = Record<string, number>;
+const NO_COUNTS: Counts = {};
 
 /**
  * The listed journals. A tap shows the Entries tab filtered by that journal;
@@ -64,8 +69,35 @@ export default function JournalsScreen() {
   // The first sync after onboarding may still bring the journals.
   const showSpinner = useDelayed(
     (list.loading || sync.awaitingFirstSync) && shown.length === 0,
-    SPINNER_DELAY_MS,
   );
+  const [counts, setCounts] = useState<Counts>(NO_COUNTS);
+  const { journals, visibleEntryCount } = list;
+  const { revealed: lockRevealed } = session;
+
+  // Read once the list is on screen, again with each list read: what the
+  // Entries tab lists, so hidden entries never show in a count. The old counts
+  // stay up meanwhile; a lock or vault change empties the list, and the counts
+  // with it.
+  useEffect(() => {
+    if (journals.length === 0) {
+      setCounts(NO_COUNTS);
+      return;
+    }
+    let active = true;
+    const counted = journals.filter((journal) => isCounted(journal, lockRevealed));
+    void Promise.all(
+      counted.map(async (journal) => [journal.id, await visibleEntryCount(journal.id)] as const),
+    ).then((read) => {
+      if (!active) return;
+      const next: Counts = {};
+      // Null when it could not be read: that row shows no count.
+      for (const [id, count] of read) if (count !== null) next[id] = count;
+      setCounts(next);
+    });
+    return () => {
+      active = false;
+    };
+  }, [journals, visibleEntryCount, lockRevealed]);
 
   /** Shows the reveal sheet at once; `then` runs after a successful reveal. */
   function askReveal(then: () => void) {
@@ -289,67 +321,25 @@ export default function JournalsScreen() {
     );
   }
 
+  // For a journal without a (valid) colour of its own.
+  const { viz1, viz2, viz3, viz4, viz5, viz6 } = theme.colors;
+  const fallbackColors = [viz1, viz2, viz3, viz4, viz5, viz6];
+
   return (
     <View style={styles.screen}>
-      <View style={styles.header}>
-        <Pressable
-          testID="new-journal-button"
-          accessibilityRole="button"
-          accessibilityLabel={t('settings:journals_section.form.title_new')}
-          hitSlop={8}
-          onPress={newJournal}
-        >
-          <SymbolView name="plus" tintColor={theme.colors.accentText} size={24} />
-        </Pressable>
-      </View>
-      <ErrorText message={list.error ? t('mobile.error') : null} />
-      <FlatList
-        data={shown}
-        keyExtractor={(journal) => journal.id}
-        renderItem={({ item, index }) => {
-          const lock = lockLabel(item);
-          return (
-            <Pressable
-              // Locked and not revealed (Covered): `journal-row-locked`, like `entry-row-locked`.
-              testID={
-                item.isLocked && !session.revealed ? 'journal-row-locked' : `journal-row-${index}`
-              }
-              accessibilityRole="button"
-              accessibilityValue={
-                item.isLocked ? { text: t('nav:media_gallery.badge.locked') } : undefined
-              }
-              accessibilityActions={[
-                { name: 'rename', label: t('mobile.journal.rename') },
-                { name: 'delete', label: t('settings:journals_section.delete') },
-                ...(lock !== null ? [{ name: 'lock', label: lock }] : []),
-                { name: 'invisible', label: invisibleLabel(!item.isInvisible) },
-              ]}
-              onAccessibilityAction={(event) => {
-                const action = event.nativeEvent.actionName;
-                if (action === 'rename') gated(item, () => rename(item));
-                else if (action === 'delete') gated(item, () => void confirmDelete(item));
-                else if (action === 'lock') {
-                  const wantLock = !item.isLocked;
-                  gated(item, () => void changeLock(item, wantLock));
-                } else if (action === 'invisible') {
-                  const wantInvisible = !item.isInvisible;
-                  gated(item, () => startInvisible(item, wantInvisible));
-                }
-              }}
-              onPress={() => openJournal(item)}
-              onLongPress={() => openMenu(item)}
-              style={styles.row}
-            >
-              {item.isLocked ? (
-                <SymbolView name="lock.fill" tintColor={theme.colors.fgMuted} size={14} />
-              ) : null}
-              <Text style={styles.name} numberOfLines={1}>
-                {item.name}
-              </Text>
-              <SymbolView name="chevron.right" tintColor={theme.colors.fgMuted} size={14} />
-            </Pressable>
-          );
-        }}
+      <ScreenHeader
+        title={t('mobile.tab_journals')}
+        right={
+          <IconButton
+            testID="new-journal-button"
+            symbol="plus"
+            accessibilityLabel={t('settings:journals_section.form.title_new')}
+            onPress={newJournal}
+          />
+        }
+      />
+      <ScrollView
+        contentContainerStyle={styles.content}
         refreshControl={
           <RefreshControl
             refreshing={pull.refreshing}
@@ -357,12 +347,77 @@ export default function JournalsScreen() {
             tintColor={theme.colors.fgMuted}
           />
         }
-        ListEmptyComponent={
-          showSpinner ? (
-            <ActivityIndicator style={styles.spinner} color={theme.colors.fgMuted} />
-          ) : undefined
-        }
-      />
+      >
+        <ErrorText message={list.error ? t('mobile.error') : null} />
+        <FadeIn visible={showSpinner} />
+        {shown.length > 0 ? (
+          <Card>
+            {shown.map((item, index) => {
+              const lock = lockLabel(item);
+              const color = ownColor(item) ?? fallbackColors[index % fallbackColors.length];
+              const count = isCounted(item, session.revealed) ? counts[item.id] : undefined;
+              return (
+                <Pressable
+                  key={item.id}
+                  // Locked and not revealed (Covered): `journal-row-locked`, like
+                  // `entry-row-locked`.
+                  testID={
+                    item.isLocked && !session.revealed
+                      ? 'journal-row-locked'
+                      : `journal-row-${index}`
+                  }
+                  accessibilityRole="button"
+                  accessibilityValue={
+                    item.isLocked ? { text: t('nav:media_gallery.badge.locked') } : undefined
+                  }
+                  accessibilityActions={[
+                    { name: 'rename', label: t('mobile.journal.rename') },
+                    { name: 'delete', label: t('settings:journals_section.delete') },
+                    ...(lock !== null ? [{ name: 'lock', label: lock }] : []),
+                    { name: 'invisible', label: invisibleLabel(!item.isInvisible) },
+                  ]}
+                  onAccessibilityAction={(event) => {
+                    const action = event.nativeEvent.actionName;
+                    if (action === 'rename') gated(item, () => rename(item));
+                    else if (action === 'delete') gated(item, () => void confirmDelete(item));
+                    else if (action === 'lock') {
+                      const wantLock = !item.isLocked;
+                      gated(item, () => void changeLock(item, wantLock));
+                    } else if (action === 'invisible') {
+                      const wantInvisible = !item.isInvisible;
+                      gated(item, () => startInvisible(item, wantInvisible));
+                    }
+                  }}
+                  onPress={() => openJournal(item)}
+                  onLongPress={() => openMenu(item)}
+                  style={({ pressed }) => [
+                    styles.row,
+                    index > 0 && styles.separated,
+                    pressed && styles.rowPressed,
+                  ]}
+                >
+                  <View style={styles.mark}>
+                    <View
+                      style={[StyleSheet.absoluteFill, styles.markTint, { backgroundColor: color }]}
+                    />
+                    <SymbolView name="book.closed.fill" tintColor={color} size={18} />
+                  </View>
+                  <Text style={styles.name} numberOfLines={1}>
+                    {item.name}
+                  </Text>
+                  {count !== undefined ? (
+                    <Text style={styles.count}>{t('nav:entry_list.entry_count', { count })}</Text>
+                  ) : null}
+                  {item.isLocked ? (
+                    <SymbolView name="lock.fill" tintColor={theme.colors.fgMuted} size={14} />
+                  ) : null}
+                  <SymbolView name="chevron.right" tintColor={theme.colors.fgMuted} size={14} />
+                </Pressable>
+              );
+            })}
+          </Card>
+        ) : null}
+      </ScrollView>
       {/* Outside the list: a list ancestor would take the sheet's first tap. */}
       <PasswordSheet
         visible={revealOpen}
@@ -404,45 +459,62 @@ function invisibleLabel(invisible: boolean): string {
     : t('editor:entry_context.remove_invisible');
 }
 
-/** `on`, but only once it has stayed true for `ms`. */
-function useDelayed(on: boolean, ms: number): boolean {
-  const [shown, setShown] = useState(false);
-  useEffect(() => {
-    if (!on) {
-      setShown(false);
-      return;
-    }
-    const timer = setTimeout(() => setShown(true), ms);
-    return () => clearTimeout(timer);
-  }, [on, ms]);
-  return on && shown;
+/** Whether the journal's row can show a count: a covered one refuses it. */
+function isCounted(journal: Journal, revealed: boolean): boolean {
+  return !journal.isLocked || revealed;
+}
+
+/** The journal's own colour, or null when it has none or not in the engine's hex form. */
+function ownColor(journal: Journal): string | null {
+  return journal.color && /^#[0-9a-fA-F]{6}$/.test(journal.color) ? journal.color : null;
 }
 
 const styles = StyleSheet.create((theme) => ({
   screen: {
     flex: 1,
   },
-  header: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-    paddingVertical: theme.space(2),
-    paddingHorizontal: theme.space(4),
+  content: {
+    gap: theme.space(3),
+    paddingTop: theme.space(2),
+    paddingBottom: theme.space(8),
+    paddingHorizontal: theme.space(5),
   },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: theme.space(2),
-    paddingVertical: theme.space(3.5),
+    gap: theme.space(3),
+    minHeight: theme.space(15),
+    paddingVertical: theme.space(3),
     paddingHorizontal: theme.space(4),
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: theme.colors.borderSubtle,
+  },
+  separated: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: theme.colors.borderSubtle,
+  },
+  rowPressed: {
+    backgroundColor: theme.colors.surfaceRowHover,
+  },
+  mark: {
+    width: theme.space(9),
+    height: theme.space(9),
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+    borderRadius: theme.radii.md,
+  },
+  markTint: {
+    opacity: 0.16,
   },
   name: {
+    ...theme.type.bodyStrong,
     flex: 1,
-    fontSize: 17,
+    // Baloo 2 sits about 2 pt high in its line: level with the symbols.
+    top: theme.space(0.5),
     color: theme.colors.fg,
   },
-  spinner: {
-    paddingVertical: theme.space(6),
+  count: {
+    ...theme.type.caption,
+    top: theme.space(0.5),
+    color: theme.colors.fgMuted,
   },
 }));

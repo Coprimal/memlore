@@ -1018,6 +1018,11 @@ export default function EntryScreen() {
                   onRestored={onRestored}
                   onActivity={onEditorActivity}
                   {...editorMedia}
+                  textTheme={{
+                    text: theme.colors.fg,
+                    page: theme.colors.panel1,
+                    caret: theme.colors.accent,
+                  }}
                   openMedia={openMedia}
                   readOnly={false}
                   dom={{ style: { flex: 1 }, hideKeyboardAccessoryView: true }}
