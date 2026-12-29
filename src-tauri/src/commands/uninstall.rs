@@ -160,14 +160,18 @@ pub(crate) fn is_safe_data_path(p: &Path, home: &Path, identifier: &str) -> bool
 /// They live outside `$HOME`, so [`is_safe_data_path`] can never admit them;
 /// this is the narrow second door. The leaf must match a shape the app itself
 /// produces and the parent must be exactly `temp`.
-pub(crate) fn is_safe_temp_path(p: &Path, temp: &Path) -> bool {
+///
+/// The import folder only qualifies for the release app: every identity shares
+/// it, and it can hold the only copy of the release vault's attachments (see
+/// `import_media_rescue`).
+pub(crate) fn is_safe_temp_path(p: &Path, temp: &Path, identifier: &str) -> bool {
     if !is_normalized_absolute(p) || p.parent() != Some(temp) {
         return false;
     }
     let Some(leaf) = p.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
-    leaf == "memlore-import-media"
+    (leaf == "memlore-import-media" && identifier == crate::app_identity::PROD_IDENTIFIER)
         || (leaf.starts_with("memlore_memo_") && leaf.ends_with(".wav"))
         || (leaf.starts_with("xj-transcode-") && leaf.ends_with(".mp4"))
 }
@@ -226,7 +230,7 @@ pub(crate) fn plan_targets(
         if p.symlink_metadata().is_err() || !seen.insert(p.clone()) {
             continue;
         }
-        if is_safe_data_path(p, home, identifier) || is_safe_temp_path(p, temp) {
+        if is_safe_data_path(p, home, identifier) || is_safe_temp_path(p, temp, identifier) {
             plan.accepted.push(p.clone());
         } else {
             // Exists, came from our own candidate list, but the allow-list said
@@ -276,7 +280,7 @@ fn candidate_paths(app: &AppHandle, home: &Path, temp: &Path, identifier: &str) 
     if let Ok(entries) = std::fs::read_dir(temp) {
         for entry in entries.flatten() {
             let p = entry.path();
-            if is_safe_temp_path(&p, temp) {
+            if is_safe_temp_path(&p, temp, identifier) {
                 out.push(p);
             }
         }
@@ -876,32 +880,50 @@ mod tests {
             "xj-transcode-5f9c1c2e-0000-4000-8000-000000000000.mp4",
         ] {
             assert!(
-                is_safe_temp_path(&temp().join(leaf), &temp()),
+                is_safe_temp_path(&temp().join(leaf), &temp(), ID),
                 "must accept own temp artifact {leaf}"
             );
         }
     }
 
+    /// The dev app shares the import folder with the release app, whose only
+    /// copies may be in it.
+    #[test]
+    fn dev_uninstall_spares_the_shared_import_folder() {
+        assert!(!is_safe_temp_path(
+            &temp().join("memlore-import-media"),
+            &temp(),
+            "app.memlore.dev"
+        ));
+    }
+
     #[test]
     fn rejects_foreign_or_misplaced_temp_entries() {
         // Someone else's file in the same directory.
-        assert!(!is_safe_temp_path(&temp().join("com.apple.stuff"), &temp()));
+        assert!(!is_safe_temp_path(
+            &temp().join("com.apple.stuff"),
+            &temp(),
+            ID
+        ));
         // Right prefix, wrong extension — not a shape we produce.
         assert!(!is_safe_temp_path(
             &temp().join("memlore_memo_abc.mp3"),
-            &temp()
+            &temp(),
+            ID
         ));
         // The temp dir itself must never be a target.
-        assert!(!is_safe_temp_path(&temp(), &temp()));
+        assert!(!is_safe_temp_path(&temp(), &temp(), ID));
         // Nested one level deeper than we ever write.
         assert!(!is_safe_temp_path(
             &temp().join("sub").join("memlore-import-media"),
-            &temp()
+            &temp(),
+            ID
         ));
         // Same leaf, different directory.
         assert!(!is_safe_temp_path(
             Path::new("/Users/tester/memlore-import-media"),
-            &temp()
+            &temp(),
+            ID
         ));
     }
 
