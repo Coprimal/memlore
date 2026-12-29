@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, Pressable, Text, View } from 'react-native';
+import { Alert, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { RelockMinutes } from '@/modules/memlore-core';
@@ -10,6 +10,10 @@ import {
   PasswordSheet,
   type PasswordSheetProps,
 } from '@/src/components/PasswordSheet';
+import { Card } from '@/src/components/ui/Card';
+import { CardSection } from '@/src/components/ui/CardSection';
+import { PillGroup } from '@/src/components/ui/PillGroup';
+import { SectionHeader } from '@/src/components/ui/SectionHeader';
 import { type LockSession, useLockSession } from '@/src/hooks/useLockSession';
 import { errorCode } from '@/src/hooks/useVault';
 import { t } from '@/src/i18n';
@@ -80,111 +84,97 @@ export function InvisibleVaultPanel() {
 
   if (!session.loaded) {
     return (
-      <View testID="invisible-vault-panel" style={styles.section}>
-        <Text style={styles.sectionTitle}>{t('settings:security.invisible_lock.title')}</Text>
-        <View style={styles.placeholder} />
+      <View testID="invisible-vault-panel">
+        <SectionHeader title={t('settings:security.invisible_lock.title')} />
+        <Card>
+          <View style={styles.placeholder} />
+        </Card>
       </View>
     );
   }
 
   return (
-    <View testID="invisible-vault-panel" style={styles.section}>
-      <Text style={styles.sectionTitle}>{t('settings:security.invisible_lock.title')}</Text>
-      <Text style={styles.body}>{t('settings:security.invisible_lock.description')}</Text>
-      <Text style={styles.warning}>
-        {t('settings:security.invisible_lock.no_recovery_warning')}
-      </Text>
-      {session.vaultOpen ? (
-        <>
-          <ActionButton
-            testID="invisible-vault-close"
-            label={t('nav:sidebar.lock_invisible')}
-            disabled={busy}
-            onPress={() => void closeVault()}
-          />
-          <Text style={styles.subTitle}>
-            {t('settings:security.invisible_lock.change_title')}
-          </Text>
-          <Text style={styles.body}>
-            {t('settings:security.invisible_lock.change_description')}
-          </Text>
-          <ActionButton
-            testID="invisible-vault-change"
-            label={t('settings:security.invisible_lock.change_button')}
-            onPress={() => setSheet('change')}
-          />
-        </>
-      ) : (
-        <>
-          <Text style={styles.body}>
-            {t('settings:security.invisible_lock.open_description')}
-          </Text>
-          <ActionButton
-            testID="invisible-vault-open"
-            label={t('settings:security.invisible_lock.open_title')}
-            onPress={() => setSheet('open')}
-          />
-        </>
-      )}
-      <Text style={styles.subTitle}>{t('settings:security.invisible_lock.auto_lock_title')}</Text>
-      <Text style={styles.body}>{t('settings:security.invisible_lock.auto_lock_description')}</Text>
-      <AutoClosePills session={session} onChange={(action) => void run(action)} />
-      <Text style={styles.subTitle}>
-        {t('settings:security.invisible_lock.remove_empty_title')}
-      </Text>
-      <Text style={styles.body}>
-        {t('settings:security.invisible_lock.remove_empty_description')}
-      </Text>
-      <Pressable
-        testID="invisible-vault-remove-empty"
-        accessibilityRole="button"
-        disabled={busy}
-        onPress={confirmRemoveEmpty}
-        style={styles.dangerButton}
-      >
-        <Text style={styles.dangerLabel}>
-          {t('settings:security.invisible_lock.remove_empty_button')}
-        </Text>
-      </Pressable>
-      <ErrorText message={error} />
+    <View testID="invisible-vault-panel">
+      <SectionHeader title={t('settings:security.invisible_lock.title')} />
+      <View style={styles.stack}>
+        <Card>
+          <CardSection
+            first
+            body={t('settings:security.invisible_lock.description')}
+            warning={t('settings:security.invisible_lock.no_recovery_warning')}
+          >
+            {session.vaultOpen ? (
+              <ActionButton
+                testID="invisible-vault-close"
+                variant="secondary"
+                label={t('nav:sidebar.lock_invisible')}
+                disabled={busy}
+                onPress={() => void closeVault()}
+              />
+            ) : null}
+          </CardSection>
+          {session.vaultOpen ? (
+            <CardSection
+              title={t('settings:security.invisible_lock.change_title')}
+              body={t('settings:security.invisible_lock.change_description')}
+            >
+              <ActionButton
+                testID="invisible-vault-change"
+                variant="secondary"
+                label={t('settings:security.invisible_lock.change_button')}
+                onPress={() => setSheet('change')}
+              />
+            </CardSection>
+          ) : (
+            <CardSection body={t('settings:security.invisible_lock.open_description')}>
+              <ActionButton
+                testID="invisible-vault-open"
+                variant="secondary"
+                label={t('settings:security.invisible_lock.open_title')}
+                onPress={() => setSheet('open')}
+              />
+            </CardSection>
+          )}
+          <CardSection
+            title={t('settings:security.invisible_lock.auto_lock_title')}
+            body={t('settings:security.invisible_lock.auto_lock_description')}
+          >
+            <PillGroup
+              options={CLOSE_OPTIONS.map((minutes) => ({
+                value: minutes,
+                label:
+                  minutes === 0
+                    ? t('settings:security.second_lock.auto_lock_never')
+                    : t('settings:security.second_lock.auto_lock_minutes', { count: minutes }),
+                testID: `invisible-vault-minutes-${minutes}`,
+              }))}
+              selected={session.invisibleAutoLockMinutes}
+              onSelect={(minutes) => {
+                if (minutes === session.invisibleAutoLockMinutes) return;
+                void run(() => session.setInvisibleAutoLockMinutes(minutes));
+              }}
+            />
+          </CardSection>
+          <CardSection
+            title={t('settings:security.invisible_lock.remove_empty_title')}
+            body={t('settings:security.invisible_lock.remove_empty_description')}
+          >
+            <ActionButton
+              testID="invisible-vault-remove-empty"
+              variant="danger"
+              label={t('settings:security.invisible_lock.remove_empty_button')}
+              disabled={busy}
+              onPress={confirmRemoveEmpty}
+            />
+          </CardSection>
+        </Card>
+        <ErrorText message={error} />
+      </View>
       <PasswordSheet
         visible={sheet !== null}
         onClose={() => setSheet(null)}
         {...sheetProps(sheet, session)}
       />
-    </View>
-  );
-}
-
-function AutoClosePills(props: {
-  session: LockSession;
-  onChange: (action: () => Promise<void>) => void;
-}) {
-  const { session } = props;
-  return (
-    <View style={styles.pills}>
-      {CLOSE_OPTIONS.map((minutes) => {
-        const selected = session.invisibleAutoLockMinutes === minutes;
-        return (
-          <Pressable
-            key={minutes}
-            testID={`invisible-vault-minutes-${minutes}`}
-            accessibilityRole="button"
-            accessibilityState={{ selected }}
-            onPress={() => {
-              if (selected) return;
-              props.onChange(() => session.setInvisibleAutoLockMinutes(minutes));
-            }}
-            style={styles.pill(selected)}
-          >
-            <Text style={styles.pillLabel(selected)}>
-              {minutes === 0
-                ? t('settings:security.second_lock.auto_lock_never')
-                : t('settings:security.second_lock.auto_lock_minutes', { count: minutes })}
-            </Text>
-          </Pressable>
-        );
-      })}
     </View>
   );
 }
@@ -230,66 +220,12 @@ function sheetProps(
 }
 
 const styles = StyleSheet.create((theme) => ({
-  section: {
+  // The card, then an error under it.
+  stack: {
     gap: theme.space(3),
   },
-  sectionTitle: {
-    fontSize: 17,
-    fontWeight: '600',
-    color: theme.colors.fg,
-    marginTop: theme.space(3),
-  },
-  subTitle: {
-    fontSize: 15,
-    fontWeight: '600',
-    color: theme.colors.fg,
-    marginTop: theme.space(2),
-  },
-  body: {
-    fontSize: 15,
-    color: theme.colors.fgSecondary,
-  },
-  warning: {
-    fontSize: 15,
-    color: theme.colors.warningText,
-  },
-  // The cheap stand-in until the lock state is read (same card shape as a row).
+  // The cheap stand-in until the lock state is read.
   placeholder: {
     height: theme.space(14),
-    borderWidth: 1,
-    borderRadius: theme.radii.xl,
-    borderColor: theme.colors.borderDefault,
-    backgroundColor: theme.colors.elevated,
-  },
-  pills: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: theme.space(2),
-  },
-  pill: (selected: boolean) => ({
-    paddingVertical: theme.space(2),
-    paddingHorizontal: theme.space(4),
-    borderWidth: 1,
-    borderRadius: theme.radii.button,
-    borderColor: selected ? theme.colors.accent : theme.colors.borderDefault,
-    backgroundColor: selected ? theme.colors.accent : theme.colors.elevated,
-  }),
-  pillLabel: (selected: boolean) => ({
-    fontSize: 15,
-    fontWeight: selected ? '600' : '400',
-    color: selected ? theme.colors.fgInverse : theme.colors.fg,
-  }),
-  dangerButton: {
-    alignItems: 'center',
-    paddingVertical: theme.space(3),
-    borderWidth: 1,
-    borderRadius: theme.radii.button,
-    borderColor: theme.colors.dangerBorder,
-    backgroundColor: theme.colors.dangerBg,
-  },
-  dangerLabel: {
-    fontSize: 17,
-    fontWeight: '600',
-    color: theme.colors.dangerText,
   },
 }));

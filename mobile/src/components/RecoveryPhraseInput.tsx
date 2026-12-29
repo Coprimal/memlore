@@ -1,6 +1,7 @@
-import { Text, TextInput, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { Text, View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 
+import { TextField } from '@/src/components/ui/TextField';
 import { useScreenPrivacy } from '@/src/hooks/useScreenPrivacy';
 import { t } from '@/src/i18n';
 
@@ -34,7 +35,6 @@ export function RecoveryPhraseInput(props: {
   autoFocus?: boolean;
   onSubmitEditing?: () => void;
 }) {
-  const { theme } = useUnistyles();
   const { visible } = useScreenPrivacy();
   const label = t('onboard.passphrase_label');
 
@@ -42,7 +42,7 @@ export function RecoveryPhraseInput(props: {
     <View style={styles.field}>
       <Text style={styles.label}>{label}</Text>
       {visible ? (
-        <TextInput
+        <TextField
           testID={props.testID}
           accessibilityLabel={label}
           value={props.value}
@@ -50,8 +50,6 @@ export function RecoveryPhraseInput(props: {
           autoFocus={props.autoFocus}
           onSubmitEditing={props.onSubmitEditing}
           placeholder={t('onboard.passphrase_placeholder')}
-          placeholderTextColor={theme.colors.fgMuted}
-          style={styles.input}
           // Secure: masked, and iOS offers no copy or cut. Single line (iOS
           // ignores secure entry on a multiline field).
           secureTextEntry
@@ -66,43 +64,34 @@ export function RecoveryPhraseInput(props: {
         // The same box, empty: nothing of the phrase while it may be seen.
         <View style={styles.hidden} />
       )}
-      <Text style={styles.count}>
-        {t('onboard.passphrase_word_count', { count: phraseWordCount(props.value) })}
-      </Text>
-      <Text style={styles.count}>{t('mobile.phrase_hint')}</Text>
+      <View>
+        <Text style={styles.count}>
+          {t('onboard.passphrase_word_count', { count: phraseWordCount(props.value) })}
+        </Text>
+        <Text style={styles.count}>{t('mobile.phrase_hint')}</Text>
+      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
   field: {
-    gap: theme.space(2),
+    gap: theme.space(1.5),
   },
   label: {
-    fontSize: 15,
-    fontWeight: '600',
+    ...theme.type.label,
     color: theme.colors.fg,
   },
-  // One fixed height for the field and its stand-in, so nothing jumps.
-  input: {
-    height: theme.space(12),
-    fontSize: 17,
-    color: theme.colors.fg,
-    paddingHorizontal: theme.space(4),
-    borderWidth: 1,
-    borderRadius: theme.radii.xl,
-    borderColor: theme.colors.borderDefault,
-    backgroundColor: theme.colors.elevated,
-  },
+  // As `TextField`, so nothing jumps when one replaces the other.
   hidden: {
-    height: theme.space(12),
+    minHeight: theme.space(13),
     borderWidth: 1,
-    borderRadius: theme.radii.xl,
+    borderRadius: theme.radii.md,
     borderColor: theme.colors.borderDefault,
-    backgroundColor: theme.colors.elevated,
+    backgroundColor: theme.colors.surfaceControl,
   },
   count: {
-    fontSize: 13,
-    color: theme.colors.fgMuted,
+    ...theme.type.caption,
+    color: theme.colors.fgSecondary,
   },
 }));

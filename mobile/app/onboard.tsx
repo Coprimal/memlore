@@ -1,25 +1,28 @@
 import { useRouter } from 'expo-router';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  KeyboardAvoidingView,
-  Pressable,
-  ScrollView,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { ActionButton } from '@/src/components/ActionButton';
-import { ErrorText } from '@/src/components/ErrorText';
+import { FormError, FormScreen } from '@/src/components/FormScreen';
+import { PasswordInput } from '@/src/components/PasswordInput';
 import {
   normalizePhrase,
   PHRASE_WORD_COUNT,
   phraseWordCount,
   RecoveryPhraseInput,
 } from '@/src/components/RecoveryPhraseInput';
-import { connectErrorMessage, providerName, type SyncProvider } from '@/src/components/SyncPanel';
+import {
+  connectErrorMessage,
+  PROVIDER_SYMBOL,
+  providerName,
+  type SyncProvider,
+} from '@/src/components/SyncPanel';
+import { BrandHeader } from '@/src/components/ui/BrandHeader';
+import { Card } from '@/src/components/ui/Card';
+import { FadeIn } from '@/src/components/ui/FadeIn';
+import { ListRow } from '@/src/components/ui/ListRow';
+import { useDelayed } from '@/src/hooks/useDelayed';
 import { useSync } from '@/src/hooks/useSync';
 import { errorCode } from '@/src/hooks/useVault';
 import { t } from '@/src/i18n';
@@ -27,9 +30,6 @@ import { t } from '@/src/i18n';
 // Mirrors MIN_PASSWORD_LEN in memlore-engine (vault/mod.rs), which still
 // validates it (ERR_FORMAT).
 const MIN_PASSWORD_LEN = 8;
-
-/** How long a call may run before its spinner shows (fast calls never flash it). */
-const SPINNER_DELAY_MS = 150;
 
 type Step =
   /** Google Drive or iCloud Drive; a cancelled or failed connect comes back here. */
@@ -52,13 +52,14 @@ type Step =
 export default function OnboardScreen() {
   const sync = useSync();
   const router = useRouter();
+  const { theme } = useUnistyles();
   const [step, setStep] = useState<Step>({ kind: 'choose_provider', error: null });
   const [phrase, setPhrase] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const spinner = useDelayed(busy || step.kind === 'connecting', SPINNER_DELAY_MS);
+  const spinner = useDelayed(busy || step.kind === 'connecting');
   // The onboarding session the connect left (it holds the Drive token or the
   // iCloud folder), until it is used.
   const session = useRef<string | null>(null);
@@ -179,43 +180,74 @@ export default function OnboardScreen() {
     }
   }
 
+  // A step with a field: the title at the top, the spinner beside it.
+  const title = (
+    <View style={styles.titleRow}>
+      <Text accessibilityRole="header" style={styles.title}>
+        {t('onboard.title')}
+      </Text>
+      {/* Its room is always there: the title must not wrap again when it shows. */}
+      <View style={styles.spinner}>
+        {spinner ? <ActivityIndicator color={theme.colors.fgMuted} /> : null}
+      </View>
+    </View>
+  );
+
   let body: ReactNode;
   switch (step.kind) {
     case 'choose_provider':
       body = (
         <>
-          <Text style={styles.body}>{t('mobile.onboard.choose_provider')}</Text>
-          <ErrorText message={step.error} />
-          <ActionButton
-            testID="onboard-provider-gdrive"
-            label={providerName('gdrive')}
-            onPress={() => void start('gdrive')}
-          />
-          <ActionButton
-            testID="onboard-provider-icloud"
-            label={providerName('icloud')}
-            onPress={() => void start('icloud')}
-          />
+          <BrandHeader title={t('onboard.title')} subtitle={t('mobile.onboard.choose_provider')} />
+          <Card>
+            <ListRow
+              testID="onboard-provider-gdrive"
+              first
+              symbol={PROVIDER_SYMBOL.gdrive}
+              label={providerName('gdrive')}
+              onPress={() => void start('gdrive')}
+            />
+          </Card>
+          <Card>
+            <ListRow
+              testID="onboard-provider-icloud"
+              first
+              symbol={PROVIDER_SYMBOL.icloud}
+              label={providerName('icloud')}
+              onPress={() => void start('icloud')}
+            />
+          </Card>
+          <FormError message={step.error} />
         </>
       );
       break;
     case 'connecting':
       body = (
-        <Text style={styles.body}>
-          {step.provider === 'icloud'
-            ? t('mobile.onboard.icloud_opening')
-            : t('onboarding.drive.progress.exchanging_token')}
-        </Text>
+        <>
+          <BrandHeader
+            title={t('onboard.title')}
+            subtitle={
+              step.provider === 'icloud'
+                ? t('mobile.onboard.icloud_opening')
+                : t('onboarding.drive.progress.exchanging_token')
+            }
+          />
+          <FadeIn visible={spinner} />
+        </>
       );
       break;
     case 'no_cloud_vault':
       body = (
         <>
-          <Text testID="onboard-no-vault" style={styles.body}>
-            {step.provider === 'icloud'
-              ? t('mobile.onboard.icloud_no_cloud_vault')
-              : t('mobile.onboard.no_cloud_vault')}
-          </Text>
+          <BrandHeader
+            title={t('onboard.title')}
+            subtitleTestID="onboard-no-vault"
+            subtitle={
+              step.provider === 'icloud'
+                ? t('mobile.onboard.icloud_no_cloud_vault')
+                : t('mobile.onboard.no_cloud_vault')
+            }
+          />
           <ActionButton testID="onboard-create" label={t('mobile.create_vault')} onPress={leave} />
         </>
       );
@@ -224,6 +256,7 @@ export default function OnboardScreen() {
       const { provider, sessionId } = step;
       body = (
         <>
+          {title}
           <Text style={styles.body}>{t('onboard.body', { provider: providerName(provider) })}</Text>
           <RecoveryPhraseInput
             testID="onboard-phrase-input"
@@ -232,13 +265,13 @@ export default function OnboardScreen() {
             autoFocus
             onSubmitEditing={() => void submitPhrase(provider, sessionId)}
           />
-          <ErrorText message={error} />
           <ActionButton
             testID="onboard-phrase-next"
             label={t('onboard.continue')}
             disabled={busy}
             onPress={() => void submitPhrase(provider, sessionId)}
           />
+          <FormError message={error} />
         </>
       );
       break;
@@ -247,8 +280,11 @@ export default function OnboardScreen() {
       const { provider, sessionId } = step;
       body = (
         <>
-          <Text style={styles.subtitle}>{t('onboard.set_password_title')}</Text>
-          <Text style={styles.body}>{t('onboard.set_password_body')}</Text>
+          {title}
+          <View>
+            <Text style={styles.subtitle}>{t('onboard.set_password_title')}</Text>
+            <Text style={styles.body}>{t('onboard.set_password_body')}</Text>
+          </View>
           <PasswordInput
             testID="onboard-password"
             placeholder={t('set_password.password_label')}
@@ -263,13 +299,13 @@ export default function OnboardScreen() {
             onChangeText={setConfirm}
             onSubmitEditing={() => void submitPassword(provider, sessionId)}
           />
-          <ErrorText message={error} />
           <ActionButton
             testID="onboard-submit"
             label={busy ? t('onboard.unlock_in_progress') : t('onboard.finish')}
             disabled={busy}
             onPress={() => void submitPassword(provider, sessionId)}
           />
+          <FormError message={error} />
         </>
       );
       break;
@@ -295,79 +331,20 @@ export default function OnboardScreen() {
   }
 
   return (
-    <KeyboardAvoidingView behavior="padding" style={styles.screen}>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <View style={styles.titleRow}>
-          <Text style={styles.title}>{t('onboard.title')}</Text>
-          {spinner ? <ActivityIndicator /> : null}
-        </View>
-        {body}
-        <Pressable
-          testID="onboard-back"
-          accessibilityRole="button"
-          disabled={locked}
-          onPress={back}
-          style={styles.backButton}
-        >
-          <Text style={styles.backLabel}>{t('onboard.back')}</Text>
-        </Pressable>
-      </ScrollView>
-    </KeyboardAvoidingView>
+    <FormScreen>
+      {body}
+      <ActionButton
+        testID="onboard-back"
+        variant="ghost"
+        label={t('onboard.back')}
+        disabled={locked}
+        onPress={back}
+      />
+    </FormScreen>
   );
 }
 
-function PasswordInput(props: {
-  testID: string;
-  placeholder: string;
-  value: string;
-  onChangeText: (text: string) => void;
-  autoFocus?: boolean;
-  onSubmitEditing?: () => void;
-}) {
-  const { theme } = useUnistyles();
-  return (
-    <TextInput
-      {...props}
-      accessibilityLabel={props.placeholder}
-      style={styles.input}
-      placeholderTextColor={theme.colors.fgMuted}
-      secureTextEntry
-      autoCapitalize="none"
-      autoCorrect={false}
-      // No iCloud Keychain prompts: the vault password never goes to the OS.
-      autoComplete="off"
-      textContentType="none"
-    />
-  );
-}
-
-/** `on`, but only once it has stayed true for `ms`. */
-function useDelayed(on: boolean, ms: number): boolean {
-  const [shown, setShown] = useState(false);
-  useEffect(() => {
-    if (!on) {
-      setShown(false);
-      return;
-    }
-    const timer = setTimeout(() => setShown(true), ms);
-    return () => clearTimeout(timer);
-  }, [on, ms]);
-  return on && shown;
-}
-
-const styles = StyleSheet.create((theme, rt) => ({
-  screen: {
-    flex: 1,
-    backgroundColor: theme.colors.panel1,
-  },
-  content: {
-    flexGrow: 1,
-    justifyContent: 'center',
-    gap: theme.space(3),
-    paddingTop: rt.insets.top + theme.space(6),
-    paddingBottom: rt.insets.bottom + theme.space(6),
-    paddingHorizontal: theme.space(6),
-  },
+const styles = StyleSheet.create((theme) => ({
   titleRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -375,35 +352,18 @@ const styles = StyleSheet.create((theme, rt) => ({
   },
   title: {
     flex: 1,
-    fontSize: 28,
-    fontWeight: '700',
+    ...theme.type.screenTitle,
     color: theme.colors.fg,
   },
+  spinner: {
+    width: theme.space(5),
+  },
   subtitle: {
-    fontSize: 17,
-    fontWeight: '600',
+    ...theme.type.bodyStrong,
     color: theme.colors.fg,
   },
   body: {
-    fontSize: 15,
+    ...theme.type.label,
     color: theme.colors.fgSecondary,
-  },
-  input: {
-    fontSize: 17,
-    color: theme.colors.fg,
-    paddingVertical: theme.space(3),
-    paddingHorizontal: theme.space(4),
-    borderWidth: 1,
-    borderRadius: theme.radii.xl,
-    borderColor: theme.colors.borderDefault,
-    backgroundColor: theme.colors.elevated,
-  },
-  backButton: {
-    alignItems: 'center',
-    paddingVertical: theme.space(2),
-  },
-  backLabel: {
-    fontSize: 17,
-    color: theme.colors.accentText,
   },
 }));

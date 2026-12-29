@@ -1,19 +1,33 @@
+import { type SFSymbol, SymbolView } from 'expo-symbols';
 import { Pressable, Text } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { raised } from '@/src/components/ui/raised';
 import { useReduceMotion } from '@/src/hooks/useReduceMotion';
 
-/** The app's one text button. */
+/**
+ * The app's one text button. `danger` is `secondary` with a red label; `ghostDanger` sits on the page
+ * or a card, without a surface of its own.
+ */
 export function ActionButton(props: {
   testID: string;
   label: string;
-  variant?: 'primary' | 'secondary' | 'danger' | 'ghost';
+  variant?: 'primary' | 'secondary' | 'danger' | 'ghost' | 'ghostDanger';
+  symbol?: SFSymbol;
   disabled?: boolean;
   onPress: () => void;
 }) {
+  const { theme } = useUnistyles();
   const variant = props.variant ?? 'primary';
   const reduceMotion = useReduceMotion();
+  // The same colours as the labels below.
+  const tint = {
+    primary: theme.colors.fgInverse,
+    secondary: theme.colors.fg,
+    danger: theme.colors.dangerText,
+    ghost: theme.colors.accentText,
+    ghostDanger: theme.colors.dangerText,
+  }[variant];
   return (
     <Pressable
       testID={props.testID}
@@ -28,6 +42,14 @@ export function ActionButton(props: {
         props.disabled && styles.disabled,
       ]}
     >
+      {props.symbol ? (
+        <SymbolView
+          name={props.symbol}
+          tintColor={tint}
+          size={20}
+          style={styles.symbol}
+        />
+      ) : null}
       <Text style={[styles.label, styles[`${variant}Label`]]}>{props.label}</Text>
     </Pressable>
   );
@@ -35,7 +57,10 @@ export function ActionButton(props: {
 
 const styles = StyleSheet.create((theme) => ({
   button: {
+    flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
+    gap: theme.space(2),
     // Uneven: Baloo 2 sits about 2 pt high in its line, so this centres the label.
     paddingTop: theme.space(3.5),
     paddingBottom: theme.space(2.5),
@@ -59,18 +84,23 @@ const styles = StyleSheet.create((theme) => ({
   secondaryPressed: {
     backgroundColor: theme.colors.surfaceControlHover,
   },
+  // Not `dangerBg`: on Clay dark a full-width block of it outshines the whole screen.
   danger: {
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: theme.colors.dangerBorder,
-    backgroundColor: theme.colors.dangerBg,
+    borderColor: theme.colors.borderCard,
+    backgroundColor: theme.colors.surfaceControl,
     boxShadow: raised(theme.elevation[1]),
   },
   dangerPressed: {
-    backgroundColor: theme.colors.dangerBorder,
+    backgroundColor: theme.colors.surfaceControlHover,
   },
   ghost: {},
   // Not `accentSoft`: `accentText` on it is under 4.5:1 on Clay light.
   ghostPressed: {
+    backgroundColor: theme.colors.surfaceRowHover,
+  },
+  ghostDanger: {},
+  ghostDangerPressed: {
     backgroundColor: theme.colors.surfaceRowHover,
   },
   scaled: {
@@ -79,7 +109,13 @@ const styles = StyleSheet.create((theme) => ({
   disabled: {
     opacity: 0.48,
   },
+  // Back to the middle of the button (see `paddingTop`).
+  symbol: {
+    top: -theme.space(0.5),
+  },
   label: {
+    flexShrink: 1,
+    textAlign: 'center',
     ...theme.type.bodyStrong,
   },
   primaryLabel: {
@@ -88,10 +124,14 @@ const styles = StyleSheet.create((theme) => ({
   secondaryLabel: {
     color: theme.colors.fg,
   },
+  // Not `dangerFg`: that one is for `dangerBg`, and unreadable on a dark surface.
   dangerLabel: {
-    color: theme.colors.dangerFg,
+    color: theme.colors.dangerText,
   },
   ghostLabel: {
     color: theme.colors.accentText,
+  },
+  ghostDangerLabel: {
+    color: theme.colors.dangerText,
   },
 }));

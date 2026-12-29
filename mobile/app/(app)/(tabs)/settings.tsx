@@ -1,25 +1,26 @@
 import { useRouter } from 'expo-router';
-import { SymbolView } from 'expo-symbols';
-import { Pressable, ScrollView, Text, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { ScrollView, View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { ActionButton } from '@/src/components/ActionButton';
 import { InvisibleVaultPanel } from '@/src/components/InvisibleVaultPanel';
 import { SecondLockPanel } from '@/src/components/SecondLockPanel';
-import { SecurityPanel } from '@/src/components/SecurityPanel';
+import { DeleteVaultButton, SecurityPanel } from '@/src/components/SecurityPanel';
 import { SyncPanel } from '@/src/components/SyncPanel';
+import { Card } from '@/src/components/ui/Card';
+import { ListRow } from '@/src/components/ui/ListRow';
 import { ScreenHeader } from '@/src/components/ui/ScreenHeader';
+import { SectionHeader } from '@/src/components/ui/SectionHeader';
 import { useVault } from '@/src/hooks/useVault';
 import { t } from '@/src/i18n';
 
 /**
- * Security (Face ID, auto-lock), Sync (Google Drive), Second lock, Invisible lock, Tags, Templates,
- * Recently deleted and the manual Lock.
+ * Security (Face ID, auto-lock), Sync (Google Drive or iCloud Drive), Second lock, Invisible lock,
+ * the library (Tags, Templates, Recently deleted), the manual Lock and, last, deleting the vault.
  */
 export default function SettingsScreen() {
   const vault = useVault();
   const router = useRouter();
-  const { theme } = useUnistyles();
   return (
     <View style={styles.screen}>
       <ScreenHeader title={t('nav:settings')} />
@@ -31,42 +32,45 @@ export default function SettingsScreen() {
         <SyncPanel />
         <SecondLockPanel />
         <InvisibleVaultPanel />
-        <Pressable
-          testID="tags-row"
-          accessibilityRole="button"
-          onPress={() => router.push('/tags')}
-          style={styles.row}
-        >
-          <SymbolView name="tag" tintColor={theme.colors.fgSecondary} size={20} />
-          <Text style={styles.rowLabel}>{t('nav:tags')}</Text>
-          <SymbolView name="chevron.right" tintColor={theme.colors.fgMuted} size={14} />
-        </Pressable>
-        <Pressable
-          testID="templates-row"
-          accessibilityRole="button"
-          onPress={() => router.push('/templates')}
-          style={styles.row}
-        >
-          <SymbolView name="doc.text" tintColor={theme.colors.fgSecondary} size={20} />
-          <Text style={styles.rowLabel}>{t('settings:categories.templates.label')}</Text>
-          <SymbolView name="chevron.right" tintColor={theme.colors.fgMuted} size={14} />
-        </Pressable>
-        <Pressable
-          testID="trash-row"
-          accessibilityRole="button"
-          onPress={() => router.push('/trash')}
-          style={styles.row}
-        >
-          <SymbolView name="trash" tintColor={theme.colors.fgSecondary} size={20} />
-          <Text style={styles.rowLabel}>{t('settings:data_section.tabs.trash')}</Text>
-          <SymbolView name="chevron.right" tintColor={theme.colors.fgMuted} size={14} />
-        </Pressable>
-        <ActionButton
-          testID="lock-button"
-          label={t('mobile.lock')}
-          disabled={vault.busy}
-          onPress={vault.lock}
-        />
+        <View>
+          <SectionHeader title={t('mobile.library')} />
+          <Card>
+            <ListRow
+              testID="tags-row"
+              first
+              symbol="tag"
+              label={t('nav:tags')}
+              onPress={() => router.push('/tags')}
+            />
+            <ListRow
+              testID="templates-row"
+              symbol="doc.text"
+              label={t('settings:categories.templates.label')}
+              onPress={() => router.push('/templates')}
+            />
+            <ListRow
+              testID="trash-row"
+              symbol="trash"
+              label={t('settings:data_section.tabs.trash')}
+              onPress={() => router.push('/trash')}
+            />
+          </Card>
+        </View>
+        <View style={styles.lock}>
+          <ActionButton
+            testID="lock-button"
+            variant="secondary"
+            symbol="lock"
+            label={t('mobile.lock')}
+            disabled={vault.busy}
+            onPress={vault.lock}
+          />
+        </View>
+        {/* Last on purpose: nothing below it to reach for. */}
+        <View>
+          <SectionHeader title={t('settings:general.groups.danger')} />
+          <DeleteVaultButton />
+        </View>
       </ScrollView>
     </View>
   );
@@ -76,27 +80,12 @@ const styles = StyleSheet.create((theme) => ({
   screen: {
     flex: 1,
   },
+  // `SectionHeader` brings the space between the sections.
   content: {
-    gap: theme.space(3),
-    paddingTop: theme.space(2),
-    paddingBottom: theme.space(6),
-    paddingHorizontal: theme.space(6),
+    paddingBottom: theme.space(10),
+    paddingHorizontal: theme.space(5),
   },
-  // The Security panel's row shape (SecurityPanel.tsx).
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space(3),
-    paddingVertical: theme.space(3),
-    paddingHorizontal: theme.space(4),
-    borderWidth: 1,
-    borderRadius: theme.radii.xl,
-    borderColor: theme.colors.borderDefault,
-    backgroundColor: theme.colors.elevated,
-  },
-  rowLabel: {
-    flex: 1,
-    fontSize: 17,
-    color: theme.colors.fg,
+  lock: {
+    marginTop: theme.space(6),
   },
 }));

@@ -1,18 +1,16 @@
 import { useRouter } from 'expo-router';
 import { type ReactNode, useEffect, useState } from 'react';
-import {
-  ActivityIndicator,
-  KeyboardAvoidingView,
-  Pressable,
-  ScrollView,
-  Text,
-  TextInput,
-} from 'react-native';
+import { ActivityIndicator, Text } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { ActionButton } from '@/src/components/ActionButton';
-import { ErrorText, errorMessage } from '@/src/components/ErrorText';
+import { errorMessage } from '@/src/components/ErrorText';
+import { FormError, FormScreen } from '@/src/components/FormScreen';
+import { PasswordInput } from '@/src/components/PasswordInput';
 import { biometricName } from '@/src/components/SecurityPanel';
+import { BrandHeader } from '@/src/components/ui/BrandHeader';
+import { Card } from '@/src/components/ui/Card';
+import { NoticeBox } from '@/src/components/ui/NoticeBox';
 import { useScreenPrivacy } from '@/src/hooks/useScreenPrivacy';
 import { useVault, type Vault } from '@/src/hooks/useVault';
 import { t } from '@/src/i18n';
@@ -27,11 +25,12 @@ const MIN_PASSWORD_LEN = 8;
  */
 export default function VaultScreen() {
   const vault = useVault();
+  const { theme } = useUnistyles();
 
   let body: ReactNode;
   switch (vault.status) {
     case 'loading':
-      body = <ActivityIndicator />;
+      body = <ActivityIndicator color={theme.colors.fgMuted} />;
       break;
     case 'first_launch':
       body = <CreateVault vault={vault} />;
@@ -49,7 +48,9 @@ export default function VaultScreen() {
     case 'boot_file_corrupt':
       body = (
         <>
-          <Text style={styles.title}>{t('boot_file_corrupt.title')}</Text>
+          <Text accessibilityRole="header" style={styles.title}>
+            {t('boot_file_corrupt.title')}
+          </Text>
           <Text style={styles.body}>{t('boot_file_corrupt.body')}</Text>
           <Text style={styles.body}>{t('boot_file_corrupt.hint')}</Text>
         </>
@@ -65,13 +66,9 @@ export default function VaultScreen() {
       break;
   }
 
-  return (
-    <KeyboardAvoidingView behavior="padding" style={styles.screen}>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        {body}
-      </ScrollView>
-    </KeyboardAvoidingView>
-  );
+  // Only the two password forms have a field; the rest sits in the middle.
+  const form = vault.status === 'first_launch' || vault.status === 'locked';
+  return <FormScreen centered={!form}>{body}</FormScreen>;
 }
 
 function CreateVault({ vault }: { vault: Vault }) {
@@ -99,11 +96,7 @@ function CreateVault({ vault }: { vault: Vault }) {
 
   return (
     <>
-      <Text style={styles.title}>{t('set_password.title')}</Text>
-      <Text style={styles.body}>{t('set_password.description')}</Text>
-      <Text testID="backup-notice" style={styles.notice}>
-        {t('mobile.backup_notice')}
-      </Text>
+      <BrandHeader title={t('set_password.title')} subtitle={t('set_password.description')} />
       <PasswordInput
         testID="password-input"
         placeholder={t('set_password.password_label')}
@@ -116,23 +109,22 @@ function CreateVault({ vault }: { vault: Vault }) {
         value={confirm}
         onChangeText={setConfirm}
       />
-      <ErrorText message={invalid ?? errorMessage(vault.error)} />
       <ActionButton
         testID="create-vault-button"
         label={vault.busy ? t('set_password.creating') : t('mobile.create_vault')}
         disabled={vault.busy}
         onPress={submit}
       />
+      <FormError message={invalid ?? errorMessage(vault.error)} />
+      <NoticeBox testID="backup-notice" tone="warning" text={t('mobile.backup_notice')} />
       {/* Joins the vault another device syncs through Google Drive or iCloud Drive (app/onboard.tsx). */}
-      <Pressable
+      <ActionButton
         testID="onboard-start"
-        accessibilityRole="button"
+        variant="ghost"
+        label={t('mobile.onboard.start')}
         disabled={vault.busy}
         onPress={() => router.push('/onboard')}
-        style={styles.secondaryButton}
-      >
-        <Text style={styles.secondaryLabel}>{t('mobile.onboard.start')}</Text>
-      </Pressable>
+      />
     </>
   );
 }
@@ -145,16 +137,20 @@ function RecoveryPhrase({ vault }: { vault: Vault }) {
 
   return (
     <>
-      <Text style={styles.title}>{t('recovery.intro_title')}</Text>
-      <Text style={styles.body}>{t('recovery.intro_body')}</Text>
-      <Text
-        testID="recovery-phrase"
-        accessibilityLabel={t('recovery.words_aria')}
-        style={styles.phrase}
-      >
-        {/* One dot per letter keeps the box the same size, so nothing jumps. */}
-        {visible ? phrase : phrase.replace(/\S/g, '•')}
+      <Text accessibilityRole="header" style={styles.title}>
+        {t('recovery.intro_title')}
       </Text>
+      <Text style={styles.body}>{t('recovery.intro_body')}</Text>
+      <Card style={styles.phraseCard}>
+        <Text
+          testID="recovery-phrase"
+          accessibilityLabel={t('recovery.words_aria')}
+          style={styles.phrase}
+        >
+          {/* One dot per letter keeps the box the same size, so nothing jumps. */}
+          {visible ? phrase : phrase.replace(/\S/g, '•')}
+        </Text>
+      </Card>
       <ActionButton
         testID="phrase-saved-button"
         label={t('recovery.continue_to_confirm')}
@@ -185,8 +181,7 @@ function Unlock({ vault }: { vault: Vault }) {
 
   return (
     <>
-      <Text style={styles.title}>{t('lock.welcome_back')}</Text>
-      <Text style={styles.body}>{t('lock.encrypted_device')}</Text>
+      <BrandHeader title={t('lock.welcome_back')} subtitle={t('lock.encrypted_device')} />
       <PasswordInput
         testID="password-input"
         placeholder={t('lock.password_placeholder')}
@@ -194,7 +189,6 @@ function Unlock({ vault }: { vault: Vault }) {
         onChangeText={setPassword}
         onSubmitEditing={submit}
       />
-      <ErrorText message={errorMessage(vault.error)} />
       <ActionButton
         testID="unlock-button"
         label={vault.busy ? t('lock.unlocking') : t('lock.unlock')}
@@ -204,6 +198,8 @@ function Unlock({ vault }: { vault: Vault }) {
       {available && enabled ? (
         <ActionButton
           testID="biometric-unlock-button"
+          variant="secondary"
+          symbol={kind === 'touchID' ? 'touchid' : 'faceid'}
           label={
             vault.biometricPrompting
               ? t('mobile.biometric_waiting', { kind: biometric })
@@ -213,89 +209,33 @@ function Unlock({ vault }: { vault: Vault }) {
           onPress={() => void vault.unlockWithBiometric()}
         />
       ) : null}
+      <FormError message={errorMessage(vault.error)} />
     </>
   );
 }
 
-function PasswordInput(props: {
-  testID: string;
-  placeholder: string;
-  value: string;
-  onChangeText: (text: string) => void;
-  onSubmitEditing?: () => void;
-}) {
-  const { theme } = useUnistyles();
-  return (
-    <TextInput
-      {...props}
-      style={styles.input}
-      placeholderTextColor={theme.colors.fgMuted}
-      secureTextEntry
-      autoCapitalize="none"
-      autoCorrect={false}
-      // No iCloud Keychain prompts: the vault password never goes to the OS.
-      autoComplete="off"
-      textContentType="none"
-    />
-  );
-}
-
-const styles = StyleSheet.create((theme, rt) => ({
-  screen: {
-    flex: 1,
-    backgroundColor: theme.colors.panel1,
-  },
-  content: {
-    flexGrow: 1,
-    justifyContent: 'center',
-    gap: theme.space(3),
-    paddingTop: rt.insets.top + theme.space(6),
-    paddingBottom: rt.insets.bottom + theme.space(6),
-    paddingHorizontal: theme.space(6),
-  },
+const styles = StyleSheet.create((theme) => ({
   title: {
-    fontSize: 28,
-    fontWeight: '700',
+    ...theme.type.screenTitle,
     color: theme.colors.fg,
   },
   body: {
-    fontSize: 15,
+    ...theme.type.label,
     color: theme.colors.fgSecondary,
   },
-  notice: {
-    fontSize: 13,
-    color: theme.colors.fgMuted,
+  phraseCard: {
+    // Uneven: Baloo 2 sits high in a line this tall.
+    paddingTop: theme.space(4),
+    paddingBottom: theme.space(3),
+    paddingHorizontal: theme.space(4),
   },
   phrase: {
-    fontSize: 17,
-    lineHeight: 26,
+    ...theme.type.body,
+    lineHeight: theme.space(8),
     color: theme.colors.fg,
-    padding: theme.space(4),
-    borderWidth: 1,
-    borderRadius: theme.radii.xl,
-    borderColor: theme.colors.borderDefault,
-    backgroundColor: theme.colors.elevated,
-  },
-  input: {
-    fontSize: 17,
-    color: theme.colors.fg,
-    paddingVertical: theme.space(3),
-    paddingHorizontal: theme.space(4),
-    borderWidth: 1,
-    borderRadius: theme.radii.xl,
-    borderColor: theme.colors.borderDefault,
-    backgroundColor: theme.colors.elevated,
   },
   error: {
-    fontSize: 15,
+    ...theme.type.label,
     color: theme.colors.dangerText,
-  },
-  secondaryButton: {
-    alignItems: 'center',
-    paddingVertical: theme.space(3),
-  },
-  secondaryLabel: {
-    fontSize: 17,
-    color: theme.colors.accentText,
   },
 }));
