@@ -245,6 +245,9 @@ export function useAuth() {
   // Turn biometric unlock off: wipes the Keychain item. Idempotent on the
   // backend — a missing item is not an error. A failure can still leave it off
   // (only the key removal failed), so the toggle shows what the backend says.
+  // TODO(later): the backend's "off, but its key may remain" reason is dropped
+  // (invoke rejects with a string); see docs/LATER.md ("System unlock 'off,
+  // key may remain' follow-ups").
   const disableBiometric = useCallback(async () => {
     try {
       await tauri.disableBiometricUnlock()

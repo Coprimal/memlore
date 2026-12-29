@@ -510,6 +510,9 @@ pub async fn onboard_complete_inner<P: crate::sync::keyring_v2::KeyringV2Io>(
     // chosen here would wrap the master invisibly and unmanageably. Rolled
     // back by `rollback_settings`, alongside `cleanup_os_kek`, so the Keychain
     // and the setting can never disagree in either direction.
+    // TODO(later): from here on `rollback_settings` also runs on a device that
+    // already has a vault (forced re-pair); see docs/LATER.md ("System unlock
+    // 'off, key may remain' follow-ups").
     if let Err(e) = hooks.sync_biometric_setting_for_unlock_method(&conn, resolved_unlock_method) {
         rollback_settings(&conn, &device_id);
         cleanup_os_kek();
