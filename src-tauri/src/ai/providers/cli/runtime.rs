@@ -33,7 +33,7 @@ const STDERR_CAP_BYTES: usize = 16 * 1024;
 const STDERR_DRAIN_GRACE: Duration = Duration::from_millis(100);
 
 /// Find a CLI binary by name. Search order:
-/// 1. `which::which(name)` — honours the inherited `PATH`.
+/// 1. The `PATH` that the child gets ([`crate::child_env::host_path`]).
 /// 2. A curated list of well-known install prefixes (Homebrew, cargo,
 ///    nvm latest, volta, npm-global, …). Picks the first that exists
 ///    AND is executable.
@@ -41,7 +41,8 @@ const STDERR_DRAIN_GRACE: Duration = Duration::from_millis(100);
 /// On failure, the error message lists every path we tried so the user
 /// can copy a hint into the bug report.
 pub fn resolve_binary(name: &str) -> Result<PathBuf, AiError> {
-    if let Ok(p) = which::which(name) {
+    let path = Some(crate::child_env::host_path()).filter(|p| !p.is_empty());
+    if let Ok(p) = which::which_in(name, path, std::env::current_dir().unwrap_or_default()) {
         return Ok(p);
     }
     let mut tried: Vec<String> = Vec::new();

@@ -162,11 +162,22 @@ fn write_autostart_entry(app: &AppHandle) -> Result<(), String> {
 /// Specification: a quoted argument, then the escapes of a string value.
 ///
 /// `None` for a path that an entry cannot hold, or that is not there or not ours
-/// at the next login: a relative one, and one in the mount of an AppImage, whose
-/// folder in `/tmp` any account can then create.
+/// at the next login: a relative one, one in the folder an AppImage is mounted
+/// at or unpacked to while it runs, and one in a folder that all accounts share.
 #[cfg(any(target_os = "linux", all(test, unix)))]
 fn exec_line(program: &std::path::Path) -> Option<String> {
-    if !program.is_absolute() || crate::child_env::in_mount(program) {
+    let unpacked = |c: std::path::Component| {
+        c.as_os_str()
+            .as_encoded_bytes()
+            .starts_with(b"appimage_extracted_")
+    };
+    if !program.is_absolute()
+        || crate::child_env::in_mount(program)
+        || program.components().any(unpacked)
+        || ["/tmp", "/var/tmp", "/dev/shm"]
+            .iter()
+            .any(|shared| program.starts_with(shared))
+    {
         return None;
     }
     let program = program
@@ -200,7 +211,11 @@ mod tests {
             (r"/a\b", Some(r#"Exec="/a\\\\b""#)),
             ("/100%/f", Some(r#"Exec="/100%%/f""#)),
             ("Memlore.AppImage", None),
-            ("/tmp/.mount_MemlorAbC/usr/bin/memlore", None),
+            ("/home/me/tmp/.mount_MemlorAbC/usr/bin/memlore", None),
+            ("/home/me/tmp/appimage_extracted_0a1b/usr/bin/memlore", None),
+            ("/tmp/Memlore.AppImage", None),
+            ("/var/tmp/Memlore.AppImage", None),
+            ("/dev/shm/Memlore.AppImage", None),
         ] {
             assert_eq!(
                 exec_line(std::path::Path::new(program)).as_deref(),

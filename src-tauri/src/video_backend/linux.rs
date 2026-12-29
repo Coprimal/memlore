@@ -150,9 +150,6 @@ pub(super) fn reset_availability() {
 }
 
 /// Does that slow first call in the background.
-//
-// TODO(later): in the AppImage this rewrites the user's shared GStreamer
-// registry at every start, see docs/LATER.md → "Linux plan — Phase 4 notes".
 pub(super) fn warm_up() {
     let started = std::thread::Builder::new()
         .name("video-warm-up".into())
@@ -218,8 +215,8 @@ fn encoder_opens(name: &str) -> bool {
 }
 
 /// Makes `<data_dir>/transcode-tmp`, empty and closed to other users. `/tmp` is
-/// neither: transcodes are unencrypted copies of journal videos, and one cut off
-/// by a crash would stay there.
+/// neither: transcodes and voice memos are unencrypted journal content, and one
+/// cut off by a crash would stay there.
 pub(super) fn prepare_temp_dir(data_dir: &Path) {
     use std::os::unix::fs::DirBuilderExt;
     let dir = data_dir.join("transcode-tmp");
@@ -229,7 +226,9 @@ pub(super) fn prepare_temp_dir(data_dir: &Path) {
         Ok(()) => {
             let _ = TEMP_DIR.set(dir);
         }
-        Err(e) => log::warn!("video: no compression, cannot make its temp folder: {e}"),
+        Err(e) => {
+            log::warn!("no video compression or voice memos, cannot make their temp folder: {e}")
+        }
     }
 }
 

@@ -165,8 +165,8 @@ pub(crate) fn warm_up(data_dir: &Path) {
     let _ = data_dir;
 }
 
-/// Makes the folder for transcode output ready, and deletes what an earlier run
-/// left in it. Call it once at startup, before the first transcode.
+/// Makes the folder of [`temp_dir`] ready, and deletes what an earlier run left
+/// in it. Call it once at startup, before the first transcode or voice memo.
 pub(crate) fn prepare_temp_dir(data_dir: &Path) {
     #[cfg(target_os = "linux")]
     linux::prepare_temp_dir(data_dir);
@@ -174,9 +174,10 @@ pub(crate) fn prepare_temp_dir(data_dir: &Path) {
     let _ = data_dir;
 }
 
-/// Where to write transcode output, or `None` when there is no safe place for
-/// it. The system's temp folder belongs to the user alone on macOS and Windows;
-/// on Linux it is `/tmp`, so the app's data folder has one.
+/// Where to write transcode output and recorded voice memos (`audio.rs`), or
+/// `None` when there is no safe place for them. The system's temp folder belongs
+/// to the user alone on macOS and Windows; on Linux it is `/tmp`, so the app's
+/// data folder has one.
 pub(crate) fn temp_dir() -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     {

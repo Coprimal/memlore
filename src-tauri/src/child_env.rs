@@ -60,6 +60,26 @@ pub(crate) fn host_path() -> String {
     std::env::var("PATH").unwrap_or_default()
 }
 
+/// `AppHandle::restart` on the main thread, but the new process gets the host's
+/// environment. With ours, it would also look for libraries in the mount of this
+/// process: once that is gone, any account can create the folder. Returns when
+/// this is no AppImage, or when it does not start; then use `restart`.
+#[cfg(target_os = "linux")]
+pub(crate) fn restart_appimage<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    use tauri::Manager;
+    let env = app.env();
+    let Some(appimage) = env.appimage.filter(|_| in_appimage()) else {
+        return;
+    };
+    app.cleanup_before_exit();
+    let mut cmd = Command::new(appimage);
+    use_host_env(&mut cmd);
+    match cmd.args(env.args_os.iter().skip(1)).spawn() {
+        Ok(_) => std::process::exit(0),
+        Err(e) => log::error!("restart: the AppImage did not start: {e}"),
+    }
+}
+
 /// Whether this process runs from the AppImage that `$APPDIR` and `$APPIMAGE`
 /// name. Any program started from an AppImage inherits both.
 #[cfg(target_os = "linux")]
