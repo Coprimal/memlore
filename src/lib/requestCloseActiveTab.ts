@@ -1,7 +1,14 @@
 import { useTabStore } from '../stores/tabStore'
 
-/** Custom event name: last open tab + close request → ask to quit the app. */
+/** Custom event name: ask the user to confirm quitting the app. */
 export const REQUEST_QUIT_EVENT = 'memlore:request-quit'
+
+/** Why the app asks: the last open tab is closing, or (macOS) the window is. */
+export type QuitReason = 'last-tab' | 'window'
+
+export function requestQuit(reason: QuitReason): void {
+  window.dispatchEvent(new CustomEvent(REQUEST_QUIT_EVENT, { detail: { reason } }))
+}
 
 /**
  * Close the active tab when more than one tab is open. When this is the last
@@ -26,5 +33,5 @@ export function requestCloseActiveTab(): void {
     closeTab(activeTabId)
     return
   }
-  window.dispatchEvent(new CustomEvent(REQUEST_QUIT_EVENT))
+  requestQuit('last-tab')
 }

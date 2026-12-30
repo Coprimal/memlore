@@ -136,7 +136,9 @@ release secrets.
 The existing gitignored `.ci/memlore.provisionprofile` ("Memlore Developer ID")
 is the local counterpart of `MACOS_PROVISION_PROFILE`. The script runs the same
 checks as the workflow: it must be a Developer ID profile
-(`ProvisionsAllDevices`) with at least 30 days of validity left. Scripts only
+(`ProvisionsAllDevices`) with at least 30 days of validity left, and it must
+list the certificate that signs the app (after a new Developer ID certificate,
+create a new profile; macOS refuses to start the app otherwise). Scripts only
 read it — they never overwrite or delete it. Renewing it means downloading a new
 Developer ID profile and replacing that file by hand.
 

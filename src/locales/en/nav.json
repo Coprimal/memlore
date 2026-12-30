@@ -111,6 +111,7 @@
     "quit_confirm": {
       "title": "Close Memlore?",
       "description": "This is the last open tab. Closing it will quit the app.",
+      "window_description": "Closing the window quits Memlore.",
       "confirm": "Quit"
     }
   },

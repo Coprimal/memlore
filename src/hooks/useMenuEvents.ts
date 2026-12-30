@@ -9,9 +9,10 @@ import { useSync } from './useSync'
 import { flushEditorsBeforeClose, flushTabSession } from './useTabSessionRestore'
 import { checkForUpdates } from './useUpdater'
 
-/** The macOS Quit runs no window close, so it stores the same things itself.
- *  If this never reaches `quitApp`, Rust quits on its own after a few seconds. */
-async function flushAndQuit(): Promise<void> {
+/** The macOS Quit (menu and confirm dialog) runs no window close, so it stores
+ *  the same things itself. If the menu's Quit never reaches `quitApp`, Rust
+ *  quits on its own after a few seconds. */
+export async function flushAndQuit(): Promise<void> {
   try {
     flushTabSession()
   } catch (e) {

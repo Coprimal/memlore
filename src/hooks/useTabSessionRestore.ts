@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { flushEditors } from '../lib/editorFlush'
+import { osTraits } from '../lib/platform'
+import { requestQuit } from '../lib/requestCloseActiveTab'
 import { useTabStore } from '../stores/tabStore'
 
 /** The longest a closing window waits for the editors; then it closes anyway. */
@@ -51,6 +53,9 @@ export async function flushEditorsBeforeClose(): Promise<void> {
  *
  * Close also stores the editors' debounced saves: Tauri destroys the window only
  * once the handler settles. The page events cannot wait for that.
+ *
+ * On macOS a close request only asks to quit: the window stays, and the confirm
+ * dialog's Quit stores everything itself (`flushAndQuit`).
  */
 export function useFlushTabSessionOnClose(): void {
   useEffect(() => {
@@ -58,7 +63,12 @@ export function useFlushTabSessionOnClose(): void {
     let unlistenClose: (() => void) | undefined
 
     void getCurrentWindow()
-      .onCloseRequested(async () => {
+      .onCloseRequested(async (event: { preventDefault: () => void }) => {
+        if (osTraits.windowChrome === 'overlay-traffic-lights') {
+          event.preventDefault()
+          requestQuit('window')
+          return
+        }
         flushTabSession()
         await flushEditorsBeforeClose()
       })
