@@ -48,11 +48,11 @@
 //! password change — this is a deliberate conservative choice, not a
 //! correctness requirement. Password remains the guaranteed fallback
 //! (`wrapped_key` is always rewritten by `change_password`), so this is never
-//! a lockout. The caller (see `commands::crypto::change_password`) MUST
+//! a lockout. The caller (see `memlore_engine::vault::password`) MUST
 //! invalidate the Keychain item + boot-file wrap on password change.
 //!
-//! The invalidation is exposed as two crate-internal helpers
-//! (`clear_biometric_setting`, `wipe_biometric_keychain`) rather than a
+//! The invalidation is exposed as two helpers (the engine's
+//! `clear_biometric_setting`, `wipe_biometric_keychain`) rather than a
 //! single combined call — callers that already hold the DB lock can flip the
 //! setting under the lock and defer the (potentially slow) Keychain wipe
 //! outside the critical section.
@@ -71,15 +71,11 @@ pub const KEYCHAIN_SERVICE: &str = crate::app_identity::KEYCHAIN_SERVICE;
 /// Account for the biometric-protected convenience Keychain item (Touch ID ACL).
 /// Only present in password-locked mode when the user opts in to biometric unlock.
 pub const KEYCHAIN_ACCOUNT: &str = "default";
+pub(crate) use memlore_engine::vault::biometric::sync_biometric_setting_for_unlock_method;
 /// Why an os_kek operation failed. macOS maps a dismissed Touch ID prompt to
 /// `Cancelled` (see the error mapping in `os_key_store`).
 pub(crate) use memlore_engine::vault::OsKekError;
 pub use memlore_engine::vault::BIOMETRIC_ENABLED_SETTING;
-// The settings helpers live in the engine; these re-exports keep the
-// `crypto.rs` call sites unchanged.
-pub(crate) use memlore_engine::vault::biometric::{
-    clear_biometric_setting, sync_biometric_setting_for_unlock_method,
-};
 
 /// Serializes the biometric enable / disable / unlock / post-rotation restore
 /// flows. As sync commands they ran on the main thread, one at a time; as
@@ -278,9 +274,9 @@ pub(crate) fn restore_biometric_keychain_after_rotation<R: tauri::Runtime>(
 /// Wipe the os_kek Keychain item — no DB access, safe to call without
 /// holding the app mutex. Without an OS key store this is a no-op. Idempotent: a
 /// missing item is not an error. Thin alias over `remove_os_kek` kept under
-/// its historical name because `commands::crypto` (change_password,
-/// recover_with_passphrase) already calls it paired with
-/// `clear_biometric_setting`.
+/// its historical name: the engine's `change_password` and
+/// `recover_with_passphrase` call it, through [`DesktopVaultHooks`], paired
+/// with `clear_biometric_setting`.
 pub(crate) fn wipe_biometric_keychain() -> Result<(), String> {
     #[cfg(test)]
     OS_KEK_WIPES.with(|wipes| wipes.set(wipes.get() + 1));

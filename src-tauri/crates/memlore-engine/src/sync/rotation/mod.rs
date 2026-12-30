@@ -33,10 +33,12 @@
 //! we would either lose the recovery property or be unable to re-key this
 //! device locally.
 
+pub mod account;
 pub mod commit;
 pub mod enumerate;
 pub mod publish;
 pub mod reencrypt;
+pub mod resume;
 pub mod rotate;
 
 use zeroize::Zeroizing;

@@ -871,6 +871,20 @@ mod tests {
     fn created_vault(
         hooks: &FakeKeystoreHooks,
     ) -> (TempDir, std::path::PathBuf, AppState, EncryptionKeyState) {
+        let (dir, db_path, state, key_state, _phrase) = created_vault_with_phrase(hooks);
+        (dir, db_path, state, key_state)
+    }
+
+    /// [`created_vault`] plus its recovery phrase.
+    fn created_vault_with_phrase(
+        hooks: &FakeKeystoreHooks,
+    ) -> (
+        TempDir,
+        std::path::PathBuf,
+        AppState,
+        EncryptionKeyState,
+        String,
+    ) {
         use crate::vault::{setup, startup};
 
         let dir = TempDir::new().unwrap();
@@ -903,7 +917,7 @@ mod tests {
             hooks,
         )
         .unwrap();
-        (dir, db_path, state, key_state)
+        (dir, db_path, state, key_state, handle.mnemonic.join(" "))
     }
 
     /// Lock as the app does (clear the keys), then start cold: the live
@@ -980,6 +994,51 @@ mod tests {
         assert_eq!(boot.os_kek_wrapped_master, None);
         assert_eq!(hooks.stored_key(), None);
         assert_eq!(setting(&state).as_deref(), Some("false"));
+    }
+
+    /// A password change asks the platform to wipe its keystore item. The
+    /// desktop tests cannot see that request: the command runs it on another
+    /// thread, and test builds have no OS key store.
+    #[test]
+    fn a_password_change_wipes_the_keystore_item() {
+        let hooks = FakeKeystoreHooks::default();
+        let (_dir, db_path, state, key_state) = created_vault(&hooks);
+        enable_biometric_unlock(&db_path, &state, &key_state, &hooks).unwrap();
+        assert!(hooks.stored_key().is_some());
+
+        crate::vault::password::change_password(
+            &db_path,
+            &state,
+            &key_state,
+            &Zeroizing::new(PASSWORD.to_string()),
+            &Zeroizing::new("another horse battery".to_string()),
+            &hooks,
+        )
+        .unwrap();
+
+        assert!(hooks.stored_key().is_none(), "the keystore item was kept");
+    }
+
+    /// A recovery with the phrase, on a locked vault, wipes it too.
+    #[test]
+    fn a_recovery_with_the_phrase_wipes_the_keystore_item() {
+        let hooks = FakeKeystoreHooks::default();
+        let (_dir, db_path, state, key_state, phrase) = created_vault_with_phrase(&hooks);
+        enable_biometric_unlock(&db_path, &state, &key_state, &hooks).unwrap();
+        lock_and_cold_start(&db_path, &state, &key_state, &hooks);
+        assert!(hooks.stored_key().is_some());
+
+        crate::vault::recover::recover_with_passphrase(
+            &db_path,
+            &state,
+            &key_state,
+            &Zeroizing::new(phrase),
+            &Zeroizing::new("another horse battery".to_string()),
+            &hooks,
+        )
+        .unwrap();
+
+        assert!(hooks.stored_key().is_none(), "the keystore item was kept");
     }
 
     /// The os_kek unlock opens only the T2 shape the password unlock opens
