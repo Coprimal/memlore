@@ -168,6 +168,15 @@ pub fn run() {
                     true,
                     None::<&str>,
                 )?;
+                // A plain item, not `PredefinedMenuItem::quit`: that one ends
+                // the app before the page can store unsaved text.
+                let quit_item = MenuItem::with_id(
+                    app,
+                    "quit",
+                    format!("Quit {app_name}"),
+                    true,
+                    Some("CmdOrCtrl+Q"),
+                )?;
                 let app_submenu = SubmenuBuilder::new(app, &app_name)
                     .item(&about_item)
                     .item(&check_updates_item)
@@ -180,7 +189,7 @@ pub fn run() {
                     .item(&PredefinedMenuItem::hide_others(app, None)?)
                     .item(&PredefinedMenuItem::show_all(app, None)?)
                     .separator()
-                    .item(&PredefinedMenuItem::quit(app, None)?)
+                    .item(&quit_item)
                     .build()?;
                 let edit_submenu = SubmenuBuilder::new(app, "Edit")
                     .item(&PredefinedMenuItem::undo(app, None)?)
@@ -569,6 +578,7 @@ pub fn run() {
                     log::warn!("Failed to emit menu:close-tab: {e}");
                 }
             }
+            "quit" => commands::quit::request_quit(app),
             _ => {}
         })
         .on_window_event(|window, event| {
@@ -1069,6 +1079,7 @@ pub fn run() {
             commands::updater::install_update,
             commands::updater::restart_app,
             commands::updater::app_version,
+            commands::quit::quit_app,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -1079,8 +1090,9 @@ pub fn run() {
             // idempotent. It deliberately does NOT need a runtime handle — it
             // signals the process group directly. (`Drop` on the manager is the
             // defensive backup; this hook is the primary app-exit path.)
-            // TODO(later): Cmd+Q on macOS emits only `Exit`, so neither call below
-            // runs then; see docs/LATER.md "Quit and uninstall cleanup".
+            // TODO(later): the Dock's Quit, logout and shutdown on macOS emit only
+            // `Exit`, so neither call below runs then; see docs/LATER.md "Quit and
+            // uninstall cleanup".
             if let tauri::RunEvent::ExitRequested { .. } = event {
                 if let Some(mgr) =
                     app.try_state::<std::sync::Arc<ai::on_device::server::LlamaServerManager>>()
@@ -1092,7 +1104,7 @@ pub fn run() {
                     mgr.stop_sync();
                 }
             }
-            // `Exit`, not `ExitRequested`: Cmd+Q on macOS emits only `Exit`.
+            // `Exit`, not `ExitRequested`: the Dock's Quit on macOS emits only `Exit`.
             if let tauri::RunEvent::Exit = event {
                 if let Some(queue) =
                     app.try_state::<std::sync::Arc<commands::compression::CompressionQueue>>()
