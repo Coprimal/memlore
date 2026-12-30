@@ -52,7 +52,12 @@ function SkinTile(props: { skin: Skin; selected: boolean; onPress: () => void })
       {/* Its own view: iOS draws a view's inner ring over what is in it. */}
       <View style={[styles.plate, props.selected && styles.plateSelected]} />
       <SkinPreview skin={props.skin} />
-      <Text numberOfLines={1} style={[styles.label, props.selected && styles.labelSelected]}>
+      <Text
+        numberOfLines={1}
+        adjustsFontSizeToFit
+        minimumFontScale={0.7}
+        style={[styles.label, props.selected && styles.labelSelected]}
+      >
         {t(`settings:appearance.design_system.${props.skin}.label`)}
       </Text>
       {props.selected ? (

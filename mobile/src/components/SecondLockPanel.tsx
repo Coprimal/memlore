@@ -237,8 +237,9 @@ function sheetProps(
         title: t('settings:security.second_lock.set_button'),
         description: t('settings:security.second_lock.description'),
         warning: t('settings:security.second_lock.no_recovery_warning'),
-        placeholder: t('settings:security.second_lock.new_placeholder', { count }),
-        confirmPlaceholder: t('settings:security.second_lock.confirm_placeholder'),
+        // Not the longer `new_placeholder`, which a narrow phone cuts: the title says which password.
+        placeholder: t('settings:security.second_lock.change_new_placeholder', { count }),
+        confirmPlaceholder: t('settings:security.second_lock.change_confirm_placeholder'),
         submitLabel: t('settings:security.second_lock.enable_button'),
         failedMessage: t('settings:security.second_lock.set_failed'),
         onSubmit: (password) => session.setPassword(password),
@@ -247,7 +248,7 @@ function sheetProps(
       return {
         title: t('settings:security.second_lock.change_button'),
         description: t('settings:security.second_lock.password_hint'),
-        currentPlaceholder: t('settings:security.second_lock.current_placeholder'),
+        currentPlaceholder: t('settings:security.password.current_placeholder'),
         placeholder: t('settings:security.second_lock.change_new_placeholder', { count }),
         confirmPlaceholder: t('settings:security.second_lock.change_confirm_placeholder'),
         submitLabel: t('settings:security.second_lock.update_button'),

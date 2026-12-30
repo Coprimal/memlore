@@ -257,7 +257,12 @@ export default function EntriesScreen() {
             onPress={() => setPickerOpen(true)}
             style={({ pressed }) => [styles.filter, pressed && styles.filterPressed]}
           >
-            <Text style={styles.filterLabel} numberOfLines={1}>
+            <Text
+              style={styles.filterLabel}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.6}
+            >
               {filterLabel}
             </Text>
             <FilterChevron />

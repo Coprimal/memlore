@@ -335,6 +335,8 @@ const CLEAN_PALETTE = {
     '--notice-danger': '#fde3e7',
     '--mood': '#ffeebf',
     '--star': '#bb7900',
+    '--swipe-favorite': 'var(--mood)',
+    '--swipe-favorite-ink': 'var(--star)',
     '--knob': '#ffffff',
     '--toggle-track': '#aebfd6',
     '--bar': '#f0f5fd',
@@ -380,6 +382,9 @@ const CLEAN_PALETTE = {
     '--notice-danger': '#3b2440',
     '--mood': '#2b3b56',
     '--star': '#f5b301',
+    // Full, where the light theme has its pale tint: that tint is a slate in dark, and looked off.
+    '--swipe-favorite': 'var(--star)',
+    '--swipe-favorite-ink': 'var(--disc-ink-dark)',
     '--knob': '#dbe6f7',
     '--toggle-track': '#3a4d69',
     '--bar': '#152030',
@@ -589,6 +594,9 @@ const RECIPES = {
   },
   clean: {
     ...RECIPE,
+    // The favourite under a swiped row.
+    swipeFavorite: 'var(--swipe-favorite)',
+    swipeFavoriteInk: 'var(--swipe-favorite-ink)',
     // Its icon squircles.
     hueAzure: 'var(--hue-azure)',
     hueViolet: 'var(--hue-violet)',
@@ -711,7 +719,7 @@ const SKIN_PAIRS = {
     symbols: [
       ...onDiscs('hueAzure', 'hueViolet', 'hueTeal', 'hueSlate'),
       // The favourite under a swiped row.
-      ['m.star', 'm.mood'],
+      ['m.swipeFavoriteInk', 'm.swipeFavorite'],
     ],
   },
   signature: {

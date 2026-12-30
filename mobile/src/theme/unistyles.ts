@@ -561,7 +561,7 @@ function cleanMaterial(t: CleanTokens, scheme: Scheme): Material {
     sheet: plain(m.sheet),
     bar: plain(m.bar),
     swipe: {
-      favorite: { base: plain(m.mood), ink: m.star },
+      favorite: { base: plain(m.swipeFavorite), ink: m.swipeFavoriteInk },
       trash: { base: controls.notice.danger, ink: c.dangerText },
     },
     discs: discs((hue) => ({ base: plain(fills[hue]), ink: m.discInk })),

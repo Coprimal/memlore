@@ -6,9 +6,10 @@
  * go first. EntryPlaceholder repeats the padding, the 17 px / 1.5 text and the
  * 1em between paragraphs: change both together. The bottom padding lets the last
  * line scroll clear of the fade above the attachment strip.
+ * TODO(later): the text does not follow Dynamic Type (docs/LATER.md "Mobile M8a — finishing notes").
  */
 export const EDITOR_CSS = `
-/* An unticked checkbox follows light and dark. */
+/* What the browser draws itself follows light and dark. */
 :root { color-scheme: light dark }
 body { margin: 0 }
 .memlore-editor {
@@ -48,7 +49,19 @@ body { margin: 0 }
 .ProseMirror ul[data-type='taskList'] { list-style: none; padding-inline-start: 0.25em }
 .ProseMirror ul[data-type='taskList'] > li { display: flex; align-items: baseline; gap: 0.5em }
 .ProseMirror ul[data-type='taskList'] > li > label { flex-shrink: 0 }
-.ProseMirror ul[data-type='taskList'] input { margin: 0; accent-color: var(--editor-accent) }
+/* Drawn here: the browser's unticked box is black in dark, a hole in the page. */
+.ProseMirror ul[data-type='taskList'] input {
+  appearance: none; box-sizing: border-box; position: relative; width: 1.1em; height: 1.1em; margin: 0;
+  font: inherit; vertical-align: -0.2em; border: 1.5px solid var(--editor-muted); border-radius: 0.3em;
+  background-color: var(--editor-code);
+}
+.ProseMirror ul[data-type='taskList'] input:checked {
+  border-color: var(--editor-accent); background-color: var(--editor-accent);
+}
+.ProseMirror ul[data-type='taskList'] input:checked::before {
+  content: ''; position: absolute; inset: 0; width: 0.25em; height: 0.5em; margin: auto;
+  border: solid var(--editor-tick); border-width: 0 2px 2px 0; translate: 0 -0.06em; rotate: 45deg;
+}
 .ProseMirror ul[data-type='taskList'] > li > div { flex: 1; min-width: 0 }
 .ProseMirror li[data-checked='true'] > div { color: var(--editor-muted); text-decoration: line-through }
 

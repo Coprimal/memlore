@@ -27,7 +27,14 @@ export function SheetHeader(props: {
   return (
     <View style={styles.header}>
       <View style={styles.side}>{props.left ? <HeaderButton button={props.left} /> : null}</View>
-      <Text accessibilityRole="header" style={styles.title} numberOfLines={1}>
+      <Text
+        accessibilityRole="header"
+        style={styles.title}
+        numberOfLines={1}
+        // A long title beside "Cancel" on a narrow phone.
+        adjustsFontSizeToFit
+        minimumFontScale={0.75}
+      >
         {props.title}
       </Text>
       <View style={[styles.side, styles.right]}>

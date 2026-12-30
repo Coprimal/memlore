@@ -306,7 +306,8 @@ function ResultRow(props: {
       style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
     >
       <View style={styles.rowBody}>
-        {/* No star or mood: the engine's search answer does not carry them. */}
+        {/* TODO(later): no star or mood here, the engine's search answer does not carry them
+            (docs/LATER.md "Mobile M8a — finishing notes"). */}
         <EntryRowTop when={dateFormat.format(result.entryDate * 1000)} journal={props.journal} />
         <Text style={styles.title} numberOfLines={1}>
           {title ? (

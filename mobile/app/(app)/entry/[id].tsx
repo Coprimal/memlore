@@ -14,6 +14,7 @@ import {
   Linking,
   Platform,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -59,6 +60,12 @@ const FIRST_PAINT_MS = 50;
 const TITLE_SAVE_DEBOUNCE_MS = 800;
 /** Leaving waits at most this long for the title and body saves. */
 const FLUSH_CAP_MS = 3000;
+/**
+ * With less than this above the keyboard (at the default text size), title, meta rows, strip and
+ * toolbar leave no line for the text: the meta rows then go while it is typed. The iPhone SE
+ * and mini, and larger text on the others.
+ */
+const WRITING_ROOM = 480;
 /** The DOM side only reports these; checked again before handing a URL to iOS. */
 const EXTERNAL_URL = /^(https?:|mailto:)/i;
 /** The engine's refusal to lock an entry in Trash (desktop `trashedEntryError.ts`). */
@@ -156,6 +163,7 @@ export default function EntryScreen() {
   const router = useRouter();
   const vault = useVault();
   const { theme } = useTheme();
+  const { fontScale } = useWindowDimensions();
   // The keyboard's frame is in window coordinates; this screen starts below the header.
   const headerHeight = useHeaderHeight();
   const session = useLockSession();
@@ -217,7 +225,9 @@ export default function EntryScreen() {
   const parkedRestore = useRef<PendingRestore | null>(null);
   // From `onFormatState`: the toolbar shows while `focused`.
   const [format, setFormat] = useState<FormatState | null>(null);
-  const [keyboardUp, setKeyboardUp] = useState(false);
+  // Its top edge in the window; null while it is down.
+  const [keyboardTop, setKeyboardTop] = useState<number | null>(null);
+  const keyboardUp = keyboardTop !== null;
   const [menu, setMenu] = useState<Menu | null>(null);
   // A tap on the placeholder: focus the editor once it is ready.
   const pendingFocus = useRef(false);
@@ -269,8 +279,10 @@ export default function EntryScreen() {
   // The strip shrinks to its compact tiles while the keyboard is up, whichever
   // field raised it (it stays: entry-attach-photo.yaml reads `attachment-0` there).
   useEffect(() => {
-    const show = Keyboard.addListener('keyboardWillShow', () => setKeyboardUp(true));
-    const hide = Keyboard.addListener('keyboardWillHide', () => setKeyboardUp(false));
+    const show = Keyboard.addListener('keyboardWillShow', (event) =>
+      setKeyboardTop(event.endCoordinates.screenY),
+    );
+    const hide = Keyboard.addListener('keyboardWillHide', () => setKeyboardTop(null));
     return () => {
       show.remove();
       hide.remove();
@@ -991,6 +1003,8 @@ export default function EntryScreen() {
 
   // Also during an attach: the picker can take the editor's focus.
   const toolbar = editable === true && format !== null && (format.focused || media.adding);
+  const cramped =
+    keyboardTop !== null && format?.focused === true && keyboardTop / fontScale < WRITING_ROOM;
 
   // One sheet for both: the read after a reveal swaps the content above it,
   // never the sliding sheet itself.
@@ -1039,10 +1053,16 @@ export default function EntryScreen() {
               editable={loaded && title !== null && editable !== false}
               placeholder={t('nav:media_gallery.untitled')}
               placeholderTextColor={theme.colors.fgMuted}
+              // The caret's colour, as in the body.
+              selectionColor={theme.colors.accent}
               returnKeyType="done"
             />
             {/* Not `disabled`, which dims: this usually lasts a few frames. */}
-            <View pointerEvents={loaded ? 'auto' : 'none'} accessibilityElementsHidden={!loaded}>
+            <View
+              pointerEvents={loaded ? 'auto' : 'none'}
+              accessibilityElementsHidden={!loaded}
+              style={cramped && styles.folded}
+            >
               <EntryMeta meta={actions.meta} actions={{ ...actions, move }} />
             </View>
             <View style={styles.editor}>
@@ -1063,7 +1083,11 @@ export default function EntryScreen() {
                   editorTheme={editorTheme}
                   openMedia={openMedia}
                   readOnly={false}
-                  dom={{ style: { flex: 1 }, hideKeyboardAccessoryView: true }}
+                  dom={{
+                    // The colour makes WebKit draw a light scroll bar on a dark page.
+                    style: { flex: 1, backgroundColor: editorTheme.page },
+                    hideKeyboardAccessoryView: true,
+                  }}
                 />
               ) : null}
               {overlay ? (
@@ -1079,6 +1103,7 @@ export default function EntryScreen() {
                   }}
                 />
               ) : null}
+              <View pointerEvents="none" style={styles.fade} />
             </View>
             <AttachmentStrip
               media={media.media}
@@ -1127,7 +1152,21 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.layout.gutter,
     color: theme.colors.fg,
   },
+  // Not unmounted: its sheets and their choices are in it.
+  folded: {
+    display: 'none',
+  },
   editor: {
     flex: 1,
+  },
+  // Text scrolls out softly under the meta rows. As high as the editor's own top padding, so
+  // it lies over nothing at rest.
+  fade: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: theme.space(3),
+    experimental_backgroundImage: `linear-gradient(180deg, ${theme.colors.paper} 0%, ${theme.colors.paper}00 100%)`,
   },
 }));

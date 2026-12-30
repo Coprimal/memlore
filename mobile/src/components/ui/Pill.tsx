@@ -53,7 +53,13 @@ export function Pill(props: {
       faceStyle={[styles.face, props.fill && styles.faceFill]}
     >
       {props.leading}
-      <Text style={[styles.label, { color }]} numberOfLines={1}>
+      <Text
+        style={[styles.label, { color }]}
+        numberOfLines={1}
+        // Three moods share a narrow phone's line; "Không ổn" was cut there.
+        adjustsFontSizeToFit={props.fill}
+        minimumFontScale={0.75}
+      >
         {props.label}
       </Text>
       {props.symbol ? <SymbolView name={props.symbol} tintColor={color} size={12} /> : null}

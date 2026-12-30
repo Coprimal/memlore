@@ -4,6 +4,7 @@ import {
   ScrollView,
   type ScrollViewInstance,
   type ScrollViewProps,
+  TextInput,
   View,
   type ViewInstance,
 } from 'react-native';
@@ -13,8 +14,28 @@ import { ErrorText } from '@/src/components/ErrorText';
 import { useReduceMotion } from '@/src/hooks/useReduceMotion';
 import { useTheme } from '@/src/hooks/useTheme';
 
-/** Scrolls the form up by some points. */
-const ScrollUp = createContext<(by: number) => void>(() => {});
+/** What a form asks of the scroll view it is in. */
+type FormScroller = {
+  /** By some points. */
+  scrollUp: (by: number) => void;
+  /** In the window. */
+  measureTop: (onTop: (y: number) => void) => void;
+  /** iOS itself keeps the focused field above the keyboard. */
+  followsKeyboard: boolean;
+};
+
+const Scroller = createContext<FormScroller>({
+  scrollUp: () => {},
+  measureTop: () => {},
+  followsKeyboard: true,
+});
+
+/** Runs `reveal` now if the keyboard is up, and each time it has come up. */
+function onKeyboardShown(reveal: () => void): () => void {
+  reveal();
+  const subscription = Keyboard.addListener('keyboardDidShow', reveal);
+  return () => subscription.remove();
+}
 
 /**
  * A full screen with a form (vault, onboarding). The form hangs from the top
@@ -50,9 +71,11 @@ export function FormScroll({
   const scroll = useRef<ScrollViewInstance>(null);
   const offset = useRef(0);
 
-  function scrollUp(by: number) {
-    scroll.current?.scrollTo({ y: offset.current + by, animated: !reduceMotion });
-  }
+  const scroller: FormScroller = {
+    scrollUp: (by) => scroll.current?.scrollTo({ y: offset.current + by, animated: !reduceMotion }),
+    measureTop: (onTop) => scroll.current?.measureInWindow((_x, y) => onTop(y)),
+    followsKeyboard: props.automaticallyAdjustKeyboardInsets === true,
+  };
 
   return (
     <ScrollView
@@ -64,9 +87,44 @@ export function FormScroll({
         offset.current = event.nativeEvent.contentOffset.y;
       }}
     >
-      <ScrollUp.Provider value={scrollUp}>{children}</ScrollUp.Provider>
+      <Scroller.Provider value={scroller}>{children}</Scroller.Provider>
     </ScrollView>
   );
+}
+
+/**
+ * For a sheet's form on a small phone, where the keyboard covers its lower fields and its
+ * button: put what this returns on the form's view. A field that takes the focus
+ * scrolls the form up until its end shows, or only until the field does when the form is too
+ * high for both.
+ */
+export function useFormReveal() {
+  const { theme } = useTheme();
+  const { scrollUp, measureTop, followsKeyboard } = useContext(Scroller);
+  const form = useRef<ViewInstance>(null);
+
+  function reveal() {
+    const keyboard = Keyboard.metrics();
+    const field = TextInput.State.currentlyFocusedInput();
+    if (followsKeyboard || !keyboard || !field) return;
+    const room = theme.space(2);
+    form.current?.measureInWindow((_x, y, _width, height) => {
+      const hidden = y + height + room - keyboard.screenY;
+      if (hidden <= 0) return;
+      field.measureInWindow((_fieldX, fieldY, _fieldWidth, fieldHeight) => {
+        measureTop((top) => {
+          const fits = hidden <= fieldY - room - top;
+          const by = fits ? hidden : fieldY + fieldHeight + room - keyboard.screenY;
+          if (by > 0) scrollUp(by);
+        });
+      });
+    });
+  }
+  const latest = useRef(reveal);
+  latest.current = reveal;
+  useEffect(() => onKeyboardShown(() => latest.current()), []);
+
+  return { ref: form, onFocus: reveal };
 }
 
 /**
@@ -76,23 +134,20 @@ export function FormScroll({
  */
 export function FormError({ message }: { message: string | null }) {
   const { theme } = useTheme();
-  const scrollUp = useContext(ScrollUp);
+  const { scrollUp } = useContext(Scroller);
   const box = useRef<ViewInstance>(null);
 
   useEffect(() => {
     if (!message) return;
-    function reveal() {
+    // The keyboard may also come up after the error.
+    return onKeyboardShown(() => {
       const keyboard = Keyboard.metrics();
       if (!keyboard) return;
       box.current?.measureInWindow((_x, y, _width, height) => {
         const hidden = y + height + theme.space(2) - keyboard.screenY;
         if (hidden > 0) scrollUp(hidden);
       });
-    }
-    reveal();
-    // The keyboard may also come up after the error.
-    const subscription = Keyboard.addListener('keyboardDidShow', reveal);
-    return () => subscription.remove();
+    });
   }, [message]);
 
   if (!message) return null;

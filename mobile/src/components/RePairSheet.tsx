@@ -127,7 +127,7 @@ export function RePairSheet(props: { visible: boolean; onClose: () => void }) {
         <Text style={styles.label}>{t('force_re_pair.new_password_label')}</Text>
         <PasswordInput
           testID="re-pair-password"
-          placeholder={t('force_re_pair.new_password_placeholder')}
+          placeholder={t('settings:security.password.new_placeholder', { count: MIN_PASSWORD_LEN })}
           value={password}
           onChangeText={setPassword}
         />

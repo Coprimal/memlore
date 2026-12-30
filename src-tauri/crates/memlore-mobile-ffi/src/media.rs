@@ -1254,20 +1254,28 @@ pub(crate) mod tests {
     }
 
     /// The list asks for the thumbnails of many entries at once: an entry it
-    /// does not show readably (locked while hidden or covered, invisible with
-    /// its vault closed) and an unknown id yield no row, never a media id and
-    /// never an error for the others.
+    /// does not show readably (locked itself or by its journal while hidden or
+    /// covered, invisible with its vault closed, trashed) and an unknown id
+    /// yield no row, never a media id and never an error for the others.
     #[test]
     fn entry_thumbs_leaves_out_every_entry_the_list_does_not_show_readably() {
         let (dir, engine) = unlocked_engine();
         let add = |title: &str| entry_with_media(&engine, title, &dir.path().join(title));
         let listed = add("listed");
         let locked = add("locked");
+        let in_locked_journal = add("in locked journal");
         let invisible = add("invisible");
+        let trashed = add("trashed");
+        let locked_journal = engine.create_journal("Locked".to_string()).unwrap().id;
+        engine
+            .move_entry(in_locked_journal.0.clone(), locked_journal.clone())
+            .unwrap();
+        engine.trash_entry(trashed.0.clone()).unwrap();
         engine
             .set_second_lock_password(SECOND_LOCK_PASSWORD.to_string())
             .unwrap();
         engine.set_entry_locked(locked.0.clone(), true).unwrap();
+        engine.set_journal_locked(locked_journal, true).unwrap();
         engine
             .open_invisible_vault("vault-a-pw".to_string())
             .unwrap();
@@ -1276,7 +1284,14 @@ pub(crate) mod tests {
             .unwrap();
 
         let thumbs = || -> Vec<(String, String)> {
-            let ids = [&locked.0, &invisible.0, "no-such-entry", &listed.0];
+            let ids = [
+                &locked.0,
+                &in_locked_journal.0,
+                &invisible.0,
+                &trashed.0,
+                "no-such-entry",
+                &listed.0,
+            ];
             engine
                 .entry_thumbs(ids.map(str::to_string).to_vec())
                 .unwrap()
@@ -1286,7 +1301,12 @@ pub(crate) mod tests {
         };
         assert_eq!(
             thumbs(),
-            [locked.clone(), invisible.clone(), listed.clone()],
+            [
+                locked.clone(),
+                in_locked_journal.clone(),
+                invisible.clone(),
+                listed.clone()
+            ],
             "revealed, vault open"
         );
 
@@ -1315,6 +1335,49 @@ pub(crate) mod tests {
             engine.entry_thumbs(vec![listed.0]),
             Err(MemloreError::Locked)
         ));
+    }
+
+    /// The media ids `get_entry` places for `entry` once its document shows `ids`.
+    fn placed(engine: &MemloreEngine, entry: &str, ids: &[&str]) -> Vec<String> {
+        let nodes: Vec<_> = ids.iter().map(|id| (*id, "image")).collect();
+        save_body_with_media(engine, entry, &nodes);
+        let read = engine.get_entry(entry.to_string()).unwrap();
+        read.inline_media.into_iter().map(|m| m.media_id).collect()
+    }
+
+    /// A synced document can name any media id: `get_entry` gives the size and
+    /// the thumbnail path of the entry's own media only, never those of another
+    /// entry's, locked or not.
+    #[test]
+    fn inline_media_leaves_out_another_entrys_media() {
+        let (dir, engine) = unlocked_engine();
+        let add = |title: &str| entry_with_media(&engine, title, &dir.path().join(title));
+        let (entry, own) = add("own");
+        let (other, foreign) = add("other");
+        engine
+            .set_second_lock_password(SECOND_LOCK_PASSWORD.to_string())
+            .unwrap();
+        engine.set_entry_locked(other, true).unwrap();
+        for state in ["revealed", "locked"] {
+            assert_eq!(
+                placed(&engine, &entry, &[&foreign, &own, &foreign]),
+                [own.as_str()],
+                "{state}"
+            );
+            engine.lock_second_lock();
+        }
+    }
+
+    /// A synced document can repeat one id any number of times: `get_entry`
+    /// places the first 200.
+    #[test]
+    fn inline_media_are_capped() {
+        let (dir, engine) = unlocked_engine();
+        let (entry, own) = entry_with_media(&engine, "own", &dir.path().join("own"));
+        assert_eq!(
+            placed(&engine, &entry, &vec![own.as_str(); 5000]),
+            vec![own.as_str(); 200]
+        );
     }
 
     /// A 6 x 4 PNG.

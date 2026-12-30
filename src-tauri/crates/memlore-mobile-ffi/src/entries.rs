@@ -5,6 +5,8 @@
 //! Covered lists them redacted by the engine (no title, preview or other
 //! content), Revealed shows them.
 
+use std::collections::HashMap;
+use std::panic::catch_unwind;
 use std::path::Path;
 
 use memlore_engine::db::{self, EntrySort, EntryTimeRange, LockFilter};
@@ -358,9 +360,14 @@ fn journal_page(
     .map_err(|e| io(e.to_string()))
 }
 
-/// The entry's own inline media that its document shows, in its order. The
-/// document is read only when the entry has some. Call it behind the entry's
-/// gate.
+/// The most inline media [`MemloreEngine::get_entry`] places: a synced
+/// document can repeat one id any number of times.
+const MAX_INLINE_MEDIA: usize = 200;
+
+/// The entry's own inline media that its document shows, in its order (the
+/// first [`MAX_INLINE_MEDIA`]). The document is read only when the entry has
+/// some; one that does not decode, even by a panic (a peer may have written
+/// it), shows none. Call it behind the entry's gate.
 fn inline_media(
     conn: &rusqlite::Connection,
     entry_id: &str,
@@ -371,27 +378,39 @@ fn inline_media(
         return Ok(Vec::new());
     }
     let doc = db::get_entry_content(conn, entry_id).map_err(|e| io(e.to_string()))?;
-    let slots = doc
-        .as_deref()
-        .and_then(extract_structure_dump)
-        .map(|dump| media_slots(&dump))
-        .unwrap_or_default();
+    // Under the DB lock: an unwind out of here would poison it.
+    let slots = catch_unwind(|| {
+        doc.as_deref()
+            .and_then(extract_structure_dump)
+            .map(|dump| media_slots(&dump))
+            .unwrap_or_default()
+    })
+    .unwrap_or_else(|_| {
+        log::error!("get_entry: reading an entry's inline media panicked");
+        Vec::new()
+    });
+    // One look at the disk per media item, however often the document shows it.
+    let own: HashMap<String, db::Media> = media
+        .into_iter()
+        .map(|mut m| {
+            m.thumbnail_path = m.thumbnail_path.filter(|p| Path::new(p).is_file());
+            (m.id.clone(), m)
+        })
+        .collect();
     Ok(slots
         .into_iter()
         .filter_map(|slot| {
-            let item = media.iter().find(|m| m.id == slot.media_id)?;
+            let item = own.get(&slot.media_id)?;
             Some(InlineMediaFfi {
                 media_id: slot.media_id,
                 node: slot.node,
                 line: slot.line,
                 width: item.width,
                 height: item.height,
-                thumbnail_path: item
-                    .thumbnail_path
-                    .clone()
-                    .filter(|p| Path::new(p).is_file()),
+                thumbnail_path: item.thumbnail_path.clone(),
             })
         })
+        .take(MAX_INLINE_MEDIA)
         .collect())
 }
 

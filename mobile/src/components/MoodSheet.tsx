@@ -46,6 +46,8 @@ export function MoodSheet(props: {
               </Text>
               <Text
                 numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.7}
                 style={[styles.label, { color: theme.material.slab[slab].label }]}
               >
                 {t(`editor:emotion.${emotion}`)}

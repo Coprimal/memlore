@@ -297,7 +297,7 @@ function VersionPreview(props: {
               {...props.editorMedia}
               editorTheme={editorTheme}
               readOnly
-              dom={{ style: { flex: 1 } }}
+              dom={{ style: { flex: 1, backgroundColor: editorTheme.page } }}
             />
           ) : null}
           {!ready && !failed && version ? (

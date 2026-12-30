@@ -2193,8 +2193,8 @@ mod tests {
     /// The Journals tab's count is what the Entries tab lists for that
     /// journal: locked entries only while shown (Covered or Revealed, and not
     /// Revealed any more once the verifier is gone), invisible ones only while
-    /// their vault is open, trashed ones never. A journal the list refuses is
-    /// refused the same way.
+    /// their vault is open, trashed ones never. A journal the list refuses
+    /// (locked, invisible, unknown) is refused the same way.
     #[test]
     fn listed_entry_count_follows_the_lists_view() {
         let (_dir, engine) = unlocked_engine();
@@ -2204,6 +2204,13 @@ mod tests {
             .open_invisible_vault(VAULT_A_PASSWORD.to_string())
             .unwrap();
         engine.set_entry_invisible(secret, true).unwrap();
+        let hidden_journal = engine.create_journal("Hidden".to_string()).unwrap().id;
+        engine
+            .create_entry("In hidden".to_string(), Some(hidden_journal.clone()))
+            .unwrap();
+        engine
+            .set_journal_invisible(hidden_journal.clone(), true)
+            .unwrap();
         let expect = |count: u64, state: &str| {
             assert_eq!(
                 engine.listed_entry_count(f.home.clone()).unwrap(),
@@ -2225,8 +2232,17 @@ mod tests {
         };
 
         expect(2, "Hidden, vault open");
+        assert_eq!(
+            engine.listed_entry_count(hidden_journal.clone()).unwrap(),
+            1,
+            "vault open: the invisible journal"
+        );
         engine.close_invisible_vault();
         expect(1, "Hidden, vault closed");
+        assert!(matches!(
+            refusal(&hidden_journal),
+            Some(MemloreError::NotFound)
+        ));
         assert!(matches!(
             refusal(&f.locked_journal),
             Some(MemloreError::NotFound)
@@ -2239,6 +2255,10 @@ mod tests {
         )
         .unwrap();
         expect(2, "Covered");
+        assert!(matches!(
+            refusal(&hidden_journal),
+            Some(MemloreError::NotFound)
+        ));
         assert!(matches!(
             refusal(&f.locked_journal),
             Some(MemloreError::SecondLockRequired)

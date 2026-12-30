@@ -15,6 +15,7 @@ export function useEditorTheme(): EditorTheme {
     link: colors.accentText,
     selection: colors.editorSelection,
     accent: colors.accent,
+    tick: colors.fgInverse,
     highlight: colors.editorHighlight,
     quoteBar: colors.borderStrong,
     quoteText: colors.fgSecondary,

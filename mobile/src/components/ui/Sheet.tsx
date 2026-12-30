@@ -115,7 +115,8 @@ function SheetFrame(props: Props & { slides: boolean }) {
     onDeactivate: (event) => {
       'worklet';
       const velocity = event.velocityY;
-      if (event.translationY + velocity * THROW > cardHeight.get() / 2) {
+      // Canceled: the system took the touch (a call, Notification Centre), nobody let go.
+      if (!event.canceled && event.translationY + velocity * THROW > cardHeight.get() / 2) {
         // On down with the finger's speed, while the system fades the rest.
         if (slides) drag.set(withSpring(height, { ...SETTLE, velocity }));
         scheduleOnRN(onClose);

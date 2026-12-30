@@ -112,18 +112,20 @@ export type EditorTheme = {
   fontFamily: string
   headingFontFamily: string
   text: string
-  /** List markers and done tasks. */
+  /** List markers, done tasks and the edge of an unticked checkbox. */
   muted: string
   /** Behind the text. */
   page: string
   link: string
   selection: string
-  /** The caret and the checkboxes. */
+  /** The caret and a ticked checkbox. */
   accent: string
+  /** The tick on `accent`. */
+  tick: string
   highlight: string
   quoteBar: string
   quoteText: string
-  /** Behind inline code, code blocks and table headers. */
+  /** Behind inline code, code blocks and table headers, and in an unticked checkbox. */
   code: string
   /** Horizontal rules, and the borders of code blocks and tables. */
   rule: string
@@ -462,7 +464,13 @@ export default function EntryEditorDom({
       className="memlore-editor"
       style={{ ...editorVariables(editorTheme), ...(mediaTheme && mediaVariables(mediaTheme)) }}
     >
-      <style>{fontFaceCss(editorTheme.fontFamily) + EDITOR_CSS + MEDIA_CSS}</style>
+      <style>
+        {/* Below a short text too, where an opaque WebView shows the system's grey in dark. */}
+        {`body { background-color: ${editorTheme.page} }` +
+          fontFaceCss(editorTheme.fontFamily) +
+          EDITOR_CSS +
+          MEDIA_CSS}
+      </style>
       {mode === 'unsafe' ? (
         <p data-testid="editor-read-only-fallback">
           This entry opens read-only on mobile.
@@ -484,6 +492,7 @@ function editorVariables(theme: EditorTheme): CSSProperties {
     '--editor-link': theme.link,
     '--editor-selection': theme.selection,
     '--editor-accent': theme.accent,
+    '--editor-tick': theme.tick,
     '--editor-highlight': theme.highlight,
     '--editor-quote-bar': theme.quoteBar,
     '--editor-quote-text': theme.quoteText,

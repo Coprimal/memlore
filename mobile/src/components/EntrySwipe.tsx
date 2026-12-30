@@ -54,6 +54,8 @@ export function EntrySwipe(props: {
   // Past the full swipe now; and it was felt in this drag, however often it is crossed.
   const armed = useRef(false);
   const felt = useRef(false);
+  // This drag began with the trash open: it can only close the row, however far it goes.
+  const closing = useSharedValue(false);
 
   function arm(past: boolean) {
     armed.current = past;
@@ -62,8 +64,9 @@ export function EntrySwipe(props: {
     tapLight();
   }
 
-  function startDrag() {
+  function startDrag(fromTrash: boolean) {
     felt.current = false;
+    closing.set(fromTrash);
   }
 
   function willOpen(direction: SwipeDirection) {
@@ -86,8 +89,9 @@ export function EntrySwipe(props: {
       dragOffsetFromRight={-DRAG_OFFSET}
       // There is nothing past the trash action.
       overshootRight={false}
-      onSwipeableOpenStartDrag={startDrag}
-      onSwipeableCloseStartDrag={startDrag}
+      onSwipeableOpenStartDrag={() => startDrag(false)}
+      // To the right, so off the trash.
+      onSwipeableCloseStartDrag={(direction) => startDrag(direction === SwipeDirection.RIGHT)}
       onSwipeableWillOpen={willOpen}
       onSwipeableWillClose={() => setOpen(null)}
       containerStyle={[layers.row, props.style]}
@@ -101,6 +105,7 @@ export function EntrySwipe(props: {
           translation={translation}
           rowWidth={rowWidth}
           open={open === 'favorite'}
+          closing={closing}
           onArm={arm}
           onPress={() => {
             tapLight();
@@ -119,6 +124,7 @@ export function EntrySwipe(props: {
           translation={translation}
           rowWidth={rowWidth}
           open={open === 'trash'}
+          closing={closing}
           onPress={props.onTrash}
         />
       )}
@@ -141,19 +147,21 @@ function Action(props: {
   translation: SharedValue<number>;
   rowWidth: number;
   open: boolean;
+  /** This drag cannot arm. */
+  closing: SharedValue<boolean>;
   /** Called when the drag goes past the full swipe, and when it comes back. */
   onArm?: (past: boolean) => void;
   onPress: () => void;
 }) {
   const { theme } = useTheme();
-  const { translation, rowWidth, onArm } = props;
+  const { translation, rowWidth, closing, onArm } = props;
   const { gap, swipe: size } = theme.layout;
   const sign = props.side === 'left' ? 1 : -1;
   const full = rowWidth * FULL_SWIPE;
   const pop = useSharedValue(1);
 
   useAnimatedReaction(
-    () => onArm !== undefined && translation.get() >= full,
+    () => onArm !== undefined && !closing.get() && translation.get() >= full,
     (past, before) => {
       if (onArm === undefined || past === (before ?? false)) return;
       pop.set(withSpring(past ? 1.3 : 1, POP));
