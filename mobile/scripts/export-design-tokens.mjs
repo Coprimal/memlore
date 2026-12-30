@@ -134,7 +134,7 @@ const CLAY_PALETTE = {
   ...CLAY_HUES,
   '--color-app': '#29213f',
   // The top of a header, which goes down to the page.
-  '--page-top': '#4f1b61',
+  '--page-top': '#0c0a12',
   '--color-panel-1': '#29213f',
   '--color-panel-2': '#302748',
   '--color-panel-3': '#3f3559',
@@ -162,9 +162,10 @@ const CLAY_PALETTE = {
   '--color-border-strong': 'rgb(214 204 255 / 0.3)',
   // The accent: the primary slab, its sweep, its lip and its ink; then text, washes, focus.
   // `--cta-face` is the middle of the sweep, where one colour is needed.
-  '--cta-face': '#c69df5',
-  '--grad-accent-fill': 'linear-gradient(120deg, #ac9dff, #e69ee9)',
-  '--cta-lip': '#8c65c8',
+  '--cta-face': '#b4a2ff',
+  // One lilac at both ends: a sweep of it would be a violet gradient, which the phone does not use.
+  '--grad-accent-fill': 'linear-gradient(120deg, #b4a2ff, #b4a2ff)',
+  '--cta-lip': '#8570e0',
   '--cta-ink': '#1b1338',
   '--color-accent': 'var(--cta-face)',
   '--color-accent-fill': 'var(--cta-face)',
@@ -240,13 +241,13 @@ const CLEAN_HUES = {
   '--color-danger': '#ff5f55',
 }
 /**
- * Clean, "graphite": cool dark greys and one blue, which goes to indigo on what is primary. Nothing
+ * Clean, "graphite": cool dark greys and one blue, from a light one to a deeper one on what is primary. Nothing
  * is cast, lit or drawn around. The same tokens as Clay's, less what only a slab has.
  */
 const CLEAN_PALETTE = {
   ...CLEAN_HUES,
   '--color-app': '#202630',
-  '--page-top': '#0d3360',
+  '--page-top': '#07090c',
   '--color-panel-1': '#202630',
   '--color-panel-2': '#262c37',
   '--color-panel-3': '#353b46',
@@ -264,8 +265,8 @@ const CLEAN_PALETTE = {
   '--color-fg-inverse': 'var(--cta-ink)',
   '--color-border-default': '#484e5a',
   '--color-border-strong': '#656c79',
-  '--cta-face': '#69a5fb',
-  '--grad-accent-fill': 'linear-gradient(120deg, #46b5f9, #8a9af2)',
+  '--cta-face': '#59b7fc',
+  '--grad-accent-fill': 'linear-gradient(120deg, #6cc6ff, #46a8f9)',
   '--cta-ink': '#0b1730',
   '--color-accent': 'var(--cta-face)',
   '--color-accent-fill': 'var(--cta-face)',
@@ -325,13 +326,14 @@ const SIGNATURE_HUES = {
   '--color-danger': '#ff5c7a',
 }
 /**
- * Signature, "aurora": a night blue, cards afloat on it in a faint glow, and a sweep from blue to
- * violet on what is primary or chosen.
+ * Signature, "aurora": a night blue, cards afloat on it in a faint glow, and a sweep of one blue,
+ * light to deeper, on what is primary or chosen. No sweep goes to violet or pink (user, 2026-12-30),
+ * and `--page-top`, where a header or a form begins, is near black in every skin.
  */
 const SIGNATURE_PALETTE = {
   ...SIGNATURE_HUES,
   '--color-app': '#1b2348',
-  '--page-top': '#3e1881',
+  '--page-top': '#060814',
   '--color-panel-1': '#1b2348',
   '--color-panel-2': '#212a51',
   '--color-panel-3': '#303d6e',
@@ -350,8 +352,8 @@ const SIGNATURE_PALETTE = {
   // A card's lower end, a little deeper and bluer than its top.
   '--card-end': '#313768',
   '--card-hi': 'rgb(157 180 255 / 0.12)',
-  '--cta-face': '#9798f9',
-  '--grad-accent-fill': 'linear-gradient(120deg, #73a2fb, #bd8cfa)',
+  '--cta-face': '#84aafc',
+  '--grad-accent-fill': 'linear-gradient(120deg, #8fb6ff, #7ea3f9)',
   '--cta-ink': '#120f33',
   '--color-accent': 'var(--cta-face)',
   '--color-accent-fill': 'var(--cta-face)',
@@ -421,7 +423,7 @@ const ONYX_HUES = {
 const ONYX_PALETTE = {
   ...ONYX_HUES,
   '--color-app': '#252527',
-  '--page-top': '#323239',
+  '--page-top': '#0a0a0b',
   '--color-panel-1': '#252527',
   '--color-panel-2': '#2c2c2e',
   '--color-panel-3': '#3a3b3e',

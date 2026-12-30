@@ -541,8 +541,8 @@ function flatControls(
 }
 
 /**
- * Signature, "aurora": cards that float over a night blue in a faint glow, and the sweep from blue
- * to violet on what is primary or chosen, which lights up what is under it.
+ * Signature, "aurora": cards that float over a night blue in a faint glow, and a sweep of one blue
+ * on what is primary or chosen, which lights up what is under it.
  */
 function signatureMaterial(t: SignatureTokens): Material {
   const { colors: c, material: m } = t;
@@ -594,7 +594,7 @@ function signatureMaterial(t: SignatureTokens): Material {
   };
 }
 
-/** Clean, "graphite": groups in cool dark greys, one blue that goes to indigo; nothing is cast, and no edge is lit. */
+/** Clean, "graphite": groups in cool dark greys, one blue from light to deeper; nothing is cast, and no edge is lit. */
 function cleanMaterial(t: CleanTokens): Material {
   const { colors: c, material: m } = t;
   const accent = { ...sweep(m), boxShadow: [] };
