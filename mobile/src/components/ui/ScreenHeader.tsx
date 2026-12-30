@@ -37,6 +37,7 @@ const styles = StyleSheet.create((theme, rt) => ({
     paddingBottom: theme.space(2),
     paddingHorizontal: theme.layout.gutter,
     backgroundColor: theme.colors.page,
+    experimental_backgroundImage: theme.material.headerWash,
     // Over the list under it, which would cut the shadow of the buttons.
     zIndex: 1,
   },

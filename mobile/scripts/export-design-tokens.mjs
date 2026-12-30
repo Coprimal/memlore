@@ -21,7 +21,7 @@
 //
 // The colours of the four skins are mobile's own (PALETTES): the desktop's are warm
 // paper, greys and outlines, and the phone has four dark looks that separate by fill and
-// space (2026-12-30: "night candy", "graphite", "aurora", "pearl on black"). Radii and fonts
+// space (2026-12-30: "plum dusk", "graphite", "aurora", "pearl on graphite"). Radii and fonts
 // still are the desktop's. Onyx is only the phone's: what is
 // not a colour of its palette (radii, fonts) is Signature's, and its type is in
 // mobile/src/theme/unistyles.ts.
@@ -93,14 +93,23 @@ const FONTS = {
   mono: '--font-mono',
 }
 
-/** Clay's candies: a disc under a dark symbol, and a journal's colour when it has none of its own. */
+/**
+ * Clay's candies: a disc under a dark symbol, from its top left to its bottom right (`-end`), and a
+ * journal's colour when it has none of its own.
+ */
 const CLAY_HUES = {
   '--hue-lilac': '#b4a2ff',
+  '--hue-lilac-end': '#e09bf0',
   '--hue-mint': '#6fe3b4',
+  '--hue-mint-end': '#62cfe0',
   '--hue-peach': '#ffb085',
+  '--hue-peach-end': '#ff94a8',
   '--hue-pink': '#ff94c2',
+  '--hue-pink-end': '#d99bff',
   '--hue-sky': '#7cc4ff',
+  '--hue-sky-end': '#9aa8ff',
   '--hue-butter': '#ffd566',
+  '--hue-butter-end': '#ffab73',
   // The symbol on a journal's own colour, which may be dark; every candy takes the dark one.
   '--disc-ink': '#ffffff',
   '--disc-ink-dark': '#1b1338',
@@ -116,78 +125,84 @@ const CLAY_HUES = {
 }
 
 /**
- * Clay, "night candy": a warm aubergine-black page, pillowy cards on it, and pastel slabs whose
- * labels are dark. Set over the desktop's values before anything resolves, so the recipe and the
+ * Clay, "plum dusk": a warm plum page, pillowy cards on it, and slabs that go from lilac to pink
+ * under a dark label. Set over the desktop's values before anything resolves, so the recipe and the
  * WCAG pairs below see these. Every colour the app reads is here; a token that is
  * not keeps the desktop's Clay value and must not be drawn.
  */
 const CLAY_PALETTE = {
   ...CLAY_HUES,
-  '--color-app': '#15121c',
-  '--color-panel-1': '#15121c',
-  '--color-panel-2': '#1a1623',
-  '--color-panel-3': '#211c2c',
-  '--color-elevated': '#211c2c',
-  '--color-selected-tab': '#211c2c',
-  '--color-chrome': '#15121c',
-  '--color-surface-hi': '#2d2740',
-  '--color-surface-subtle': '#1a1623',
-  '--color-surface-row-hover': '#2d2740',
-  '--color-surface-control': '#332c48',
-  '--color-surface-control-hover': '#3d3556',
-  '--paper': '#1a1623',
+  '--color-app': '#29213f',
+  // The top of a header, which goes down to the page.
+  '--page-top': '#4f1b61',
+  '--color-panel-1': '#29213f',
+  '--color-panel-2': '#302748',
+  '--color-panel-3': '#3f3559',
+  '--color-elevated': '#3f3559',
+  '--card-top': '#493862',
+  '--color-selected-tab': '#3f3559',
+  '--color-chrome': '#29213f',
+  '--color-surface-hi': '#504572',
+  '--color-surface-subtle': '#302748',
+  '--color-surface-row-hover': '#4d426d',
+  '--color-surface-control': '#524771',
+  '--color-surface-control-hover': '#594e79',
+  '--paper': '#302748',
   // A bottom sheet, one step above the page (page on page would have no edge), and what dims
   // the screen behind it.
-  '--sheet': '#1a1623',
+  '--sheet': '#302748',
   '--scrim': 'rgb(7 5 11 / 0.72)',
   '--color-fg': '#f5f2ff',
-  '--color-fg-secondary': '#bdb6d0',
-  '--color-fg-muted': '#8f889f',
+  '--color-fg-secondary': '#cbc5de',
+  '--color-fg-muted': '#b1abc7',
   '--color-fg-inverse': 'var(--cta-ink)',
   '--color-border-subtle': 'rgb(214 204 255 / 0.08)',
   '--color-border-default': 'rgb(214 204 255 / 0.14)',
   '--color-border-card': 'rgb(214 204 255 / 0.1)',
   '--color-border-strong': 'rgb(214 204 255 / 0.3)',
-  // The accent: the primary slab, its lip and its ink; then text, washes, focus.
-  '--cta-face': '#b4a2ff',
-  '--cta-lip': '#8570e0',
+  // The accent: the primary slab, its sweep, its lip and its ink; then text, washes, focus.
+  // `--cta-face` is the middle of the sweep, where one colour is needed.
+  '--cta-face': '#c69df5',
+  '--grad-accent-fill': 'linear-gradient(120deg, #ac9dff, #e69ee9)',
+  '--cta-lip': '#8c65c8',
   '--cta-ink': '#1b1338',
   '--color-accent': 'var(--cta-face)',
   '--color-accent-fill': 'var(--cta-face)',
-  '--color-accent-hover': '#c4b5ff',
-  '--color-accent-text': '#c9bcff',
+  '--color-accent-hover': '#d6b8ff',
+  '--color-accent-text': '#d4cbff',
   '--color-accent-soft': 'rgb(180 162 255 / 0.24)',
-  '--color-accent-wash': '#3a3160',
-  '--wash-lip': '#272044',
+  '--color-accent-wash': '#57458d',
+  '--wash-lip': '#392c60',
   // Stronger than the wash, which is close to the keys beside it.
-  '--toggled': '#4d4083',
+  '--toggled': '#614aa1',
   '--color-focus-ring': '#b4a2ff',
   '--color-editor-selection': 'rgb(180 162 255 / 0.36)',
   '--color-editor-highlight': '#6b5310',
   '--danger-face': '#ff7a85',
+  '--danger-end': '#ff85b5',
   '--danger-lip': '#cf4f5f',
   '--danger-ink': '#3a0a14',
-  '--color-danger-text': '#ff9aa3',
+  '--color-danger-text': '#ff9ea6',
   '--color-success-text': '#8becc5',
   '--color-warning-text': '#ffdd85',
   // Fills on a card: a field, a track, a notice, the round buttons.
-  '--well': '#1a1623',
-  '--track': '#1a1623',
-  '--raised': '#2d2740',
-  '--raised-lip': '#1d182a',
+  '--well': '#2b2443',
+  '--track': '#2b2443',
+  '--raised': '#504572',
+  '--raised-lip': '#362d4e',
   // Violet with a warm cast: amber mixed into the card turns brown.
-  '--notice-warning': '#3b3049',
-  '--notice-danger': '#46253a',
-  '--mood': '#3b3352',
+  '--notice-warning': '#5b435c',
+  '--notice-danger': '#6e354a',
+  '--mood': '#57476a',
   '--star': 'var(--hue-butter)',
   '--knob': '#e6e0f7',
   // On the pastel of a switch that is on.
   '--knob-on': '#2a1f52',
-  '--toggle-track': '#4c4468',
-  '--toggle-lip': '#aba3c4',
-  '--bar': '#241f31',
-  '--tab-bar': '#2a243b',
-  '--tab-ink': '#aaa2bf',
+  '--toggle-track': '#595277',
+  '--toggle-lip': '#a5a0c2',
+  '--bar': '#3b3254',
+  '--tab-bar': '#463c63',
+  '--tab-ink': '#b9b3cf',
   // The light along a top edge: of a coloured slab or a candy, and of a card.
   '--shine': 'rgb(255 255 255 / 0.45)',
   '--card-hi': 'rgb(255 255 255 / 0.07)',
@@ -195,15 +210,24 @@ const CLAY_PALETTE = {
 }
 
 const CLEAN_HUES = {
-  // iOS's own dark hues; the green, the teal and the orange are deeper, to carry a white symbol.
+  // iOS's own dark hues, each to a neighbour; all deep enough to carry a white symbol.
   '--hue-blue': '#0a84ff',
+  '--hue-blue-end': '#3a5cf0',
   '--hue-indigo': '#5e5ce6',
+  '--hue-indigo-end': '#8b4fe0',
   '--hue-teal': '#1391a8',
+  '--hue-teal-end': '#0f74b8',
   '--hue-green': '#1f9d48',
+  '--hue-green-end': '#12857a',
   '--hue-orange': '#e06c00',
+  '--hue-orange-end': '#d9483b',
   '--hue-pink': '#ff375f',
+  '--hue-pink-end': '#d0339a',
   '--hue-purple': '#bf5af2',
+  '--hue-purple-end': '#7d55ee',
   '--hue-gray': '#7c7c82',
+  '--hue-gray-end': '#5e606b',
+  '--disc-ink': '#ffffff',
   '--disc-ink-dark': '#1c1c1e',
   '--color-viz-1': 'var(--hue-orange)',
   '--color-viz-2': 'var(--hue-indigo)',
@@ -213,55 +237,62 @@ const CLEAN_HUES = {
   '--color-viz-6': 'var(--hue-blue)',
   '--color-success': '#30d158',
   '--color-warning': '#ff9f0a',
-  '--color-danger': '#ff453a',
+  '--color-danger': '#ff5f55',
 }
 /**
- * Clean, "graphite": iOS's own dark greys, flat groups on true black, and one blue. Nothing
+ * Clean, "graphite": cool dark greys and one blue, which goes to indigo on what is primary. Nothing
  * is cast, lit or drawn around. The same tokens as Clay's, less what only a slab has.
  */
 const CLEAN_PALETTE = {
   ...CLEAN_HUES,
-  '--color-app': '#000000',
-  '--color-panel-1': '#000000',
-  '--color-panel-2': '#0d0d0e',
-  '--color-panel-3': '#1c1c1e',
-  '--color-elevated': '#1c1c1e',
-  '--color-surface-row-hover': '#2c2c2e',
+  '--color-app': '#202630',
+  '--page-top': '#0d3360',
+  '--color-panel-1': '#202630',
+  '--color-panel-2': '#262c37',
+  '--color-panel-3': '#353b46',
+  '--color-elevated': '#353b46',
+  '--card-top': '#3a404b',
+  '--color-surface-row-hover': '#434954',
   // A picture that is not there yet, code: on the page and on a card.
-  '--color-surface-control': '#2c2c2e',
-  '--paper': '#000000',
-  '--sheet': '#0d0d0e',
+  '--color-surface-control': '#484e5a',
+  '--paper': '#202630',
+  '--sheet': '#262c37',
   '--scrim': 'rgb(0 0 0 / 0.68)',
   '--color-fg': '#ffffff',
-  '--color-fg-secondary': '#aeaeb2',
-  '--color-fg-muted': '#949499',
-  '--color-fg-inverse': '#ffffff',
-  '--color-border-default': '#38383a',
-  '--color-border-strong': '#545458',
-  '--cta-face': '#0073e7',
-  '--cta-ink': '#ffffff',
+  '--color-fg-secondary': '#c8ccd2',
+  '--color-fg-muted': '#abafb5',
+  '--color-fg-inverse': 'var(--cta-ink)',
+  '--color-border-default': '#484e5a',
+  '--color-border-strong': '#656c79',
+  '--cta-face': '#69a5fb',
+  '--grad-accent-fill': 'linear-gradient(120deg, #46b5f9, #8a9af2)',
+  '--cta-ink': '#0b1730',
   '--color-accent': 'var(--cta-face)',
   '--color-accent-fill': 'var(--cta-face)',
-  '--color-accent-text': '#409cff',
+  '--color-accent-text': '#95ccff',
   '--color-accent-soft': 'rgb(10 132 255 / 0.2)',
-  '--color-accent-wash': '#10294a',
-  '--color-focus-ring': '#0a84ff',
+  '--color-accent-wash': '#335179',
+  '--color-focus-ring': '#5eb3ff',
   '--color-editor-selection': 'rgb(10 132 255 / 0.4)',
   '--color-editor-highlight': '#6b5310',
   '--danger-face': '#d92c22',
-  '--color-danger-text': '#ff453a',
+  '--danger-end': '#c22a5c',
+  '--danger-ink': '#ffffff',
+  '--color-danger-text': '#ff9f9c',
   '--color-success-text': '#30d158',
   '--color-warning-text': '#ffb340',
-  '--well': '#2c2c2e',
-  '--track': '#2c2c2e',
-  '--raised': '#2c2c2e',
-  '--notice-warning': '#33291a',
-  '--notice-danger': '#331614',
-  '--mood': '#3a3a3c',
+  '--well': '#232934',
+  '--track': '#232934',
+  '--raised': '#464c58',
+  '--notice-warning': '#59472e',
+  '--notice-danger': '#6c3736',
+  '--mood': '#494f5b',
   '--star': '#ffd60a',
   '--knob': '#ffffff',
-  '--toggle-track': '#48484a',
-  '--bar': '#1c1c1e',
+  // On the light blue of a switch that is on.
+  '--knob-on': '#13264a',
+  '--toggle-track': '#4b515d',
+  '--bar': '#313742',
   '--press': 'rgb(0 0 0 / 0.25)',
 }
 
@@ -281,6 +312,7 @@ const SIGNATURE_HUES = {
   '--hue-pink-end': '#9340e6',
   '--hue-blue': '#2f8bf5',
   '--hue-blue-end': '#3f58ee',
+  '--disc-ink': '#ffffff',
   '--disc-ink-dark': '#1a1430',
   '--color-viz-1': '#ffa53d',
   '--color-viz-2': '#8a63ff',
@@ -293,64 +325,70 @@ const SIGNATURE_HUES = {
   '--color-danger': '#ff5c7a',
 }
 /**
- * Signature, "aurora": deep ink, cards afloat on it in a faint glow, and a sweep from blue to
- * violet on what is primary or chosen. `--cta-face` is the middle of that sweep.
+ * Signature, "aurora": a night blue, cards afloat on it in a faint glow, and a sweep from blue to
+ * violet on what is primary or chosen.
  */
 const SIGNATURE_PALETTE = {
   ...SIGNATURE_HUES,
-  '--color-app': '#0a0c16',
-  '--color-panel-1': '#0a0c16',
-  '--color-panel-2': '#0e111e',
-  '--color-panel-3': '#151929',
-  '--color-elevated': '#151929',
-  '--color-surface-row-hover': '#1e2338',
-  '--color-surface-control': '#262c46',
-  '--paper': '#0e111e',
-  '--sheet': '#0e111e',
+  '--color-app': '#1b2348',
+  '--page-top': '#3e1881',
+  '--color-panel-1': '#1b2348',
+  '--color-panel-2': '#212a51',
+  '--color-panel-3': '#303d6e',
+  '--color-elevated': '#303d6e',
+  '--color-surface-row-hover': '#3a4678',
+  '--color-surface-control': '#3f4b7a',
+  '--paper': '#212a51',
+  '--sheet': '#212a51',
   '--scrim': 'rgb(4 5 12 / 0.72)',
   '--color-fg': '#f2f4ff',
-  '--color-fg-secondary': '#b4bad6',
-  '--color-fg-muted': '#8189a8',
-  '--color-fg-inverse': '#ffffff',
+  '--color-fg-secondary': '#c1c9e5',
+  '--color-fg-muted': '#a5aecc',
+  '--color-fg-inverse': 'var(--cta-ink)',
   '--color-border-default': 'rgb(157 180 255 / 0.16)',
   '--color-border-strong': 'rgb(157 180 255 / 0.32)',
   // A card's lower end, a little deeper and bluer than its top.
-  '--card-end': '#11142a',
+  '--card-end': '#313768',
   '--card-hi': 'rgb(157 180 255 / 0.12)',
-  '--cta-face': '#565cf5',
-  '--grad-accent-fill': 'linear-gradient(120deg, #2f6beb, #7c4dff)',
-  '--cta-ink': '#ffffff',
+  '--cta-face': '#9798f9',
+  '--grad-accent-fill': 'linear-gradient(120deg, #73a2fb, #bd8cfa)',
+  '--cta-ink': '#120f33',
   '--color-accent': 'var(--cta-face)',
   '--color-accent-fill': 'var(--cta-face)',
-  '--color-accent-text': '#9db4ff',
+  '--color-accent-text': '#b4c5ff',
   '--color-accent-soft': 'rgb(110 120 255 / 0.26)',
-  '--color-accent-wash': '#242c55',
+  '--color-accent-wash': '#404993',
   '--color-focus-ring': '#7d8cff',
   '--color-editor-selection': 'rgb(110 120 255 / 0.42)',
   '--color-editor-highlight': '#6b5310',
   '--danger-face': '#d62a50',
-  '--color-danger-text': '#ff5c7a',
+  '--danger-end': '#b8248a',
+  '--danger-ink': '#ffffff',
+  '--color-danger-text': '#ff9dac',
   '--color-success-text': '#5fe0ab',
   '--color-warning-text': '#ffc870',
-  '--well': '#0f1220',
-  '--track': '#0f1220',
-  '--raised': '#1e2338',
+  '--well': '#1e264c',
+  '--track': '#1e264c',
+  '--raised': '#3d497b',
   // Violet with a lighter cast: amber mixed into a dark blue turns olive.
-  '--notice-warning': '#2c2b4a',
-  '--notice-danger': '#33182f',
-  '--mood': '#2b3156',
+  '--notice-warning': '#514568',
+  '--notice-danger': '#703352',
+  '--mood': '#474a7a',
   '--star': '#ffc04d',
   '--knob': '#f2f4ff',
-  '--toggle-track': '#3c4468',
-  '--bar': 'rgb(28 33 54 / 0.96)',
-  '--tab-ink': '#9aa2c0',
+  // On the light sweep of a switch that is on.
+  '--knob-on': '#1f1852',
+  '--toggle-track': '#46507a',
+  '--bar': 'rgb(42 52 97 / 0.96)',
+  '--tab-bar': 'rgb(53 64 110 / 0.96)',
+  '--tab-ink': '#adb6d5',
   '--press': 'rgb(0 0 0 / 0.25)',
   '--glow': 'rgb(98 92 255 / 0.36)',
   '--glow-danger': 'rgb(214 42 80 / 0.34)',
   '--glow-card': 'rgb(88 96 255 / 0.12)',
 }
 
-/** Bright symbols, for a black tile; journals keep hues of their own, which fill. */
+/** Bright symbols, for a dark tile; journals keep hues of their own, which fill. */
 const ONYX_HUES = {
   '--hue-amber': '#ffc24d',
   '--hue-violet': '#b7abff',
@@ -371,80 +409,81 @@ const ONYX_HUES = {
   '--disc-ink': '#ffffff',
   '--disc-ink-dark': '#17171a',
   '--danger-ink': '#ffffff',
-  // A pearl capsule on the black tab bar.
+  // A pearl capsule on the dark tab bar.
   '--tab-sel-top': '#ffffff',
   '--tab-sel-ink': '#17171a',
 }
 /**
- * Onyx: a soft, glossy black, which is the cards; the action is pearl. Gloss is a vertical gradient
+ * Onyx, "pearl on graphite": soft, glossy neutral greys; the action is pearl. Gloss is a vertical gradient
  * (`-top`, `-mid`, `-end`) and a light along the top edge (`-hi`).
  * `--cta-face` stands in for the whole gradient where one colour is needed.
  */
 const ONYX_PALETTE = {
   ...ONYX_HUES,
-  '--color-app': '#000000',
-  '--color-panel-1': '#000000',
-  '--color-panel-2': '#0d0d0f',
-  '--color-panel-3': '#1a1a1d',
-  '--color-elevated': '#1a1a1d',
-  '--color-surface-row-hover': '#29292e',
-  '--color-surface-control': '#29292e',
-  '--paper': '#0d0d0f',
-  '--sheet': '#111113',
+  '--color-app': '#252527',
+  '--page-top': '#323239',
+  '--color-panel-1': '#252527',
+  '--color-panel-2': '#2c2c2e',
+  '--color-panel-3': '#3a3b3e',
+  '--color-elevated': '#3a3b3e',
+  '--color-surface-row-hover': '#48484d',
+  '--color-surface-control': '#4d4d52',
+  '--paper': '#2c2c2e',
+  '--sheet': '#2c2c2e',
   '--scrim': 'rgb(0 0 0 / 0.72)',
   '--color-fg': '#f5f5f7',
-  '--color-fg-secondary': '#c3c3ca',
-  '--color-fg-muted': '#9d9da6',
+  '--color-fg-secondary': '#cccdd4',
+  '--color-fg-muted': '#b0b1b9',
   '--color-fg-inverse': '#17171a',
   '--color-border-default': 'rgb(255 255 255 / 0.16)',
   '--color-border-strong': 'rgb(255 255 255 / 0.3)',
-  '--card-top': '#27272b',
+  '--card-top': '#414147',
   '--card-hi': 'rgb(255 255 255 / 0.1)',
   '--cta-face': '#e8e8ec',
   '--cta-top': '#ffffff',
-  '--cta-mid': '#ececf0',
+  '--cta-mid': '#f3f3f6',
   '--cta-end': '#cfcfd6',
   '--cta-hi': 'rgb(255 255 255 / 0.9)',
   '--cta-ink': '#17171a',
   '--color-accent': 'var(--cta-face)',
   '--color-accent-fill': 'var(--cta-face)',
   '--color-accent-text': '#f0f0f3',
-  '--color-accent-soft': 'rgb(255 255 255 / 0.18)',
-  '--color-accent-wash': '#313137',
+  '--color-accent-soft': 'rgb(255 255 255 / 0.15)',
+  '--color-accent-wash': '#515258',
   '--color-focus-ring': '#d9d9df',
   '--color-editor-selection': 'rgb(255 255 255 / 0.26)',
   '--color-editor-highlight': '#6b5310',
   '--danger-face': '#cc3247',
   '--danger-top': '#d3384c',
   '--danger-end': '#b9263a',
-  '--color-danger-text': '#ff9aa3',
+  '--color-danger-text': '#ffa2aa',
   '--color-success-text': '#5fd6a4',
   '--color-warning-text': '#ffcf6b',
   '--color-success': '#2fb57c',
   '--color-warning': '#e0a01c',
   '--color-danger': '#f0606a',
-  '--well': '#0c0c0e',
-  '--track': '#0c0c0e',
-  '--raised': '#29292e',
-  '--raised-top': '#36363c',
+  '--well': '#242425',
+  '--track': '#242425',
+  '--raised': '#4b4b50',
+  '--raised-top': '#54545a',
   '--raised-hi': 'rgb(255 255 255 / 0.14)',
-  '--notice-warning': '#35322c',
-  '--notice-danger': '#40272c',
-  '--mood': '#3c382f',
+  '--notice-warning': '#534b40',
+  '--notice-danger': '#623f43',
+  '--mood': '#554d41',
   '--star': '#f5b301',
-  '--knob': '#eeeef1',
+  '--knob': '#f7f7f9',
   // On the pearl of a switch that is on.
   '--knob-on': '#1d1d21',
-  '--toggle-track': '#7b7b85',
-  '--bar': '#212125',
-  '--tab-bar': '#212125',
-  '--tab-bar-top': '#38383e',
+  '--toggle-track': '#8b8c94',
+  '--bar': '#38383c',
+  '--tab-bar': '#3d3e41',
+  '--tab-bar-top': '#4b4c52',
   '--tab-bar-hi': 'rgb(255 255 255 / 0.18)',
-  '--tab-ink': '#b4b4bc',
+  '--tab-ink': '#bcbec6',
   '--tab-sel': '#e8e8ec',
   '--tab-sel-end': '#cfcfd6',
-  '--disc-top': '#4a4a52',
-  '--disc-end': '#2c2c31',
+  '--disc-top': '#515259',
+  '--disc-end': '#333437',
   '--disc-hi': 'rgb(255 255 255 / 0.26)',
   '--press': 'rgb(0 0 0 / 0.22)',
   '--shade-card': 'rgb(0 0 0 / 0.5)',
@@ -480,13 +519,14 @@ const DEFAULTS = {
  * mobile/src/theme/unistyles.ts composes the style sets from them. These keys every
  * skin has (the WCAG pairs below use them):
  *
- * `page` is a screen's background, `card` a group's, `paper` the one an entry is
+ * `page` is a screen's background (`pageTop` where a header or a form begins), `card` a group's, `paper` the one an entry is
  * written on, `rowPressed` a row under the finger. `secondary` is the plain
  * button, `raised` the round buttons and the chips. `track`, `thumb` and
  * `thumbInk` are the segmented control's, `well` a field's, `star` the favourite's.
  */
 const RECIPE = {
   page: 'var(--color-panel-1)',
+  pageTop: 'var(--page-top)',
   card: 'var(--color-elevated)',
   paper: 'var(--paper)',
   rowPressed: 'var(--color-surface-row-hover)',
@@ -535,6 +575,7 @@ const RECIPES = {
   signature: {
     ...RECIPE,
     cardEnd: 'var(--card-end)',
+    dangerEnd: 'var(--danger-end)',
     cardHi: 'var(--card-hi)',
     glow: 'var(--glow)',
     glowDanger: 'var(--glow-danger)',
@@ -557,15 +598,25 @@ const RECIPES = {
   },
   clean: {
     ...RECIPE,
-    // Its icon squircles.
+    cardTop: 'var(--card-top)',
+    dangerEnd: 'var(--danger-end)',
+    // Both ends of its icon squircles.
     hueBlue: 'var(--hue-blue)',
+    hueBlueEnd: 'var(--hue-blue-end)',
     hueIndigo: 'var(--hue-indigo)',
+    hueIndigoEnd: 'var(--hue-indigo-end)',
     hueTeal: 'var(--hue-teal)',
+    hueTealEnd: 'var(--hue-teal-end)',
     hueGreen: 'var(--hue-green)',
+    hueGreenEnd: 'var(--hue-green-end)',
     hueOrange: 'var(--hue-orange)',
+    hueOrangeEnd: 'var(--hue-orange-end)',
     huePink: 'var(--hue-pink)',
+    huePinkEnd: 'var(--hue-pink-end)',
     huePurple: 'var(--hue-purple)',
+    huePurpleEnd: 'var(--hue-purple-end)',
     hueGray: 'var(--hue-gray)',
+    hueGrayEnd: 'var(--hue-gray-end)',
   },
   clay: {
     ...RECIPE,
@@ -577,14 +628,22 @@ const RECIPES = {
     toggled: 'var(--toggled)',
     toggleLip: 'var(--toggle-lip)',
     shine: 'var(--shine)',
+    cardTop: 'var(--card-top)',
     cardHi: 'var(--card-hi)',
-    // Its icon squircles.
+    dangerEnd: 'var(--danger-end)',
+    // Both ends of its icon squircles.
     hueLilac: 'var(--hue-lilac)',
+    hueLilacEnd: 'var(--hue-lilac-end)',
     hueMint: 'var(--hue-mint)',
+    hueMintEnd: 'var(--hue-mint-end)',
     huePeach: 'var(--hue-peach)',
+    huePeachEnd: 'var(--hue-peach-end)',
     huePink: 'var(--hue-pink)',
+    huePinkEnd: 'var(--hue-pink-end)',
     hueSky: 'var(--hue-sky)',
+    hueSkyEnd: 'var(--hue-sky-end)',
     hueButter: 'var(--hue-butter)',
+    hueButterEnd: 'var(--hue-butter-end)',
   },
   onyx: {
     ...RECIPE,
@@ -609,7 +668,7 @@ const RECIPES = {
     discTop: 'var(--disc-top)',
     discEnd: 'var(--disc-end)',
     discHi: 'var(--disc-hi)',
-    // The symbols on its black tiles.
+    // The symbols on its dark tiles.
     hueAmber: 'var(--hue-amber)',
     hueViolet: 'var(--hue-violet)',
     hueTeal: 'var(--hue-teal)',
@@ -636,7 +695,7 @@ const WCAG_PAIRS = [
 
 /** The other label pairs of every theme. A translucent background lies on the last colour. */
 const MATERIAL_PAIRS = [
-  ...['m.page', 'm.card', 'm.paper'].flatMap((bg) => [
+  ...['m.page', 'm.pageTop', 'm.card', 'm.paper'].flatMap((bg) => [
     ['fg', bg],
     ['fgSecondary', bg],
     ['fgMuted', bg],
@@ -696,9 +755,67 @@ const SYMBOL_PAIRS = [
   ['m.ctaFace', 'm.raised'],
   ['m.ctaFace', 'm.card'],
   ['m.ctaFace', 'm.page'],
+  ['m.ctaFace', 'm.pageTop'],
   ['m.ctaFace', 'm.sheet'],
   ['m.ctaFace', 'm.track'],
+  // The knob of a switch that is off.
+  ['m.knob', 'm.toggleTrack'],
+  // The rings: a focused field, the selected skin.
+  ...['m.card', 'm.well', 'm.page', 'm.sheet'].map((under) => ['focusRing', under]),
+  ['accent', 'm.card'],
+  ['accent', 'm.accentWash'],
 ]
+
+/**
+ * The stops of the two gradients every skin has, besides the flat colour of each (`card`,
+ * `ctaFace`): the other end of a card, and the sweep on what is primary or chosen.
+ */
+const STOPS = {
+  clay: { card: 'cardTop', cta: ['ctaStart', 'ctaEnd'] },
+  clean: { card: 'cardTop', cta: ['ctaStart', 'ctaEnd'] },
+  signature: { card: 'cardEnd', cta: ['ctaStart', 'ctaEnd'] },
+  onyx: { card: 'cardTop', cta: ['ctaTop', 'ctaMid', 'ctaEnd'] },
+}
+
+/** What is written or drawn on those stops, and what the sweep lies beside. */
+function stopPairs({ card, cta }) {
+  return {
+    labels: [
+      ...['fg', 'fgSecondary', 'fgMuted', 'accentText', 'dangerText'].map((ink) => [ink, `m.${card}`]),
+      ['accentText', 'accentSoft', `m.${card}`],
+      ...JOURNAL_HUES.map((hue) => ['fg', `tint.${hue}`, `m.${card}`]),
+      ...cta.flatMap((stop) => [
+        ['m.ctaInk', `m.${stop}`],
+        ['m.thumbInk', `m.${stop}`],
+      ]),
+    ],
+    symbols: [
+      ...['m.star', 'success', 'warning', 'danger', 'm.ctaFace', 'focusRing', 'accent'].map((ink) => [
+        ink,
+        `m.${card}`,
+      ]),
+      ...cta.flatMap((stop) => [
+        ...['raised', 'card', card, 'page', 'pageTop', 'sheet', 'track'].map((under) => [
+          `m.${stop}`,
+          `m.${under}`,
+        ]),
+        ['m.knobOn', `m.${stop}`],
+        // The selected tab on its bar.
+        [`m.${stop}`, 'm.tabBar', 'm.page'],
+      ]),
+    ],
+  }
+}
+
+/** Every hue of a skin's discs, at both of its ends, under the symbol on it. */
+const discPairs = (ink, hues) =>
+  hues.flatMap((hue) => [
+    [ink, `m.hue${hue}`],
+    [ink, `m.hue${hue}End`],
+  ])
+
+/** Beside a switch that is off, one that is on. */
+const TOGGLE_PAIRS = ['ctaStart', 'ctaEnd'].map((stop) => [`m.${stop}`, 'm.toggleTrack'])
 
 /** What only one skin draws. */
 const SKIN_PAIRS = {
@@ -706,52 +823,39 @@ const SKIN_PAIRS = {
     // A format key that is on.
     labels: [['accentText', 'm.toggled']],
     symbols: [
-      ...['ctaFace', 'dangerFace', 'hueLilac', 'hueMint', 'huePeach', 'huePink', 'hueSky', 'hueButter'].map(
-        (fill) => ['m.discInkDark', `m.${fill}`],
-      ),
-      // The switch: off and on, and one beside the other.
-      ['m.knob', 'm.toggleTrack'],
-      ['m.knobOn', 'm.ctaFace'],
-      ['m.ctaFace', 'm.toggleTrack'],
+      ...discPairs('m.discInkDark', ['Lilac', 'Mint', 'Peach', 'Pink', 'Sky', 'Butter']),
+      ...['ctaStart', 'ctaEnd', 'dangerFace', 'dangerEnd'].map((fill) => ['m.discInkDark', `m.${fill}`]),
+      ...TOGGLE_PAIRS,
     ],
   },
   clean: {
     labels: [],
-    symbols: ['Blue', 'Indigo', 'Teal', 'Green', 'Orange', 'Pink', 'Purple', 'Gray']
-      .map((hue) => ['m.discInk', `m.hue${hue}`])
-      .concat([['m.discInk', 'm.dangerFace']]),
+    symbols: [
+      ...discPairs('m.discInk', ['Blue', 'Indigo', 'Teal', 'Green', 'Orange', 'Pink', 'Purple', 'Gray']),
+      ['m.discInk', 'm.dangerFace'],
+      ['m.discInk', 'm.dangerEnd'],
+      ...TOGGLE_PAIRS,
+    ],
   },
   signature: {
-    // Both ends of its gradients, under what is written on them.
-    labels: [
-      ['m.ctaInk', 'm.ctaStart'],
-      ['m.ctaInk', 'm.ctaEnd'],
-      ...['fg', 'fgSecondary', 'fgMuted', 'accentText', 'dangerText'].map((ink) => [ink, 'm.cardEnd']),
-      ['accentText', 'accentSoft', 'm.cardEnd'],
-    ],
+    labels: [],
     symbols: [
-      ...['ctaStart', 'ctaEnd'].flatMap((stop) =>
-        ['raised', 'card', 'cardEnd', 'page', 'sheet', 'track'].map((under) => [`m.${stop}`, `m.${under}`]),
-      ),
-      ...['Violet', 'Teal', 'Green', 'Rose', 'Pink', 'Blue'].flatMap((hue) => [
-        ['m.discInk', `m.hue${hue}`],
-        ['m.discInk', `m.hue${hue}End`],
-      ]),
+      ...discPairs('m.discInk', ['Violet', 'Teal', 'Green', 'Rose', 'Pink', 'Blue']),
       ['m.discInk', 'm.dangerFace'],
-      ['m.discInkDark', 'm.hueAmber'],
-      ['m.discInkDark', 'm.hueAmberEnd'],
+      ['m.discInk', 'm.dangerEnd'],
+      ...discPairs('m.discInkDark', ['Amber']),
+      ['m.discInkDark', 'm.ctaStart'],
+      ['m.discInkDark', 'm.ctaEnd'],
+      ...TOGGLE_PAIRS,
     ],
   },
   onyx: {
-    // Every stop of a gradient, under what is written on it.
+    // Every other stop of a gradient, under what is written on it.
     labels: [
-      ...['fg', 'fgSecondary', 'fgMuted', 'accentText', 'dangerText'].map((ink) => [ink, 'm.cardTop']),
-      ['accentText', 'accentSoft', 'm.cardTop'],
       ['successText', 'm.card'],
       ['successText', 'm.cardTop'],
       ['warningText', 'm.card'],
       ['warningText', 'm.cardTop'],
-      ...['ctaTop', 'ctaMid', 'ctaEnd'].map((stop) => ['m.ctaInk', `m.${stop}`]),
       ...['dangerTop', 'dangerEnd'].map((stop) => ['m.dangerInk', `m.${stop}`]),
       ['fg', 'm.raisedTop'],
       ['accentText', 'm.raisedTop'],
@@ -762,35 +866,24 @@ const SKIN_PAIRS = {
       ['fgMuted', 'm.bar'],
       // A plain button while it is pressed.
       ['accentText', 'accentSoft', 'm.secondary'],
-      ...['viz1', 'viz2', 'viz3', 'viz4', 'viz5', 'viz6'].map((hue) => ['fg', `tint.${hue}`, 'm.cardTop']),
     ],
     symbols: [
-      ...['m.star', 'success', 'warning', 'danger'].map((ink) => [ink, 'm.cardTop']),
       ['m.star', 'm.raisedTop'],
-      ...['ctaTop', 'ctaMid', 'ctaEnd'].flatMap((stop) =>
-        ['raised', 'raisedTop', 'card', 'cardTop', 'page', 'sheet', 'track'].map((under) => [
-          `m.${stop}`,
-          `m.${under}`,
-        ]),
-      ),
       ['m.ctaFace', 'm.raisedTop'],
-      ['m.ctaFace', 'm.cardTop'],
-      // A format key that is on.
-      ...['ctaTop', 'ctaMid', 'ctaEnd'].map((stop) => [`m.${stop}`, 'm.bar']),
-      // The switch: off and on, and one beside the other.
-      ['m.knob', 'm.toggleTrack'],
+      ...['ctaTop', 'ctaMid', 'ctaEnd'].flatMap((stop) => [
+        [`m.${stop}`, 'm.raisedTop'],
+        // A format key that is on.
+        [`m.${stop}`, 'm.bar'],
+      ]),
+      // The switch: off, and on beside it.
       ['m.toggleTrack', 'm.card'],
       ['m.toggleTrack', 'm.cardTop'],
       ['m.ctaMid', 'm.toggleTrack'],
-      ...['ctaTop', 'ctaMid', 'ctaEnd'].map((stop) => ['m.knobOn', `m.${stop}`]),
       // The selected tab on its bar.
       ...['tabSelTop', 'tabSelEnd'].flatMap((stop) => [
         [`m.${stop}`, 'm.tabBar'],
         [`m.${stop}`, 'm.tabBarTop'],
       ]),
-      // The rings: a focused field, the selected skin.
-      ...['m.card', 'm.cardTop', 'm.well', 'm.page', 'm.sheet'].map((under) => ['focusRing', under]),
-      ...['m.card', 'm.cardTop', 'm.accentWash'].map((under) => ['accent', under]),
       ...['Amber', 'Violet', 'Teal', 'Green', 'Rose', 'Pink', 'Blue', 'Danger', 'Accent'].flatMap(
         (hue) => [
           [`m.hue${hue}`, 'm.discTop'],
@@ -1062,7 +1155,8 @@ for (const [theme, classes] of Object.entries(THEMES)) {
   for (const [key, css] of Object.entries(RECIPES[skin])) {
     material[key] = hex(resolveValue(props, css, theme), `${theme} material.${key}`)
   }
-  if (skin === 'signature') {
+  // Onyx's is a gloss of three stops, in its recipe.
+  if (skin !== 'onyx') {
     Object.assign(material, gradient(value('--grad-accent-fill'), `${theme} --grad-accent-fill`))
   }
 
@@ -1071,11 +1165,14 @@ for (const [theme, classes] of Object.entries(THEMES)) {
 
   const labels = (pairs) => pairs.map(([fg, bg, under]) => ({ fg, bg, under, min: WCAG_MIN }))
   const symbols = (pairs) => pairs.map(([fg, bg, under]) => ({ fg, bg, under, min: SYMBOL_MIN }))
+  const stops = stopPairs(STOPS[skin])
   const pairs = [
     ...labels(WCAG_PAIRS),
     ...labels(MATERIAL_PAIRS),
+    ...labels(stops.labels),
     ...labels(SKIN_PAIRS[skin].labels),
     ...symbols(SYMBOL_PAIRS),
+    ...symbols(stops.symbols),
     ...symbols(SKIN_PAIRS[skin].symbols),
   ]
   const alpha = Math.round(OWN_TINT * 255).toString(16)
