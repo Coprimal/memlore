@@ -1498,9 +1498,13 @@ pub async fn set_memory_allow_hosted(
 /// 1. Wrap steps 1+3 (the DB ops) in ONE transaction so a process kill
 ///    can't leave the DB cleaned up but the flag unset (or vice versa).
 /// 2. Delete every `entry_embedding_chunks` row whose `model_id` does NOT
-///    start with the active provider's id-prefix (`<provider>:`). Phase 6
+///    start with the legacy single provider's id-prefix (`<provider>:`).
+///    Without that legacy row: delete nothing when an embedding slot is
+///    configured (its rows are the live index), everything otherwise. Phase 6
 ///    v1 rows (`embedding-stub-*`, `embedding-gemma-*`) become orphans
-///    the moment a provider is configured; this clears them.
+///    the moment a provider is configured; this clears them, except in
+///    the keep-everything case below, where they stay (harmless: search
+///    filters by `model_id`).
 /// 3. Stamp `ai_v2_migrated = "true"`.
 /// 4. **After commit**, best-effort `remove_dir_all` on the on-disk
 ///    `models/` cache. Frees ~300MB on machines that downloaded the
@@ -1558,15 +1562,21 @@ pub fn run_ai_v2_migration(
         .unchecked_transaction()
         .map_err(|e| AiError::IoError(format!("ai_v2 migration: begin transaction: {e}")))?;
 
-    // Determine the active provider's row prefix. If none configured, we
-    // can wipe ALL rows safely (everything is orphaned).
+    // Determine the legacy single provider's row prefix. With no legacy
+    // provider and no embedding slot, every row is orphaned and can go.
     let active_prefix = read_string_setting(conn, settings_keys::PROVIDER)
         .filter(|p| p != "none")
         .map(|p| format!("{p}:"));
 
+    // An install made after the provider split never has that legacy row, but
+    // it may have a live index under its embedding slot: nothing to wipe then.
+    let embed_slot_configured = read_string_setting(conn, settings_keys::embed::PROVIDER)
+        .is_some_and(|p| !p.is_empty() && p != "none");
+
     let orphan_rows_deleted = match active_prefix {
         Some(prefix) => db::embeddings::delete_chunks_for_other_models(conn, &prefix)
             .map_err(|e| AiError::IoError(e.to_string()))?,
+        None if embed_slot_configured => 0,
         None => {
             db::embeddings::delete_all_chunks(conn).map_err(|e| AiError::IoError(e.to_string()))?
         }
@@ -2623,6 +2633,28 @@ mod tests {
             })
             .unwrap();
         assert_eq!(surviving, "openai:text-embedding-3-small");
+    }
+
+    // Regression (2026-12-30): an install made by a released build never has
+    // the legacy `ai_provider` row, so the first password unlock after setup
+    // deleted the whole live index once.
+    #[test]
+    fn migration_keeps_the_live_index_when_only_the_embedding_slot_is_configured() {
+        let state = make_state();
+        let conn = state.lock().unwrap();
+        db::set_setting(&conn, settings_keys::embed::PROVIDER, "on-device").unwrap();
+        seed_embedding_row(&conn, "e1", "on-device:nomic-embed-text-v1.5");
+        seed_embedding_row(&conn, "e2", "on-device:nomic-embed-text-v1.5");
+        let outcome = run_ai_v2_migration(&conn, None).unwrap();
+        assert!(outcome.ran);
+        assert_eq!(outcome.orphan_rows_deleted, 0);
+        assert_eq!(count_embeddings(&conn), 2);
+        assert_eq!(
+            db::get_setting(&conn, settings_keys::AI_V2_MIGRATED)
+                .unwrap()
+                .as_deref(),
+            Some("true")
+        );
     }
 
     #[test]
