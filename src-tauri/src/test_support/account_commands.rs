@@ -419,8 +419,8 @@ impl Vault {
     }
 
     /// A finished rotation, in the cloud and on this device, now and after a
-    /// restart. The recovery slot in the boot file is left out on purpose: it
-    /// is empty after a rotation today, which M2d Phase 3 changes.
+    /// restart. The recovery slot in the boot file is not checked here: the
+    /// engine's `the_phrase_recovers_offline_right_after_a_rotation` does.
     async fn assert_rotated(&self, rotation: Rotation, before: &BeforeRotation, phrase: &str) {
         let job = self.latest_job().unwrap();
         assert_eq!(job.state, job_state::DONE, "{rotation:?}");

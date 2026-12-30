@@ -13,6 +13,7 @@ use zeroize::Zeroizing;
 use crate::db;
 use crate::sync::keyring_v2::KeyringV2Io;
 use crate::vault::onboard::onboard_validate_passphrase_inner;
+use crate::vault::recovery_slot::{backfill_boot_recovery_slot, BootWrapFields};
 use crate::vault::validate_password_length;
 use crate::AppState;
 use crate::EncryptionKeyState;
@@ -131,6 +132,15 @@ pub async fn revoke_device_inner<P: KeyringV2Io>(
     )
     .await?;
 
+    if let Some(boot_path) = boot_path {
+        backfill_boot_recovery_slot(
+            boot_path,
+            state,
+            &ctx.master_key_new,
+            BootWrapFields::AsLoaded,
+        );
+    }
+
     Ok(())
 }
 
@@ -175,6 +185,15 @@ async fn finish_master_rotation<P: KeyringV2Io>(
         new_content_epoch,
     )
     .await?;
+
+    if let Some(boot_path) = boot_path {
+        backfill_boot_recovery_slot(
+            boot_path,
+            state,
+            &ctx.master_key_new,
+            BootWrapFields::AsLoaded,
+        );
+    }
 
     Ok(())
 }

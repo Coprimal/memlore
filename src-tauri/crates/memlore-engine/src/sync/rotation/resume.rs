@@ -7,11 +7,12 @@ use zeroize::Zeroizing;
 
 use crate::db;
 use crate::sync::keyring_v2::KeyringV2Io;
+use crate::vault::recovery_slot::{backfill_boot_recovery_slot, BootWrapFields};
 use crate::AppState;
 use crate::EncryptionKeyState;
 
 use super::commit::commit_local_inner;
-use super::publish::resume_finalize_if_published;
+use super::publish::{resume_finalize_if_published, REVOKE_PHRASE_REQUIRED_ERROR};
 use super::state as rstate;
 use super::{publish_keyring, reconstruct_keys_from_stash, RecoverySource, RotationContext};
 
@@ -41,7 +42,8 @@ pub async fn resume_rotation_inner<P: KeyringV2Io>(
         job.state.as_str(),
         rstate::ENUMERATE_STRAGGLERS | rstate::PUBLISH_KEYRING
     ) {
-        let already_published = resume_finalize_if_published(provider, state, job).await;
+        let already_published =
+            resume_finalize_if_published(provider, state, key_state, recovery_mnemonic, job).await;
         match already_published {
             Ok(true) => {
                 log::info!(
@@ -50,6 +52,19 @@ pub async fn resume_rotation_inner<P: KeyringV2Io>(
                 );
                 // key_state already holds master_new, loaded at unlock from the
                 // rewrapped boot file.
+                if let Some(boot_path) = boot_path {
+                    // Copied out: the backfill takes the DB lock, which must not
+                    // nest inside the key lock.
+                    match key_state.with_master(|m| Ok(Zeroizing::new(*m))) {
+                        Ok(master) => backfill_boot_recovery_slot(
+                            boot_path,
+                            state,
+                            &master,
+                            BootWrapFields::AsLoaded,
+                        ),
+                        Err(e) => log::warn!("resume_rotation: recovery slot not backfilled: {e}"),
+                    }
+                }
                 return Ok(());
             }
             Ok(false) => {
@@ -187,9 +202,8 @@ pub async fn resume_rotation_inner<P: KeyringV2Io>(
                 // Holder keeps the owned Mnemonic alive across the publish_keyring await.
                 let mut revoke_parsed_holder: Option<bip39::Mnemonic> = None;
                 if job.revoked_device_id.is_some() {
-                    let mnemonic = recovery_mnemonic.ok_or_else(|| {
-                        "24-word recovery phrase required to publish revocation keyring".to_string()
-                    })?;
+                    let mnemonic = recovery_mnemonic
+                        .ok_or_else(|| REVOKE_PHRASE_REQUIRED_ERROR.to_string())?;
                     revoke_parsed_holder = Some(
                         crate::utils::recovery::validate_recovery_mnemonic(mnemonic)?,
                     );
@@ -276,6 +290,15 @@ pub async fn resume_rotation_inner<P: KeyringV2Io>(
                 job.id
             );
         }
+    }
+
+    if let Some(boot_path) = boot_path {
+        backfill_boot_recovery_slot(
+            boot_path,
+            state,
+            &ctx.master_key_new,
+            BootWrapFields::AsLoaded,
+        );
     }
 
     Ok(())

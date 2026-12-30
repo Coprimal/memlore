@@ -787,8 +787,10 @@ pub fn unwrap_master_with_recovery_key(
 ) -> Result<Zeroizing<[u8; 32]>, String> {
     use crate::utils::encryption::KEY_SIZE;
     let blob = hex::decode(wrapped_hex).map_err(|e| format!("Invalid wrapped hex: {e}"))?;
-    let plaintext = crate::utils::encryption::decrypt_data(recovery_key, &blob)
-        .map_err(|_| "AES-GCM tag check failed".to_string())?;
+    let plaintext = Zeroizing::new(
+        crate::utils::encryption::decrypt_data(recovery_key, &blob)
+            .map_err(|_| "AES-GCM tag check failed".to_string())?,
+    );
     if plaintext.len() != KEY_SIZE {
         return Err(format!(
             "Unwrapped key has wrong size: expected {KEY_SIZE}, got {}",

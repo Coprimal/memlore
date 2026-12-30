@@ -14,6 +14,7 @@ pub mod biometric;
 pub mod onboard;
 pub mod password;
 pub mod recover;
+pub mod recovery_slot;
 pub mod setup;
 pub mod startup;
 pub mod unlock;
