@@ -52,7 +52,12 @@ export function DriveStep({ onConnectedChange, onBusyChange }: DriveStepProps = 
   const errorKey = useGdriveConnectStore((s) => s.errorKey)
   const storeTarget = useGdriveConnectStore((s) => s.target)
 
-  const { available: icloudAvailable, loading: icloudLoading } = useIcloudAvailability()
+  const {
+    available: icloudAvailable,
+    path: icloudPath,
+    loading: icloudLoading,
+    refresh: refreshIcloud,
+  } = useIcloudAvailability()
   const pickFolder = usePickFolder()
 
   const [probeStatus, setProbeStatus] = useState<GDriveStatus | null>(null)
@@ -205,6 +210,8 @@ export function DriveStep({ onConnectedChange, onBusyChange }: DriveStepProps = 
           void handlePickFolder()
         }}
         icloudAvailable={pickerIcloud}
+        icloudPath={icloudPath}
+        onIcloudRootChange={refreshIcloud}
         disabled={isBusy}
       />
       <p className="text-fg-muted text-center text-xs">{t('onboarding.drive.picker_hint')}</p>

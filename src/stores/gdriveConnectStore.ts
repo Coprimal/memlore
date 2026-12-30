@@ -2,7 +2,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { create } from 'zustand'
 import { useForceRePairStore } from '../hooks/useForceRePair'
-import { isWeb } from '../lib/platform'
+import { icloudLabelKeys, isWeb, osTraits } from '../lib/platform'
 import {
   cloudFolderConnect,
   gdriveBeginConnect,
@@ -129,7 +129,8 @@ function errorKeyForMessage(msg: string): string {
   if (msg.includes('Invalid password')) return 'settings:gdrive.errors.invalid_password'
   if (msg.includes('Disconnect the current provider first'))
     return 'settings:cloud.errors.already_connected'
-  if (msg.includes('Grant Memlore access')) return 'settings:cloud.errors.permission_denied'
+  if (msg.includes('Grant Memlore access'))
+    return `settings:${icloudLabelKeys(osTraits.os).permissionDenied}`
   return GENERIC_ERROR_KEY
 }
 

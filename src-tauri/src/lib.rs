@@ -807,6 +807,8 @@ pub fn run() {
             commands::sync::get_device_id,
             commands::sync::get_sync_status,
             commands::cloud::icloud_availability,
+            #[cfg(windows)]
+            commands::cloud::set_icloud_root,
             commands::cloud::cloud_folder_connect,
             commands::sync::get_sync_catchup_status,
             commands::sync::set_sync_enabled,

@@ -804,7 +804,8 @@
       },
       "icloud": {
         "name": "iCloud Drive",
-        "description": "Đồng bộ qua iCloud Drive trên máy Mac này."
+        "description": "Đồng bộ qua iCloud Drive trên máy Mac này.",
+        "description_windows": "Đồng bộ qua iCloud Drive trên máy tính này."
       },
       "local": {
         "name": "Thư mục cục bộ",
@@ -814,9 +815,19 @@
     "choose_folder": "Chọn thư mục…",
     "folder_path_label": "Thư mục",
     "icloud_unavailable_hint": "Đăng nhập iCloud Drive trong Cài đặt hệ thống để dùng tùy chọn này",
+    "icloud_unavailable_hint_windows": "Memlore không tìm thấy thư mục iCloud Drive trên máy tính này",
+    "icloud_setup": {
+      "title": "Cài đặt iCloud cho Windows",
+      "body": "Tải iCloud từ Microsoft Store, đăng nhập và bật iCloud Drive. Nếu bạn đã cài và thư mục nằm ở nơi khác, hãy chọn chính thư mục iCloud Drive, không chọn thư mục con bên trong.",
+      "choose_folder": "Chọn thư mục iCloud Drive…",
+      "folder_current": "Thư mục hiện tại: {{path}}",
+      "folder_missing": "Không tìm thấy: {{path}}",
+      "refused": "Memlore không dùng được thư mục này. Hãy chọn chính thư mục iCloud Drive, không chọn thư mục Memlore bên trong, và kiểm tra rằng bạn tạo được tệp trong đó."
+    },
     "errors": {
       "already_connected": "Hãy ngắt kết nối dịch vụ đám mây hiện tại trước khi kết nối dịch vụ khác.",
       "permission_denied": "Cấp quyền cho Memlore truy cập iCloud Drive trong Cài đặt hệ thống › Quyền riêng tư và Bảo mật › Tệp và thư mục, rồi thử lại.",
+      "permission_denied_windows": "Windows không cho Memlore ghi vào thư mục iCloud Drive của bạn. Kiểm tra quyền của thư mục và mục Controlled folder access trong Windows Security › Virus & threat protection › Manage ransomware protection, rồi thử lại.",
       "folder_required": "Hãy chọn một thư mục trước khi kết nối."
     },
     "connect_with": "Kết nối {{provider}}",

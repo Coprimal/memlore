@@ -1262,6 +1262,8 @@ export interface IcloudAvailability {
 }
 
 export const icloudAvailability = (): Promise<IcloudAvailability> => invoke('icloud_availability')
+/** Windows only: stores the user's iCloud Drive folder on this device. */
+export const setIcloudRoot = (path: string): Promise<void> => invoke('set_icloud_root', { path })
 
 /** Whether this OS can transcode video (`video_backend::transcode_availability`). */
 export type VideoTranscodeAvailability = 'available' | 'needs_codec_download' | 'unavailable'

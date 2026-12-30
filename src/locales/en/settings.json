@@ -807,7 +807,8 @@
       },
       "icloud": {
         "name": "iCloud Drive",
-        "description": "Sync through iCloud Drive on this Mac."
+        "description": "Sync through iCloud Drive on this Mac.",
+        "description_windows": "Sync through iCloud Drive on this computer."
       },
       "local": {
         "name": "Local folder",
@@ -817,9 +818,19 @@
     "choose_folder": "Choose folder…",
     "folder_path_label": "Folder",
     "icloud_unavailable_hint": "Sign in to iCloud Drive in System Settings to use this option",
+    "icloud_unavailable_hint_windows": "Memlore did not find an iCloud Drive folder on this computer",
+    "icloud_setup": {
+      "title": "Install iCloud for Windows",
+      "body": "Get iCloud from the Microsoft Store, sign in and turn on iCloud Drive. If it is already set up and its folder is somewhere else, choose the iCloud Drive folder itself, not a folder inside it.",
+      "choose_folder": "Choose iCloud Drive folder…",
+      "folder_current": "Current folder: {{path}}",
+      "folder_missing": "Not found: {{path}}",
+      "refused": "Memlore can't use this folder. Choose the iCloud Drive folder itself, not the Memlore folder inside it, and check that you can create files in it."
+    },
     "errors": {
       "already_connected": "Disconnect the current cloud service before connecting another.",
       "permission_denied": "Grant Memlore access to iCloud Drive in System Settings › Privacy & Security › Files and Folders, then retry.",
+      "permission_denied_windows": "Windows does not let Memlore write to your iCloud Drive folder. Check the folder's permissions, and Controlled folder access in Windows Security › Virus & threat protection › Manage ransomware protection, then retry.",
       "folder_required": "Choose a folder before connecting."
     },
     "connect_with": "Connect {{provider}}",

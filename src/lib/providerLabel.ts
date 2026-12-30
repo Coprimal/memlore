@@ -72,9 +72,8 @@ export function settlePickerSelection(
 
 /**
  * Picker card order. iCloud shows only where it is possible
- * (`capabilities.icloud`: macOS, and Windows once its plan wires the backend)
- * and stays visible (but disabled) when iCloud Drive is unavailable so the
- * hint can explain why.
+ * (`capabilities.icloud`: macOS and Windows) and stays visible (but disabled)
+ * when iCloud Drive is unavailable so the hint can explain why.
  */
 export function providerOrder(
   icloudPossible: boolean,

@@ -349,6 +349,7 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   'verify_password',
   // Entry and media writes and Drive connection: Phases 9-16 move these into the handler table (registerHandlers).
   'cloud_folder_connect',
+  'set_icloud_root',
   'ensure_video_thumbnail',
   'gdrive_disconnect',
   'gdrive_test_connection',

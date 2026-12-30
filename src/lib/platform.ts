@@ -177,6 +177,25 @@ export function mcpLabelKeys(os: OsTraits['os']): { description: string; privacy
       }
 }
 
+/** i18n keys (namespace `settings`) of the iCloud copy that names the machine or its system settings. */
+export function icloudLabelKeys(os: OsTraits['os']): {
+  description: string
+  unavailableHint: string
+  permissionDenied: string
+} {
+  return os === 'windows'
+    ? {
+        description: 'cloud.providers.icloud.description_windows',
+        unavailableHint: 'cloud.icloud_unavailable_hint_windows',
+        permissionDenied: 'cloud.errors.permission_denied_windows',
+      }
+    : {
+        description: 'cloud.providers.icloud.description',
+        unavailableHint: 'cloud.icloud_unavailable_hint',
+        permissionDenied: 'cloud.errors.permission_denied',
+      }
+}
+
 /** i18n key (namespace `export`) of the button that shows an export in the OS file manager. */
 export function revealLabelKey(os: OsTraits['os']): string {
   return os === 'windows' ? 'reveal_explorer' : 'reveal'
