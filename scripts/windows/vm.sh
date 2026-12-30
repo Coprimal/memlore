@@ -2,8 +2,9 @@
 #
 # Windows harness for Memlore. Every Windows binary is cross-built on this Mac
 # with cargo-xwin (the Windows targets only: the macOS build is untouched); the
-# Windows VM runs the tests and the installers, and builds nothing but the
-# pinned OpenSSL (vm-setup.ps1, Task 1.4). Plan: docs/plans/2026-12-03-windows-desktop.
+# Windows VM runs the tests, the installers and makeappx (`msix`), and builds
+# nothing but the pinned OpenSSL (vm-setup.ps1, Task 1.4). Plan:
+# docs/plans/2026-12-03-windows-desktop.
 #
 #   bash scripts/windows/vm.sh <mode> [--arch arm64|x64] [--ref <git ref>] [--package <crate>] [--pc]
 #
@@ -16,9 +17,14 @@
 #   build-debug            NSIS setup.exe, dev identity (scripts/tauri.sh --debug)
 #   build-rc | build-release   NSIS setup.exe, release profile (app.memlore), release build variables
 #   install [<setup.exe>] [--pc]   copy an installer to the VM's (or the x64 test PC's) Downloads
+#   msix --arm64 <memlore.exe> --x64 <memlore.exe> --version X.Y.Z.0 --identity-name <name>
+#        --publisher <CN=...> --publisher-display-name <name> [--mac-only]
+#                          unsigned Store bundle of two built app exes, packed by makeappx in the
+#                          VM (builds nothing); --mac-only: only stage the package folders
 #   disk                   the Windows VM's free space and the size of C:\Build\Memlore
 #
-# Success ends with the line `WIN OK <mode> <arch>`; anything else exits non-zero.
+# Success ends with the line `WIN OK <mode> <arch>` (`WIN OK msix`, or `WIN OK msix
+# --mac-only`: it has both arches); anything else exits non-zero.
 #
 # VMs come from the environment only, never from the repo: MEMLORE_WIN_VM (the
 # Windows VM) and MEMLORE_WIN_X64_PC (the x64 test PC, `install --pc` only).
@@ -51,8 +57,8 @@
 # x64 keep ort-sys's static build. The version must match the ONNX Runtime API
 # of the ort-sys in Cargo.lock (ORT_SYS_PIN: 2.0.0-rc.9 builds against 1.20.0).
 #
-# Installers land in $OUT_BASE/<mode>-<arch>/ (replaced on each build);
-# MEMLORE_WIN_OUT overrides $OUT_BASE.
+# Installers land in $OUT_BASE/<mode>-<arch>/, the Store bundle in $OUT_BASE/msix/
+# (replaced on each build); MEMLORE_WIN_OUT overrides $OUT_BASE.
 set -euo pipefail
 
 case "$-" in
@@ -70,6 +76,7 @@ OPENSSL_BASE="$SSD_BASE/memlore-openssl"
 REF_BASE="$SSD_BASE/memlore-ref"
 OUT_BASE="${MEMLORE_WIN_OUT:-$SSD_BASE/memlore-win-out}"
 GUEST_TEST='C:\Build\Memlore\test'
+GUEST_MSIX='C:\Build\Memlore\msix'
 VMPAL_APP_CLI="/Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine"
 SETUP_HINT="run vm.sh setup first (bash scripts/windows/vm.sh setup --arch <arch>)"
 ORT_BASE="$SSD_BASE/memlore-onnxruntime"
@@ -85,9 +92,22 @@ ORT_ARM64_DLL_SHA256="72ba338796de548625703c77efa150c03c098c9967a643a8ba9d3249d0
 ORT_ARM64_DIR="$ORT_BASE/$ORT_ARM64_VERSION/$ORT_ARM64_NAME"
 # The members unpacked (not the 317 MB pdb); SHA256SUMS covers the two libs.
 ORT_ARM64_MEMBERS=(lib/onnxruntime.dll lib/onnxruntime.lib LICENSE ThirdPartyNotices.txt VERSION_NUMBER)
+# makeappx.exe for `msix`, from Microsoft's NuGet package, unpacked in the VM and
+# installed nowhere. The SHA-256 is of the .nupkg whose SHA-512 equals packageHash
+# in NuGet's catalog entry of this version.
+SDK_TOOLS_VERSION="10.0.26100.9457"
+SDK_TOOLS_NAME="microsoft.windows.sdk.buildtools.$SDK_TOOLS_VERSION.nupkg"
+SDK_TOOLS_URL="https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.buildtools/$SDK_TOOLS_VERSION/$SDK_TOOLS_NAME"
+SDK_TOOLS_SHA256="4c2e0d85f3490e7f7c065c35b4c47fe913b1bc9627e9711ae349b2cdc7edc791"
+SDK_TOOLS_NUPKG="$SSD_BASE/memlore-makeappx/$SDK_TOOLS_VERSION/$SDK_TOOLS_NAME"
+# The Windows VMs are ARM64. makeappx.exe loads the two DLLs through the two
+# manifests next to it; the .mui holds their error texts.
+MAKEAPPX_DIR="bin/10.0.26100.0/arm64"
+MAKEAPPX_MEMBERS=(makeappx.exe appxpackaging.dll opcservices.dll en-US/AppxPackaging.dll.mui
+  Microsoft.Windows.Build.Appx.AppxPackaging.dll.manifest Microsoft.Windows.Build.Appx.OpcServices.dll.manifest)
 
 usage() {
-  sed -n '8,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  sed -n '9,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
 
@@ -106,6 +126,7 @@ ref=""
 package=""
 pc=0
 mac_only=0
+msix_arm64="" msix_x64="" msix_version="" msix_name="" msix_publisher="" msix_display=""
 positional=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -135,6 +156,19 @@ while [ $# -gt 0 ]; do
     --mac-only)
       mac_only=1
       shift
+      ;;
+    --arm64 | --x64 | --version | --identity-name | --publisher | --publisher-display-name)
+      [ "$mode" = msix ] || die "$1 is for msix only"
+      [ $# -ge 2 ] && [ -n "$2" ] || usage
+      case "$1" in
+        --arm64) msix_arm64="$2" ;;
+        --x64) msix_x64="$2" ;;
+        --version) msix_version="$2" ;;
+        --identity-name) msix_name="$2" ;;
+        --publisher) msix_publisher="$2" ;;
+        --publisher-display-name) msix_display="$2" ;;
+      esac
+      shift 2
       ;;
     -*) usage ;;
     *)
@@ -168,6 +202,14 @@ case "$mode" in
   install)
     [ ${#positional[@]} -le 1 ] || usage
     ;;
+  msix)
+    [ ${#positional[@]} -eq 0 ] || usage
+    [ "$arch_set" -eq 0 ] || die "msix takes no --arch: the bundle has both"
+    for value in "$msix_arm64" "$msix_x64" "$msix_version" "$msix_name" "$msix_publisher" "$msix_display"; do
+      [ -n "$value" ] || usage
+    done
+    [[ "$msix_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.0$ ]] || die "--version must be X.Y.Z.0, not '$msix_version'"
+    ;;
   *) usage ;;
 esac
 case "$mode" in build-debug | build-rc | build-release) ;; *)
@@ -179,7 +221,7 @@ if [ -n "$package" ]; then
   [[ "$package" =~ ^[A-Za-z0-9_-]+$ ]] || die "bad crate name '$package'"
 fi
 [ "$pc" -eq 0 ] || [ "$mode" = install ] || die "--pc is for install only"
-[ "$mac_only" -eq 0 ] || [ "$mode" = setup ] || die "--mac-only is for setup only"
+[ "$mac_only" -eq 0 ] || [ "$mode" = setup ] || [ "$mode" = msix ] || die "--mac-only is for setup and msix only"
 
 # The checkout is the tree that holds this script; the main checkout is the
 # main working tree of its repository (differs in a worktree). The gitignored
@@ -194,10 +236,14 @@ unset CARGO_TARGET_DIR
 # Modes: redact (stdin -> stdout), test-exes <list> (cargo JSON on stdin: the
 # test executables and their crate dirs go to <list>, compiler messages and
 # non-JSON lines to stdout, everything else is dropped), vm-status vm|pc
-# (`vmpal status --json` on stdin), target-dir (`cargo metadata` on stdin).
+# (`vmpal status --json` on stdin), target-dir (`cargo metadata` on stdin),
+# appx-manifest <template> <identity name> <publisher> <publisher display name>
+# <version> <arch> (the filled manifest to stdout).
 # shellcheck disable=SC2016 # Python source, not shell
 PY='
 import json, os, re, sys
+import xml.etree.ElementTree as ET
+from xml.sax.saxutils import escape
 
 NAMES = (b"GDRIVE_CLIENT_ID", b"GDRIVE_CLIENT_SECRET", b"GOOGLE_FONTS_API_KEY", b"MEMLORE_MAPKIT_TOKEN")
 # An empty value is skipped: replacing "" would put the mark between every byte.
@@ -310,6 +356,26 @@ def run_target_dir():
     return 0
 
 
+def run_appx_manifest(template, *values):
+    names = ("IDENTITY_NAME", "PUBLISHER", "PUBLISHER_DISPLAY_NAME", "VERSION", "ARCH")
+    placeholder = re.compile("@([A-Z_]+)@")
+    fill = {}
+    for name, value in zip(names, values):
+        # "--" would end the comment that names every placeholder.
+        if not value.strip() or not value.isprintable() or "--" in value or placeholder.search(value):
+            sys.exit("error: bad manifest value for %s: %r" % (name, value))
+        fill[name] = escape(value, {"\"": "&quot;"})
+    with open(template, encoding="utf-8") as f:
+        text = f.read()
+    text = placeholder.sub(lambda m: fill.get(m.group(1), m.group(0)), text)
+    left = placeholder.search(text)
+    if left:
+        sys.exit("error: %s has an unknown placeholder %s" % (template, left.group(0)))
+    ET.fromstring(text)
+    sys.stdout.buffer.write(text.encode("utf-8"))
+    return 0
+
+
 mode = sys.argv[1]
 if mode == "redact":
     sys.exit(run_redact())
@@ -319,6 +385,8 @@ if mode == "vm-status":
     sys.exit(run_vm_status(sys.argv[2]))
 if mode == "target-dir":
     sys.exit(run_target_dir())
+if mode == "appx-manifest":
+    sys.exit(run_appx_manifest(*sys.argv[2:]))
 sys.exit("unknown filter mode " + mode)
 '
 
@@ -423,8 +491,8 @@ fi
 vm=""
 vm_label=""
 case "$mode" in
-  setup | test | example | install | disk)
-    # setup --mac-only needs no VM.
+  setup | test | example | install | disk | msix)
+    # setup and msix --mac-only need no VM.
     if [ "$mac_only" -eq 1 ]; then
       :
     elif [ "$mode" = install ] && [ "$pc" -eq 1 ]; then
@@ -709,6 +777,110 @@ do_install() {
   echo "WIN OK install $arch"
 }
 
+# --- msix --------------------------------------------------------------------
+# The pinned NuGet package that holds makeappx.exe, downloaded once into
+# $SDK_TOOLS_NUPKG and refused unless its SHA-256 is the pin.
+fetch_sdk_tools() {
+  local got
+  if [ -f "$SDK_TOOLS_NUPKG" ] && [ "$(sha256_of "$SDK_TOOLS_NUPKG")" = "$SDK_TOOLS_SHA256" ]; then
+    echo "==> $SDK_TOOLS_NAME: cached, SHA-256 ok"
+    return 0
+  fi
+  echo "==> downloading $SDK_TOOLS_URL"
+  mkdir -p "$(dirname "$SDK_TOOLS_NUPKG")"
+  rm -f "$SDK_TOOLS_NUPKG" "$SDK_TOOLS_NUPKG.part"
+  curl -fsSL --proto '=https' --tlsv1.2 -o "$SDK_TOOLS_NUPKG.part" "$SDK_TOOLS_URL" ||
+    die "could not download $SDK_TOOLS_URL"
+  got="$(sha256_of "$SDK_TOOLS_NUPKG.part")"
+  if [ "$got" != "$SDK_TOOLS_SHA256" ]; then
+    rm -f "$SDK_TOOLS_NUPKG.part"
+    die "$SDK_TOOLS_NAME has SHA-256 $got, the pin is $SDK_TOOLS_SHA256: refusing it"
+  fi
+  mv "$SDK_TOOLS_NUPKG.part" "$SDK_TOOLS_NUPKG"
+  echo "==> $SDK_TOOLS_NAME: SHA-256 $got (pinned)"
+}
+
+# $1/tools (makeappx.exe and what it loads) and one package folder per arch,
+# $1/arm64 and $1/x64, with what the NSIS installer puts in the install folder:
+# memlore.exe, plus onnxruntime.dll on arm64. Must stay equal to ROOT_FILES in
+# msix/validate-bundle.py.
+stage_msix() {
+  local a src="$root/scripts/windows/msix"
+  mkdir -p "$1/tools"
+  unzip -q "$SDK_TOOLS_NUPKG" "${MAKEAPPX_MEMBERS[@]/#/$MAKEAPPX_DIR/}" -d "$1/nupkg" ||
+    die "could not unpack $SDK_TOOLS_NUPKG"
+  mv "$1/nupkg/$MAKEAPPX_DIR"/* "$1/tools/"
+  rm -rf "$1/nupkg"
+  for a in arm64 x64; do
+    mkdir -p "$1/$a/Assets"
+    py appx-manifest "$src/AppxManifest.xml.in" "$msix_name" "$msix_publisher" "$msix_display" \
+      "$msix_version" "$a" >"$1/$a/AppxManifest.xml" || die "could not fill the $a manifest"
+    cp "$src/Assets/"*.png "$1/$a/Assets/"
+  done
+  cp "$msix_arm64" "$1/arm64/memlore.exe"
+  cp "$msix_x64" "$1/x64/memlore.exe"
+  cp "$ORT_ARM64_DIR/lib/onnxruntime.dll" "$1/arm64/"
+}
+
+do_msix() {
+  # run, work and guest_dirty stay global: the EXIT trap reads them.
+  local out="$OUT_BASE/msix" name="Memlore_$msix_version.msixbundle" guest a f
+  [ -d "$SSD_VOLUME" ] || die "Thi2TB is not mounted (no $SSD_VOLUME)"
+  for f in "$msix_arm64" "$msix_x64"; do
+    [ -f "$f" ] || die "no app exe at $f"
+  done
+  ort_arm64_ok || die "no verified ONNX Runtime $ORT_ARM64_VERSION win-arm64 in $ORT_ARM64_DIR: $SETUP_HINT"
+  fetch_sdk_tools
+  run="memlore-msix-$(date +%m%d%H%M%S)"
+  work="$out/stage"
+  guest="$GUEST_MSIX\\$run"
+  guest_dirty=0
+  rm -rf "$out"
+  mkdir -p "$work/$run"
+  stage_msix "$work/$run"
+  if [ "$mac_only" -eq 1 ]; then
+    echo "==> staged: $work/$run"
+    echo "WIN OK msix --mac-only"
+    return 0
+  fi
+
+  cleanup_msix() {
+    if [ "$guest_dirty" -eq 1 ]; then
+      echo "==> deleting the package folders in $vm_label"
+      guest_ps "Remove-Item -Path (Join-Path \$env:USERPROFILE 'Downloads\\$run.*') -Force -ErrorAction SilentlyContinue; Remove-Item -LiteralPath '$GUEST_MSIX\\$run' -Recurse -Force -ErrorAction SilentlyContinue" || true
+    fi
+    rm -rf "$work"
+  }
+  trap cleanup_msix EXIT
+  ditto -c -k --norsrc --noextattr --keepParent "$work/$run" "$work/$run.zip"
+
+  vm_preflight
+  echo "==> copying $run.zip to $vm_label's Downloads"
+  guest_dirty=1
+  guest_ps "New-Item -ItemType Directory -Force -Path '$GUEST_MSIX' | Out-Null; Remove-Item -Path (Join-Path \$env:USERPROFILE 'Downloads\\memlore-msix-*') -Force -ErrorAction SilentlyContinue; Remove-Item -Path '$GUEST_MSIX\\memlore-msix-*' -Recurse -Force -ErrorAction SilentlyContinue" ||
+    die "could not prepare $GUEST_MSIX in $vm_label"
+  "${VMPAL[@]}" cp "$work/$run.zip" "$vm:Downloads" 2>&1 | redact || die "copy to $vm_label failed"
+  guest_ps "tar.exe -xf (Join-Path \$env:USERPROFILE 'Downloads\\$run.zip') -C '$GUEST_MSIX'; if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }; Get-ChildItem -LiteralPath '$guest' -Recurse -File | Unblock-File; New-Item -ItemType Directory -Path '$guest\\bundle' | Out-Null" ||
+    die "could not unpack $run.zip in $vm_label"
+
+  for a in arm64 x64; do
+    echo "==> makeappx pack ($a) in $vm_label"
+    guest_ps "& '$guest\\tools\\makeappx.exe' pack /v /o /h SHA256 /d '$guest\\$a' /p '$guest\\bundle\\Memlore_${msix_version}_$a.msix'; exit \$LASTEXITCODE" ||
+      die "makeappx pack failed for $a"
+  done
+  # /bv: without it the bundle's version is the current date and time.
+  echo "==> makeappx bundle in $vm_label"
+  guest_ps "& '$guest\\tools\\makeappx.exe' bundle /v /o /bv $msix_version /d '$guest\\bundle' /p (Join-Path \$env:USERPROFILE 'Downloads\\$run.msixbundle'); exit \$LASTEXITCODE" ||
+    die "makeappx bundle failed"
+  "${VMPAL[@]}" cp "$vm:Downloads\\$run.msixbundle" "$work/$run.msixbundle" 2>&1 | redact || die "copy from $vm_label failed"
+  [ -s "$work/$run.msixbundle" ] || die "no bundle came back from $vm_label"
+  mv "$work/$run.msixbundle" "$out/$name"
+  trap - EXIT
+  cleanup_msix
+  echo "==> bundle: $out/$name"
+  echo "WIN OK msix"
+}
+
 case "$mode" in
   setup)
     do_setup
@@ -720,6 +892,10 @@ case "$mode" in
     ;;
   install)
     do_install
+    exit 0
+    ;;
+  msix)
+    do_msix
     exit 0
     ;;
 esac

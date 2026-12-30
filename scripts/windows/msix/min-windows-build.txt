@@ -1,0 +1,1 @@
+10.0.22000.0 https://learn.microsoft.com/en-us/windows/msix/desktop/flexible-virtualization

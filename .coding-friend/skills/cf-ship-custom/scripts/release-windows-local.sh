@@ -15,8 +15,12 @@
 #              installers ARE signed with the real updater key.
 #   --resume   Never builds or signs: reuses the signed set of an earlier run of
 #              the same commit, and uploads only what is missing.
-#   --store    The Microsoft Store bundle (Windows plan, Task 13.2), an exclusive
-#              local mode: no release, feed, commit or push. Not implemented yet.
+#   --store    Builds the unsigned Microsoft Store bundle and validates it, nothing
+#              else: no release, updater key, feed, commit, push or upload. A real run
+#              builds the tag with the identity in the WINDOWS_STORE_* repository
+#              variables and also writes the .msixupload for Partner Center. With
+#              --dry-run: --ref with a placeholder identity, for the sideload test.
+#              The packing runs in the Windows VM: set MEMLORE_WIN_VM.
 #
 # Steps, in order. Nothing leaves this Mac before step 6:
 #   1. Guards    armed, tag, version, published macOS release, clean `main`, then
@@ -45,6 +49,9 @@
 #       release/      2 setup.exe, 2 .sig, RELEASE-SHA256SUMS
 #       COMMIT        the commit it was built from
 #       notes.md windows-latest.json
+#       store/        --store only: COMMIT, build/, Memlore_X.Y.Z.0.msixbundle and
+#                     (real run) .msixupload. A fresh build of the NSIS append
+#                     deletes vX.Y.Z/ with it: run --store after the append
 #   .<that name>.lock/  held by the run that uses the work dir, until it ends
 #
 # The minisign key never enters a VM, an argument or the main shell. Setup and
@@ -72,6 +79,12 @@ ARCHES=(
   "arm64 aarch64-pc-windows-msvc 0xaa64"
   "x64 x86_64-pc-windows-msvc 0x8664"
 )
+
+# --store: the repository variables of the Partner Center identity (plan README,
+# "STOP 3"), and the validator of the bundle.
+STORE_VARS=(WINDOWS_STORE_IDENTITY_NAME WINDOWS_STORE_PUBLISHER
+  WINDOWS_STORE_PUBLISHER_DISPLAY_NAME WINDOWS_STORE_PACKAGE_FAMILY_NAME)
+MSIX_DIR="$ROOT/scripts/windows/msix"
 
 tag="" version="" ref="" sha="" dir="" tmp="" pubkey=""
 dry_run=0 resume=0 store=0
@@ -285,6 +298,13 @@ uncommitted() {
   git -C "$ROOT" status --porcelain --untracked-files=normal -- . ":(exclude)$PLAN_DIR"
 }
 
+# A dry run may have them: the build is a git archive of --ref.
+note_uncommitted() {
+  local changed
+  changed="$(uncommitted)" || die "git status failed in $ROOT"
+  [ -z "$changed" ] || echo "note: $ROOT has uncommitted changes; they are not in the build, but the scripts run as they are on disk"
+}
+
 check_clean_tree() {
   local changed
   changed="$(uncommitted)" || die "git status failed in $ROOT"
@@ -303,14 +323,19 @@ check_checkout() {
     push_failed "HEAD is not origin/main in $ROOT"
 }
 
-guard_tag() {
+# The local tag is the one on origin (read-only).
+check_tag_on_origin() {
   local remote
-  sha="$(git -C "$ROOT" rev-parse -q --verify "refs/tags/$tag^{commit}")" || die "tag $tag does not exist locally"
-  check_checkout
   remote="$(git -C "$ROOT" ls-remote --tags origin "refs/tags/$tag" | awk '{ print $1; exit }')" ||
     die "could not read the tags of origin"
   [ "$remote" = "$(git -C "$ROOT" rev-parse "refs/tags/$tag")" ] ||
     die "tag $tag on origin (${remote:-missing}) differs from the local tag"
+}
+
+guard_tag() {
+  sha="$(git -C "$ROOT" rev-parse -q --verify "refs/tags/$tag^{commit}")" || die "tag $tag does not exist locally"
+  check_checkout
+  check_tag_on_origin
   git -C "$ROOT" merge-base --is-ancestor "$sha" origin/main || die "$tag is not on origin/main"
 }
 
@@ -534,6 +559,9 @@ build_arch() {
   src="$(archive_dir "$out")" || die "vm.sh did not print the folder it built $sha in"
   check_archive "$src"
   check_raw_exe "$(dirname "$src")/target/$triple/release/memlore.exe" "$machine"
+  # The next vm.sh --ref run may replace that file, and --store packs it.
+  [ "$store" = 0 ] || cp "$(dirname "$src")/target/$triple/release/memlore.exe" "$dir/build/build-release-$arch/" ||
+    die "could not copy the $arch memlore.exe"
   [ -f "$dir/build/build-release-$arch/$(asset "$arch")" ] ||
     die "the $arch build left no $(asset "$arch") in $dir/build/build-release-$arch"
 }
@@ -852,18 +880,81 @@ check_live_feed() {
 
 # ─── --store ──────────────────────────────────────────────────────────────────
 
-# TODO(later): Windows plan Task 13.2 (docs/LATER.md, "Windows plan — Phase 9
-# notes"). Builds the MSIX bundle through vm.sh (the tag with the WINDOWS_STORE_*
-# identity from `gh variable get`, or --ref with the placeholder one) and validates
-# it as data with python3 -I. Until then it fails, so "store bundle validated" is
-# never printed for a bundle nobody checked.
-make_store_bundle() { die "--store is not implemented yet (Windows plan, Task 13.2); nothing was built"; }
+# The Partner Center identity. All four variables must be set, although the
+# package family name is not in the manifest: a partly set identity is a mistake.
+# Sets $identity of run_store from the first three of STORE_VARS, in that order.
+store_identity() {
+  local name value values=()
+  for name in "${STORE_VARS[@]}"; do
+    value="$(gh variable get "$name" -R "$REPO")" ||
+      die "could not read the repository variable $name of $REPO (not set yet? plan README, \"STOP 3\"); nothing was built"
+    [ -n "${value//[[:space:]]/}" ] || die "the repository variable $name of $REPO is empty; nothing was built"
+    values+=("$value")
+  done
+  identity=("${values[@]:0:3}")
+}
 
 # Exclusive and local: main() calls it before the arming check and returns, so
 # none of the guards, uploads, commits or pushes of the append can run.
 run_store() {
-  make_store_bundle
-  # shellcheck disable=SC2317 # reached once make_store_bundle is written
+  # Name, publisher and publisher display name.
+  local identity=("MemloreDevStore" "CN=Memlore Dev Store" "Memlore Dev Store")
+  local min_file="$MSIX_DIR/min-windows-build.txt" bundle
+  require_tools git jq pnpm python3 caffeinate ditto
+  if [ "$dry_run" = 1 ]; then
+    resolve_dry_run_ref
+    note_uncommitted
+    echo "note: the manifest template, its assets and the validator come from $ROOT, not from $ref"
+    # Test only: the validator must refuse a missing or higher minimum.
+    min_file="${MEMLORE_MIN_WINDOWS_BUILD_FILE:-$min_file}"
+  else
+    [[ "$version" != 0.* ]] ||
+      die "the Microsoft Store refuses a package version that starts with 0, so $version.0 cannot be submitted: the owner decides the Store version first (plan README, \"STOP 3\"); nothing was built"
+    require_tools gh
+    store_identity
+    sha="$(git -C "$ROOT" rev-parse -q --verify "refs/tags/$tag^{commit}")" || die "tag $tag does not exist locally"
+    [ "$(version_at "$sha")" = "$version" ] || die "tauri.conf.json at $sha does not have version $version"
+    git -C "$ROOT" cat-file -e "$sha:scripts/windows/msix/AppxManifest.xml.in" 2>/dev/null ||
+      die "$tag does not contain the Store support (no scripts/windows/msix/AppxManifest.xml.in): Phases 12 and 13 of the Windows plan must be in it; nothing was built"
+    check_origin
+    check_tag_on_origin
+    # The manifest template and vm.sh are the ones of this checkout.
+    check_clean_tree
+  fi
+  [ -f "$min_file" ] || die "no minimum Windows build file at $min_file; nothing was built"
+  [ -n "${MEMLORE_WIN_VM:-}" ] || die "MEMLORE_WIN_VM is not set: makeappx runs in the Windows VM; nothing was built"
+  set_work_dir
+  # Before the two long builds. `disk` only reads: the VM check, then its free space.
+  bash "$ROOT/scripts/windows/vm.sh" disk || die "the Windows VM cannot be used now (see above); nothing was built"
+  make_tmp
+  lock_work_dir
+  dir="$dir/store"
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  echo "$sha" >"$dir/COMMIT"
+
+  step "Store: build $sha"
+  build_installers
+
+  step "Store: pack"
+  MEMLORE_WIN_OUT="$dir/build" caffeinate -i bash "$ROOT/scripts/windows/vm.sh" msix \
+    --arm64 "$dir/build/build-release-arm64/memlore.exe" --x64 "$dir/build/build-release-x64/memlore.exe" \
+    --version "$version.0" --identity-name "${identity[0]}" --publisher "${identity[1]}" \
+    --publisher-display-name "${identity[2]}" || die "packing the Store bundle failed (its output is above)"
+  bundle="$dir/Memlore_$version.0.msixbundle"
+  mv "$dir/build/msix/$(basename "$bundle")" "$bundle" || die "vm.sh left no $(basename "$bundle")"
+
+  step "Store: validate"
+  if ! python3 -I -B "$MSIX_DIR/validate-bundle.py" "$bundle" --identity-name "${identity[0]}" \
+    --publisher "${identity[1]}" --version "$version.0" --min-build-file "$min_file"; then
+    mv "$bundle" "$bundle.refused"
+    die "the Store bundle is not valid; it is kept as $bundle.refused"
+  fi
+  if [ "$dry_run" = 0 ]; then
+    # Partner Center's upload format: a zip that holds the bundle.
+    ditto -c -k --norsrc --noextattr "$bundle" "${bundle%.msixbundle}.msixupload" || die "could not write the .msixupload"
+    echo "upload to Partner Center: ${bundle%.msixbundle}.msixupload"
+  fi
   echo "store bundle validated"
 }
 
@@ -924,6 +1015,28 @@ parse_args() {
   [ "$dry_run" = 0 ] || [ -n "$ref" ] || die "--dry-run needs --ref <ref>"
 }
 
+# The commit and the version of a dry run come from --ref.
+resolve_dry_run_ref() {
+  sha="$(git -C "$ROOT" rev-parse -q --verify "$ref^{commit}")" || die "unknown git ref '$ref'"
+  version="$(version_at "$sha")" || exit 1
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "tauri.conf.json at $ref has version $version, not X.Y.Z"
+  tag="v$version"
+  echo "dry run of $ref: version $version, from its tauri.conf.json"
+}
+
+# Sets $dir, the work dir of $tag.
+set_work_dir() {
+  local home root="${MEMLORE_RELEASE_DIR:-/Volumes/Thi2TB/cargo-target/memlore-release}/windows"
+  # Signing runs from the repository root, so a relative path would point elsewhere.
+  [[ "$root" == /* ]] || die "MEMLORE_RELEASE_DIR must be an absolute path (now: '$root')"
+  root="$(real_path "$root")" || die "could not resolve MEMLORE_RELEASE_DIR"
+  home="$(real_path "$HOME")" || die "could not resolve the home folder"
+  # The disk ignores case.
+  [[ "${root,,}/" != "${home,,}/"* ]] || die "MEMLORE_RELEASE_DIR must not be in the home folder (now: '$root')"
+  dir="$root/$tag"
+  [ "$dry_run" = 0 ] || dir="$dir-dry-run"
+}
+
 main() {
   # vm.sh runs with the same `bash`.
   [ "${BASH_VERSINFO[0]}" -ge 5 ] || die "needs bash 5 or newer (this is $BASH_VERSION); run it with Homebrew's bash"
@@ -940,7 +1053,6 @@ main() {
   if [ "$store" = 1 ]; then
     guard_environment
     run_store
-    # shellcheck disable=SC2317 # reached once make_store_bundle is written
     return 0
   fi
 
@@ -952,28 +1064,12 @@ main() {
   require_tools git jq node pnpm python3 minisign shasum caffeinate realpath
   [ "$dry_run" = 1 ] || require_tools gh curl
 
-  if [ "$dry_run" = 1 ]; then
-    sha="$(git -C "$ROOT" rev-parse -q --verify "$ref^{commit}")" || die "unknown git ref '$ref'"
-    version="$(version_at "$sha")" || exit 1
-    [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "tauri.conf.json at $ref has version $version, not X.Y.Z"
-    tag="v$version"
-    echo "dry run of $ref: version $version, from its tauri.conf.json"
-  fi
-  local home root="${MEMLORE_RELEASE_DIR:-/Volumes/Thi2TB/cargo-target/memlore-release}/windows"
-  # Signing runs from the repository root, so a relative path would point elsewhere.
-  [[ "$root" == /* ]] || die "MEMLORE_RELEASE_DIR must be an absolute path (now: '$root')"
-  root="$(real_path "$root")" || die "could not resolve MEMLORE_RELEASE_DIR"
-  home="$(real_path "$HOME")" || die "could not resolve the home folder"
-  # The disk ignores case.
-  [[ "${root,,}/" != "${home,,}/"* ]] || die "MEMLORE_RELEASE_DIR must not be in the home folder (now: '$root')"
-  dir="$root/$tag"
-  [ "$dry_run" = 0 ] || dir="$dir-dry-run"
+  [ "$dry_run" = 0 ] || resolve_dry_run_ref
+  set_work_dir
   make_tmp
 
   if [ "$dry_run" = 1 ]; then
-    local changed
-    changed="$(uncommitted)" || die "git status failed in $ROOT"
-    [ -z "$changed" ] || echo "note: $ROOT has uncommitted changes; they are not in the build, but the scripts run as they are on disk"
+    note_uncommitted
   else
     guard_tag
     [ "$(version_at "$sha")" = "$version" ] || die "tauri.conf.json at $sha does not have version $version"
