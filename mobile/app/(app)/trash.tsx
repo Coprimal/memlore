@@ -1,27 +1,22 @@
 import { Stack } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
-import { useEffect, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Alert,
-  Animated,
-  FlatList,
-  Platform,
-  Pressable,
-  Text,
-  View,
-} from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useRef, useState } from 'react';
+import { Alert, FlatList, Platform, Text, View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 
 import type { TrashRow } from '@/modules/memlore-core';
+import { ActionButton } from '@/src/components/ActionButton';
+import { EntryRowTop } from '@/src/components/EntryRowTop';
 import { ErrorText } from '@/src/components/ErrorText';
 import { PasswordSheet } from '@/src/components/PasswordSheet';
+import { Card } from '@/src/components/ui/Card';
+import { EmptyState } from '@/src/components/ui/EmptyState';
+import { FadeIn } from '@/src/components/ui/FadeIn';
+import { useDelayed } from '@/src/hooks/useDelayed';
 import { useLockSession } from '@/src/hooks/useLockSession';
 import { trashDaysLeft, useTrash } from '@/src/hooks/useOrganize';
+import { useTheme } from '@/src/hooks/useTheme';
 import { t } from '@/src/i18n';
-
-/** How long a load runs before its spinner shows (fast loads never flash it). */
-const SPINNER_DELAY_MS = 150;
 
 /**
  * Recently deleted entries, most recently trashed first. Each row restores at
@@ -46,7 +41,7 @@ export default function TrashScreen() {
     : listed.filter((row) => !row.isLocked || session.revealed);
   // The rows Empty trash deletes: the engine skips covered ones.
   const deletable = shown.filter((row) => !isCovered(row));
-  const showSpinner = useDelayed(trash.loading && shown.length === 0, SPINNER_DELAY_MS);
+  const showSpinner = useDelayed(trash.loading && shown.length === 0);
   const nowSecs = Math.floor(Date.now() / 1000);
 
   // The reveal sheet is open; what runs once it closed after a successful reveal.
@@ -132,47 +127,54 @@ export default function TrashScreen() {
 
   return (
     <View style={styles.screen}>
-      <Stack.Screen
-        options={{
-          title: t('settings:data_section.tabs.trash'),
-          headerRight: () =>
-            deletable.length > 0 ? (
-              <Pressable
-                testID="empty-trash-button"
-                accessibilityRole="button"
-                hitSlop={8}
-                onPress={confirmEmpty}
-              >
-                <Text style={styles.headerButton}>
-                  {t('settings:data_section.trash.empty_trash')}
-                </Text>
-              </Pressable>
-            ) : null,
-        }}
-      />
-      <ErrorText message={trash.error || changeFailed ? t('mobile.error') : null} />
+      <Stack.Screen options={{ title: t('settings:data_section.tabs.trash') }} />
+      {trash.error || changeFailed ? (
+        <View style={styles.error}>
+          <ErrorText message={t('mobile.error')} />
+        </View>
+      ) : null}
       <FlatList
         data={shown}
         keyExtractor={(row) => row.id}
+        contentContainerStyle={[styles.list, shown.length === 0 && styles.listEmpty]}
+        ListHeaderComponent={
+          deletable.length > 0 ? (
+            <View style={styles.head}>
+              <Text style={styles.hint}>{t('settings:data_section.trash.hint')}</Text>
+              <ActionButton
+                testID="empty-trash-button"
+                variant="caution"
+                onPage
+                symbol="trash"
+                label={t('settings:data_section.trash.empty_trash')}
+                onPress={confirmEmpty}
+              />
+            </View>
+          ) : undefined
+        }
         renderItem={({ item, index }) => (
-          <TrashListRow
-            row={item}
-            index={index}
-            // Under Hidden the next read omits it; until then it shows redacted.
-            covered={isCovered(item)}
-            daysLeft={trashDaysLeft(item.trashedAt, nowSecs)}
-            onRestore={() => void run(trash.restore(item.id))}
-            onPurge={() => gated(item, () => confirmPurge(item.id))}
-          />
+          <Card style={styles.card}>
+            <TrashListRow
+              row={item}
+              index={index}
+              // Under Hidden the next read omits it; until then it shows redacted.
+              covered={isCovered(item)}
+              daysLeft={trashDaysLeft(item.trashedAt, nowSecs)}
+              onRestore={() => void run(trash.restore(item.id))}
+              onPurge={() => gated(item, () => confirmPurge(item.id))}
+            />
+          </Card>
         )}
         ListEmptyComponent={
           trash.loading ? (
             <FadeIn visible={showSpinner} />
           ) : trash.error ? undefined : (
-            <View testID="trash-empty" style={styles.empty}>
-              <Text style={styles.emptyTitle}>{t('settings:data_section.trash.empty')}</Text>
-              <Text style={styles.emptyHint}>{t('settings:data_section.trash.hint')}</Text>
-            </View>
+            <EmptyState
+              testID="trash-empty"
+              symbol="trash"
+              title={t('mobile.trash_empty_title')}
+              hint={t('settings:data_section.trash.hint')}
+            />
           )
         }
       />
@@ -209,145 +211,125 @@ function TrashListRow(props: {
   onRestore: () => void;
   onPurge: () => void;
 }) {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
+  const { row } = props;
+  const daysLeft = t('settings:data_section.trash.days_left', { count: props.daysLeft });
   return (
     <View testID={`trash-row-${props.index}`} style={styles.row}>
-      <View style={styles.rowText}>
-        {props.covered ? (
+      {props.covered ? (
+        <View>
           <View style={styles.lockedTop}>
             <SymbolView name="lock.fill" tintColor={theme.colors.fgMuted} size={14} />
             <Text style={styles.lockedTitle} numberOfLines={1}>
               {t('editor:entry_card.locked_entry')}
             </Text>
           </View>
-        ) : (
+          <Text style={styles.daysLeft}>{daysLeft}</Text>
+        </View>
+      ) : (
+        <View style={styles.rowText}>
+          <EntryRowTop when={daysLeft} />
           <Text style={styles.title} numberOfLines={1}>
-            {props.row.title?.trim() || t('nav:media_gallery.untitled')}
+            {row.title?.trim() || t('nav:media_gallery.untitled')}
           </Text>
-        )}
-        <Text style={styles.daysLeft}>
-          {t('settings:data_section.trash.days_left', { count: props.daysLeft })}
-        </Text>
-      </View>
-      <Pressable
-        testID="restore-button"
-        accessibilityRole="button"
-        accessibilityLabel={t('settings:data_section.trash.restore')}
-        hitSlop={8}
-        onPress={props.onRestore}
-      >
-        <SymbolView
-          name="arrow.uturn.backward.circle"
-          tintColor={theme.colors.accentText}
-          size={26}
+          {row.previewText ? (
+            <Text style={styles.preview} numberOfLines={2}>
+              {row.previewText}
+            </Text>
+          ) : null}
+        </View>
+      )}
+      <View style={styles.buttons}>
+        <ActionButton
+          testID="restore-button"
+          label={t('settings:data_section.trash.restore')}
+          symbol="arrow.uturn.backward"
+          variant="secondary"
+          size="sm"
+          onPress={props.onRestore}
         />
-      </Pressable>
-      <Pressable
-        testID="delete-forever-button"
-        accessibilityRole="button"
-        accessibilityLabel={t('settings:data_section.trash.delete_forever')}
-        hitSlop={8}
-        onPress={props.onPurge}
-      >
-        <SymbolView name="trash.circle" tintColor={theme.colors.dangerText} size={26} />
-      </Pressable>
+        <ActionButton
+          testID="delete-forever-button"
+          label={t('settings:data_section.trash.delete_forever')}
+          symbol="trash"
+          variant="danger"
+          size="sm"
+          onPress={props.onPurge}
+        />
+      </View>
     </View>
   );
 }
 
-/** A spinner that fades in once `visible` turns true. */
-function FadeIn({ visible }: { visible: boolean }) {
-  const { theme } = useUnistyles();
-  const opacity = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    if (!visible) {
-      opacity.setValue(0);
-      return;
-    }
-    const fade = Animated.timing(opacity, { toValue: 1, duration: 200, useNativeDriver: true });
-    fade.start();
-    return () => fade.stop();
-  }, [visible, opacity]);
-  if (!visible) return null;
-  return (
-    <Animated.View style={[styles.spinner, { opacity }]}>
-      <ActivityIndicator color={theme.colors.fgMuted} />
-    </Animated.View>
-  );
-}
-
-/** `on`, but only once it has stayed true for `ms`. */
-function useDelayed(on: boolean, ms: number): boolean {
-  const [shown, setShown] = useState(false);
-  useEffect(() => {
-    if (!on) {
-      setShown(false);
-      return;
-    }
-    const timer = setTimeout(() => setShown(true), ms);
-    return () => clearTimeout(timer);
-  }, [on, ms]);
-  return on && shown;
-}
-
-const styles = StyleSheet.create((theme) => ({
+const styles = StyleSheet.create((theme, rt) => ({
   screen: {
     flex: 1,
   },
-  headerButton: {
-    fontSize: 17,
-    color: theme.colors.dangerText,
+  error: {
+    paddingTop: theme.space(1),
+    paddingBottom: theme.space(2),
+    paddingHorizontal: theme.layout.gutter,
+  },
+  list: {
+    paddingBottom: rt.insets.bottom + theme.space(7),
+  },
+  // An empty state sits in the middle of the free space.
+  listEmpty: {
+    flexGrow: 1,
+    justifyContent: 'center',
+  },
+  head: {
+    gap: theme.space(3),
+    paddingTop: theme.space(2),
+    paddingBottom: theme.space(2),
+    paddingHorizontal: theme.layout.gutter,
+  },
+  hint: {
+    ...theme.type.label,
+    color: theme.colors.fgSecondary,
+  },
+  // A card of its own, as in the Entries list ((tabs)/index.tsx), with its two actions under it.
+  card: {
+    marginTop: theme.layout.gap,
+    marginHorizontal: theme.layout.gutter,
   },
   row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space(4),
-    paddingVertical: theme.space(3),
-    paddingHorizontal: theme.space(4),
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: theme.colors.borderSubtle,
+    gap: theme.space(3),
+    paddingTop: theme.space(3.5),
+    paddingBottom: theme.space(4),
+    paddingHorizontal: theme.layout.card,
   },
   rowText: {
-    flex: 1,
-    gap: theme.space(1),
+    gap: theme.space(0.5),
   },
   title: {
-    fontSize: 17,
-    fontWeight: '600',
+    ...theme.type.rowTitle,
     color: theme.colors.fg,
+  },
+  preview: {
+    ...theme.type.preview,
+    color: theme.colors.fgSecondary,
   },
   lockedTop: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: theme.space(2),
   },
+  // The UI face: it is the app's label, not an entry's title.
   lockedTitle: {
     flexShrink: 1,
-    fontSize: 17,
-    fontWeight: '600',
+    ...theme.type.body,
+    top: theme.textDrop.md,
     color: theme.colors.fgMuted,
   },
   daysLeft: {
-    fontSize: 13,
+    ...theme.type.caption,
     color: theme.colors.fgMuted,
   },
-  empty: {
-    gap: theme.space(2),
-    paddingVertical: theme.space(10),
-    paddingHorizontal: theme.space(6),
-  },
-  emptyTitle: {
-    textAlign: 'center',
-    fontSize: 15,
-    color: theme.colors.fgSecondary,
-  },
-  emptyHint: {
-    textAlign: 'center',
-    fontSize: 13,
-    color: theme.colors.fgMuted,
-  },
-  spinner: {
-    paddingVertical: theme.space(6),
-    alignItems: 'center',
+  // They wrap where a language's labels are too long for one line.
+  buttons: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: theme.space(2.5),
   },
 }));

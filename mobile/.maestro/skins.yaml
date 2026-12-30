@@ -1,0 +1,139 @@
+# The picker of Settings > Appearance: the skin chosen there is this phone's own
+# (never in the vault), so it is still on after a relaunch. A new install has Clay.
+#
+# Runs against the Release simulator build (see vault-create-unlock.yaml):
+#   pnpm mobile:ios:release
+#   pnpm mobile:e2e
+# clearState wipes the app's container (its preferences too), so the flow creates its own vault.
+appId: app.memlore.mobile
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible:
+      id: backup-notice
+    timeout: 15000
+- tapOn:
+    id: password-input
+- inputText: "12345678"
+- tapOn:
+    id: confirm-password-input
+- inputText: "12345678"
+- tapOn:
+    id: create-vault-button
+- extendedWaitUntil:
+    visible:
+      id: recovery-phrase
+    timeout: 30000
+- tapOn:
+    id: phrase-saved-button
+- extendedWaitUntil:
+    visible:
+      id: entry-count
+    timeout: 15000
+
+# Clay until another one is chosen.
+- tapOn:
+    id: settings-tab
+- extendedWaitUntil:
+    visible:
+      id: design-system-clay
+      selected: true
+    timeout: 10000
+
+- tapOn:
+    id: design-system-clean
+- extendedWaitUntil:
+    visible:
+      id: design-system-clean
+      selected: true
+    timeout: 5000
+- assertVisible:
+    id: design-system-clay
+    selected: false
+
+# The choice outlives the app.
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: unlock-button
+    timeout: 15000
+- tapOn:
+    id: password-input
+- inputText: "12345678"
+- tapOn:
+    id: unlock-button
+- extendedWaitUntil:
+    visible:
+      id: entry-count
+    timeout: 30000
+- tapOn:
+    id: settings-tab
+- extendedWaitUntil:
+    visible:
+      id: design-system-clean
+      selected: true
+    timeout: 10000
+
+- tapOn:
+    id: design-system-signature
+- extendedWaitUntil:
+    visible:
+      id: design-system-signature
+      selected: true
+    timeout: 5000
+- tapOn:
+    id: design-system-clay
+- extendedWaitUntil:
+    visible:
+      id: design-system-clay
+      selected: true
+    timeout: 5000
+- assertVisible:
+    id: design-system-signature
+    selected: false
+
+# Onyx is only the phone's (the desktop has no such skin): stored and read back too.
+- tapOn:
+    id: design-system-onyx
+- extendedWaitUntil:
+    visible:
+      id: design-system-onyx
+      selected: true
+    timeout: 5000
+- assertVisible:
+    id: design-system-clay
+    selected: false
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: unlock-button
+    timeout: 15000
+- tapOn:
+    id: password-input
+- inputText: "12345678"
+- tapOn:
+    id: unlock-button
+- extendedWaitUntil:
+    visible:
+      id: entry-count
+    timeout: 30000
+- tapOn:
+    id: settings-tab
+- extendedWaitUntil:
+    visible:
+      id: design-system-onyx
+      selected: true
+    timeout: 10000
+- tapOn:
+    id: design-system-clay
+- extendedWaitUntil:
+    visible:
+      id: design-system-clay
+      selected: true
+    timeout: 5000
+- assertVisible:
+    id: design-system-onyx
+    selected: false

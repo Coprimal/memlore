@@ -255,10 +255,18 @@ appId: app.memlore.mobile
 - inputText: "lockpw45"
 - tapOn:
     id: password-sheet-submit
+# The card got shorter under the same scroll position: its button is above now.
 - extendedWaitUntil:
-    visible:
-      id: second-lock-set
+    notVisible:
+      id: password-sheet-input
     timeout: 10000
+- scrollUntilVisible:
+    element:
+      id: second-lock-set
+    direction: UP
+    centerElement: true
+- assertVisible:
+    id: second-lock-set
 - tapOn:
     id: entries-tab
 - extendedWaitUntil:

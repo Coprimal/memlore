@@ -1,6 +1,9 @@
+import { Fragment } from 'react';
 import { Pressable, type StyleProp, Text, View, type ViewStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { mediaRatio } from '@/editor/mediaShape';
+import type { InlineMedia } from '@/modules/memlore-core';
 import { t } from '@/src/i18n';
 
 /** About how much `content_text` the placeholder shows: a screenful and then some. */
@@ -20,23 +23,23 @@ export function placeholderBody(text: string): string {
 }
 
 /**
- * The native stand-in for an entry: its title and plain text with the editor's
- * metrics (EntryEditorDom: padding 12, 17 px, line height 1.5, system font), so
- * the editor can replace it without a jump. Not scrollable: the text is clipped.
+ * The native stand-in for an entry's body: its plain text with the editor's
+ * metrics (mobile/editor/editorCss.ts: its padding, its font, 1em between
+ * paragraphs), so the editor can replace it without a jump. Its inline media
+ * are empty boxes of the shape the editor gives them (mediaNodeView.ts), so the
+ * text under them stays where it is too. Not scrollable: the text is clipped.
  * `style` lets a screen lay it over the editor (`StyleSheet.absoluteFill`);
  * `onPress` gets a tap on it (the screen focuses the editor once it is ready).
- * The title is one line, like the screen's single-line title field.
- * `spacerHeight` leaves room under the title for a row the screen draws there
- * (the entry's meta row), so the body starts where the editor does.
  */
 export function EntryPlaceholder(props: {
-  title: string | null;
   body: string | null;
+  /** Where they stand between the lines of `body`, in order. */
+  media?: InlineMedia[];
+  /** `body` is only the start of the entry's text (`placeholderBody` cut it). */
+  cut?: boolean;
   style?: StyleProp<ViewStyle>;
   onPress?: () => void;
-  spacerHeight?: number;
 }) {
-  const title = props.title?.trim();
   return (
     // Not one accessibility element: its texts stay readable on their own.
     <Pressable
@@ -46,42 +49,116 @@ export function EntryPlaceholder(props: {
       onPress={props.onPress}
       style={[styles.root, props.style]}
     >
-      <Text style={[styles.title, !title && styles.untitled]} numberOfLines={1}>
-        {title || t('nav:media_gallery.untitled')}
-      </Text>
-      {props.spacerHeight ? <View style={{ height: props.spacerHeight }} /> : null}
-      <View style={styles.body}>
-        {props.body ? <Text style={styles.text}>{props.body}</Text> : null}
+      <View style={styles.page}>
+        {blocksOf(props.body ?? '', props.media ?? [], props.cut ?? false).map((block, index) => {
+          const first = index === 0;
+          if (typeof block === 'string') {
+            return (
+              <Text key={index} style={[styles.text, !first && styles.textAfterMedia]}>
+                {block.split('\n').map((line, row) => (
+                  <Fragment key={row}>
+                    {row > 0 ? (
+                      <>
+                        {'\n'}
+                        <Text style={styles.gap}>{'\n'}</Text>
+                      </>
+                    ) : null}
+                    {line}
+                  </Fragment>
+                ))}
+              </Text>
+            );
+          }
+          return block.node === 'audio' ? (
+            <View key={index} style={[styles.audio, !first && styles.afterBlock]}>
+              <Text style={styles.audioLabel}>{t('nav:media_gallery.badge.audio')}</Text>
+            </View>
+          ) : (
+            <View
+              key={index}
+              style={[
+                styles.picture,
+                !first && styles.afterBlock,
+                { aspectRatio: mediaRatio(block.node, block.width, block.height) },
+              ]}
+            />
+          );
+        })}
       </View>
     </Pressable>
   );
+}
+
+/**
+ * The body cut at its media: each line of `content_text` is a paragraph, and
+ * the lines between two media stay one text (a text of its own rounds its
+ * height up, which adds up down the page). Media past the end of a cut body
+ * are left out; past the end of a whole one, where `content_text` lost its last
+ * empty paragraphs, they come after the text.
+ */
+function blocksOf(body: string, media: InlineMedia[], cut: boolean): (string | InlineMedia)[] {
+  const lines = body === '' ? [] : body.split('\n');
+  const blocks: (string | InlineMedia)[] = [];
+  let from = 0;
+  for (const item of media) {
+    if (cut && item.line > lines.length) break;
+    const line = Math.min(item.line, lines.length);
+    if (line > from) blocks.push(lines.slice(from, line).join('\n'));
+    blocks.push(item);
+    from = Math.max(from, line);
+  }
+  if (from < lines.length) blocks.push(lines.slice(from).join('\n'));
+  return blocks;
 }
 
 const styles = StyleSheet.create((theme) => ({
   root: {
     flex: 1,
     overflow: 'hidden',
-    backgroundColor: theme.colors.panel1,
+    backgroundColor: theme.colors.paper,
   },
-  title: {
-    paddingTop: 12,
-    paddingHorizontal: 12,
-    fontSize: 22,
-    fontWeight: '600',
-    color: theme.colors.fg,
-  },
-  untitled: {
-    color: theme.colors.fgMuted,
-  },
-  // EntryEditorDom's wrapper: `padding: 12`, then the editor's 17 px / 1.5 text.
-  body: {
-    flex: 1,
-    overflow: 'hidden',
-    padding: 12,
+  // Absolute, so it can be taller than the box: laid out within it, the lines
+  // at the cut lose the gaps between paragraphs.
+  page: {
+    position: 'absolute',
+    top: 12,
+    left: theme.space(5),
+    right: theme.space(5),
   },
   text: {
-    fontSize: 17,
-    lineHeight: 25.5,
+    ...theme.type.prose,
+    // The editor has them off (TipTap's base style).
+    fontVariant: ['no-common-ligatures'],
     color: theme.colors.fg,
+  },
+  // An empty line 1em high.
+  gap: {
+    lineHeight: theme.type.prose.fontSize,
+  },
+  // The editor's margins, collapsed: 1em above a paragraph, 12 px above media.
+  textAfterMedia: {
+    marginTop: theme.type.prose.fontSize,
+  },
+  afterBlock: {
+    marginTop: 12,
+  },
+  picture: {
+    width: '100%',
+    borderRadius: theme.radii.sm,
+    backgroundColor: theme.colors.surfaceControl,
+  },
+  audio: {
+    alignSelf: 'flex-start',
+    paddingVertical: 8,
+    paddingHorizontal: 16,
+    borderRadius: theme.radii.sm,
+    backgroundColor: theme.colors.surfaceControl,
+  },
+  audioLabel: {
+    ...theme.type.preview,
+    // The editor's own size (mediaNodeView.ts), not a list preview's.
+    fontSize: 15,
+    lineHeight: 22.5,
+    color: theme.colors.fgSecondary,
   },
 }));

@@ -1,13 +1,21 @@
 import type { Editor, JSONContent } from '@tiptap/core'
+import { Selection, TextSelection } from '@tiptap/pm/state'
 import { yDocToProsemirrorJSON } from '@tiptap/y-tiptap'
 import * as Y from 'yjs'
 
 import type { SetContentPayload } from './templateBody'
 
 /**
- * The two editor commands that replace the whole document, and their guards
- * against wiping it. Used by `EntryEditorDom.tsx`; plain so tests can bind them.
+ * The editor commands that write what native sends: two replace the whole
+ * document (with guards against wiping it), one inserts media. Used by
+ * `EntryEditorDom.tsx`; plain so tests can bind them.
  */
+
+/** The media kinds with a node of the same name; a `file` shows only in the strip. */
+const MEDIA_NODES = ['image', 'video', 'audio'] as const
+
+/** `insertMedia` takes a JSON array of these. */
+export type InsertMediaItem = { mediaId: string; kind: (typeof MEDIA_NODES)[number] }
 
 /**
  * A template body (desktop Editor.tsx, without its `focus()`, which would
@@ -57,6 +65,69 @@ function replaceWithJson(editor: Editor, doc: JSONContent): boolean {
     // Not a document of this schema: nothing is written.
     return false
   }
+}
+
+/**
+ * Media nodes as the engine writes them (`push_media_node` in yjs_doc.rs): an
+ * empty `src` and the id, never a URL. All in one insert, with the caret after
+ * them. Returns how many were inserted; unusable items are skipped.
+ */
+export function insertMediaCommand(editor: Editor, arg: string): number {
+  const nodes = parseMediaItems(arg).map(({ mediaId, kind }) => ({
+    type: kind,
+    attrs: { src: '', 'data-media-id': mediaId },
+  }))
+  if (nodes.length === 0) return 0
+  if (!editor.commands.insertContentAt(mediaInsertPosition(editor), nodes)) return 0
+  moveCaretAfterMedia(editor)
+  return nodes.length
+}
+
+/**
+ * The insert can leave its last node selected, and the next key press would
+ * replace that photo. The caret goes to the next text position, in a new
+ * paragraph when there is none. Without `focus()`, which would raise the keyboard.
+ */
+function moveCaretAfterMedia(editor: Editor): void {
+  const { tr, selection, schema } = editor.state
+  if (selection instanceof TextSelection) return
+  const after = selection.to
+  if (!Selection.findFrom(tr.doc.resolve(after), 1, true)) {
+    tr.insert(after, schema.nodes.paragraph.create())
+  }
+  const caret = Selection.findFrom(tr.doc.resolve(after), 1, true)
+  if (caret) editor.view.dispatch(tr.setSelection(caret))
+}
+
+/**
+ * A single position, never a range: `insertContent` at the selection replaces
+ * it, and that can be a photo the user just added or tapped. After the
+ * selection, or at the end when the editor has no focus; there, inside an
+ * empty last paragraph, which the media then replaces.
+ */
+function mediaInsertPosition(editor: Editor): number {
+  const { doc, selection } = editor.state
+  if (editor.isFocused) return selection.to
+  const last = doc.lastChild
+  const emptyParagraph = last?.type.name === 'paragraph' && last.childCount === 0
+  return emptyParagraph ? doc.content.size - 1 : doc.content.size
+}
+
+/** The usable items of the `insertMedia` argument: it comes from native as any string. */
+function parseMediaItems(arg: string): InsertMediaItem[] {
+  let value: unknown
+  try {
+    value = JSON.parse(arg)
+  } catch {
+    return []
+  }
+  return Array.isArray(value) ? value.filter(isMediaItem) : []
+}
+
+function isMediaItem(item: unknown): item is InsertMediaItem {
+  if (typeof item !== 'object' || item === null) return false
+  const { mediaId, kind } = item as Record<string, unknown>
+  return typeof mediaId === 'string' && mediaId !== '' && MEDIA_NODES.some((name) => name === kind)
 }
 
 /** The `setContent` argument, checked: it comes from native as any string. */
