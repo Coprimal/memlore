@@ -111,6 +111,7 @@
     "quit_confirm": {
       "title": "Đóng Memlore?",
       "description": "Đây là tab cuối cùng đang mở. Đóng tab này sẽ thoát ứng dụng.",
+      "window_description": "Đóng cửa sổ sẽ thoát Memlore.",
       "confirm": "Thoát"
     }
   },

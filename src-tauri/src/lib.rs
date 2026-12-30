@@ -628,7 +628,11 @@ pub fn run() {
                     scheduler.request_retry_now();
                 }
             }
-            if let tauri::WindowEvent::CloseRequested { .. } = event {
+            // On macOS nothing stops here: the window stays open, the page asks
+            // first (the user may cancel) and quits through `quit_app`.
+            if matches!(event, tauri::WindowEvent::CloseRequested { .. })
+                && !commands::window_chrome::close_button_asks_first()
+            {
                 let app_handle = window.app_handle().clone();
                 // Stop the background scheduler FIRST so it can't race
                 // the final sync below — without this, a scheduler tick
