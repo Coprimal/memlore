@@ -3964,6 +3964,7 @@ dependencies = [
  "core-foundation 0.10.1",
  "cpal",
  "dom_query",
+ "dunce",
  "fastembed",
  "flate2",
  "futures-util",

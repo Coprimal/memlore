@@ -1016,6 +1016,8 @@ export const savePastedImage = async (
 
 export interface MediaStatus {
   mediaId: string
+  /** Only the desktop app sends it. */
+  fileName?: string
   cachedLocally: boolean
   hasCloudCopy: boolean
   localPath: string | null
@@ -1054,6 +1056,11 @@ export const exportMediaToPath = (mediaId: string, destPath: string): Promise<vo
  * for full resolution. */
 export const readMediaThumbnailBytes = (mediaId: string): Promise<number[]> =>
   invoke('read_media_thumbnail_bytes', { mediaId })
+
+/** Open a HEIC photo in the system's image viewer (Linux and Windows only). Rejects for any
+ * other media, and while the vault is locked. */
+export const openMediaExternally = (mediaId: string): Promise<void> =>
+  invoke('open_media_externally', { mediaId })
 
 export interface MediaRow {
   id: string

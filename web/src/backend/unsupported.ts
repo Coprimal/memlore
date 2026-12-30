@@ -269,6 +269,8 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   'delete_basemap',
   'download_basemap',
   'read_basemap_range',
+  // The desktop app's action for a HEIC photo its webview cannot show.
+  'open_media_externally',
   // TODO(later): see docs/LATER.md - Reminders and notifications
   'create_reminder',
   'delete_reminder',

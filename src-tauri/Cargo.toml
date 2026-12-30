@@ -192,6 +192,9 @@ libc = "0.2"
 # registry lookup and Store package check (`commands::uninstall`). Same version
 # tokio already pulls in.
 [target.'cfg(windows)'.dependencies]
+# Plain `C:\…` paths for other programs (`open_media_externally`). Already in
+# the tree through the opener plugin.
+dunce = "1"
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Security",

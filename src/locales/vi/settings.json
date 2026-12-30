@@ -1495,6 +1495,9 @@
     "video_help": "Chuyển mã sang H.264 .mp4 bằng bộ xử lý video của hệ điều hành. Nếu máy tính không có bộ xử lý video, video được lưu nguyên vẹn. Đoạn phim không nhỏ đi được sẽ giữ tệp gốc.",
     "video_hint": "Thu nhỏ video được chèn vào để tiết kiệm dung lượng đĩa và đồng bộ.",
     "video_max_edge_hint": "Được quy về preset H.264 gần nhất (480p, 540p, 720p, 1080p).",
+    "hevc_note": "Máy tính này không giải mã được HEVC, định dạng của phần lớn video iPhone, nên video HEVC mới được giữ nguyên. Microsoft có bán tiện ích mở rộng để máy đọc được định dạng này.",
+    "hevc_get_extension": "Tải tiện ích mở rộng",
+    "hevc_open_failed": "Không mở được Microsoft Store",
     "video_unavailable_note": "Máy tính này không hỗ trợ nén video. Video được giữ nguyên.",
     "video_title": "Nén video"
   },

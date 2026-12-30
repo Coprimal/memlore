@@ -8,9 +8,14 @@ import {
   setSetting,
   type MediaUploadLimits,
 } from '../../lib/tauri'
+import { osTraits } from '../../lib/platform'
 import { Button } from '../common/Button'
 import { Modal } from '../common/Modal'
 import { SegmentedControl } from '../common/SegmentedControl'
+import {
+  openHevcExtensionPage,
+  useHevcDecodeAvailability,
+} from '../../hooks/useOpenMediaExternally'
 import { useVideoTranscodeAvailability } from '../../hooks/useVideoTranscodeAvailability'
 import { SettingsRow } from './SettingsRow'
 import { SettingsGroup } from './SettingsSurfaceCard'
@@ -332,6 +337,7 @@ export function MediaCompressionSettings() {
                 : t(`media_compression.video_desc.${videoMode}`)}
             </p>
           )}
+          {osTraits.os === 'windows' && <HevcExtensionNote t={t} />}
         </div>
 
         {videoMode === 'custom' && !videoPickerDisabled && (
@@ -391,6 +397,42 @@ export function MediaCompressionSettings() {
             </Button>
           </Modal.Footer>
         </Modal>
+      )}
+    </div>
+  )
+}
+
+/// Windows decodes HEVC only with a paid extension from the Microsoft Store.
+function HevcExtensionNote({ t }: { t: TFunction<'settings'> }) {
+  const availability = useHevcDecodeAvailability()
+  const [failed, setFailed] = useState(false)
+  if (availability !== 'needs_codec_download') return null
+
+  async function openStore() {
+    setFailed(false)
+    try {
+      await openHevcExtensionPage()
+    } catch (err: unknown) {
+      console.warn('[HevcExtensionNote] could not open the Microsoft Store:', err)
+      setFailed(true)
+    }
+  }
+
+  return (
+    <div className="text-fg-muted pb-3.5 text-xs leading-relaxed">
+      {t('media_compression.hevc_note')}{' '}
+      <Button
+        variant="ghost"
+        size="sm"
+        className="text-accent-text hover:text-accent-text h-auto rounded-none px-0 underline underline-offset-2 hover:bg-transparent"
+        onClick={() => void openStore()}
+      >
+        {t('media_compression.hevc_get_extension')}
+      </Button>
+      {failed && (
+        <p role="alert" className="text-danger-text mt-1">
+          {t('media_compression.hevc_open_failed')}
+        </p>
       )}
     </div>
   )

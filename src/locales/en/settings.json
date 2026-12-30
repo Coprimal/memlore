@@ -1496,6 +1496,9 @@
       "aggressive": "Downscale to 640 × 480 H.264 .mp4. Smallest files, more visible compression — good for sync-bandwidth-constrained setups.",
       "custom": "Set your own maximum edge below; it maps to the nearest H.264 preset."
     },
+    "hevc_note": "This computer can't decode HEVC, the format of most iPhone videos, so new HEVC videos are kept as they are. Microsoft sells an extension that adds it.",
+    "hevc_get_extension": "Get the extension",
+    "hevc_open_failed": "The Microsoft Store could not be opened",
     "video_unavailable_note": "Video compression isn't available on this computer. Videos are kept as they are.",
     "custom_video_title": "Custom video size",
     "custom_video_hint": "Lower max edge gives smaller files but lower resolution.",

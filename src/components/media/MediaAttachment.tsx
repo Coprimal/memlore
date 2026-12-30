@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowDown, Cloud, ImageIcon, Music } from 'lucide-react'
-import { getMediaStatus, resolveMedia, type MediaStatus } from '../../lib/tauri'
+import { ArrowDown, Cloud, ImageIcon, ImageOff, Music } from 'lucide-react'
+import { getMediaStatus, resolveMedia } from '../../lib/tauri'
 import { AudioPlayer } from './AudioPlayer'
+import { Button } from '../common/Button'
+import { useOpenMediaExternally } from '../../hooks/useOpenMediaExternally'
 import { cn } from '../../lib/cn'
 import { formatBytes } from '../../lib/numbers'
+import { osTraits } from '../../lib/platform'
 import {
   clearEnsureFailureFor,
   ensureMediaCached,
@@ -12,6 +15,7 @@ import {
   peekCachedStatus,
   resolveCachedMedia,
   type CachedMedia,
+  type ResolvedStatus,
 } from './mediaCache'
 
 interface MediaAttachmentProps {
@@ -98,7 +102,7 @@ const FORCE_SKELETON_FOR_DESIGN = false
 const FORCE_TAP_TO_DOWNLOAD_FOR_DESIGN = false
 
 interface InitialState {
-  status: MediaStatus | null
+  status: ResolvedStatus | null
   fullSrc: string | null
 }
 
@@ -117,6 +121,34 @@ function initialFromCache(mediaId: string, useThumbnail: boolean): InitialState 
   return { status, fullSrc: null }
 }
 
+/** The name the app gives a photo when it stores it: it says nothing to the user. */
+const GENERATED_NAME = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.\w+$/i
+
+/** The action of the HEIC placeholder. */
+function OpenInViewer({ mediaId }: { mediaId: string }) {
+  const { t } = useTranslation('editor')
+  const { open, opening, failed } = useOpenMediaExternally(mediaId)
+  return (
+    <>
+      <Button
+        variant="secondary"
+        size="sm"
+        // In a narrow card the label wraps: the button grows with it.
+        className="mt-1 h-auto min-h-8 py-1"
+        loading={opening}
+        onClick={() => void open()}
+      >
+        {t('media_attachment.heic_open')}
+      </Button>
+      {failed && (
+        <span role="alert" className="text-danger-text text-xs">
+          {t('media_attachment.heic_open_failed')}
+        </span>
+      )}
+    </>
+  )
+}
+
 /**
  * Renders a media attachment by resolving its `mediaId` to a blob URL.
  *
@@ -130,6 +162,7 @@ function initialFromCache(mediaId: string, useThumbnail: boolean): InitialState 
  * - **Cached locally** — renders `<img>` / `<video>` / `<audio>` with a blob URL.
  * - **Cloud-only** — shows a "Tap to download" placeholder; click downloads.
  * - **Error** — shows an error placeholder with `role="alert"`.
+ * - **No HEIC preview** (Windows) — a card in the shape of the photo, with its name.
  */
 export function MediaAttachment({
   mediaId,
@@ -153,7 +186,7 @@ export function MediaAttachment({
     initial.current = initialFromCache(mediaId, useThumbnail)
   }
 
-  const [status, setStatus] = useState<MediaStatus | null>(initial.current.status)
+  const [status, setStatus] = useState<ResolvedStatus | null>(initial.current.status)
   const [fullSrc, setFullSrc] = useState<string | null>(initial.current.fullSrc)
   const [error, setError] = useState<Error | null>(null)
   const [downloading, setDownloading] = useState(false)
@@ -261,6 +294,57 @@ export function MediaAttachment({
       setDownloading(false)
     }
   }, [mediaId, downloading])
+
+  // WebView2 cannot show HEIC. Only the bytes tell: until they are here, the row
+  // loads, downloads or is unavailable like any other.
+  const hiddenHeic = osTraits.os === 'windows' && fullSrc && status?.isHeif ? status : null
+  if (hiddenHeic) {
+    const { fileName, width, height } = hiddenHeic
+    const name = [fileName, alt].find((n) => n && !GENERATED_NAME.test(n))
+    const message = t('media_attachment.heic_no_preview')
+    const isCompact = placeholderVariant === 'compact'
+    // A thumbnail is itself something to click, or has no room for a button.
+    const canOpen = !useThumbnail && !isCompact
+    const hasSize = !!(width && height)
+    // WebKitGTK does not let a box with a ratio grow to hold its content, so
+    // the inline card with a button takes its height from its content. WebView2
+    // does, so there the card keeps the shape of the photo: always false on this
+    // branch, kept for the merge with the Linux branch, which has its own cards.
+    const sizedByContent = osTraits.os !== 'windows' && canOpen && placeholderVariant === 'inline'
+    // Without a size, the full view would make the card as narrow as its text.
+    const fallbackShape = placeholderVariant === 'fill' ? '4 / 3' : undefined
+    return (
+      <div
+        role={canOpen ? 'group' : 'img'}
+        aria-label={name ? `${name}: ${message}` : message}
+        style={{
+          aspectRatio: sizedByContent
+            ? undefined
+            : hasSize
+              ? `${width} / ${height}`
+              : fallbackShape,
+        }}
+        className={cn(
+          'flex max-w-full flex-col items-center justify-center gap-1 rounded-xl',
+          'border-border-default bg-panel-2 text-fg-secondary border text-center',
+          // With a button the card must show all of its content, the error
+          // line included: no clipping. The `min-h-50` of `fill` has room for it.
+          !canOpen && 'overflow-hidden',
+          placeholderVariant === 'fill' ? 'h-full min-h-50 w-full min-w-50' : 'w-148',
+          placeholderVariant === 'inline' && (sizedByContent || !hasSize) && 'min-h-40',
+          !isCompact && 'p-3',
+          className,
+        )}
+      >
+        <ImageOff className={cn('shrink-0', isCompact ? 'size-6' : 'size-8')} />
+        {!isCompact && name && (
+          <span className="text-fg max-w-full truncate text-sm font-medium">{name}</span>
+        )}
+        {!isCompact && <span className="text-xs">{message}</span>}
+        {canOpen && <OpenInViewer key={mediaId} mediaId={mediaId} />}
+      </div>
+    )
+  }
 
   if (error) {
     return (

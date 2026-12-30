@@ -1543,6 +1543,7 @@ pub async fn resolve_media(
 #[serde(rename_all = "camelCase")]
 pub struct MediaStatus {
     pub media_id: String,
+    pub file_name: String,
     pub cached_locally: bool,
     pub has_cloud_copy: bool,
     pub local_path: Option<String>,
@@ -1597,6 +1598,7 @@ pub fn get_media_status(
     };
     Ok(MediaStatus {
         media_id: media.id,
+        file_name: media.file_name,
         cached_locally,
         has_cloud_copy: media.cloud_path.is_some(),
         local_path,
@@ -1663,6 +1665,102 @@ pub fn read_media_thumbnail_bytes(
         return Err(format!("Media file not cached locally: {media_id}"));
     }
     std::fs::read(&media.storage_path).map_err(|e| e.to_string())
+}
+
+/// The row of a HEIC photo that another program may open. The lock check comes
+/// first, and nothing but the id comes from the webview.
+fn external_photo(
+    conn: &Connection,
+    key_state: &EncryptionKeyState,
+    media_id: &str,
+) -> Result<Media, String> {
+    require_media_unlocked(conn, key_state)?;
+    uuid::Uuid::parse_str(media_id).map_err(|_| "Invalid media id".to_string())?;
+    let media = crate::db::get_media(conn, media_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Media not found: {media_id}"))?;
+    if !matches!(media.file_type.as_str(), "image/heic" | "image/heif") {
+        return Err("Only HEIC photos open in another program".to_string());
+    }
+    Ok(media)
+}
+
+/// Whether a file with these first 12 bytes says it is HEIF: an `ftyp` box of a
+/// sane size, with a major brand of an HEVC image or of HEIF itself (named in
+/// libheif's `heif_brands.h`).
+fn has_heif_header(head: &[u8]) -> bool {
+    let [a, b, c, d, b'f', b't', b'y', b'p', brand @ ..] = head else {
+        return false;
+    };
+    (16..=4096).contains(&u32::from_be_bytes([*a, *b, *c, *d]))
+        && matches!(
+            brand,
+            b"heic" | b"heix" | b"heim" | b"heis" | b"hevc" | b"hevx" | b"mif1" | b"msf1"
+        )
+}
+
+/// The real path of a stored HEIC photo. Refuses any other extension and a file
+/// outside `media_dir`, also for the target of a symlink. Refuses other content
+/// too: the system may pick the program by the bytes, and an import or another
+/// device can bring any bytes under this name.
+fn external_photo_path(storage_path: &str, media_dir: &Path) -> Result<PathBuf, String> {
+    use std::io::Read;
+
+    let refused = || "Not a HEIC photo in the media folder".to_string();
+    let is_heic = |path: &Path| {
+        path.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("heic") || ext.eq_ignore_ascii_case("heif"))
+    };
+    let stored = Path::new(storage_path);
+    let real = stored.canonicalize().map_err(|e| e.to_string())?;
+    let media_dir = media_dir.canonicalize().map_err(|e| e.to_string())?;
+    if !is_heic(stored) || !is_heic(&real) || !real.starts_with(&media_dir) || !real.is_file() {
+        return Err(refused());
+    }
+    let mut head = [0; 12];
+    std::fs::File::open(&real)
+        .and_then(|mut file| file.read_exact(&mut head))
+        .map_err(|_| refused())?;
+    if !has_heif_header(&head) {
+        return Err(refused());
+    }
+    Ok(real)
+}
+
+/// Open a HEIC photo in the system's image viewer, for the placeholder shown
+/// when there is no preview. Downloads the photo first when it is only in the
+/// cloud.
+#[tauri::command]
+pub async fn open_media_externally(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    key_state: State<'_, EncryptionKeyState>,
+    media_id: String,
+) -> Result<(), String> {
+    // Only the Linux and Windows placeholders ask for this. macOS shows HEIC itself.
+    if !cfg!(any(target_os = "linux", windows)) {
+        return Err("only for Linux and Windows".to_string());
+    }
+    external_photo(&*state.lock()?, &key_state, &media_id)?;
+    resolve_media(
+        app.clone(),
+        state.clone(),
+        key_state.clone(),
+        media_id.clone(),
+    )
+    .await?;
+    let media_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("media");
+    // Again: the vault may have been locked during a download.
+    let media = external_photo(&*state.lock()?, &key_state, &media_id)?;
+    let photo = external_photo_path(&media.storage_path, &media_dir)?;
+    // `canonicalize` gives `\\?\C:\…`, which not every image viewer can open.
+    #[cfg(windows)]
+    let photo = dunce::simplified(&photo);
+    tauri_plugin_opener::open_path(photo, None::<&str>).map_err(|e| e.to_string())
 }
 
 /// Validate `dest_path` before writing to it.
@@ -2570,6 +2668,108 @@ mod tests {
         let result = require_media_unlocked(&conn, &ks);
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("locked"));
+    }
+
+    // ── open_media_externally ────────────────────────────────────────────────
+
+    const HEIC_HEAD: &[u8] = b"\0\0\0\x24ftypheic";
+
+    /// The checks of `open_media_externally`, for a file stored at `path`.
+    fn check_external_photo(
+        key_state: &crate::EncryptionKeyState,
+        path: &Path,
+        mime: &str,
+        media_dir: &Path,
+    ) -> Result<PathBuf, String> {
+        let conn = setup_db();
+        crate::db::set_encryption_mode(&conn, crate::db::EncryptionMode::Password).unwrap();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let id = make_media_row(&conn, path.to_str().unwrap(), None, name).id;
+        conn.execute(
+            "UPDATE media SET file_type = ?1 WHERE id = ?2",
+            [mime, id.as_str()],
+        )
+        .unwrap();
+        let media = external_photo(&conn, key_state, &id)?;
+        external_photo_path(&media.storage_path, media_dir)
+    }
+
+    #[test]
+    fn only_a_heic_photo_in_the_media_folder_opens_externally() {
+        let root = TempDir::new().unwrap();
+        let media_dir = root.path().join("media");
+        std::fs::create_dir(&media_dir).unwrap();
+        let outside = root.path().join("outside.heic");
+        std::fs::write(&outside, HEIC_HEAD).unwrap();
+        let unlocked = key_state_with_key();
+
+        const HEIC: &str = "image/heic";
+        for (name, mime, bytes, opens) in [
+            ("photo.heic", HEIC, HEIC_HEAD, true),
+            ("PHOTO2.HEIF", "image/heif", b"\0\0\0\x18ftypmif1", true),
+            ("setup.exe", "application/octet-stream", HEIC_HEAD, false),
+            ("report.pdf", "application/pdf", HEIC_HEAD, false),
+            // A row that lies about one of the two.
+            ("fake.exe", HEIC, HEIC_HEAD, false),
+            ("fake.pdf", "image/heif", HEIC_HEAD, false),
+            ("fake.heic", "application/pdf", HEIC_HEAD, false),
+            ("photo.jpg", "image/jpeg", HEIC_HEAD, false),
+            // Other bytes behind the right name and type.
+            ("fake.heic", HEIC, b"<html><script></script></html>", false),
+            ("fake.heic", HEIC, b"%PDF-1.7\n1 0 obj", false),
+            (
+                "fake.heic",
+                HEIC,
+                b"MZ\x90\0\x03\0\0\0\x04\0\0\0\xff\xff",
+                false,
+            ),
+            ("fake.heic", HEIC, b"#!/bin/sh\necho x\n", false),
+            ("fake.heic", HEIC, b"#!/bftypheic", false),
+            ("fake.heic", HEIC, b"\0\0\0\x18ftypisom", false),
+            ("fake.heic", HEIC, b"\0\0\0\x24ftyphei", false),
+        ] {
+            let file = media_dir.join(name);
+            std::fs::write(&file, bytes).unwrap();
+            let result = check_external_photo(&unlocked, &file, mime, &media_dir);
+            let head = String::from_utf8_lossy(bytes);
+            assert_eq!(
+                result.is_ok(),
+                opens,
+                "{name} as {mime}, {head:?}: {result:?}"
+            );
+        }
+
+        for path in [
+            outside.clone(),
+            media_dir.join("../outside.heic"),
+            media_dir.join("missing.heic"),
+        ] {
+            let result = check_external_photo(&unlocked, &path, "image/heic", &media_dir);
+            assert!(result.is_err(), "{path:?}: {result:?}");
+        }
+        #[cfg(unix)]
+        for target in [outside, media_dir.join("setup.exe")] {
+            let link = media_dir.join("link.heic");
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            let result = check_external_photo(&unlocked, &link, "image/heic", &media_dir);
+            assert!(result.is_err(), "link to {target:?}: {result:?}");
+        }
+
+        let conn = setup_db();
+        let error = external_photo(&conn, &unlocked, "../../photo.heic").unwrap_err();
+        assert_eq!(error, "Invalid media id");
+    }
+
+    #[test]
+    fn a_heic_photo_does_not_open_externally_while_locked() {
+        let media_dir = TempDir::new().unwrap();
+        let file = media_dir.path().join("photo.heic");
+        std::fs::write(&file, HEIC_HEAD).unwrap();
+        let check = |keys| check_external_photo(&keys, &file, "image/heic", media_dir.path());
+
+        assert!(check(key_state_with_key()).is_ok());
+        assert!(check(key_state_empty()).unwrap_err().contains("locked"));
     }
 
     // ── Pure validator tests ─────────────────────────────────────────────────
