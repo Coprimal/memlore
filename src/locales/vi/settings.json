@@ -76,12 +76,22 @@
       "title": "Tự động kiểm tra cập nhật",
       "hint": "Khi Memlore khởi động, ứng dụng sẽ kết nối tới GitHub để xem có phiên bản mới hơn hay không. Tắt tuỳ chọn này thì Memlore sẽ không tự kết nối tới GitHub nữa — bạn vẫn có thể kiểm tra bất cứ lúc nào từ menu Memlore."
     },
+    "store_updates": {
+      "title": "Cập nhật",
+      "hint": "Bản cập nhật đến từ Microsoft Store."
+    },
     "uninstall": {
       "title": "Gỡ cài đặt Memlore",
       "hint": "Xóa vĩnh viễn mọi nhật ký, mục viết, ảnh và cài đặt được lưu trên máy này.",
       "button": "Gỡ cài đặt…",
       "modal_title": "Gỡ cài đặt Memlore?",
       "modal_body": "Thao tác này xóa kho dữ liệu đã mã hóa và toàn bộ nội dung bên trong. Không thể hoàn tác, và không có bản sao nào được giữ lại trên máy này.",
+      "modal_body_kept": "Kho dữ liệu đã mã hóa của bạn vẫn ở lại trên máy này. Không có nội dung nhật ký nào bị xóa.",
+      "kept_store_version": "Nhật ký của bạn được giữ lại cho phiên bản Microsoft Store.",
+      "kept_installer_version": "Nhật ký của bạn được giữ lại, vì trên máy này còn có phiên bản Memlore cài bằng bộ cài riêng và cả hai dùng chung một nhật ký.",
+      "kept_unknown": "Nhật ký của bạn được giữ lại, vì Memlore không kiểm tra được trên máy này có phiên bản khác đang dùng chung nhật ký hay không.",
+      "kept_label": "Được giữ lại trên máy này",
+      "kept_remove_app": "Để gỡ phiên bản Memlore này, hãy vào Settings → Apps → Installed apps.",
       "export_first": "Xuất nhật ký của bạn trước đã",
       "removes_label": "Sẽ bị xóa ({{size}})",
       "also_remove_app": "Xóa luôn cả ứng dụng",
@@ -93,8 +103,11 @@
       "cloud_note": "Dữ liệu đã đồng bộ lên Google Drive hoặc iCloud vẫn được giữ nguyên — các thiết bị khác vẫn hoạt động. Hãy ngắt đồng bộ trước nếu bạn muốn xóa cả phần đó.",
       "skipped_label": "SẼ KHÔNG bị xóa — nằm ngoài phạm vi Memlore được phép xóa",
       "stalled": "Memlore không tự thoát được. Dữ liệu của bạn vẫn đang được xóa ở chế độ nền — hãy tự thoát ứng dụng.",
+      "stalled_kept": "Memlore không tự thoát được. Hãy tự thoát ứng dụng.",
       "confirm_hint": "Để xác nhận, hãy nhập {{token}} bên dưới.",
       "confirm_button": "Xóa tất cả và thoát",
+      "confirm_button_kept": "Gỡ cài đặt và thoát",
+      "close": "Đóng",
       "cancel": "Hủy",
       "running": "Đang xóa…",
       "loading": "Đang kiểm tra dữ liệu lưu trên máy này…"

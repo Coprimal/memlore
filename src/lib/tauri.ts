@@ -2684,7 +2684,8 @@ export const setMcpDefaultJournal = (journalId: string | null): Promise<void> =>
   invoke('set_mcp_default_journal', { journalId })
 
 /** MCP Unix-socket snapshot. `binaryPath` is `std::env::current_exe()`
- *  on the backend — never a hardcoded `/Applications/…` path. */
+ *  on the backend (the App Execution Alias in the packaged Windows build) —
+ *  never a hardcoded `/Applications/…` path. */
 export interface McpStatus {
   running: boolean
   socketPath: string
@@ -3018,6 +3019,10 @@ export async function readBasemapRange(offset: number, len: number): Promise<Uin
  *  a download is in flight. */
 export const deleteBasemap = (): Promise<void> => invoke('delete_basemap')
 
+/** True only in the packaged (Microsoft Store) Windows build. Read it through
+ *  `usePackagedApp`, which caches it and checks its type. */
+export const isPackagedApp = (): Promise<boolean> => invoke('is_packaged_app')
+
 // ─── Uninstall (Settings → General → Danger zone) ────────────────────────────
 
 /** `uninstall_preview` payload. The Rust struct is `rename_all = "camelCase"`. */
@@ -3028,6 +3033,11 @@ export interface UninstallPreview {
    *  rules, so they survive the wipe (e.g. an XDG dir outside `$HOME`).
    *  Non-empty means the erasure is knowingly incomplete — surface it. */
   skipped: string[]
+  /** Windows only: why the data stays, or `null` when it goes. The NSIS install
+   *  and the Microsoft Store build share one vault: `store_version` and
+   *  `installer_version` name the other install that still uses it, `unknown`
+   *  means the check for it failed. */
+  dataKept: 'store_version' | 'installer_version' | 'unknown' | null
   /** Total on-disk size of `paths`. */
   totalBytes: number
   /** The application bundle (macOS) or install folder (Windows), when this
@@ -3044,9 +3054,12 @@ export const uninstallPreview = (): Promise<UninstallPreview> => invoke('uninsta
 
 /** Point of no return. Wipes local data + Keychain + login item, then quits;
  *  a detached reaper deletes the paths once this process is gone. Resolves
- *  just before the app exits, so callers should not expect to run after it. */
-export const uninstallApp = (removeAppBundle: boolean): Promise<void> =>
-  invoke('uninstall_app', { removeAppBundle })
+ *  just before the app exits, so callers should not expect to run after it.
+ *  `eraseData` is what the user was told (`dataKept == null` in the preview):
+ *  `false` makes the backend refuse if the data would go after all, `true`
+ *  never erases data the backend decides to keep. */
+export const uninstallApp = (removeAppBundle: boolean, eraseData: boolean): Promise<void> =>
+  invoke('uninstall_app', { removeAppBundle, eraseData })
 
 /** Ends the app at once: store unsaved work first. */
 export const quitApp = (): Promise<void> => invoke('quit_app')

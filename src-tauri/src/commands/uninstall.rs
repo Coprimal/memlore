@@ -54,6 +54,10 @@
 //!
 //! The Microsoft Store build shares this vault. While it is installed, the data
 //! is kept and only the NSIS install goes: see [`store_build_uses_vault`].
+//!
+//! The Store build itself is removed by Windows, not from here: its uninstall
+//! erases the data and opens Installed apps, and only when no NSIS install is
+//! there to use the vault: see [`data_kept`].
 
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -90,6 +94,8 @@ pub struct UninstallPreview {
     /// they will survive. Non-empty means the wipe is knowingly incomplete —
     /// the UI must say so rather than promise total erasure.
     pub skipped: Vec<String>,
+    /// Why the data stays; then `paths` is empty and `skipped` lists it.
+    pub data_kept: Option<DataKept>,
     /// Total on-disk size of `paths`.
     pub total_bytes: u64,
     /// The application bundle (macOS) or install folder (Windows), when this
@@ -102,12 +108,60 @@ pub struct UninstallPreview {
     pub platform: &'static str,
 }
 
+/// Why an uninstall on Windows keeps the data.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub enum DataKept {
+    /// The installed Microsoft Store build uses the same vault.
+    StoreVersion,
+    /// This is the Store build, and the NSIS install uses the same vault.
+    InstallerVersion,
+    /// This is the Store build, and nothing proves that no NSIS install is
+    /// there.
+    Unknown,
+}
+
 /// Accepted and rejected candidates from one filtering pass.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct TargetPlan {
     pub accepted: Vec<PathBuf>,
     /// Existing candidates the allow-list refused. Surfaced, never deleted.
     pub skipped: Vec<PathBuf>,
+    /// Set when nothing is accepted because another install needs the data.
+    pub kept: Option<DataKept>,
+}
+
+/// Refusal when the dialog no longer describes what would happen.
+const PLAN_CHANGED: &str = "uninstall: nothing was deleted, because the Memlore versions on this \
+     computer changed. Close this dialog and open it again.";
+
+impl TargetPlan {
+    /// The data to erase, given what the user was told in the dialog.
+    ///
+    /// `erase_data` only restricts. `false` means "your journal stays", so a plan
+    /// that would erase it now is refused; `true` never overrides a plan that
+    /// keeps the data.
+    fn agreed_targets(&self, erase_data: bool) -> Result<Vec<PathBuf>, String> {
+        match (self.kept, erase_data) {
+            (Some(_), _) => Ok(Vec::new()),
+            (None, true) => Ok(self.accepted.clone()),
+            (None, false) => Err(PLAN_CHANGED.to_string()),
+        }
+    }
+}
+
+/// The user's answer to the native dialog holds only for the plan it described:
+/// the dialog can stay open while the other install comes or goes.
+fn check_still_as_confirmed(
+    confirmed: Option<DataKept>,
+    now: Option<DataKept>,
+) -> Result<(), String> {
+    if now == confirmed {
+        Ok(())
+    } else {
+        Err(PLAN_CHANGED.to_string())
+    }
 }
 
 pub(crate) fn platform_id() -> &'static str {
@@ -350,8 +404,8 @@ fn resolve_home(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|e| format!("uninstall: failed to resolve home dir: {e}"))
 }
 
-/// The data an uninstall erases. Empty when the Microsoft Store build still uses
-/// the vault: everything found is then reported as skipped.
+/// The data an uninstall erases. Empty when another install may still use the
+/// vault ([`data_kept`]): everything found is then reported as skipped.
 fn plan_data(app: &AppHandle, home: &Path) -> TargetPlan {
     let temp = std::env::temp_dir();
     let identifier = &app.config().identifier;
@@ -368,21 +422,78 @@ fn plan_data(app: &AppHandle, home: &Path) -> TargetPlan {
         // dialog must not list them as kept.
         plan.skipped
             .retain(|s| !plan.accepted.iter().any(|a| s.starts_with(a)));
-        let shared = app.path().app_data_dir().map_or(true, |dir| {
-            store_build_uses_vault(&dir, is_package_installed)
-        });
-        if shared {
-            log::info!("uninstall: the Microsoft Store build uses this vault, keeping the data");
+        plan.kept = data_kept(
+            super::packaging::is_packaged(),
+            || nsis_key_state(app),
+            || {
+                app.path().app_data_dir().map_or(true, |dir| {
+                    store_build_uses_vault(&dir, is_package_installed)
+                })
+            },
+        );
+        if let Some(reason) = plan.kept {
+            log::info!(
+                "uninstall: another install may use this vault ({reason:?}), keeping the data"
+            );
             plan.skipped.append(&mut plan.accepted);
         }
     }
     plan
 }
 
+/// What the registry says about an NSIS install of this product.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NsisKey {
+    Absent,
+    Present,
+    ReadFailed,
+}
+
+#[cfg(any(windows, test))]
+impl NsisKey {
+    /// From the result code of opening the install's uninstall key.
+    fn from_open_result(code: u32) -> Self {
+        match code {
+            0 => Self::Present,
+            // ERROR_FILE_NOT_FOUND, the only proof that the key is not there.
+            2 => Self::Absent,
+            _ => Self::ReadFailed,
+        }
+    }
+}
+
+/// Must the data stay for another install? `None` lets it go.
+///
+/// The two Windows installs share one vault, so each asks about the other one.
+/// Fails closed: this deletes a journal, so only a confirmed "not there" erases.
+#[cfg(any(windows, test))]
+fn data_kept(
+    packaged: bool,
+    nsis_key: impl FnOnce() -> NsisKey,
+    store_build_uses_vault: impl FnOnce() -> bool,
+) -> Option<DataKept> {
+    if !packaged {
+        return store_build_uses_vault().then_some(DataKept::StoreVersion);
+    }
+    match nsis_key() {
+        NsisKey::Absent => None,
+        NsisKey::Present => Some(DataKept::InstallerVersion),
+        NsisKey::ReadFailed => Some(DataKept::Unknown),
+    }
+}
+
 /// File the Microsoft Store build leaves in the vault folder. It holds that
 /// build's package family name.
 #[cfg(any(windows, test))]
 const STORE_MARKER: &str = ".store-install";
+
+/// Write the marker, for [`store_build_uses_vault`] in the NSIS install and for
+/// its uninstaller (`windows/installer-hooks.nsh`).
+#[cfg(any(windows, test))]
+pub(crate) fn write_store_marker(app_data: &Path, family: &str) -> std::io::Result<()> {
+    std::fs::write(app_data.join(STORE_MARKER), family)
+}
 
 /// Does an installed Microsoft Store build share the vault in `app_data`?
 ///
@@ -470,15 +581,65 @@ fn nsis_install(_app: &AppHandle) -> Option<NsisInstall> {
 /// install that holds the running executable may be removed.
 #[cfg(windows)]
 fn nsis_install(app: &AppHandle) -> Option<NsisInstall> {
-    // Tauri's NSIS template names the key after `productName`.
-    let product = app.config().product_name.as_deref()?;
-    let registry_key = format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{product}");
+    let registry_key = nsis_registry_key(app)?;
     let command = read_user_registry_string(&registry_key, "UninstallString")?;
     let uninstaller = uninstaller_beside(&std::env::current_exe().ok()?, &command)?;
     uninstaller.is_file().then_some(NsisInstall {
         uninstaller,
         registry_key,
     })
+}
+
+/// Tauri's NSIS template names the key after `productName`.
+#[cfg(windows)]
+fn nsis_registry_key(app: &AppHandle) -> Option<String> {
+    let product = app.config().product_name.as_deref()?;
+    Some(format!(
+        r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{product}"
+    ))
+}
+
+/// Is there an NSIS install of this product, for the packaged build? Any copy
+/// counts, wherever it is. A package without a family name is no clear answer
+/// about who is asking, so it counts as a failed read.
+#[cfg(windows)]
+fn nsis_key_state(app: &AppHandle) -> NsisKey {
+    match nsis_registry_key(app) {
+        Some(key) if crate::windows::package::package_family_name().is_some() => {
+            user_registry_key_state(&key)
+        }
+        _ => NsisKey::ReadFailed,
+    }
+}
+
+#[cfg(windows)]
+fn user_registry_key_state(key: &str) -> NsisKey {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, HKEY_CURRENT_USER, KEY_QUERY_VALUE,
+    };
+
+    let key_w: Vec<u16> = key.encode_utf16().chain([0]).collect();
+    let mut handle = std::ptr::null_mut();
+    // SAFETY: `key_w` is NUL-terminated and `handle` outlives the call.
+    let rc = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            key_w.as_ptr(),
+            0,
+            KEY_QUERY_VALUE,
+            &mut handle,
+        )
+    };
+    if rc == ERROR_SUCCESS {
+        // SAFETY: the call above opened `handle`.
+        unsafe { RegCloseKey(handle) };
+    }
+    let state = NsisKey::from_open_result(rc);
+    if state == NsisKey::ReadFailed {
+        log::warn!("uninstall: registry lookup of {key} failed: error {rc}");
+    }
+    state
 }
 
 /// `uninstall.exe` next to `exe`, when `UninstallString` names that very file.
@@ -548,6 +709,7 @@ fn build_preview(app: &AppHandle) -> Result<UninstallPreview, String> {
             .iter()
             .map(|p| p.to_string_lossy().into_owned())
             .collect(),
+        data_kept: plan.kept,
         total_bytes,
         app_path: bundle
             .or(nsis_dir)
@@ -682,7 +844,9 @@ pub(crate) fn ps_quote(s: &str) -> String {
 /// the target set. `Directory.Delete` removes the junction itself.
 ///
 /// The NSIS uninstaller runs last. It copies itself to the temp folder and
-/// returns at once, so the script waits for its registry key to go.
+/// returns at once, so the script waits for its registry key to go. For the
+/// packaged build the script opens Installed apps instead: removing the app
+/// there ends this script too, so the data must be gone by then.
 // TODO(later): `/S` leaves the key `HKCU\Software\memlore\<product>`; delete it
 // here too. See docs/LATER.md, "Windows plan — Phase 4 notes".
 #[cfg(windows)]
@@ -692,6 +856,7 @@ pub(crate) fn render_reaper_windows(
     log_path: &Path,
     targets: &[PathBuf],
     nsis: Option<&NsisInstall>,
+    packaged: bool,
 ) -> String {
     let uninstall = match nsis {
         Some(nsis) => format!(
@@ -705,6 +870,7 @@ if ((Test-Path -LiteralPath $key) -or (Test-Path -LiteralPath $uninstaller)) {{ 
             key = ps_quote(&format!(r"HKCU:\{}", nsis.registry_key)),
             wait = REAPER_WAIT_SECS,
         ),
+        None if packaged => "Start-Process 'ms-settings:appsfeatures'\n".to_owned(),
         None => String::new(),
     };
     let list = targets
@@ -791,12 +957,13 @@ fn spawn_reaper(
     targets: &[PathBuf],
     log_path: &Path,
     nsis: Option<&NsisInstall>,
+    packaged: bool,
 ) -> Result<(), String> {
     let pid = std::process::id();
 
     #[cfg(unix)]
     {
-        let _ = nsis;
+        let _ = (nsis, packaged);
         let script = render_reaper_unix(pid, &process_start_stamp(pid));
         // `sh -c SCRIPT sh LOG TARGET...` — the second `sh` becomes `$0`, the
         // log becomes `$1`, and every target lands in `"$@"` after the shift.
@@ -816,7 +983,14 @@ fn spawn_reaper(
 
     #[cfg(windows)]
     {
-        let script = render_reaper_windows(pid, process_start_ticks(pid), log_path, targets, nsis);
+        let script = render_reaper_windows(
+            pid,
+            process_start_ticks(pid),
+            log_path,
+            targets,
+            nsis,
+            packaged,
+        );
         // The app's current folder is the install folder when it was started
         // from its shortcut, and a process's current folder cannot be removed.
         let outside = log_path.parent().unwrap_or(log_path);
@@ -842,7 +1016,7 @@ fn spawn_reaper(
 
     #[cfg(not(any(unix, windows)))]
     {
-        let _ = (targets, log_path, nsis, pid);
+        let _ = (targets, log_path, nsis, packaged, pid);
         Err("uninstall: unsupported platform".to_string())
     }
 }
@@ -922,11 +1096,20 @@ fn confirm_natively(app: &AppHandle, paths: usize) -> bool {
         .blocking_show()
 }
 
-fn run_uninstall(app: &AppHandle, remove_app_bundle: bool) -> Result<(), String> {
+fn run_uninstall(app: &AppHandle, remove_app_bundle: bool, erase_data: bool) -> Result<(), String> {
     let home = resolve_home(app)?;
-    let mut targets = plan_data(app, &home).accepted;
+    let packaged = super::packaging::is_packaged();
+    let plan = plan_data(app, &home);
+    if packaged && plan.kept.is_some() {
+        // Windows removes the package itself, so nothing is left to do here.
+        return Err(
+            "uninstall: nothing was deleted, another Memlore on this computer may use this journal"
+                .to_string(),
+        );
+    }
+    let mut targets = plan.agreed_targets(erase_data)?;
     let installed = nsis_install(app);
-    let portable = cfg!(windows) && installed.is_none();
+    let portable = cfg!(windows) && !packaged && installed.is_none();
     let nsis = installed.filter(|_| remove_app_bundle);
 
     if remove_app_bundle {
@@ -946,13 +1129,14 @@ fn run_uninstall(app: &AppHandle, remove_app_bundle: bool) -> Result<(), String>
     if !confirm_natively(app, targets.len()) {
         return Err("uninstall: cancelled".to_string());
     }
+    check_still_as_confirmed(plan.kept, plan_data(app, &home).kept)?;
 
     // Spawn FIRST. Everything below is irreversible, and `spawn_reaper` is the
     // only fallible step — doing it first means a spawn failure is a clean
     // no-op instead of leaving a live app with biometric unlock destroyed and
     // its schedulers dead.
     let log_path = home.join(FAILURE_LOG_NAME);
-    spawn_reaper(&targets, &log_path, nsis.as_ref())?;
+    spawn_reaper(&targets, &log_path, nsis.as_ref(), packaged)?;
     log::info!("uninstall: reaper spawned for {} target(s)", targets.len());
 
     if portable {
@@ -963,6 +1147,17 @@ fn run_uninstall(app: &AppHandle, remove_app_bundle: bool) -> Result<(), String>
         );
         if let Err(e) = std::fs::write(&log_path, note) {
             log::warn!("uninstall: failed to write the note about the portable copy: {e}");
+        }
+    }
+
+    // It goes with its folder, but a folder that cannot be deleted must not
+    // keep telling a later NSIS install that this build uses the vault.
+    #[cfg(windows)]
+    if packaged {
+        if let Ok(dir) = app.path().app_data_dir() {
+            if let Err(e) = std::fs::remove_file(dir.join(STORE_MARKER)) {
+                log::warn!("uninstall: failed to delete the Store marker: {e}");
+            }
         }
     }
 
@@ -990,10 +1185,17 @@ fn run_uninstall(app: &AppHandle, remove_app_bundle: bool) -> Result<(), String>
 /// OS confirmation is required regardless of what the caller passes; there is
 /// no undo.
 ///
+/// `erase_data` is what the preview told the user. It can only make this command
+/// refuse, never erase more: see [`TargetPlan::agreed_targets`].
+///
 /// `async`: `blocking_show` must not run on the main thread.
 #[tauri::command]
-pub async fn uninstall_app(app: AppHandle, remove_app_bundle: bool) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || run_uninstall(&app, remove_app_bundle))
+pub async fn uninstall_app(
+    app: AppHandle,
+    remove_app_bundle: bool,
+    erase_data: bool,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || run_uninstall(&app, remove_app_bundle, erase_data))
         .await
         .map_err(|e| format!("uninstall: task failed: {e}"))?
 }
@@ -1369,6 +1571,7 @@ mod tests {
             Path::new(r"C:\Users\t\memlore-uninstall-failed.log"),
             &[PathBuf::from(r"C:\Users\t\AppData\Roaming\app.memlore")],
             None,
+            false,
         );
         assert!(script.contains(r"$targets = @('C:\Users\t\AppData\Roaming\app.memlore')"));
         assert!(
@@ -1418,6 +1621,8 @@ mod tests {
             Ok(true)
         }));
         assert!(store_build_uses_vault(tmp.path(), |_| Err("lookup".into())));
+        // As the Store build writes it: understood, so a stale one lets go.
+        write_store_marker(tmp.path(), FAMILY).unwrap();
         assert!(!store_build_uses_vault(tmp.path(), absent));
 
         for malformed in ["", "Memlore", "Memlore_short", "a b_8wekyb3d8bbwe", "\0"] {
@@ -1432,6 +1637,83 @@ mod tests {
         std::fs::remove_file(&marker).unwrap();
         std::fs::create_dir(&marker).unwrap();
         assert!(store_build_uses_vault(tmp.path(), absent), "not a file");
+    }
+
+    /// Security: this decides whether a journal is erased. Each Windows install
+    /// asks about the other one, and any doubt keeps the data.
+    #[test]
+    fn data_goes_only_when_the_other_windows_install_is_confirmed_absent() {
+        const ACCESS_DENIED: u32 = 5;
+        const PATH_NOT_FOUND: u32 = 3;
+        const KEY_DELETED: u32 = 1018;
+        let kept_when_packaged = |open_result: u32| {
+            data_kept(
+                true,
+                || NsisKey::from_open_result(open_result),
+                || panic!("the Store build must not ask about itself"),
+            )
+        };
+        assert_eq!(kept_when_packaged(2), None, "ERROR_FILE_NOT_FOUND");
+        assert_eq!(kept_when_packaged(0), Some(DataKept::InstallerVersion));
+        for code in [ACCESS_DENIED, PATH_NOT_FOUND, KEY_DELETED, u32::MAX] {
+            assert_eq!(
+                kept_when_packaged(code),
+                Some(DataKept::Unknown),
+                "error {code} proves nothing"
+            );
+        }
+
+        let kept_when_unpackaged = |store_uses_vault: bool| {
+            data_kept(
+                false,
+                || panic!("the NSIS install must not ask about itself"),
+                || store_uses_vault,
+            )
+        };
+        assert_eq!(kept_when_unpackaged(false), None);
+        assert_eq!(kept_when_unpackaged(true), Some(DataKept::StoreVersion));
+    }
+
+    /// Security: a user who read "your journal stays" never loses it, whatever
+    /// happened to the other install since, and the webview cannot ask for more
+    /// than the backend's own plan erases.
+    #[test]
+    fn the_webview_flag_only_restricts_what_is_erased() {
+        let vault = abs("/Users/tester/AppData/Roaming/app.memlore");
+        let plan = |kept| TargetPlan {
+            accepted: vec![vault.clone()],
+            skipped: vec![],
+            kept,
+        };
+        let kept = Some(DataKept::StoreVersion);
+
+        assert_eq!(plan(None).agreed_targets(true), Ok(vec![vault.clone()]));
+        assert!(plan(None).agreed_targets(false).is_err(), "told it stays");
+        assert_eq!(plan(kept).agreed_targets(true), Ok(vec![]));
+        assert_eq!(plan(kept).agreed_targets(false), Ok(vec![]));
+    }
+
+    /// Security: the other install came or went while the native dialog was open.
+    #[test]
+    fn a_plan_that_changed_since_the_confirmation_is_refused() {
+        let kept = Some(DataKept::StoreVersion);
+        assert!(check_still_as_confirmed(kept, None).is_err());
+        assert!(check_still_as_confirmed(None, kept).is_err());
+        assert_eq!(check_still_as_confirmed(None, None), Ok(()));
+        assert_eq!(check_still_as_confirmed(kept, kept), Ok(()));
+    }
+
+    /// The real registry, with a key every user has and one nobody has.
+    #[cfg(windows)]
+    #[test]
+    fn registry_lookup_tells_present_from_absent() {
+        assert_eq!(user_registry_key_state("Software"), NsisKey::Present);
+        assert_eq!(
+            user_registry_key_state(
+                r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Memlore No Such Product"
+            ),
+            NsisKey::Absent
+        );
     }
 
     /// The real lookup, with a package every Windows has (Settings) and one

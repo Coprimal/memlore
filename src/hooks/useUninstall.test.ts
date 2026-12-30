@@ -26,6 +26,7 @@ const PREVIEW: UninstallPreview = {
     '/Users/tester/Library/Caches/app.memlore',
   ],
   skipped: [],
+  dataKept: null,
   totalBytes: 1_234_567,
   appPath: '/Applications/Memlore.app',
   appRemovable: true,
@@ -44,20 +45,29 @@ describe('useUninstall', () => {
     vi.useRealTimers()
   })
 
-  it('forwards the remove-bundle flag verbatim', async () => {
-    vi.mocked(tauri.uninstallApp).mockResolvedValue(undefined)
-    const { result } = renderHook(() => useUninstall())
+  it.each([
+    { dataKept: null, eraseData: true },
+    { dataKept: 'store_version', eraseData: false },
+    { dataKept: 'installer_version', eraseData: false },
+    { dataKept: 'unknown', eraseData: false },
+  ] as const)(
+    'asks to erase the data only when the preview said so ($dataKept)',
+    async ({ dataKept, eraseData }) => {
+      vi.mocked(tauri.uninstallPreview).mockResolvedValue({ ...PREVIEW, dataKept })
+      vi.mocked(tauri.uninstallApp).mockResolvedValue(undefined)
+      const { result } = renderHook(() => useUninstall())
+      await act(async () => {
+        await result.current.load()
+      })
 
-    await act(async () => {
-      await result.current.run(true)
-    })
-    expect(tauri.uninstallApp).toHaveBeenLastCalledWith(true)
-
-    await act(async () => {
-      await result.current.run(false)
-    })
-    expect(tauri.uninstallApp).toHaveBeenLastCalledWith(false)
-  })
+      for (const removeAppBundle of [true, false]) {
+        await act(async () => {
+          await result.current.run(removeAppBundle)
+        })
+        expect(tauri.uninstallApp).toHaveBeenLastCalledWith(removeAppBundle, eraseData)
+      }
+    },
+  )
 
   it('flags a stall when the app fails to quit, so the modal can release the user', async () => {
     vi.useFakeTimers()
@@ -88,6 +98,8 @@ describe('useUninstall', () => {
       vi.advanceTimersByTime(30_000)
     })
 
+    // No preview was loaded, so nothing told the user that data goes: never ask to erase.
+    expect(tauri.uninstallApp).toHaveBeenLastCalledWith(true, false)
     expect(result.current.stalled).toBe(false)
     expect(result.current.running).toBe(false)
     expect(result.current.error).toContain('cancelled')

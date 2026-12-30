@@ -15,6 +15,9 @@ vi.mock('./useTabSessionRestore', () => ({
 
 vi.mock('../lib/toast', () => ({ toast: vi.fn() }))
 
+// Its own `invoke` would count as one of the updater's.
+vi.mock('./usePackagedApp', () => ({ usePackagedApp: () => false }))
+
 // The suite's Mac pin unless a case changes it: the updater reads the OS at
 // call time, so the holder plus a cache reset is enough.
 const osPlugin = vi.hoisted(() => ({ name: 'macos' }))

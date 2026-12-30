@@ -6,6 +6,7 @@ import i18n from '../lib/i18n'
 import { detectPlatform, updaterLabelKeys } from '../lib/platform'
 import { toast } from '../lib/toast'
 import { useUiStore } from '../stores/uiStore'
+import { usePackagedApp } from './usePackagedApp'
 import { flushTabSession } from './useTabSessionRestore'
 
 /**
@@ -371,17 +372,22 @@ export async function runStartupUpdateCheck(): Promise<void> {
 
 export function useUpdater() {
   const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  // The Microsoft Store updates the packaged build: `check_for_update` answers
+  // `null` there, so nothing is ever offered, and the UI says where updates
+  // come from instead of "you're up to date".
+  const storeManaged = usePackagedApp()
 
   return useMemo(
     () => ({
       ...state,
+      storeManaged,
       check: checkForUpdates,
       install: installUpdate,
       installPending: installPendingUpdate,
       restart: restartApp,
       dismiss: dismissUpdate,
     }),
-    [state],
+    [state, storeManaged],
   )
 }
 

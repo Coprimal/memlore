@@ -242,6 +242,8 @@ pub fn run() {
                 )) as Box<dyn std::error::Error>
             })?;
             fs::create_dir_all(&data_dir)?;
+            #[cfg(windows)]
+            commands::packaging::leave_store_marker(&data_dir);
             let db_path = data_dir.join("memlore.db");
 
             // ── Startup encryption detection ──────────────────────────────
@@ -695,6 +697,7 @@ pub fn run() {
             commands::settings::set_setting,
             commands::settings::delete_setting,
             // Uninstall (Settings → General → Danger zone)
+            commands::packaging::is_packaged_app,
             commands::uninstall::uninstall_preview,
             commands::uninstall::uninstall_app,
             // Second lock

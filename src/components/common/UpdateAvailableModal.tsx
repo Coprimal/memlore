@@ -36,9 +36,26 @@ const TITLE_KEY: Record<ModalStatus, string> = {
  */
 export function UpdateAvailableModal() {
   const { t } = useTranslation('common')
-  const { status, update, error, install, dismiss } = useUpdater()
+  const { status, update, error, storeManaged, install, dismiss } = useUpdater()
 
   if (!isModalStatus(status)) return null
+
+  // One answer for every status, so a check never flashes "Checking…" first.
+  if (storeManaged) {
+    return (
+      <Modal onClose={dismiss}>
+        <Modal.Header>{t('settings:general.store_updates.title')}</Modal.Header>
+        <Modal.Body fitContent>
+          <p className="text-fg-secondary text-sm">{t('settings:general.store_updates.hint')}</p>
+        </Modal.Body>
+        <Modal.Footer>
+          <Button variant="secondary" size="md" onClick={dismiss}>
+            {t('updater.close')}
+          </Button>
+        </Modal.Footer>
+      </Modal>
+    )
+  }
 
   return (
     <Modal onClose={dismiss}>

@@ -94,6 +94,7 @@ const AI_SETTINGS_OFF = {
 export const QUERY_DEFAULTS: Record<string, DefaultValue> = {
   // Boot and vault state (startup/encryption mode, device id: served by commands/auth.ts).
   check_for_update: null,
+  is_packaged_app: false,
   get_pending_first_time_setup: null,
   is_biometric_available: false,
   is_biometric_unlock_enabled: false,

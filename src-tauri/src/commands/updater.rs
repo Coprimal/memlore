@@ -125,15 +125,20 @@ fn rfc3339_from_unix(secs: i64) -> Option<String> {
     chrono::DateTime::from_timestamp(secs, 0).map(|dt| dt.to_rfc3339())
 }
 
+/// Dev builds never reach the network: `pnpm tauri dev` runs against a version
+/// that is not on GitHub, and the check would be noise at best. The packaged
+/// build gets its updates from the Microsoft Store.
+fn may_check(debug_build: bool, packaged: bool) -> bool {
+    !debug_build && !packaged
+}
+
 #[tauri::command]
 pub async fn check_for_update<R: Runtime>(app: AppHandle<R>) -> Result<Option<UpdateInfo>, String> {
     // First thing, before any `?`: the handle we may be about to replace must
     // not outlive this call if it fails half way.
     clear_pending(&app)?;
 
-    // Dev builds never reach the network: `pnpm tauri dev` runs against a
-    // version that is not on GitHub, and the check would be noise at best.
-    if cfg!(debug_assertions) {
+    if !may_check(cfg!(debug_assertions), super::packaging::is_packaged()) {
         return Ok(None);
     }
 
@@ -416,6 +421,15 @@ mod tests {
             .await
             .expect_err("nothing to install");
         assert!(err.contains("no pending update"), "got {err}");
+    }
+
+    /// The packaged build must never offer the NSIS installer. Tested apart
+    /// from the command, which always stops at `debug_assertions` here.
+    #[test]
+    fn only_an_unpackaged_release_build_checks_for_updates() {
+        assert!(may_check(false, false), "NSIS, macOS and Linux releases");
+        assert!(!may_check(false, true), "Microsoft Store release");
+        assert!(!may_check(true, false), "dev build");
     }
 
     /// A hung download must surface as `install-failed` instead of a silent

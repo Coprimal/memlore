@@ -7,6 +7,8 @@
 //!
 //! Stop happens on toggle-OFF and on app exit only.
 
+use std::path::PathBuf;
+
 use rusqlite::Connection;
 
 use crate::ai::provider::settings_keys;
@@ -102,8 +104,27 @@ pub fn spawn_maybe_start_mcp_on_unlock<R: tauri::Runtime>(app: &tauri::AppHandle
     });
 }
 
-/// Snapshot for the `mcp_status` command. `binary_path` is always
-/// `std::env::current_exe()` — never a hardcoded `/Applications/…` path.
+/// The program an MCP client starts: this executable or, in the packaged
+/// Windows build, its App Execution Alias. The packaged executable is in a
+/// folder that other programs may not start from and that is renamed by every
+/// update.
+fn client_binary_path(
+    packaged: bool,
+    local_app_data: Option<PathBuf>,
+    exe: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if !packaged {
+        return exe;
+    }
+    local_app_data.map(|dir| {
+        dir.join("Microsoft")
+            .join("WindowsApps")
+            .join("memlore.exe")
+    })
+}
+
+/// Snapshot for the `mcp_status` command. `binary_path` comes from
+/// [`client_binary_path`] — never a hardcoded `/Applications/…` path.
 pub fn mcp_status_snapshot(manager: &McpServerManager) -> McpStatus {
     let state = manager.state();
     McpStatus {
@@ -113,9 +134,13 @@ pub fn mcp_status_snapshot(manager: &McpServerManager) -> McpStatus {
             _ => None,
         },
         socket_path: manager.socket_path().display().to_string(),
-        binary_path: std::env::current_exe()
-            .map(|p| p.display().to_string())
-            .unwrap_or_default(),
+        binary_path: client_binary_path(
+            crate::commands::packaging::is_packaged(),
+            std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+            std::env::current_exe().ok(),
+        )
+        .map(|p| p.display().to_string())
+        .unwrap_or_default(),
         server_name: crate::app_identity::MCP_SERVER_NAME.to_string(),
     }
 }
@@ -301,6 +326,26 @@ mod tests {
             path.display()
         );
         manager.stop().await.unwrap();
+    }
+
+    /// Users paste this path into their MCP client's config.
+    #[test]
+    fn packaged_build_hands_out_its_execution_alias() {
+        let local = PathBuf::from("Local");
+        let exe = PathBuf::from("memlore-exe");
+        let path = |packaged, local| client_binary_path(packaged, local, Some(exe.clone()));
+
+        assert_eq!(path(false, Some(local.clone())), Some(exe.clone()));
+        assert_eq!(
+            path(true, Some(local.clone())),
+            Some(
+                local
+                    .join("Microsoft")
+                    .join("WindowsApps")
+                    .join("memlore.exe")
+            )
+        );
+        assert_eq!(path(true, None), None, "no path beats one that cannot run");
     }
 
     #[tokio::test]

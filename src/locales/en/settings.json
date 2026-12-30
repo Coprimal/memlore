@@ -76,12 +76,22 @@
       "title": "Automatically check for updates",
       "hint": "When Memlore starts, it contacts GitHub to see whether a newer version exists. Turn this off and Memlore will not contact GitHub by itself — you can still check any time from the Memlore menu."
     },
+    "store_updates": {
+      "title": "Updates",
+      "hint": "Updates come from the Microsoft Store."
+    },
     "uninstall": {
       "title": "Uninstall Memlore",
       "hint": "Permanently erase every journal, entry, photo and setting stored on this computer.",
       "button": "Uninstall…",
       "modal_title": "Uninstall Memlore?",
       "modal_body": "This deletes your encrypted vault and everything in it. There is no undo, and no copy is kept anywhere on this computer.",
+      "modal_body_kept": "Your encrypted vault stays on this computer. Nothing in your journal is deleted.",
+      "kept_store_version": "Your journal stays for the Microsoft Store version.",
+      "kept_installer_version": "Your journal stays, because the version of Memlore from its own installer is on this computer too and uses the same journal.",
+      "kept_unknown": "Your journal stays, because Memlore could not check whether another version on this computer uses the same journal.",
+      "kept_label": "Stays on this computer",
+      "kept_remove_app": "To remove this version of Memlore, go to Settings → Apps → Installed apps.",
       "export_first": "Export your journals first",
       "removes_label": "Will be deleted ({{size}})",
       "also_remove_app": "Also delete the application itself",
@@ -93,8 +103,11 @@
       "cloud_note": "Data synced to Google Drive or iCloud is left untouched — other devices keep working. Disconnect sync first if you want it gone too.",
       "skipped_label": "Will NOT be deleted — outside the area Memlore is allowed to erase",
       "stalled": "Memlore could not quit on its own. Your data is being erased in the background — please quit the app manually.",
+      "stalled_kept": "Memlore could not quit on its own. Please quit the app manually.",
       "confirm_hint": "To confirm, type {{token}} below.",
       "confirm_button": "Erase everything and quit",
+      "confirm_button_kept": "Uninstall and quit",
+      "close": "Close",
       "cancel": "Cancel",
       "running": "Erasing…",
       "loading": "Checking what is stored on this computer…"
