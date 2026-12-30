@@ -788,6 +788,8 @@ pub fn run() {
             commands::media::get_media_cache_stats,
             commands::media::set_media_cache_limit,
             commands::media::clear_media_cache,
+            commands::media::get_hevc_decode_availability,
+            commands::media::open_hevc_extension_page,
             commands::media::get_media_upload_limits,
             commands::media::set_media_upload_limits,
             commands::media::debug_list_media_status,

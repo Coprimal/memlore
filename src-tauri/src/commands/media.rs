@@ -2294,6 +2294,29 @@ pub fn debug_retry_failed_uploads(state: State<'_, AppState>) -> Result<usize, S
     crate::db::requeue_failed_media_uploads(&conn).map_err(|e| e.to_string())
 }
 
+/// Microsoft's paid "HEVC Video Extensions". The free product of a similar name
+/// is only for computers whose maker included it.
+const HEVC_EXTENSION_PAGE: &str = "ms-windows-store://pdp/?ProductId=9NMZLZ57R3T7";
+
+/// Whether HEVC videos (an iPhone's default) can be decoded here: `"available"`,
+/// `"needs_codec_download"` when Windows lacks the extension that
+/// [`open_hevc_extension_page`] shows, or `"unavailable"` when Windows has no
+/// Media Foundation at all. Always `"available"` on other OSes.
+#[tauri::command(async)]
+pub fn get_hevc_decode_availability() -> crate::video_backend::TranscodeAvailability {
+    crate::video_backend::hevc_decode_availability()
+}
+
+/// Open the Microsoft Store at the HEVC extension. Takes no URL from the
+/// webview, so no capability has to allow the Store's scheme.
+#[tauri::command(async)]
+pub fn open_hevc_extension_page() -> Result<(), String> {
+    if !cfg!(windows) {
+        return Err("only for Windows".to_string());
+    }
+    tauri_plugin_opener::open_url(HEVC_EXTENSION_PAGE, None::<&str>).map_err(|e| e.to_string())
+}
+
 /// List every media row attached to an entry, ordered by `sort_order` and
 /// creation time. Used by the gallery view.
 ///

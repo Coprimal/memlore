@@ -2,13 +2,12 @@
 //! or imported videos on each desktop OS.
 //!
 //! Every function dispatches to the backend of the build OS. macOS forwards to
-//! AVFoundation (`crate::macos::photo_picker`); every other OS gets the
-//! pass-through default (no poster, no transcode), so videos are stored
-//! unchanged there.
+//! AVFoundation (`crate::macos::photo_picker`), Windows to Media Foundation
+//! (`windows.rs`); every other OS gets the pass-through default (no poster, no
+//! transcode), so videos are stored unchanged there.
 //!
-//! The Linux plan adds `linux.rs` (GStreamer + OpenH264); the Windows plan adds
-//! `windows.rs` (Media Foundation). Contract: the "Seam contract" →
-//! "VideoBackend" section of
+//! The Linux plan adds `linux.rs` (GStreamer + OpenH264). Contract: the "Seam
+//! contract" → "VideoBackend" section of
 //! `docs/plans/2026-12-03-desktop-cross-platform-foundation/README.md`.
 
 use serde::Serialize;
@@ -16,6 +15,10 @@ use std::path::PathBuf;
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(windows)]
+mod windows;
+#[cfg(any(windows, test))]
+mod windows_rules;
 
 /// Whether this machine can transcode videos. Serialised for the frontend as
 /// `"available" | "needs_codec_download" | "unavailable"`.
@@ -29,14 +32,19 @@ pub enum TranscodeAvailability {
     Unavailable,
 }
 
-/// Whether this machine can transcode videos. Cheap: both backends return a
-/// constant today; a backend that has to probe the OS caches its own answer.
+/// Whether this machine can transcode videos. macOS returns a constant; Windows
+/// starts Media Foundation once and caches the answer, so do not call this on
+/// the main thread.
 pub(crate) fn transcode_availability() -> TranscodeAvailability {
     #[cfg(target_os = "macos")]
     {
         macos::transcode_availability()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        windows::transcode_availability()
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         TranscodeAvailability::Unavailable
     }
@@ -49,7 +57,11 @@ pub(crate) async fn extract_poster_jpeg(video: PathBuf, max_edge: usize) -> Opti
     {
         macos::extract_poster_jpeg(video, max_edge).await
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        windows::extract_poster_jpeg(video, max_edge).await
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = (video, max_edge);
         None
@@ -63,13 +75,30 @@ pub(crate) async fn transcode(src: PathBuf, out: PathBuf, preset: &'static str) 
     {
         macos::transcode(src, out, preset).await
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
     {
-        // TODO(later): no cross-platform transcode yet — Windows/Linux store
-        // videos unchanged. See docs/LATER.md → "Cross-platform (Windows/Linux)
-        // video transcode".
+        windows::transcode(src, out, preset).await
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        // TODO(later): no transcode on Linux yet, videos are stored unchanged.
+        // See docs/LATER.md → "Cross-platform (Windows/Linux) video transcode".
         let _ = (src, out, preset);
         false
+    }
+}
+
+/// Whether this machine can decode HEVC videos. Only Windows can lack it: there
+/// `NeedsCodecDownload` stands for an extension from the Microsoft Store. Asks
+/// the OS each time, so do not call this on the main thread.
+pub(crate) fn hevc_decode_availability() -> TranscodeAvailability {
+    #[cfg(windows)]
+    {
+        windows::hevc_decode_availability()
+    }
+    #[cfg(not(windows))]
+    {
+        TranscodeAvailability::Available
     }
 }
 

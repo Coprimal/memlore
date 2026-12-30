@@ -1271,6 +1271,13 @@ export type VideoTranscodeAvailability = 'available' | 'needs_codec_download' | 
 export const getVideoTranscodeAvailability = (): Promise<VideoTranscodeAvailability> =>
   invoke('get_video_transcode_availability')
 
+/** Whether this computer can decode HEVC video. `needs_codec_download`: Windows
+ * lacks the Store extension that `openHevcExtensionPage` shows. */
+export const getHevcDecodeAvailability = (): Promise<VideoTranscodeAvailability> =>
+  invoke('get_hevc_decode_availability')
+/** Windows only: opens the Microsoft Store. */
+export const openHevcExtensionPage = (): Promise<void> => invoke('open_hevc_extension_page')
+
 // Google Drive (Chunk 4)
 export interface GDriveStatus {
   connected: boolean

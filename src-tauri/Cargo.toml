@@ -203,14 +203,19 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_Registry",
   "Win32_System_Threading",
 ] }
-# Windows Hello (`windows::hello`) is WinRT, which windows-sys does not have.
-# Same version tauri already pulls in.
+# Windows Hello (`windows::hello`) is WinRT, and Media Foundation
+# (`video_backend::windows`) is COM: windows-sys has neither. Same version tauri
+# already pulls in.
 windows = { version = "0.61", features = [
   "Security_Credentials",
   "Security_Cryptography",
   "Storage_Streams",
   "Win32_Foundation",
+  "Win32_Media_MediaFoundation",
   "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Variant",
   "Win32_UI_WindowsAndMessaging",
 ] }
 # One process per vault: a second launch focuses the running app (`lib.rs`).

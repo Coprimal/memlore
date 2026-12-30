@@ -118,6 +118,8 @@ export const QUERY_DEFAULTS: Record<string, DefaultValue> = {
   get_version_retention_days: 7,
   // The web build never transcodes video (useVideoTranscodeAvailability answers without asking).
   get_video_transcode_availability: 'unavailable',
+  // About decoding on a Windows desktop; its Settings note is never mounted here.
+  get_hevc_decode_availability: 'available',
   // TODO(later): see docs/LATER.md - font downloads
   get_font_cache_stats: { usedBytes: 0, fontCount: 0 },
   search_google_fonts_catalog: [],
@@ -332,6 +334,8 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   'clear_font_cache',
   'download_google_font',
   'refresh_google_fonts_catalog',
+  // The Windows desktop app's link to the HEVC extension.
+  'open_hevc_extension_page',
   // TODO(later): see docs/LATER.md - Audio recording
   'discard_audio_memo',
   'get_recording_levels',
