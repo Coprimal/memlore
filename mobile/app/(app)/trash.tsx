@@ -15,8 +15,10 @@ import { FadeIn } from '@/src/components/ui/FadeIn';
 import { useDelayed } from '@/src/hooks/useDelayed';
 import { useLockSession } from '@/src/hooks/useLockSession';
 import { trashDaysLeft, useTrash } from '@/src/hooks/useOrganize';
+import { useReduceMotion } from '@/src/hooks/useReduceMotion';
 import { useTheme } from '@/src/hooks/useTheme';
 import { t } from '@/src/i18n';
+import { closeGap } from '@/src/theme/motion';
 
 /**
  * Recently deleted entries, most recently trashed first. Each row restores at
@@ -30,6 +32,7 @@ export default function TrashScreen() {
   // A reveal, re-lock or lock change reloads the list (the engine decides what it shows).
   const trash = useTrash();
   const session = useLockSession();
+  const reduceMotion = useReduceMotion();
   // A restore or delete that was refused (the list has reloaded already).
   const [changeFailed, setChangeFailed] = useState(false);
   // A locked row while not revealed shows redacted (Covered). Under Hidden
@@ -100,7 +103,10 @@ export default function TrashScreen() {
         {
           text: t('settings:data_section.trash.delete_forever'),
           style: 'destructive',
-          onPress: () => void run(trash.purge(id)),
+          onPress: () => {
+            closeGap(reduceMotion);
+            void run(trash.purge(id));
+          },
         },
       ],
     );
@@ -160,7 +166,10 @@ export default function TrashScreen() {
               // Under Hidden the next read omits it; until then it shows redacted.
               covered={isCovered(item)}
               daysLeft={trashDaysLeft(item.trashedAt, nowSecs)}
-              onRestore={() => void run(trash.restore(item.id))}
+              onRestore={() => {
+                closeGap(reduceMotion);
+                void run(trash.restore(item.id));
+              }}
               onPurge={() => gated(item, () => confirmPurge(item.id))}
             />
           </Card>

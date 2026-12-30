@@ -1,10 +1,12 @@
 import { SymbolView } from 'expo-symbols';
 import { Text, View } from 'react-native';
+import Animated from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { useTheme } from '@/src/hooks/useTheme';
+import { FADE_IN } from '@/src/theme/motion';
 
-/** A message in a box of its tone, after a symbol. `testID` is on the text. */
+/** A message in a box of its tone, after a symbol; it fades in. `testID` is on the text. */
 export function NoticeBox(props: {
   tone: 'warning' | 'danger';
   text: string;
@@ -14,23 +16,26 @@ export function NoticeBox(props: {
   const { theme } = useTheme();
   const warning = props.tone === 'warning';
   return (
-    <View style={[styles.box, warning ? styles.warning : styles.danger]}>
-      {/* Hidden: the text says it. */}
-      <View accessibilityElementsHidden style={styles.symbol}>
-        <SymbolView
-          name={warning ? 'exclamationmark.triangle.fill' : 'exclamationmark.circle.fill'}
-          tintColor={warning ? theme.colors.warningText : theme.colors.dangerText}
-          size={theme.symbol.sm}
-        />
+    // A new one for another skin: what is under an animated view is not repainted.
+    <Animated.View key={theme.name} entering={FADE_IN}>
+      <View style={[styles.box, warning ? styles.warning : styles.danger]}>
+        {/* Hidden: the text says it. */}
+        <View accessibilityElementsHidden style={styles.symbol}>
+          <SymbolView
+            name={warning ? 'exclamationmark.triangle.fill' : 'exclamationmark.circle.fill'}
+            tintColor={warning ? theme.colors.warningText : theme.colors.dangerText}
+            size={theme.symbol.sm}
+          />
+        </View>
+        <Text
+          testID={props.testID}
+          numberOfLines={props.numberOfLines}
+          style={[styles.text, warning ? styles.warningText : styles.dangerText]}
+        >
+          {props.text}
+        </Text>
       </View>
-      <Text
-        testID={props.testID}
-        numberOfLines={props.numberOfLines}
-        style={[styles.text, warning ? styles.warningText : styles.dangerText]}
-      >
-        {props.text}
-      </Text>
-    </View>
+    </Animated.View>
   );
 }
 

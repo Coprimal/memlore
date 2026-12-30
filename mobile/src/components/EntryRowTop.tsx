@@ -1,5 +1,6 @@
 import { SymbolView } from 'expo-symbols';
 import { Text, View } from 'react-native';
+import Animated, { LayoutAnimationConfig } from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { Emotion } from '@/modules/memlore-core';
@@ -7,6 +8,7 @@ import { useTheme } from '@/src/hooks/useTheme';
 import { t } from '@/src/i18n';
 import { EMOTION_EMOJI } from '@/src/lib/emotions';
 import { journalChip } from '@/src/lib/journalColors';
+import { MARK_IN } from '@/src/theme/motion';
 
 /**
  * The first line of an entry's row (Entries, search, trash): when, which
@@ -26,14 +28,19 @@ export function EntryRowTop(props: {
       <Text style={styles.when}>{props.when}</Text>
       {journal ? <JournalChip {...journal} /> : null}
       <View style={styles.marks}>
-        {props.favorite ? (
-          <SymbolView
-            accessibilityLabel={t('editor:entry_card.favorite_aria')}
-            name="star.fill"
-            tintColor={theme.material.star}
-            size={15}
-          />
-        ) : null}
+        {/* The star animates in a row that is there, not with the row: a list mounts its rows anew. */}
+        <LayoutAnimationConfig skipEntering>
+          {props.favorite ? (
+            <Animated.View entering={MARK_IN}>
+              <SymbolView
+                accessibilityLabel={t('editor:entry_card.favorite_aria')}
+                name="star.fill"
+                tintColor={theme.material.star}
+                size={15}
+              />
+            </Animated.View>
+          ) : null}
+        </LayoutAnimationConfig>
         {emotion ? (
           <View style={styles.mood}>
             <Text

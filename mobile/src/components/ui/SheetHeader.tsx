@@ -1,9 +1,8 @@
-import { ActivityIndicator, Text, View } from 'react-native';
+import { Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { Slab } from './Slab';
-
-import { useTheme } from '@/src/hooks/useTheme';
+import { Spinner } from './Spinner';
 
 export type SheetButton = {
   label: string;
@@ -23,7 +22,6 @@ export function SheetHeader(props: {
   /** A spinner where the right button would be. */
   spinner?: boolean;
 }) {
-  const { theme } = useTheme();
   return (
     <View style={styles.header}>
       <View style={styles.side}>{props.left ? <HeaderButton button={props.left} /> : null}</View>
@@ -39,7 +37,7 @@ export function SheetHeader(props: {
       </Text>
       <View style={[styles.side, styles.right]}>
         {props.right ? <HeaderButton button={props.right} strong /> : null}
-        {props.spinner ? <ActivityIndicator color={theme.colors.fgMuted} /> : null}
+        {props.spinner ? <Spinner /> : null}
       </View>
     </View>
   );

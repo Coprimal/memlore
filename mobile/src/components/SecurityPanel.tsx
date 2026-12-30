@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Text, View } from 'react-native';
+import { Alert, Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { AutoLockSeconds, BiometricKind } from '@/modules/memlore-core';
@@ -13,9 +13,9 @@ import { Disc } from '@/src/components/ui/Disc';
 import { ListRow } from '@/src/components/ui/ListRow';
 import { PillGroup } from '@/src/components/ui/PillGroup';
 import { SectionHeader } from '@/src/components/ui/SectionHeader';
+import { Spinner } from '@/src/components/ui/Spinner';
 import { useDelayed } from '@/src/hooks/useDelayed';
 import { useSync } from '@/src/hooks/useSync';
-import { useTheme } from '@/src/hooks/useTheme';
 import type { useVault } from '@/src/hooks/useVault';
 import { type AuthKey, t } from '@/src/i18n';
 
@@ -141,7 +141,6 @@ export function DeleteVaultButton() {
 }
 
 function BiometricRow({ vault }: { vault: Vault }) {
-  const { theme } = useTheme();
   // The switch moves at once; it settles on the stored state once the call
   // ends, so a cancel or a failure flips it back.
   const [optimistic, setOptimistic] = useState<boolean | null>(null);
@@ -179,7 +178,7 @@ function BiometricRow({ vault }: { vault: Vault }) {
       label={t('mobile.unlock_with_biometric', { kind: name })}
       trailing={
         <>
-          {spinner ? <ActivityIndicator color={theme.colors.fgMuted} /> : null}
+          {spinner ? <Spinner /> : null}
           <ClaySwitch
             testID="biometric-switch"
             accessibilityLabel={t('mobile.unlock_with_biometric', { kind: name })}

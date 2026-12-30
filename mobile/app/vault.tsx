@@ -1,6 +1,7 @@
 import { useRouter } from 'expo-router';
 import { type ReactNode, useEffect, useState } from 'react';
-import { ActivityIndicator, Text } from 'react-native';
+import { ActivityIndicator, Text, View } from 'react-native';
+import Animated, { LayoutAnimationConfig } from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { ActionButton } from '@/src/components/ActionButton';
@@ -16,6 +17,7 @@ import { useScreenPrivacy } from '@/src/hooks/useScreenPrivacy';
 import { useTheme } from '@/src/hooks/useTheme';
 import { useVault, type Vault } from '@/src/hooks/useVault';
 import { t } from '@/src/i18n';
+import { FADE_IN } from '@/src/theme/motion';
 
 // Mirrors MIN_PASSWORD_LEN in memlore-engine (vault/mod.rs), which still
 // validates it.
@@ -29,8 +31,14 @@ export default function VaultScreen() {
   const vault = useVault();
   const { theme } = useTheme();
 
+  // The unlock form stays as it is while the app fades in over it.
+  const [shown, setShown] = useState(vault.status);
+  if (vault.status !== shown && !(vault.status === 'unlocked' && shown === 'locked')) {
+    setShown(vault.status);
+  }
+
   let body: ReactNode;
-  switch (vault.status) {
+  switch (shown) {
     case 'loading':
       body = <ActivityIndicator color={theme.colors.fgMuted} />;
       break;
@@ -69,8 +77,17 @@ export default function VaultScreen() {
   }
 
   // Only the two password forms have a field; the rest sits in the middle.
-  const form = vault.status === 'first_launch' || vault.status === 'locked';
-  return <FormScreen centered={!form}>{body}</FormScreen>;
+  const form = shown === 'first_launch' || shown === 'locked';
+  return (
+    <FormScreen centered={!form}>
+      {/* What follows on this screen fades in; what it arrives with, at a lock, is there at once. */}
+      <LayoutAnimationConfig skipEntering>
+        <Animated.View key={shown} entering={FADE_IN}>
+          <View style={styles.stack}>{body}</View>
+        </Animated.View>
+      </LayoutAnimationConfig>
+    </FormScreen>
+  );
 }
 
 function CreateVault({ vault }: { vault: Vault }) {
@@ -225,6 +242,10 @@ function Unlock({ vault }: { vault: Vault }) {
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // As `FormScreen` spaces its own children.
+  stack: {
+    gap: theme.space(4),
+  },
   title: {
     ...theme.type.screenTitle,
     color: theme.colors.fg,

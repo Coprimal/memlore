@@ -7,9 +7,8 @@ import { useTheme } from '@/src/hooks/useTheme';
 const SYMBOL_SIZE = { 40: 18, 48: 22, 64: 26 } as const;
 
 /**
- * A button with an SF Symbol: round, or at 64 pt (a screen's floating action)
- * with a button's corners. 40 pt is for a row. `accent` is the screen's primary
- * action.
+ * A round button with an SF Symbol. 40 pt is for a row, 64 pt a screen's floating
+ * action. `accent` is the screen's primary action.
  */
 export function IconButton(props: {
   symbol: SFSymbol;
@@ -30,7 +29,7 @@ export function IconButton(props: {
     <Slab
       variant={slab}
       small={size === 40}
-      shape={size === 64 ? 'control' : 'chip'}
+      shape="chip"
       testID={props.testID}
       accessibilityLabel={props.accessibilityLabel}
       accessibilityState={{ selected: props.selected, disabled: props.disabled }}

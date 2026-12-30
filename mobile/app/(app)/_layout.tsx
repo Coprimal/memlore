@@ -1,11 +1,12 @@
 import { router, Stack } from 'expo-router';
-import { View } from 'react-native';
+import Animated from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { IconButton } from '@/src/components/ui/IconButton';
 import { LockSessionProvider, noteActivity } from '@/src/hooks/useLockSession';
 import { useTheme } from '@/src/hooks/useTheme';
 import { t } from '@/src/i18n';
+import { UNLOCK_IN } from '@/src/theme/motion';
 
 // Deep links to a pushed route (entry, trash) still get the tabs below them.
 export const unstable_settings = { anchor: '(tabs)' };
@@ -28,7 +29,8 @@ export default function AppLayout() {
   const headerTitle = { fontFamily, fontSize, fontWeight, color: theme.colors.fg };
   return (
     <LockSessionProvider>
-      <View style={styles.root} onTouchStartCapture={noteActivity}>
+      {/* The unlock: the app fades in. Its own fade, not the Stack's: see the root layout. */}
+      <Animated.View style={styles.root} entering={UNLOCK_IN} onTouchStartCapture={noteActivity}>
         <Stack
           screenOptions={{
             contentStyle: { backgroundColor: theme.colors.page },
@@ -66,7 +68,7 @@ export default function AppLayout() {
           />
           <Stack.Screen name="about" options={{ title: t('nav:about') }} />
         </Stack>
-      </View>
+      </Animated.View>
     </LockSessionProvider>
   );
 }

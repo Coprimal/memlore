@@ -1,16 +1,15 @@
-import { type ReactNode, useEffect, useRef } from 'react';
+import { type ReactNode, useEffect, useLayoutEffect, useRef } from 'react';
 import {
-  Animated,
-  Easing,
   KeyboardAvoidingView,
   Modal,
   Pressable,
   StyleSheet as NativeStyleSheet,
   useWindowDimensions,
   View,
+  type ViewInstance,
 } from 'react-native';
 import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
-import Reanimated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
+import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 import { scheduleOnRN } from 'react-native-worklets';
 
@@ -18,13 +17,12 @@ import { FormScroll } from '@/src/components/FormScreen';
 import { noteActivity } from '@/src/hooks/useLockSession';
 import { useReduceMotion } from '@/src/hooks/useReduceMotion';
 import { useTheme } from '@/src/hooks/useTheme';
+import { SHEET } from '@/src/theme/motion';
 
 import { type SheetButton, SheetHeader } from './SheetHeader';
 
-const SLIDE_MS = 200;
 /** How far a flick carries on, in seconds of its speed (iOS's own deceleration). */
 const THROW = 0.5;
-const SETTLE = { duration: 350, dampingRatio: 1 };
 
 type Props = {
   visible: boolean;
@@ -60,8 +58,9 @@ type Props = {
 /**
  * The frame of the app's bottom sheets: a panel over the dimmed screen, with a
  * title row, and a grabber unless it is `locked`: it can then be dragged down and away by its top
- * (never by its content, which scrolls). The children mount while it is open. It opens with
- * a short slide and closes with the system's fade; with Reduce Motion both fade.
+ * (never by its content, which scrolls), also while it is still coming up. The children mount
+ * while it is open. The card slides in and out while the system fades the whole; with Reduce
+ * Motion it only fades.
  */
 export function Sheet(props: Props) {
   // Read here, where it is known before the sheet opens.
@@ -82,66 +81,79 @@ export function Sheet(props: Props) {
 function SheetFrame(props: Props & { slides: boolean }) {
   const { theme, rt } = useTheme();
   const { height } = useWindowDimensions();
-  const offset = useRef(new Animated.Value(props.slides ? height : 0)).current;
-
-  useEffect(() => {
-    const slide = Animated.timing(offset, {
-      toValue: 0,
-      duration: SLIDE_MS,
-      easing: Easing.out(Easing.cubic),
-      // With the native driver, the card of a sheet opened from another sheet never showed.
-      useNativeDriver: false,
-    });
-    slide.start();
-    return () => slide.stop();
-  }, [offset]);
-
-  // How far the finger has dragged the card down; under the slide, which is not the finger's.
-  const drag = useSharedValue(0);
+  const { onClose, slides, visible } = props;
+  const card = useRef<ViewInstance>(null);
   const cardHeight = useSharedValue(height);
-  // Opened again while it was leaving.
+  // How far down the card is, whoever moves it: 0 in its place, its own height when it is away.
+  const y = useSharedValue(slides ? height : 0);
+  const grabbedAt = useSharedValue(0);
+
+  // From just under the edge: from a whole screen down, a low sheet would be late.
+  useLayoutEffect(() => {
+    const measured = card.current?.getBoundingClientRect().height ?? 0;
+    if (measured === 0) return;
+    cardHeight.set(measured);
+    if (slides) y.set(measured);
+  }, []);
+  // Also when it is opened again while it leaves: it turns round where it is.
   useEffect(() => {
-    if (props.visible) drag.set(0);
-  }, [props.visible]);
-  const { onClose, slides } = props;
+    if (slides) y.set(withSpring(visible ? 0 : cardHeight.get(), SHEET));
+    else if (visible) y.set(0);
+  }, [visible]);
+
   const pan = usePanGesture({
-    enabled: !props.locked,
+    enabled: !props.locked && visible,
     activeOffsetY: 10,
     failOffsetX: [-20, 20],
+    onActivate: () => {
+      'worklet';
+      grabbedAt.set(y.get());
+    },
     onUpdate: (event) => {
       'worklet';
-      drag.set(Math.max(0, event.translationY));
+      y.set(Math.max(0, grabbedAt.get() + event.translationY));
     },
     onDeactivate: (event) => {
       'worklet';
       const velocity = event.velocityY;
       // Canceled: the system took the touch (a call, Notification Centre), nobody let go.
-      if (!event.canceled && event.translationY + velocity * THROW > cardHeight.get() / 2) {
-        // On down with the finger's speed, while the system fades the rest.
-        if (slides) drag.set(withSpring(height, { ...SETTLE, velocity }));
+      if (!event.canceled && y.get() + velocity * THROW > cardHeight.get() / 2) {
+        // On down with the finger's speed; the close that follows carries the same spring on.
+        if (slides) y.set(withSpring(cardHeight.get(), { ...SHEET, velocity }));
         scheduleOnRN(onClose);
       } else {
-        drag.set(withSpring(0, { ...SETTLE, velocity }));
+        y.set(withSpring(0, { ...SHEET, velocity }));
       }
     },
   });
-  const dragged = useAnimatedStyle(() => ({ transform: [{ translateY: drag.get() }] }));
+  const slide = useAnimatedStyle(() => ({ transform: [{ translateY: y.get() }] }));
+
+  // The screen behind lights up as the card goes down.
+  const shade = useAnimatedStyle(() => ({ opacity: Math.max(0, 1 - y.get() / cardHeight.get()) }));
 
   return (
-    <View style={styles.root} onTouchStartCapture={noteActivity}>
+    // A sheet that is leaving takes no second tap.
+    <View
+      pointerEvents={visible ? 'auto' : 'none'}
+      style={styles.root}
+      onTouchStartCapture={noteActivity}
+    >
       {/* Not for VoiceOver: the title row has the button that closes the sheet. */}
-      <Pressable
-        accessible={false}
-        disabled={props.locked}
-        onPress={props.onClose}
-        style={[StyleSheet.absoluteFill, styles.backdrop]}
-      />
-      <Reanimated.View pointerEvents="box-none" style={[layers.over, dragged]}>
-        <Animated.View
+      <Animated.View style={[layers.fill, shade]}>
+        <Pressable
+          accessible={false}
+          disabled={props.locked}
+          onPress={props.onClose}
+          style={[layers.fill, { backgroundColor: theme.material.scrim }]}
+        />
+      </Animated.View>
+      <Animated.View pointerEvents="box-none" style={[layers.over, slide]}>
+        <View
+          ref={card}
           testID={props.testID}
           onLayout={(event) => cardHeight.set(event.nativeEvent.layout.height)}
           accessibilityViewIsModal
-          style={[styles.card, props.tall && styles.tall, { transform: [{ translateY: offset }] }]}
+          style={[styles.card, props.tall && styles.tall]}
         >
           {/*
           Inside the card, which stays put and reaches under the keyboard. The
@@ -178,23 +190,21 @@ function SheetFrame(props: Props & { slides: boolean }) {
               </FormScroll>
             )}
           </KeyboardAvoidingView>
-        </Animated.View>
-      </Reanimated.View>
+        </View>
+      </Animated.View>
     </View>
   );
 }
 
 // Unistyles does not mix with an animated style in one array.
 const layers = NativeStyleSheet.create({
+  fill: { ...NativeStyleSheet.absoluteFill },
   over: { flex: 1, justifyContent: 'flex-end' },
 });
 
 const styles = StyleSheet.create((theme, rt) => ({
   root: {
     flex: 1,
-  },
-  backdrop: {
-    backgroundColor: theme.material.scrim,
   },
   card: {
     flexShrink: 1,

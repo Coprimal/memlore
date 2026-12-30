@@ -8,10 +8,13 @@ import {
   Text,
   View,
 } from 'react-native';
+import Animated, { LayoutAnimationConfig } from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { useReduceMotion } from '@/src/hooks/useReduceMotion';
 import { useTheme } from '@/src/hooks/useTheme';
 import type { DiscHue } from '@/src/theme/discHues';
+import { FADE_IN, MARK_IN } from '@/src/theme/motion';
 
 import { Disc } from './Disc';
 
@@ -96,9 +99,8 @@ export function ListRow(props: {
         </Text>
       ) : null}
       {props.trailing ? <View style={styles.trailing}>{props.trailing}</View> : null}
-      {props.checked ? (
-        <SymbolView name="checkmark" tintColor={theme.colors.accentText} size={theme.symbol.sm} />
-      ) : null}
+      {/* It animates in a row that is there, not with the row: a list mounts its rows anew. */}
+      <LayoutAnimationConfig skipEntering>{props.checked ? <Check /> : null}</LayoutAnimationConfig>
       {props.onPress && props.checked === undefined && !props.trailing ? (
         <SymbolView name="chevron.right" tintColor={theme.colors.fgMuted} size={14} />
       ) : null}
@@ -133,6 +135,16 @@ export function ListRow(props: {
     >
       {content}
     </Pressable>
+  );
+}
+
+function Check() {
+  const { theme } = useTheme();
+  const reduceMotion = useReduceMotion();
+  return (
+    <Animated.View entering={reduceMotion ? FADE_IN : MARK_IN}>
+      <SymbolView name="checkmark" tintColor={theme.colors.accentText} size={theme.symbol.sm} />
+    </Animated.View>
   );
 }
 

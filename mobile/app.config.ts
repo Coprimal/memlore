@@ -30,7 +30,7 @@ const config: ExpoConfig = {
   orientation: 'portrait',
   icon: './assets/images/icon.png',
   scheme: 'memlore',
-  userInterfaceStyle: 'automatic',
+  userInterfaceStyle: 'dark',
   ios: {
     icon: './assets/memlore.icon',
     bundleIdentifier: 'app.memlore.mobile',
@@ -103,9 +103,8 @@ const config: ExpoConfig = {
     [
       'expo-splash-screen',
       {
-        // Clay's `app` colour in light and dark, from the design tokens.
-        backgroundColor: tokens.themes.clayLight.colors.app,
-        dark: { backgroundColor: tokens.themes.clayDark.colors.app },
+        // Clay's `app` colour, from the design tokens.
+        backgroundColor: tokens.themes.clayDark.colors.app,
         // The picture the unlock screen opens with (`ui/BrandHeader`).
         image: './assets/images/mascot.png',
         imageWidth: 120,

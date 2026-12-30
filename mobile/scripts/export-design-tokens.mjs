@@ -10,21 +10,21 @@
 //
 // How the CSS is read: rule blocks are collected by selector, never by line
 // number. Only the token blocks count (`@theme`, `:root`, `.dark`,
-// `.dark.surface-soft`, `.dark.surface-lumen`, `:root.ds-clean`,
-// `:root.dark.ds-clean`, `:root.ds-clay`, `:root.dark.ds-clay`, and their
-// `.rad-medium` / `.rad-high` forms). Several blocks share a selector; each
+// `:root.ds-clean`, `:root.dark.ds-clean`, `:root.ds-clay`, `:root.dark.ds-clay`,
+// and their `.rad-medium` / `.rad-high` forms). Several blocks share a selector; each
 // theme takes them through the real cascade (specificity, then source order),
 // with `@theme` as the lowest layer and Tailwind's `@theme default` (the
 // radius ladder Signature does not restate) below it. A custom property an
 // exported token needs that no block defines is an error.
 //
+// The phone app is dark only (2026-12-30): one theme per skin.
+//
 // The colours of the four skins are mobile's own (PALETTES): the desktop's are warm
 // paper, greys and outlines, and on the phone the user asked for a brighter, livelier
 // app that separates by fill and space (2026-12-29). Radii, fonts and the gradient of
-// Signature's primary button still are the desktop's, and so are all the values of the
-// two dark Signature surfaces the phone does not ship (NOT_SHIPPED). Onyx is only the
-// phone's: what is not a colour of its palette (radii, fonts) is Signature's, and its
-// type is in mobile/src/theme/unistyles.ts.
+// Signature's primary button still are the desktop's. Onyx is only the phone's: what is
+// not a colour of its palette (radii, fonts) is Signature's, and its type is in
+// mobile/src/theme/unistyles.ts.
 //
 // Each theme also gets a `material` object with the flat colours its controls and
 // surfaces are made of (RECIPES); the style sets are composed from them in
@@ -59,8 +59,6 @@ const TOKEN_SELECTORS = [
   '@theme',
   ':root',
   '.dark',
-  '.dark.surface-soft',
-  '.dark.surface-lumen',
   ':root.ds-clean',
   ':root.dark.ds-clean',
   ':root.ds-clay',
@@ -70,15 +68,9 @@ const RADIUS_VARIANTS = ['medium', 'high']
 
 /** The themes, named after their skin: the classes `src/lib/designSystem.ts` stamps on <html>. */
 const THEMES = {
-  signatureLight: ['ds-signature'],
   signatureDark: ['ds-signature', 'dark'],
-  signatureDarkSoft: ['ds-signature', 'dark', 'surface-soft'],
-  signatureDarkLumen: ['ds-signature', 'dark', 'surface-lumen'],
-  cleanLight: ['ds-clean'],
   cleanDark: ['ds-clean', 'dark'],
-  clayLight: ['ds-clay'],
   clayDark: ['ds-clay', 'dark'],
-  onyxLight: ['ds-signature'],
   onyxDark: ['ds-signature', 'dark'],
 }
 
@@ -100,9 +92,6 @@ const FONTS = {
   title: '--font-title',
   mono: '--font-mono',
 }
-
-/** Themes that are exported for later and drawn nowhere: the desktop's own values, with no recipe, and only the base pairs are checked. */
-const NOT_SHIPPED = ['signatureDarkSoft', 'signatureDarkLumen']
 
 /** The bright hues of Clay: under a white symbol, and a journal's colour when it has none of its own. */
 const CLAY_HUES = {
@@ -128,151 +117,81 @@ const CLAY_HUES = {
 }
 
 /**
- * Clay on mobile: milky lilac, white cards in soft violet shadows, a vivid indigo.
+ * Clay on mobile: indigo cards in soft shadows on a darker page, a vivid indigo.
  * Set over the desktop's values before anything resolves, so the recipe and the
  * WCAG pairs below see these. Every colour the app reads is here; a token that is
  * not keeps the desktop's Clay value and must not be drawn.
  */
 const CLAY_PALETTE = {
-  light: {
-    ...CLAY_HUES,
-    '--color-app': '#f3f1ff',
-    '--color-panel-1': '#f3f1ff',
-    '--color-panel-2': '#f8f7ff',
-    '--color-panel-3': '#ffffff',
-    '--color-elevated': '#ffffff',
-    '--color-selected-tab': '#ffffff',
-    '--color-chrome': '#f3f1ff',
-    '--color-surface-hi': '#ffffff',
-    '--color-surface-subtle': '#f8f7ff',
-    '--color-surface-row-hover': '#f5f3ff',
-    '--color-surface-control': '#eeecfb',
-    '--color-surface-control-hover': '#e6e3f8',
-    '--paper': '#ffffff',
-    // A bottom sheet is the page again, so that the white groups in it are cards; and what dims
-    // the screen behind it.
-    '--sheet': 'var(--color-panel-1)',
-    '--scrim': 'rgb(29 26 59 / 0.4)',
-    '--color-fg': '#1d1a3b',
-    '--color-fg-secondary': '#57537a',
-    '--color-fg-muted': '#6b6790',
-    '--color-fg-inverse': '#ffffff',
-    '--color-border-subtle': 'rgb(76 70 170 / 0.08)',
-    '--color-border-default': 'rgb(76 70 170 / 0.14)',
-    '--color-border-card': 'rgb(76 70 170 / 0.1)',
-    '--color-border-strong': 'rgb(76 70 170 / 0.28)',
-    // The accent: the primary slab, its lip and its ink; then text, washes, focus.
-    '--cta-face': '#5b5bf0',
-    '--cta-lip': '#3d3dc2',
-    '--cta-ink': '#ffffff',
-    '--color-accent': 'var(--cta-face)',
-    '--color-accent-fill': 'var(--cta-face)',
-    '--color-accent-hover': '#4b4be0',
-    '--color-accent-text': '#4646dc',
-    '--color-accent-soft': 'rgb(91 91 240 / 0.14)',
-    '--color-accent-wash': '#eae8ff',
-    '--wash-lip': '#cfcbfa',
-    '--toggled': 'var(--color-accent-wash)',
-    '--color-focus-ring': 'var(--cta-face)',
-    '--color-editor-selection': 'rgb(91 91 240 / 0.28)',
-    '--color-editor-highlight': '#ffe58a',
-    '--danger-face': '#d9394a',
-    '--danger-lip': '#a3222f',
-    '--color-danger-text': '#c02a3c',
-    '--color-success-text': '#0b7a50',
-    '--color-warning-text': '#8a5a00',
-    // Fills on a card: a field, a track, a notice, the round buttons.
-    '--well': '#eeecfb',
-    '--track': '#eeecfb',
-    '--raised': '#ffffff',
-    '--raised-lip': '#e2dff7',
-    '--notice-warning': 'color-mix(in srgb, #f5b301 16%, var(--color-elevated))',
-    '--notice-danger': 'color-mix(in srgb, var(--hue-coral) 12%, var(--color-elevated))',
-    '--mood': 'color-mix(in srgb, #f5b301 20%, var(--color-elevated))',
-    '--star': '#cc8500',
-    '--knob': '#ffffff',
-    // A switch that is off: deeper than the other tracks, for a white knob to show on it.
-    '--toggle-track': '#bbb6e0',
-    '--toggle-lip': '#9c96c9',
-    '--bar': 'rgb(255 255 255 / 0.86)',
-    // Light and shade: never grey, always the accent's violet.
-    '--shine': 'rgb(255 255 255 / 0.28)',
-    '--press': 'rgb(76 70 170 / 0.14)',
-    '--shade-card': 'rgb(76 70 170 / 0.11)',
-    '--shade-near': 'rgb(76 70 170 / 0.06)',
-    '--shade-button': 'rgb(76 70 170 / 0.14)',
-    '--shade-bar': 'rgb(76 70 170 / 0.18)',
-    '--glow': 'rgb(91 91 240 / 0.38)',
-    '--glow-danger': 'rgb(217 57 74 / 0.28)',
-  },
-  dark: {
-    ...CLAY_HUES,
-    '--color-app': '#121127',
-    '--color-panel-1': '#121127',
-    '--color-panel-2': '#17152f',
-    '--color-panel-3': '#1f1d42',
-    '--color-elevated': '#1f1d42',
-    '--color-selected-tab': '#1f1d42',
-    '--color-chrome': '#121127',
-    '--color-surface-hi': '#27254f',
-    '--color-surface-subtle': '#17152f',
-    '--color-surface-row-hover': '#27254f',
-    '--color-surface-control': '#262452',
-    '--color-surface-control-hover': '#2f2c61',
-    '--paper': '#17152f',
-    // One step above the page, over a darker scrim: page on page would have no edge.
-    '--sheet': '#17152f',
-    '--scrim': 'rgb(3 2 12 / 0.72)',
-    '--color-fg': '#f4f2ff',
-    '--color-fg-secondary': '#bfbbe2',
-    '--color-fg-muted': '#9a96c2',
-    '--color-fg-inverse': '#ffffff',
-    '--color-border-subtle': 'rgb(194 192 255 / 0.1)',
-    '--color-border-default': 'rgb(194 192 255 / 0.16)',
-    '--color-border-card': 'rgb(194 192 255 / 0.12)',
-    '--color-border-strong': 'rgb(194 192 255 / 0.3)',
-    '--cta-face': '#6363f2',
-    '--cta-lip': '#4040be',
-    '--cta-ink': '#ffffff',
-    '--color-accent': 'var(--cta-face)',
-    '--color-accent-fill': 'var(--cta-face)',
-    '--color-accent-hover': '#7776f7',
-    '--color-accent-text': '#c2c0ff',
-    '--color-accent-soft': 'rgb(120 118 255 / 0.28)',
-    '--color-accent-wash': '#2e2b68',
-    '--wash-lip': '#1c1a49',
-    // Stronger than the wash, which is close to the keys beside it.
-    '--toggled': '#3d3a8f',
-    '--color-focus-ring': '#8f8dff',
-    '--color-editor-selection': 'rgb(120 118 255 / 0.4)',
-    '--color-editor-highlight': '#6b5310',
-    '--danger-face': '#d9394a',
-    '--danger-lip': '#8f1f2c',
-    '--color-danger-text': '#ff9aa4',
-    '--color-success-text': '#5fd6a4',
-    '--color-warning-text': '#ffcf6b',
-    '--well': '#161533',
-    '--track': '#161533',
-    '--raised': '#27254f',
-    '--raised-lip': '#1a1838',
-    // Violet with a warm cast: amber mixed into the indigo card turns brown.
-    '--notice-warning': '#3a3266',
-    '--notice-danger': 'color-mix(in srgb, var(--hue-coral) 18%, var(--color-elevated))',
-    '--mood': 'color-mix(in srgb, #f5b301 20%, var(--color-elevated))',
-    '--star': '#f5b301',
-    '--knob': '#d9d7f2',
-    '--toggle-track': '#45427a',
-    '--toggle-lip': '#2d2a5a',
-    '--bar': 'rgb(38 36 82 / 0.9)',
-    '--shine': 'rgb(255 255 255 / 0.25)',
-    '--press': 'rgb(0 0 0 / 0.28)',
-    '--shade-card': 'rgb(0 0 0 / 0.36)',
-    '--shade-near': 'rgb(0 0 0 / 0.12)',
-    '--shade-button': 'rgb(0 0 0 / 0.35)',
-    '--shade-bar': 'rgb(0 0 0 / 0.5)',
-    '--glow': 'rgb(99 99 242 / 0.5)',
-    '--glow-danger': 'rgb(217 57 74 / 0.36)',
-  },
+  ...CLAY_HUES,
+  '--color-app': '#121127',
+  '--color-panel-1': '#121127',
+  '--color-panel-2': '#17152f',
+  '--color-panel-3': '#1f1d42',
+  '--color-elevated': '#1f1d42',
+  '--color-selected-tab': '#1f1d42',
+  '--color-chrome': '#121127',
+  '--color-surface-hi': '#27254f',
+  '--color-surface-subtle': '#17152f',
+  '--color-surface-row-hover': '#27254f',
+  '--color-surface-control': '#262452',
+  '--color-surface-control-hover': '#2f2c61',
+  '--paper': '#17152f',
+  // A bottom sheet, one step above the page (page on page would have no edge), and what dims
+  // the screen behind it.
+  '--sheet': '#17152f',
+  '--scrim': 'rgb(3 2 12 / 0.72)',
+  '--color-fg': '#f4f2ff',
+  '--color-fg-secondary': '#bfbbe2',
+  '--color-fg-muted': '#9a96c2',
+  '--color-fg-inverse': '#ffffff',
+  '--color-border-subtle': 'rgb(194 192 255 / 0.1)',
+  '--color-border-default': 'rgb(194 192 255 / 0.16)',
+  '--color-border-card': 'rgb(194 192 255 / 0.12)',
+  '--color-border-strong': 'rgb(194 192 255 / 0.3)',
+  // The accent: the primary slab, its lip and its ink; then text, washes, focus.
+  '--cta-face': '#6363f2',
+  '--cta-lip': '#4040be',
+  '--cta-ink': '#ffffff',
+  '--color-accent': 'var(--cta-face)',
+  '--color-accent-fill': 'var(--cta-face)',
+  '--color-accent-hover': '#7776f7',
+  '--color-accent-text': '#c2c0ff',
+  '--color-accent-soft': 'rgb(120 118 255 / 0.28)',
+  '--color-accent-wash': '#2e2b68',
+  '--wash-lip': '#1c1a49',
+  // Stronger than the wash, which is close to the keys beside it.
+  '--toggled': '#3d3a8f',
+  '--color-focus-ring': '#8f8dff',
+  '--color-editor-selection': 'rgb(120 118 255 / 0.4)',
+  '--color-editor-highlight': '#6b5310',
+  '--danger-face': '#d9394a',
+  '--danger-lip': '#8f1f2c',
+  '--color-danger-text': '#ff9aa4',
+  '--color-success-text': '#5fd6a4',
+  '--color-warning-text': '#ffcf6b',
+  // Fills on a card: a field, a track, a notice, the round buttons.
+  '--well': '#161533',
+  '--track': '#161533',
+  '--raised': '#27254f',
+  '--raised-lip': '#1a1838',
+  // Violet with a warm cast: amber mixed into the indigo card turns brown.
+  '--notice-warning': '#3a3266',
+  '--notice-danger': 'color-mix(in srgb, var(--hue-coral) 18%, var(--color-elevated))',
+  '--mood': 'color-mix(in srgb, #f5b301 20%, var(--color-elevated))',
+  '--star': '#f5b301',
+  '--knob': '#d9d7f2',
+  '--toggle-track': '#45427a',
+  '--toggle-lip': '#2d2a5a',
+  '--bar': 'rgb(38 36 82 / 0.9)',
+  '--shine': 'rgb(255 255 255 / 0.25)',
+  '--press': 'rgb(0 0 0 / 0.28)',
+  '--shade-card': 'rgb(0 0 0 / 0.36)',
+  '--shade-near': 'rgb(0 0 0 / 0.12)',
+  '--shade-button': 'rgb(0 0 0 / 0.35)',
+  '--shade-bar': 'rgb(0 0 0 / 0.5)',
+  '--glow': 'rgb(99 99 242 / 0.5)',
+  '--glow-danger': 'rgb(217 57 74 / 0.36)',
 }
 
 const CLEAN_HUES = {
@@ -293,107 +212,57 @@ const CLEAN_HUES = {
   '--color-danger': '#e5484d',
 }
 /**
- * Clean on mobile: a white page with flat pale-blue fills on it and one azure, nothing
+ * Clean on mobile: a blue-black page with flat blue fills on it and one azure, nothing
  * cast and nothing drawn around. The same tokens as Clay's, less what only a slab has.
  */
 const CLEAN_PALETTE = {
-  light: {
-    ...CLEAN_HUES,
-    '--color-app': '#ffffff',
-    '--color-panel-1': '#ffffff',
-    '--color-panel-2': '#f7faff',
-    '--color-panel-3': '#f0f5fd',
-    '--color-elevated': '#f0f5fd',
-    '--color-surface-row-hover': '#e2ebf8',
-    // A picture that is not there yet, code: on the page and on a card.
-    '--color-surface-control': '#e2ebf8',
-    '--paper': '#ffffff',
-    '--sheet': '#ffffff',
-    '--scrim': 'rgb(15 27 45 / 0.4)',
-    '--color-fg': '#0f1b2d',
-    '--color-fg-secondary': '#46566c',
-    '--color-fg-muted': '#5a697f',
-    '--color-fg-inverse': '#ffffff',
-    '--color-border-default': 'rgb(11 95 196 / 0.16)',
-    '--color-border-strong': 'rgb(11 95 196 / 0.28)',
-    '--cta-face': '#0b72e7',
-    '--cta-ink': '#ffffff',
-    '--color-accent': 'var(--cta-face)',
-    '--color-accent-fill': 'var(--cta-face)',
-    '--color-accent-text': '#0a5fc4',
-    '--color-accent-soft': 'rgb(11 114 231 / 0.12)',
-    '--color-accent-wash': '#dcebff',
-    '--color-focus-ring': 'var(--cta-face)',
-    '--color-editor-selection': 'rgb(11 114 231 / 0.26)',
-    '--color-editor-highlight': '#ffe58a',
-    '--danger-face': '#d92d43',
-    '--color-danger-text': '#bf2339',
-    '--color-success-text': '#0b7a50',
-    '--color-warning-text': '#8a5a00',
-    // Deeper than in dark, to show as a dot on a card.
-    '--color-warning': '#bb7900',
-    '--well': '#e2ebf8',
-    '--track': '#e2ebf8',
-    '--raised': '#e5eefb',
-    '--notice-warning': '#fff1cd',
-    '--notice-danger': '#fde3e7',
-    '--mood': '#ffeebf',
-    '--star': '#bb7900',
-    '--swipe-favorite': 'var(--mood)',
-    '--swipe-favorite-ink': 'var(--star)',
-    '--knob': '#ffffff',
-    '--toggle-track': '#aebfd6',
-    '--bar': '#f0f5fd',
-    '--press': 'rgb(10 60 130 / 0.12)',
-  },
-  dark: {
-    ...CLEAN_HUES,
-    '--color-app': '#0a111b',
-    '--color-panel-1': '#0a111b',
-    '--color-panel-2': '#0f1824',
-    '--color-panel-3': '#152030',
-    '--color-elevated': '#152030',
-    '--color-surface-row-hover': '#1d2b40',
-    '--color-surface-control': '#1d2b40',
-    '--paper': '#0a111b',
-    '--sheet': '#0d1622',
-    '--scrim': 'rgb(2 5 10 / 0.72)',
-    '--color-fg': '#eef4ff',
-    '--color-fg-secondary': '#aebbce',
-    '--color-fg-muted': '#8796ab',
-    '--color-fg-inverse': '#ffffff',
-    '--color-border-default': 'rgb(140 190 255 / 0.18)',
-    '--color-border-strong': 'rgb(140 190 255 / 0.32)',
-    '--cta-face': '#0b72e7',
-    '--cta-ink': '#ffffff',
-    '--color-accent': 'var(--cta-face)',
-    '--color-accent-fill': 'var(--cta-face)',
-    '--color-accent-text': '#8cbeff',
-    '--color-accent-soft': 'rgb(64 146 255 / 0.26)',
-    '--color-accent-wash': '#15315a',
-    '--color-focus-ring': '#4a9bff',
-    '--color-editor-selection': 'rgb(64 146 255 / 0.4)',
-    '--color-editor-highlight': '#6b5310',
-    '--danger-face': '#d92d43',
-    '--color-danger-text': '#ff9aa4',
-    '--color-success-text': '#5fd6a4',
-    '--color-warning-text': '#ffcf6b',
-    '--well': '#0d1622',
-    '--track': '#0d1622',
-    '--raised': '#1d2b40',
-    // Blue with a lighter cast: amber mixed into a dark blue turns olive.
-    '--notice-warning': '#26354e',
-    '--notice-danger': '#3b2440',
-    '--mood': '#2b3b56',
-    '--star': '#f5b301',
-    // Full, where the light theme has its pale tint: that tint is a slate in dark, and looked off.
-    '--swipe-favorite': 'var(--star)',
-    '--swipe-favorite-ink': 'var(--disc-ink-dark)',
-    '--knob': '#dbe6f7',
-    '--toggle-track': '#3a4d69',
-    '--bar': '#152030',
-    '--press': 'rgb(0 0 0 / 0.25)',
-  },
+  ...CLEAN_HUES,
+  '--color-app': '#0a111b',
+  '--color-panel-1': '#0a111b',
+  '--color-panel-2': '#0f1824',
+  '--color-panel-3': '#152030',
+  '--color-elevated': '#152030',
+  '--color-surface-row-hover': '#1d2b40',
+  // A picture that is not there yet, code: on the page and on a card.
+  '--color-surface-control': '#1d2b40',
+  '--paper': '#0a111b',
+  '--sheet': '#0d1622',
+  '--scrim': 'rgb(2 5 10 / 0.72)',
+  '--color-fg': '#eef4ff',
+  '--color-fg-secondary': '#aebbce',
+  '--color-fg-muted': '#8796ab',
+  '--color-fg-inverse': '#ffffff',
+  '--color-border-default': 'rgb(140 190 255 / 0.18)',
+  '--color-border-strong': 'rgb(140 190 255 / 0.32)',
+  '--cta-face': '#0b72e7',
+  '--cta-ink': '#ffffff',
+  '--color-accent': 'var(--cta-face)',
+  '--color-accent-fill': 'var(--cta-face)',
+  '--color-accent-text': '#8cbeff',
+  '--color-accent-soft': 'rgb(64 146 255 / 0.26)',
+  '--color-accent-wash': '#15315a',
+  '--color-focus-ring': '#4a9bff',
+  '--color-editor-selection': 'rgb(64 146 255 / 0.4)',
+  '--color-editor-highlight': '#6b5310',
+  '--danger-face': '#d92d43',
+  '--color-danger-text': '#ff9aa4',
+  '--color-success-text': '#5fd6a4',
+  '--color-warning-text': '#ffcf6b',
+  '--well': '#0d1622',
+  '--track': '#0d1622',
+  '--raised': '#1d2b40',
+  // Blue with a lighter cast: amber mixed into a dark blue turns olive.
+  '--notice-warning': '#26354e',
+  '--notice-danger': '#3b2440',
+  '--mood': '#2b3b56',
+  '--star': '#f5b301',
+  // Full: a tint is a slate here, and looked off.
+  '--swipe-favorite': 'var(--star)',
+  '--swipe-favorite-ink': 'var(--disc-ink-dark)',
+  '--knob': '#dbe6f7',
+  '--toggle-track': '#3a4d69',
+  '--bar': '#152030',
+  '--press': 'rgb(0 0 0 / 0.25)',
 }
 
 const SIGNATURE_HUES = {
@@ -417,115 +286,60 @@ const SIGNATURE_HUES = {
   '--color-danger': 'var(--hue-rose)',
 }
 /**
- * Signature on mobile: white cards that float over a blue-white canvas in blue shadows,
+ * Signature on mobile: navy cards that float over a darker canvas in deep shadows,
  * and the accent's gradient (the desktop's `--grad-accent-fill`) on what is primary or
  * chosen. `--cta-face` is that gradient's lighter end.
  */
 const SIGNATURE_PALETTE = {
-  light: {
-    ...SIGNATURE_HUES,
-    '--color-app': '#eaf3ff',
-    '--color-panel-1': '#eaf3ff',
-    '--color-panel-2': '#f5f9ff',
-    '--color-panel-3': '#ffffff',
-    '--color-elevated': '#ffffff',
-    '--color-surface-row-hover': '#eff6ff',
-    '--color-surface-control': '#e4effc',
-    '--paper': '#ffffff',
-    '--sheet': 'var(--color-panel-1)',
-    '--scrim': 'rgb(9 34 66 / 0.42)',
-    '--color-fg': '#0d1f38',
-    '--color-fg-secondary': '#465a76',
-    '--color-fg-muted': '#586c88',
-    '--color-fg-inverse': '#ffffff',
-    '--color-border-default': 'rgb(0 99 176 / 0.16)',
-    '--color-border-strong': 'rgb(0 99 176 / 0.28)',
-    '--cta-face': '#0079c7',
-    '--cta-ink': '#ffffff',
-    '--color-accent': 'var(--cta-face)',
-    '--color-accent-fill': 'var(--cta-face)',
-    '--color-accent-text': '#0063b0',
-    '--color-accent-soft': 'rgb(0 121 199 / 0.13)',
-    '--color-accent-wash': '#d8ecff',
-    '--color-focus-ring': 'var(--cta-face)',
-    '--color-editor-selection': 'rgb(0 121 199 / 0.28)',
-    '--color-editor-highlight': '#ffe066',
-    '--danger-face': '#d92d43',
-    '--color-danger-text': '#bf2339',
-    '--color-success-text': '#0b7a50',
-    '--color-warning-text': '#8a5a00',
-    // Deeper than in dark, to show as a dot on a card.
-    '--color-warning': '#cc8500',
-    '--well': '#e7f0fc',
-    '--track': '#e4eefb',
-    '--raised': '#ffffff',
-    '--notice-warning': '#fff0c9',
-    '--notice-danger': '#fee2e7',
-    '--mood': '#ffedc2',
-    '--star': '#cc8500',
-    '--knob': '#ffffff',
-    '--toggle-track': '#a9bfda',
-    '--bar': 'rgb(255 255 255 / 0.9)',
-    '--press': 'rgb(6 40 90 / 0.14)',
-    // Light and shade: always the accent's blue.
-    '--shade-card': 'rgb(20 84 160 / 0.13)',
-    '--shade-near': 'rgb(20 84 160 / 0.07)',
-    '--shade-button': 'rgb(20 84 160 / 0.18)',
-    '--shade-bar': 'rgb(20 84 160 / 0.24)',
-    '--glow': 'rgb(0 121 199 / 0.42)',
-    '--glow-danger': 'rgb(217 45 67 / 0.32)',
-  },
-  dark: {
-    ...SIGNATURE_HUES,
-    '--color-app': '#0f1930',
-    '--color-panel-1': '#0f1930',
-    '--color-panel-2': '#142039',
-    '--color-panel-3': '#1b2948',
-    '--color-elevated': '#1b2948',
-    '--color-surface-row-hover': '#24355a',
-    '--color-surface-control': '#2a3c64',
-    '--paper': '#142039',
-    '--sheet': '#142039',
-    '--scrim': 'rgb(4 8 16 / 0.7)',
-    '--color-fg': '#f1f6ff',
-    '--color-fg-secondary': '#b9c6db',
-    '--color-fg-muted': '#99a8c0',
-    '--color-fg-inverse': '#ffffff',
-    '--color-border-default': 'rgb(124 196 255 / 0.18)',
-    '--color-border-strong': 'rgb(124 196 255 / 0.32)',
-    '--cta-face': '#0079c7',
-    '--cta-ink': '#ffffff',
-    '--color-accent': 'var(--cta-face)',
-    '--color-accent-fill': 'var(--cta-face)',
-    '--color-accent-text': '#7cc8ff',
-    '--color-accent-soft': 'rgb(60 170 255 / 0.26)',
-    '--color-accent-wash': '#1a3d63',
-    '--color-focus-ring': '#43b0ff',
-    '--color-editor-selection': 'rgb(60 170 255 / 0.4)',
-    '--color-editor-highlight': '#6b5310',
-    '--danger-face': '#d92d43',
-    '--color-danger-text': '#ff9aa4',
-    '--color-success-text': '#5fd6a4',
-    '--color-warning-text': '#ffcf6b',
-    '--well': '#111d36',
-    '--track': '#111d36',
-    '--raised': '#1e2b4a',
-    // Blue with a lighter cast: amber mixed into a dark blue turns olive.
-    '--notice-warning': '#2c4069',
-    '--notice-danger': '#47294e',
-    '--mood': '#33487a',
-    '--star': '#f5b301',
-    '--knob': '#e3ecfa',
-    '--toggle-track': '#455b8a',
-    '--bar': 'rgb(33 49 86 / 0.92)',
-    '--press': 'rgb(0 0 0 / 0.25)',
-    '--shade-card': 'rgb(3 7 16 / 0.42)',
-    '--shade-near': 'rgb(3 7 16 / 0.16)',
-    '--shade-button': 'rgb(3 7 16 / 0.36)',
-    '--shade-bar': 'rgb(3 7 16 / 0.55)',
-    '--glow': 'rgb(0 128 220 / 0.45)',
-    '--glow-danger': 'rgb(217 45 67 / 0.36)',
-  },
+  ...SIGNATURE_HUES,
+  '--color-app': '#0f1930',
+  '--color-panel-1': '#0f1930',
+  '--color-panel-2': '#142039',
+  '--color-panel-3': '#1b2948',
+  '--color-elevated': '#1b2948',
+  '--color-surface-row-hover': '#24355a',
+  '--color-surface-control': '#2a3c64',
+  '--paper': '#142039',
+  '--sheet': '#142039',
+  '--scrim': 'rgb(4 8 16 / 0.7)',
+  '--color-fg': '#f1f6ff',
+  '--color-fg-secondary': '#b9c6db',
+  '--color-fg-muted': '#99a8c0',
+  '--color-fg-inverse': '#ffffff',
+  '--color-border-default': 'rgb(124 196 255 / 0.18)',
+  '--color-border-strong': 'rgb(124 196 255 / 0.32)',
+  '--cta-face': '#0079c7',
+  '--cta-ink': '#ffffff',
+  '--color-accent': 'var(--cta-face)',
+  '--color-accent-fill': 'var(--cta-face)',
+  '--color-accent-text': '#7cc8ff',
+  '--color-accent-soft': 'rgb(60 170 255 / 0.26)',
+  '--color-accent-wash': '#1a3d63',
+  '--color-focus-ring': '#43b0ff',
+  '--color-editor-selection': 'rgb(60 170 255 / 0.4)',
+  '--color-editor-highlight': '#6b5310',
+  '--danger-face': '#d92d43',
+  '--color-danger-text': '#ff9aa4',
+  '--color-success-text': '#5fd6a4',
+  '--color-warning-text': '#ffcf6b',
+  '--well': '#111d36',
+  '--track': '#111d36',
+  '--raised': '#1e2b4a',
+  // Blue with a lighter cast: amber mixed into a dark blue turns olive.
+  '--notice-warning': '#2c4069',
+  '--notice-danger': '#47294e',
+  '--mood': '#33487a',
+  '--star': '#f5b301',
+  '--knob': '#e3ecfa',
+  '--toggle-track': '#455b8a',
+  '--bar': 'rgb(33 49 86 / 0.92)',
+  '--press': 'rgb(0 0 0 / 0.25)',
+  '--shade-card': 'rgb(3 7 16 / 0.42)',
+  '--shade-near': 'rgb(3 7 16 / 0.16)',
+  '--shade-button': 'rgb(3 7 16 / 0.36)',
+  '--shade-bar': 'rgb(3 7 16 / 0.55)',
+  '--glow': 'rgb(0 128 220 / 0.45)',
+  '--glow-danger': 'rgb(217 45 67 / 0.36)',
 }
 
 /** Bright symbols, for a black tile; journals keep hues of their own, which fill. */
@@ -549,166 +363,90 @@ const ONYX_HUES = {
   '--disc-ink': '#ffffff',
   '--disc-ink-dark': '#17171a',
   '--danger-ink': '#ffffff',
-  // A pearl capsule on the black tab bar, in light and dark.
+  // A pearl capsule on the black tab bar.
   '--tab-sel-top': '#ffffff',
   '--tab-sel-ink': '#17171a',
   '--swipe-favorite': '#f5b301',
   '--swipe-favorite-ink': '#17171a',
 }
 /**
- * Onyx: a soft, glossy black. In light it is the action, the icon tiles and the tab bar on
- * a warm grey page with white cards; in dark it is the cards, and the action is pearl. Gloss
- * is a vertical gradient (`-top`, `-mid`, `-end`) and a light along the top edge (`-hi`).
+ * Onyx: a soft, glossy black, which is the cards; the action is pearl. Gloss is a vertical gradient
+ * (`-top`, `-mid`, `-end`) and a light along the top edge (`-hi`).
  * `--cta-face` stands in for the whole gradient where one colour is needed.
  */
 const ONYX_PALETTE = {
-  light: {
-    ...ONYX_HUES,
-    '--color-app': '#f1eff1',
-    '--color-panel-1': '#f1eff1',
-    '--color-panel-2': '#f8f7f8',
-    '--color-panel-3': '#ffffff',
-    '--color-elevated': '#ffffff',
-    '--color-surface-row-hover': '#ebe9ec',
-    '--color-surface-control': '#e6e4e8',
-    '--paper': '#ffffff',
-    '--sheet': 'var(--color-panel-1)',
-    '--scrim': 'rgb(20 19 23 / 0.42)',
-    '--color-fg': '#1b1b1e',
-    '--color-fg-secondary': '#4e4d54',
-    '--color-fg-muted': '#62616a',
-    '--color-fg-inverse': '#ffffff',
-    '--color-border-default': 'rgb(27 27 30 / 0.14)',
-    '--color-border-strong': 'rgb(27 27 30 / 0.28)',
-    '--card-top': '#ffffff',
-    '--card-hi': 'rgb(255 255 255 / 0)',
-    '--cta-face': '#2a2a2e',
-    '--cta-top': '#5b5b63',
-    '--cta-mid': '#34343a',
-    '--cta-end': '#1d1d21',
-    '--cta-hi': 'rgb(255 255 255 / 0.32)',
-    '--cta-ink': '#ffffff',
-    '--color-accent': 'var(--cta-face)',
-    '--color-accent-fill': 'var(--cta-face)',
-    '--color-accent-text': '#1f1f23',
-    '--color-accent-soft': 'rgb(27 27 30 / 0.12)',
-    '--color-accent-wash': '#e6e4e8',
-    '--color-focus-ring': 'var(--cta-face)',
-    '--color-editor-selection': 'rgb(27 27 30 / 0.18)',
-    '--color-editor-highlight': '#ffe58a',
-    '--danger-face': '#cb2d42',
-    '--danger-top': '#d13a4f',
-    '--danger-end': '#b92338',
-    '--color-danger-text': '#b5223a',
-    '--color-success-text': '#0b7a50',
-    '--color-warning-text': '#805200',
-    '--color-success': '#16935f',
-    '--color-warning': '#b87700',
-    '--color-danger': '#d9434f',
-    '--well': '#edebee',
-    '--track': '#e5e3e7',
-    '--raised': '#ffffff',
-    '--raised-top': '#ffffff',
-    '--raised-hi': 'rgb(255 255 255 / 0)',
-    '--notice-warning': '#fbeecb',
-    '--notice-danger': '#fbe2e6',
-    '--mood': '#fbebc4',
-    '--star': '#b87700',
-    '--knob': '#ffffff',
-    '--toggle-track': '#8d8b93',
-    '--bar': '#ffffff',
-    '--tab-bar': '#1f1f23',
-    '--tab-bar-top': '#4c4c54',
-    '--tab-bar-hi': 'rgb(255 255 255 / 0.26)',
-    '--tab-ink': '#c6c5cc',
-    '--tab-sel': '#f4f4f6',
-    '--tab-sel-end': '#dcdce2',
-    '--disc-top': '#54545c',
-    '--disc-end': '#222226',
-    '--disc-hi': 'rgb(255 255 255 / 0.3)',
-    '--press': 'rgb(255 255 255 / 0.14)',
-    // Light and shade: neutral.
-    '--shade-card': 'rgb(30 27 36 / 0.09)',
-    '--shade-near': 'rgb(30 27 36 / 0.06)',
-    '--shade-button': 'rgb(30 27 36 / 0.13)',
-    '--shade-bar': 'rgb(20 19 24 / 0.34)',
-    '--glow': 'rgb(20 20 24 / 0.3)',
-    '--glow-danger': 'var(--glow)',
-  },
-  dark: {
-    ...ONYX_HUES,
-    '--color-app': '#000000',
-    '--color-panel-1': '#000000',
-    '--color-panel-2': '#0d0d0f',
-    '--color-panel-3': '#1a1a1d',
-    '--color-elevated': '#1a1a1d',
-    '--color-surface-row-hover': '#29292e',
-    '--color-surface-control': '#29292e',
-    '--paper': '#0d0d0f',
-    '--sheet': '#111113',
-    '--scrim': 'rgb(0 0 0 / 0.72)',
-    '--color-fg': '#f5f5f7',
-    '--color-fg-secondary': '#c3c3ca',
-    '--color-fg-muted': '#9d9da6',
-    '--color-fg-inverse': '#17171a',
-    '--color-border-default': 'rgb(255 255 255 / 0.16)',
-    '--color-border-strong': 'rgb(255 255 255 / 0.3)',
-    '--card-top': '#27272b',
-    '--card-hi': 'rgb(255 255 255 / 0.1)',
-    '--cta-face': '#e8e8ec',
-    '--cta-top': '#ffffff',
-    '--cta-mid': '#ececf0',
-    '--cta-end': '#cfcfd6',
-    '--cta-hi': 'rgb(255 255 255 / 0.9)',
-    '--cta-ink': '#17171a',
-    '--color-accent': 'var(--cta-face)',
-    '--color-accent-fill': 'var(--cta-face)',
-    '--color-accent-text': '#f0f0f3',
-    '--color-accent-soft': 'rgb(255 255 255 / 0.18)',
-    '--color-accent-wash': '#313137',
-    '--color-focus-ring': '#d9d9df',
-    '--color-editor-selection': 'rgb(255 255 255 / 0.26)',
-    '--color-editor-highlight': '#6b5310',
-    '--danger-face': '#cc3247',
-    '--danger-top': '#d3384c',
-    '--danger-end': '#b9263a',
-    '--color-danger-text': '#ff9aa3',
-    '--color-success-text': '#5fd6a4',
-    '--color-warning-text': '#ffcf6b',
-    '--color-success': '#2fb57c',
-    '--color-warning': '#e0a01c',
-    '--color-danger': '#f0606a',
-    '--well': '#0c0c0e',
-    '--track': '#0c0c0e',
-    '--raised': '#29292e',
-    '--raised-top': '#36363c',
-    '--raised-hi': 'rgb(255 255 255 / 0.14)',
-    '--notice-warning': '#35322c',
-    '--notice-danger': '#40272c',
-    '--mood': '#3c382f',
-    '--star': '#f5b301',
-    '--knob': '#eeeef1',
-    // On the pearl of a switch that is on.
-    '--knob-on': '#1d1d21',
-    '--toggle-track': '#7b7b85',
-    '--bar': '#212125',
-    '--tab-bar': '#212125',
-    '--tab-bar-top': '#38383e',
-    '--tab-bar-hi': 'rgb(255 255 255 / 0.18)',
-    '--tab-ink': '#b4b4bc',
-    '--tab-sel': '#e8e8ec',
-    '--tab-sel-end': '#cfcfd6',
-    '--disc-top': '#4a4a52',
-    '--disc-end': '#2c2c31',
-    '--disc-hi': 'rgb(255 255 255 / 0.26)',
-    '--press': 'rgb(0 0 0 / 0.22)',
-    '--shade-card': 'rgb(0 0 0 / 0.5)',
-    '--shade-near': 'rgb(0 0 0 / 0.24)',
-    '--shade-button': 'rgb(0 0 0 / 0.4)',
-    '--shade-bar': 'rgb(0 0 0 / 0.6)',
-    '--glow': 'rgb(0 0 0 / 0.42)',
-    '--glow-danger': 'var(--glow)',
-  },
+  ...ONYX_HUES,
+  '--color-app': '#000000',
+  '--color-panel-1': '#000000',
+  '--color-panel-2': '#0d0d0f',
+  '--color-panel-3': '#1a1a1d',
+  '--color-elevated': '#1a1a1d',
+  '--color-surface-row-hover': '#29292e',
+  '--color-surface-control': '#29292e',
+  '--paper': '#0d0d0f',
+  '--sheet': '#111113',
+  '--scrim': 'rgb(0 0 0 / 0.72)',
+  '--color-fg': '#f5f5f7',
+  '--color-fg-secondary': '#c3c3ca',
+  '--color-fg-muted': '#9d9da6',
+  '--color-fg-inverse': '#17171a',
+  '--color-border-default': 'rgb(255 255 255 / 0.16)',
+  '--color-border-strong': 'rgb(255 255 255 / 0.3)',
+  '--card-top': '#27272b',
+  '--card-hi': 'rgb(255 255 255 / 0.1)',
+  '--cta-face': '#e8e8ec',
+  '--cta-top': '#ffffff',
+  '--cta-mid': '#ececf0',
+  '--cta-end': '#cfcfd6',
+  '--cta-hi': 'rgb(255 255 255 / 0.9)',
+  '--cta-ink': '#17171a',
+  '--color-accent': 'var(--cta-face)',
+  '--color-accent-fill': 'var(--cta-face)',
+  '--color-accent-text': '#f0f0f3',
+  '--color-accent-soft': 'rgb(255 255 255 / 0.18)',
+  '--color-accent-wash': '#313137',
+  '--color-focus-ring': '#d9d9df',
+  '--color-editor-selection': 'rgb(255 255 255 / 0.26)',
+  '--color-editor-highlight': '#6b5310',
+  '--danger-face': '#cc3247',
+  '--danger-top': '#d3384c',
+  '--danger-end': '#b9263a',
+  '--color-danger-text': '#ff9aa3',
+  '--color-success-text': '#5fd6a4',
+  '--color-warning-text': '#ffcf6b',
+  '--color-success': '#2fb57c',
+  '--color-warning': '#e0a01c',
+  '--color-danger': '#f0606a',
+  '--well': '#0c0c0e',
+  '--track': '#0c0c0e',
+  '--raised': '#29292e',
+  '--raised-top': '#36363c',
+  '--raised-hi': 'rgb(255 255 255 / 0.14)',
+  '--notice-warning': '#35322c',
+  '--notice-danger': '#40272c',
+  '--mood': '#3c382f',
+  '--star': '#f5b301',
+  '--knob': '#eeeef1',
+  // On the pearl of a switch that is on.
+  '--knob-on': '#1d1d21',
+  '--toggle-track': '#7b7b85',
+  '--bar': '#212125',
+  '--tab-bar': '#212125',
+  '--tab-bar-top': '#38383e',
+  '--tab-bar-hi': 'rgb(255 255 255 / 0.18)',
+  '--tab-ink': '#b4b4bc',
+  '--tab-sel': '#e8e8ec',
+  '--tab-sel-end': '#cfcfd6',
+  '--disc-top': '#4a4a52',
+  '--disc-end': '#2c2c31',
+  '--disc-hi': 'rgb(255 255 255 / 0.26)',
+  '--press': 'rgb(0 0 0 / 0.22)',
+  '--shade-card': 'rgb(0 0 0 / 0.5)',
+  '--shade-near': 'rgb(0 0 0 / 0.24)',
+  '--shade-button': 'rgb(0 0 0 / 0.4)',
+  '--shade-bar': 'rgb(0 0 0 / 0.6)',
+  '--glow': 'rgb(0 0 0 / 0.42)',
+  '--glow-danger': 'var(--glow)',
 }
 
 const PALETTES = {
@@ -881,8 +619,8 @@ const WCAG_PAIRS = [
   ['fgInverse', 'accent'],
 ]
 
-/** Label pairs of the shipped themes. A translucent background lies on the last colour. */
-const SHIPPED_PAIRS = [
+/** The other label pairs of every theme. A translucent background lies on the last colour. */
+const MATERIAL_PAIRS = [
   ...['m.page', 'm.card', 'm.paper'].flatMap((bg) => [
     ['fg', bg],
     ['fgSecondary', bg],
@@ -1040,25 +778,10 @@ const SKIN_PAIRS = {
 
 /**
  * How strong a journal's colour is under its name, over the page or a card. `OWN_TINT` in
- * mobile/src/theme/unistyles.ts has the same two values.
+ * mobile/src/theme/unistyles.ts has the same value.
  */
-const OWN_TINT = { light: 0.16, dark: 0.22 }
+const OWN_TINT = 0.22
 const JOURNAL_HUES = ['viz1', 'viz2', 'viz3', 'viz4', 'viz5', 'viz6']
-
-/**
- * Overrides of a desktop value that fails a WCAG pair above, applied after it resolves,
- * and recorded in docs/LATER.md. The value is another token of the same theme. A skin the
- * phone ships has its own palette and needs none.
- *
- * `accent`: in the dark themes the chrome accent is art-directed light
- * (globals.css, comment on `--color-accent-fill`: it "only clears ~2.3–3.6:1
- * against white — fine for icons and short chrome, not for wrapped
- * paragraphs"), and mobile paints `accent` under labels.
- */
-const MOBILE_OVERRIDES = {
-  signatureDarkSoft: { accent: '--color-accent-fill' },
-  signatureDarkLumen: { accent: '--color-accent-fill' },
-}
 
 // ── CSS parsing ─────────────────────────────────────────────────────────────
 
@@ -1303,66 +1026,47 @@ let failed = false
 for (const [theme, classes] of Object.entries(THEMES)) {
   const props = cascade(decls, classes)
   const skin = theme.match(/^[a-z]+/)[0]
-  const mode = classes.includes('dark') ? 'dark' : 'light'
-  const shipped = !NOT_SHIPPED.includes(theme)
   clips = skin !== 'clay'
-  if (shipped) {
-    const palette = { ...DEFAULTS, ...PALETTES[skin][mode] }
-    for (const [name, css] of Object.entries(palette)) props.set(name, css)
-  }
+  for (const [name, css] of Object.entries({ ...DEFAULTS, ...PALETTES[skin] })) props.set(name, css)
   const value = (name) => resolve(props, name, theme)
 
   const colors = {}
   for (const name of colorNames) colors[camel(name.slice('--color-'.length))] = hex(value(name), `${theme} ${name}`)
-  const desktop = { ...colors }
-
-  const overrides = MOBILE_OVERRIDES[theme] ?? {}
-  for (const [key, source] of Object.entries(overrides)) {
-    if (!(key in colors)) throw new Error(`${theme}: override of unknown colour "${key}"`)
-    colors[key] = hex(value(source), `${theme} ${source}`)
-  }
 
   const material = {}
-  if (shipped) {
-    for (const [key, css] of Object.entries(RECIPES[skin])) {
-      material[key] = hex(resolveValue(props, css, theme), `${theme} material.${key}`)
-    }
-    if (skin === 'signature') {
-      Object.assign(material, gradient(value('--grad-accent-fill'), `${theme} --grad-accent-fill`))
-    }
+  for (const [key, css] of Object.entries(RECIPES[skin])) {
+    material[key] = hex(resolveValue(props, css, theme), `${theme} material.${key}`)
   }
-  for (const [key, color] of Object.entries(material)) desktop[`m.${key}`] = color
+  if (skin === 'signature') {
+    Object.assign(material, gradient(value('--grad-accent-fill'), `${theme} --grad-accent-fill`))
+  }
 
-  const mobile = { ...desktop, ...colors }
+  const set = { ...colors }
+  for (const [key, color] of Object.entries(material)) set[`m.${key}`] = color
+
   const labels = (pairs) => pairs.map(([fg, bg, under]) => ({ fg, bg, under, min: WCAG_MIN }))
   const symbols = (pairs) => pairs.map(([fg, bg, under]) => ({ fg, bg, under, min: SYMBOL_MIN }))
-  const pairs = labels(WCAG_PAIRS)
-  if (shipped) {
-    pairs.push(
-      ...labels(SHIPPED_PAIRS),
-      ...labels(SKIN_PAIRS[skin].labels),
-      ...symbols(SYMBOL_PAIRS),
-      ...symbols(SKIN_PAIRS[skin].symbols),
-    )
-    const alpha = Math.round(OWN_TINT[mode] * 255).toString(16)
-    // A journal's name on its colour is mixed toward `fg` until it passes (`journalChip` in
-    // src/lib/journalColors.ts, whose test has the names themselves): `fg` must pass.
-    for (const hue of JOURNAL_HUES) {
-      desktop[`tint.${hue}`] = mobile[`tint.${hue}`] = mobile[hue] + alpha
-      pairs.push(...labels(['m.page', 'm.card'].map((under) => ['fg', `tint.${hue}`, under])))
-    }
+  const pairs = [
+    ...labels(WCAG_PAIRS),
+    ...labels(MATERIAL_PAIRS),
+    ...labels(SKIN_PAIRS[skin].labels),
+    ...symbols(SYMBOL_PAIRS),
+    ...symbols(SKIN_PAIRS[skin].symbols),
+  ]
+  const alpha = Math.round(OWN_TINT * 255).toString(16)
+  // A journal's name on its colour is mixed toward `fg` until it passes (`journalChip` in
+  // src/lib/journalColors.ts, whose test has the names themselves): `fg` must pass.
+  for (const hue of JOURNAL_HUES) {
+    set[`tint.${hue}`] = set[hue] + alpha
+    pairs.push(...labels(['m.page', 'm.card'].map((under) => ['fg', `tint.${hue}`, under])))
   }
   for (const { fg, bg, under, min } of pairs) {
-    const contrast = (set) =>
-      wcagContrast(opaque(set[fg], theme, fg), opaque(over(set[bg], set[under]), theme, bg))
-    const [desktopRatio, ratio] = [contrast(desktop), contrast(mobile)]
-    const overridden = desktop[fg] !== mobile[fg] || desktop[bg] !== mobile[bg]
+    const ratio = wcagContrast(opaque(set[fg], theme, fg), opaque(over(set[bg], set[under]), theme, bg))
     let status = ratio >= min ? 'ok' : 'FAIL'
-    if (overridden && desktopRatio >= min) status = 'STALE OVERRIDE'
     if (status !== 'ok') failed = true
-    if (status === 'ok' && min !== WCAG_MIN) status = `ok (symbol, ${min}:1)`
+    else if (min !== WCAG_MIN) status = `ok (symbol, ${min}:1)`
     const pair = `${fg} on ${bg}${under ? ` over ${under}` : ''}`
-    wcagRows.push({ theme, pair, desktopRatio, ratio, overridden, status })
+    wcagRows.push({ theme, pair, ratio, status })
   }
 
   const radii = {}
@@ -1397,7 +1101,6 @@ const json = `${JSON.stringify(
   {
     $comment:
       'Generated by mobile/scripts/export-design-tokens.mjs from src/styles/globals.css and its own palettes (`pnpm tokens:export`). Do not edit.',
-    mobileOverrides: MOBILE_OVERRIDES,
     themes,
   },
   null,
@@ -1423,19 +1126,13 @@ if (check) {
   console.log(`wrote ${outPath} (${Object.keys(themes).length} themes)`)
 }
 if (failed) {
-  console.error(`WCAG: a declared pair is below its minimum or an override is no longer needed`)
+  console.error(`WCAG: a declared pair is below its minimum`)
   process.exit(1)
 }
 
 function printWcag() {
-  const rows = wcagRows.map((r) => [
-    r.theme,
-    r.pair,
-    r.desktopRatio.toFixed(2),
-    r.overridden ? r.ratio.toFixed(2) : '',
-    r.status,
-  ])
-  const head = ['theme', 'pair', 'desktop', 'mobile override', 'status']
+  const rows = wcagRows.map((r) => [r.theme, r.pair, r.ratio.toFixed(2), r.status])
+  const head = ['theme', 'pair', 'ratio', 'status']
   const widths = head.map((h, i) => Math.max(h.length, ...rows.map((r) => r[i].length)))
   for (const r of [head, ...rows]) console.log(r.map((c, i) => c.padEnd(widths[i])).join('  '))
 }

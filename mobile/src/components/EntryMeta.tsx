@@ -1,6 +1,7 @@
 import { SymbolView } from 'expo-symbols';
 import { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
+import Animated, { LayoutAnimationConfig } from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { Emotion, Tag } from '@/modules/memlore-core';
@@ -17,6 +18,7 @@ import { activeLocale, t } from '@/src/i18n';
 import { EMOTION_EMOJI } from '@/src/lib/emotions';
 import { tapLight } from '@/src/lib/haptics';
 import { journalColors } from '@/src/lib/journalColors';
+import { FADE_IN } from '@/src/theme/motion';
 
 // Compact, so the first row fits a phone's width: the year only when it is not
 // the current one.
@@ -133,15 +135,19 @@ export function EntryMeta({ meta, actions }: Props) {
           onPress={() => setSheet('journal')}
           style={styles.journal}
         />
-        {meta?.tags.map((tag, index) => (
-          <TagChip
-            key={tag.id}
-            testID={`tag-pill-${index}`}
-            name={tag.name}
-            removeTestID={`tag-pill-remove-${index}`}
-            onRemove={() => void actions.removeTag(tag.id)}
-          />
-        ))}
+        {/* A tag put on fades in; those the screen opens with come with its push. */}
+        <LayoutAnimationConfig skipEntering>
+          {meta?.tags.map((tag, index) => (
+            <Animated.View key={tag.id} entering={FADE_IN} style={CHIP_ROOM}>
+              <TagChip
+                testID={`tag-pill-${index}`}
+                name={tag.name}
+                removeTestID={`tag-pill-remove-${index}`}
+                onRemove={() => void actions.removeTag(tag.id)}
+              />
+            </Animated.View>
+          ))}
+        </LayoutAnimationConfig>
         <Pill
           testID="add-tag-button"
           label={t('editor:pills.tag_add')}
@@ -197,6 +203,9 @@ export function EntryMeta({ meta, actions }: Props) {
     </View>
   );
 }
+
+/** A long tag's name is cut at the row's width. */
+const CHIP_ROOM = { maxWidth: '100%' } as const;
 
 /** Makes the 10 pt cross a 44 pt target, up to the next chip and no further. */
 const REMOVE_HIT_SLOP = { top: 17, bottom: 17, left: 19, right: 18 };

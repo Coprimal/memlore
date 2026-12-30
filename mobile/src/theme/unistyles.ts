@@ -15,16 +15,17 @@ import tokens from './tokens.generated.json';
 // camelCase (`--color-fg-secondary` → `fgSecondary`).
 //
 // A skin (Clay, Clean, Signature, Onyx) is data in here and nothing else: a component
-// draws what the theme says and never asks which skin it is.
+// draws what the theme says and never asks which skin it is. The app is dark only, whatever
+// the phone's appearance: a skin is one theme.
 //
 // Import this module first in `app/_layout.tsx`: configure must run before any
 // route module creates a stylesheet.
 
 type Themes = typeof tokens.themes;
-type ClayTokens = Themes['clayLight'] | Themes['clayDark'];
-type CleanTokens = Themes['cleanLight'] | Themes['cleanDark'];
-type SignatureTokens = Themes['signatureLight'] | Themes['signatureDark'];
-type OnyxTokens = Themes['onyxLight'] | Themes['onyxDark'];
+type ClayTokens = Themes['clayDark'];
+type CleanTokens = Themes['cleanDark'];
+type SignatureTokens = Themes['signatureDark'];
+type OnyxTokens = Themes['onyxDark'];
 type Tokens = ClayTokens | CleanTokens | SignatureTokens | OnyxTokens;
 
 type Role =
@@ -169,9 +170,7 @@ const disc = { md: 40, lg: 72, mood: 28 } as const;
 const layout = { gutter: 20, card: 20, row: 64, gap: 12, swipe: 84 } as const;
 
 /** How strong a journal's colour is under its name: `OWN_TINT` in export-design-tokens.mjs checks it. */
-const OWN_TINT = { light: 0.16, dark: 0.22 } as const;
-
-export type Scheme = keyof typeof OWN_TINT;
+const OWN_TINT = 0.22;
 
 /**
  * What a surface is painted with: none of it takes room. The image is a gradient over the
@@ -331,11 +330,11 @@ const alpha = (color: string, opacity: number) =>
     .padStart(2, '0');
 
 /**
- * Clay: white cards in soft violet shadows on a milky page, and fills instead of
+ * Clay: indigo cards in soft shadows on a darker page, and fills instead of
  * outlines. A slab is two layers, the `lip` and the `face` over it that sinks by
  * `rise` when pressed; a coloured one shines at its top edge and glows below.
  */
-function clayMaterial({ colors: c, material: m }: ClayTokens, scheme: Scheme): Material {
+function clayMaterial({ colors: c, material: m }: ClayTokens): Material {
   const cast = (...boxShadow: BoxShadowValue[]) => plain('transparent', boxShadow);
   const press = { boxShadow: [inset(3, 7, m.press)] };
   /** A slab in a full colour: it lights up what is around it. */
@@ -450,7 +449,7 @@ function clayMaterial({ colors: c, material: m }: ClayTokens, scheme: Scheme): M
       filled(fills[hue], fills[hue] === m.hueSunflower ? m.discInkDark : m.discInk),
     ),
     ownDisc: (color) => filled(color, symbolInk(color, m.discInk, m.discInkDark)),
-    ownTint: OWN_TINT[scheme],
+    ownTint: OWN_TINT,
   };
 }
 
@@ -461,7 +460,6 @@ function clayMaterial({ colors: c, material: m }: ClayTokens, scheme: Scheme): M
  */
 function flatControls(
   { colors: c, material: m }: CleanTokens | SignatureTokens | OnyxTokens,
-  scheme: Scheme,
   {
     primary,
     danger,
@@ -524,15 +522,15 @@ function flatControls(
       lip: null,
       lipOn: null,
     },
-    ownTint: OWN_TINT[scheme],
+    ownTint: OWN_TINT,
   } satisfies Partial<Material>;
 }
 
 /**
- * Signature: white cards that float over a blue-white canvas in blue shadows, pills, and the
+ * Signature: navy cards that float over a darker canvas in deep shadows, pills, and the
  * accent's gradient on what is primary or chosen.
  */
-function signatureMaterial(t: SignatureTokens, scheme: Scheme): Material {
+function signatureMaterial(t: SignatureTokens): Material {
   const { colors: c, material: m } = t;
   const sweep = {
     backgroundColor: m.ctaFace,
@@ -557,7 +555,7 @@ function signatureMaterial(t: SignatureTokens, scheme: Scheme): Material {
     ink,
   });
   const lifted = [drop(10, 26, m.shadeCard), drop(2, 6, m.shadeNear)];
-  const controls = flatControls(t, scheme, {
+  const controls = flatControls(t, {
     primary: { ...sweep, boxShadow: [drop(8, 18, m.glow)] },
     danger: { backgroundColor: m.dangerFace, boxShadow: [drop(8, 18, m.glowDanger)] },
     chosen: { ...sweep, boxShadow: [drop(3, 8, m.glow)] },
@@ -583,11 +581,11 @@ function signatureMaterial(t: SignatureTokens, scheme: Scheme): Material {
   };
 }
 
-/** Clean: flat pale fills on a white page, one solid accent; nothing is cast. */
-function cleanMaterial(t: CleanTokens, scheme: Scheme): Material {
+/** Clean: flat blue fills on a blue-black page, one solid accent; nothing is cast. */
+function cleanMaterial(t: CleanTokens): Material {
   const { colors: c, material: m } = t;
   const accent = plain(m.ctaFace);
-  const controls = flatControls(t, scheme, {
+  const controls = flatControls(t, {
     primary: accent,
     danger: plain(m.dangerFace),
     chosen: accent,
@@ -629,10 +627,10 @@ const CARD_SHINE = 88;
 
 /**
  * Onyx: a soft, glossy black, lit from above. A vertical gradient, a light 1 pt high on the
- * top edge and a neutral shadow; every surface is opaque. In light the black is the action,
- * the tiles and the tab bar; in dark the cards, and the action is pearl.
+ * top edge and a neutral shadow; every surface is opaque. The black is the cards, the tiles
+ * and the tab bar; the action is pearl.
  */
-function onyxMaterial(t: OnyxTokens, scheme: Scheme): Material {
+function onyxMaterial(t: OnyxTokens): Material {
   const { colors: c, material: m } = t;
   const gloss = (stops: string, end: string, boxShadow: BoxShadowValue[]): Surface => ({
     backgroundColor: end,
@@ -644,7 +642,7 @@ function onyxMaterial(t: OnyxTokens, scheme: Scheme): Material {
       inset(1, 0, m.ctaHi),
       ...cast,
     ]);
-  const controls = flatControls(t, scheme, {
+  const controls = flatControls(t, {
     primary: cta(drop(8, 18, m.glow)),
     danger: gloss(`${m.dangerTop} 0%, ${m.dangerFace} 45%, ${m.dangerEnd} 100%`, m.dangerFace, [
       inset(1, 0, m.ctaHi),
@@ -730,7 +728,7 @@ function onyxMaterial(t: OnyxTokens, scheme: Scheme): Material {
   };
 }
 
-/** Corners by what they are on: a button, a field, a block of text; `chip` is a pill at any height, `tile` a picture, `disc` a symbol's. */
+/** Corners by what they are on: a button (a capsule in every skin), a field, a block of text; `chip` is a pill at any height, `tile` a picture, `disc` a symbol's. */
 type Shape = Record<
   'control' | 'field' | 'area' | 'chip' | 'panel' | 'sheet' | 'tile' | 'disc',
   number
@@ -776,7 +774,7 @@ function makeTheme(
   },
 ) {
   const { page, card, paper, rowPressed } = t.material;
-  const colors: Themes['clayLight']['colors'] = t.colors;
+  const colors: Themes['clayDark']['colors'] = t.colors;
   const { tabBar } = skin;
   /** How far above the screen's bottom edge the tab bar stands: clear of the home indicator. */
   const tabBarBottom = (insetBottom: number) =>
@@ -805,13 +803,13 @@ const CHIP_ROOM = 8;
 
 const FLAT = { rise: { sm: 0, md: 0 }, textDrop: { sm: 0, md: 0 } };
 
-function clayTheme(t: ClayTokens, scheme: Scheme): AppTheme {
+function clayTheme(t: ClayTokens): AppTheme {
   const { xl } = t.radii.high;
   return makeTheme(t, {
     name: 'clay',
-    material: clayMaterial(t, scheme),
+    material: clayMaterial(t),
     shape: {
-      control: xl,
+      control: 999,
       field: xl,
       area: xl,
       chip: 999,
@@ -829,13 +827,13 @@ function clayTheme(t: ClayTokens, scheme: Scheme): AppTheme {
   });
 }
 
-function cleanTheme(t: CleanTokens, scheme: Scheme): AppTheme {
+function cleanTheme(t: CleanTokens): AppTheme {
   return makeTheme(t, {
     ...FLAT,
     name: 'clean',
-    material: cleanMaterial(t, scheme),
+    material: cleanMaterial(t),
     shape: {
-      control: 16,
+      control: 999,
       field: 16,
       area: 16,
       chip: 999,
@@ -851,14 +849,14 @@ function cleanTheme(t: CleanTokens, scheme: Scheme): AppTheme {
   });
 }
 
-function signatureTheme(t: SignatureTokens, scheme: Scheme): AppTheme {
+function signatureTheme(t: SignatureTokens): AppTheme {
   const { button } = t.radii.high;
   return makeTheme(t, {
     ...FLAT,
     name: 'signature',
-    material: signatureMaterial(t, scheme),
+    material: signatureMaterial(t),
     shape: {
-      control: button,
+      control: 999,
       field: button,
       area: 22,
       chip: 999,
@@ -874,11 +872,11 @@ function signatureTheme(t: SignatureTokens, scheme: Scheme): AppTheme {
   });
 }
 
-function onyxTheme(t: OnyxTokens, scheme: Scheme): AppTheme {
+function onyxTheme(t: OnyxTokens): AppTheme {
   return makeTheme(t, {
     ...FLAT,
     name: 'onyx',
-    material: onyxMaterial(t, scheme),
+    material: onyxMaterial(t),
     shape: {
       control: 999,
       field: 16,
@@ -899,29 +897,17 @@ function onyxTheme(t: OnyxTokens, scheme: Scheme): AppTheme {
 
 const { themes } = tokens;
 
-/** Every skin in light and dark. Components read the live theme; only the picker draws from this map. */
-export const SKIN_THEMES: Record<Skin, Record<Scheme, AppTheme>> = {
-  clay: {
-    light: clayTheme(themes.clayLight, 'light'),
-    dark: clayTheme(themes.clayDark, 'dark'),
-  },
-  clean: {
-    light: cleanTheme(themes.cleanLight, 'light'),
-    dark: cleanTheme(themes.cleanDark, 'dark'),
-  },
-  signature: {
-    light: signatureTheme(themes.signatureLight, 'light'),
-    dark: signatureTheme(themes.signatureDark, 'dark'),
-  },
-  onyx: {
-    light: onyxTheme(themes.onyxLight, 'light'),
-    dark: onyxTheme(themes.onyxDark, 'dark'),
-  },
+/** Every skin's theme. Components read the live theme; only the picker draws from this map. */
+export const SKIN_THEMES: Record<Skin, AppTheme> = {
+  clay: clayTheme(themes.clayDark),
+  clean: cleanTheme(themes.cleanDark),
+  signature: signatureTheme(themes.signatureDark),
+  onyx: onyxTheme(themes.onyxDark),
 };
 
-// The stored skin, before the first frame. `light` and `dark` follow the phone;
-// `setSkin` (src/hooks/useSkin.ts) replaces what they hold.
-const appThemes = SKIN_THEMES[readSkin()];
+// The stored skin, before the first frame. `dark` is the only theme, so it is on whatever the
+// phone's appearance; `setSkin` (src/hooks/useSkin.ts) replaces what it holds.
+const appThemes = { dark: SKIN_THEMES[readSkin()] };
 
 type AppThemes = typeof appThemes;
 
@@ -929,7 +915,4 @@ declare module 'react-native-unistyles' {
   export interface UnistylesThemes extends AppThemes {}
 }
 
-StyleSheet.configure({
-  themes: appThemes,
-  settings: { adaptiveThemes: true },
-});
+StyleSheet.configure({ themes: appThemes });

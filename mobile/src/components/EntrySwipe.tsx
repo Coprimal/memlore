@@ -24,12 +24,12 @@ import { scheduleOnRN } from 'react-native-worklets';
 import { useTheme } from '@/src/hooks/useTheme';
 import { t } from '@/src/i18n';
 import { tapLight } from '@/src/lib/haptics';
+import { POP_SPRING } from '@/src/theme/motion';
 
 /** The part of the row a full swipe has to cross. */
 const FULL_SWIPE = 0.5;
 /** Sideways, before the row moves: past the list's own 10 pt, so a scroll that drifts stays a scroll. */
 const DRAG_OFFSET = 16;
-const POP = { duration: 250, dampingRatio: 0.6 };
 
 /**
  * A list card that slides off its two actions. To the right the favourite: open it and tap, or
@@ -164,7 +164,7 @@ function Action(props: {
     () => onArm !== undefined && !closing.get() && translation.get() >= full,
     (past, before) => {
       if (onArm === undefined || past === (before ?? false)) return;
-      pop.set(withSpring(past ? 1.3 : 1, POP));
+      pop.set(withSpring(past ? 1.3 : 1, POP_SPRING));
       scheduleOnRN(onArm, past);
     },
   );

@@ -6,13 +6,11 @@ import { writeSkin } from '@/src/lib/skinStorage';
 import { SKIN_THEMES } from '@/src/theme/unistyles';
 
 /**
- * Turns the whole app over at once, then stores the choice. The
- * adaptive `light` and `dark` stay the only two themes, so light and dark go on
- * following the phone: what changes is what they hold.
+ * Turns the whole app over at once, then stores the choice. `dark` stays the
+ * only theme: what changes is what it holds.
  */
 export function setSkin(skin: Skin): void {
-  UnistylesRuntime.updateTheme('light', () => SKIN_THEMES[skin].light);
-  UnistylesRuntime.updateTheme('dark', () => SKIN_THEMES[skin].dark);
+  UnistylesRuntime.updateTheme('dark', () => SKIN_THEMES[skin]);
   writeSkin(skin);
 }
 

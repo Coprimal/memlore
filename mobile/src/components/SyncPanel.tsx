@@ -1,6 +1,6 @@
 import type { SFSymbol } from 'expo-symbols';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Linking, Text, View } from 'react-native';
+import { Alert, Linking, Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { DriveStatus, SyncBlocked, SyncProgressEvent } from '@/modules/memlore-core';
@@ -12,9 +12,9 @@ import { CardSection } from '@/src/components/ui/CardSection';
 import { ListRow } from '@/src/components/ui/ListRow';
 import { NoticeBox } from '@/src/components/ui/NoticeBox';
 import { SectionHeader } from '@/src/components/ui/SectionHeader';
+import { Spinner } from '@/src/components/ui/Spinner';
 import { useDelayed } from '@/src/hooks/useDelayed';
 import { isDriveNotConfigured, isSyncBusy, useSync } from '@/src/hooks/useSync';
-import { useTheme } from '@/src/hooks/useTheme';
 import { errorCode } from '@/src/hooks/useVault';
 import { type TKey, t } from '@/src/i18n';
 import { success } from '@/src/lib/haptics';
@@ -84,7 +84,6 @@ export function SyncPanel() {
   const [action, setAction] = useState<Action | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [rePairOpen, setRePairOpen] = useState(false);
-  const { theme } = useTheme();
   const spinner = useDelayed(action !== null && action !== 'sync');
   const now = useNow(CLOCK_TICK_MS);
   const running = sync.status?.running ?? false;
@@ -214,7 +213,7 @@ export function SyncPanel() {
     <SectionHeader
       title={t('settings:categories.sync.label')}
       symbol="arrow.triangle.2.circlepath"
-      right={spinner ? <ActivityIndicator size="small" color={theme.colors.fgMuted} /> : null}
+      right={spinner ? <Spinner /> : null}
     />
   );
 
