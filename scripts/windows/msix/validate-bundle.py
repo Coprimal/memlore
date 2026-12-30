@@ -91,7 +91,7 @@ def check_end_records(f, where):
     end, directory = size - 22, classic[4:]
     if len(tail) == 42 and tail[:4] == b"PK\x06\x07":
         end = struct.unpack("<Q", tail[8:16])[0]
-        f.seek(size - 98)
+        f.seek(max(0, size - 98))
         record = f.read(56)
         # Some zipfile versions read the record at this fixed place, whatever
         # the locator says, so the record may not carry extra data either.

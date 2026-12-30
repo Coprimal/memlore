@@ -960,7 +960,7 @@ run_store() {
     --expect-stage "$dir/build/msix/stage" || valid=0
   if [ "$valid" = 0 ]; then
     mv "$bundle" "$bundle.refused" || die "the Store bundle is not valid and could not be renamed: do not use $bundle"
-    rm -rf "$dir/build/msix"
+    rm -rf "$dir/build/msix" || true
     die "the Store bundle is not valid; it is kept as $bundle.refused"
   fi
   rm -rf "$dir/build/msix"
