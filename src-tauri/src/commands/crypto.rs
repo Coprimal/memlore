@@ -104,6 +104,112 @@ fn mark_startup_recovered(mode: &std::sync::Mutex<crate::StartupMode>) {
     }
 }
 
+/// Hydrate the AI provider registry and the indexer from the now-decrypted
+/// `settings` table. We can't do this earlier because the API key + the
+/// provider config row both live behind SQLCipher, and a lock swaps the
+/// indexer to the stub embedder (`app:locked` listener in `lib.rs`).
+/// Best-effort — a malformed config row must not prevent unlock.
+fn hydrate_ai_slots<R: tauri::Runtime>(app: &AppHandle<R>) {
+    use tauri::Manager;
+    let state = app.state::<AppState>();
+    let registry = app.state::<crate::ai::provider_registry::ProviderRegistry>();
+    // R11+: hydrate gen and embed slots independently. A malformed
+    // or unconfigured slot must NOT prevent the other from loading.
+    let server_manager =
+        app.state::<std::sync::Arc<crate::ai::on_device::server::LlamaServerManager>>();
+    let asset_manager =
+        app.state::<std::sync::Arc<crate::ai::on_device::llm_download::LlmAssetManager>>();
+    let gen_result = state.lock().and_then(|conn| {
+        crate::commands::ai_provider::load_gen_slot(
+            &conn,
+            &registry,
+            Some(&server_manager),
+            Some(&asset_manager),
+        )
+        .map_err(|e| e.to_string())
+    });
+    match gen_result {
+        Ok(true) => log::info!("ai: generation slot hydrated on unlock"),
+        Ok(false) => log::info!("ai: no generation provider configured"),
+        Err(e) => log::warn!("ai: generation hydrate failed: {e}"),
+    }
+    let image_result = state.lock().and_then(|conn| {
+        crate::commands::ai_provider::load_image_slot(&conn, &registry).map_err(|e| e.to_string())
+    });
+    match image_result {
+        Ok(true) => log::info!("ai: image slot hydrated on unlock"),
+        Ok(false) => log::info!("ai: no image provider configured"),
+        Err(e) => log::warn!("ai: image hydrate failed: {e}"),
+    }
+    let indexer = app.state::<crate::ai::indexer::EntryIndexer>();
+    let downloads = app.state::<std::sync::Arc<crate::ai::on_device::download::DownloadManager>>();
+    let embed_result = state.lock().and_then(|conn| {
+        crate::commands::ai_provider::load_embed_slot(
+            &conn,
+            &registry,
+            Some(&indexer),
+            Some(&downloads),
+        )
+        .map_err(|e| e.to_string())
+    });
+    match embed_result {
+        Ok(true) => log::info!("ai: embedding slot hydrated on unlock"),
+        Ok(false) => log::info!("ai: no embedding provider configured"),
+        Err(e) => log::warn!("ai: embedding hydrate failed: {e}"),
+    }
+    // Phase 2 C1: hydrate the memory slot PAIR (gen + embed) from the
+    // now-decrypted settings rows. The registry holds providers in-memory,
+    // so without this `is_memory_enabled()` returns false every session
+    // after a restart despite valid persisted config. Best-effort, same
+    // posture as gen/embed above — a malformed row must not fail unlock;
+    // each loader additionally re-runs `enforce_memory_slot_class` against
+    // the persisted rows (defense-in-depth against a hand-edited DB).
+    let mem_gen_result = state.lock().and_then(|conn| {
+        crate::commands::ai_provider::load_memory_gen_slot(
+            &conn,
+            &registry,
+            Some(&server_manager),
+            Some(&asset_manager),
+        )
+        .map_err(|e| e.to_string())
+    });
+    match mem_gen_result {
+        Ok(true) => log::info!("ai: memory generation slot hydrated on unlock"),
+        Ok(false) => log::info!("ai: no memory generation provider configured"),
+        Err(e) => log::warn!("ai: memory generation hydrate failed: {e}"),
+    }
+    let mem_embed_result = state.lock().and_then(|conn| {
+        crate::commands::ai_provider::load_memory_embed_slot(&conn, &registry, Some(&downloads))
+            .map_err(|e| e.to_string())
+    });
+    match mem_embed_result {
+        Ok(true) => log::info!("ai: memory embedding slot hydrated on unlock"),
+        Ok(false) => log::info!("ai: no memory embedding provider configured"),
+        Err(e) => log::warn!("ai: memory embedding hydrate failed: {e}"),
+    }
+    // Legacy single-slot fallback removed (R11+ installs use gen + embed slots only).
+}
+
+/// The desktop tail of every unlock path: the password, the OS key store
+/// (keyring / Touch ID / Windows Hello) and the phrase recovery. The real DB
+/// and the keys must already be in place. Best-effort: nothing here can fail
+/// the unlock.
+pub(crate) fn finish_unlock<R: tauri::Runtime>(app: &AppHandle<R>) {
+    // Before the emit: the indexing worker starts on `app:unlocked` and claims
+    // jobs under the indexer's model id, which must be the real one by then.
+    // TODO(later): older builds left rows under the stub id, see docs/LATER.md.
+    hydrate_ai_slots(app);
+
+    // Best-effort — failure here cannot block the unlock itself.
+    if let Err(e) = app.emit("app:unlocked", ()) {
+        log::warn!("emit app:unlocked failed (non-fatal): {e}");
+    }
+
+    // MCP starts on unlock when the toggle is on (never in setup — the
+    // setting lives in the encrypted DB). Lock must not stop the socket.
+    crate::mcp::lifecycle::spawn_maybe_start_mcp_on_unlock(app);
+}
+
 /// Test-only password-mode first-run setup helper (no Tauri state wrappers).
 ///
 /// The V1 one-shot `setup_first_time` command this backed was deleted when
@@ -448,17 +554,7 @@ pub async fn initialize_encryption(app: AppHandle, password: String) -> Result<(
         });
     }
 
-    // Emit `app:unlocked` so background workers that scheduled a swap-to-stub
-    // grace timer on `app:locked` can cancel it (Phase 6 AI: ONNX session
-    // stays in memory across a quick lock/unlock). Best-effort — failure
-    // here cannot block the unlock itself.
-    if let Err(e) = app_clone.emit("app:unlocked", ()) {
-        log::warn!("emit app:unlocked failed (non-fatal): {e}");
-    }
-
-    // MCP starts on unlock when the toggle is on (never in setup — the
-    // setting lives in the encrypted DB). Lock must not stop the socket.
-    crate::mcp::lifecycle::spawn_maybe_start_mcp_on_unlock(&app_clone);
+    finish_unlock(&app_clone);
 
     // C1: Detect an in-progress rotation job that was interrupted by a crash.
     // If one exists, emit `xj://rotation-resume-required` so the frontend can
@@ -492,93 +588,6 @@ pub async fn initialize_encryption(app: AppHandle, password: String) -> Result<(
                 log::warn!("emit xj://rotation-resume-required failed (non-fatal): {e}");
             }
         }
-    }
-
-    // Phase 6 v2 R2: hydrate the AI provider registry from the now-decrypted
-    // `settings` table. We can't do this earlier because the API key + the
-    // provider config row both live behind SQLCipher. Best-effort —
-    // a malformed config row must not prevent unlock.
-    {
-        use tauri::Manager;
-        let state = app_clone.state::<AppState>();
-        let registry = app_clone.state::<crate::ai::provider_registry::ProviderRegistry>();
-        // R11+: hydrate gen and embed slots independently. A malformed
-        // or unconfigured slot must NOT prevent the other from loading.
-        let server_manager =
-            app_clone.state::<std::sync::Arc<crate::ai::on_device::server::LlamaServerManager>>();
-        let asset_manager = app_clone
-            .state::<std::sync::Arc<crate::ai::on_device::llm_download::LlmAssetManager>>();
-        let gen_result = state.lock().and_then(|conn| {
-            crate::commands::ai_provider::load_gen_slot(
-                &conn,
-                &registry,
-                Some(&server_manager),
-                Some(&asset_manager),
-            )
-            .map_err(|e| e.to_string())
-        });
-        match gen_result {
-            Ok(true) => log::info!("ai: generation slot hydrated on unlock"),
-            Ok(false) => log::info!("ai: no generation provider configured"),
-            Err(e) => log::warn!("ai: generation hydrate failed: {e}"),
-        }
-        let image_result = state.lock().and_then(|conn| {
-            crate::commands::ai_provider::load_image_slot(&conn, &registry)
-                .map_err(|e| e.to_string())
-        });
-        match image_result {
-            Ok(true) => log::info!("ai: image slot hydrated on unlock"),
-            Ok(false) => log::info!("ai: no image provider configured"),
-            Err(e) => log::warn!("ai: image hydrate failed: {e}"),
-        }
-        let indexer = app_clone.state::<crate::ai::indexer::EntryIndexer>();
-        let downloads =
-            app_clone.state::<std::sync::Arc<crate::ai::on_device::download::DownloadManager>>();
-        let embed_result = state.lock().and_then(|conn| {
-            crate::commands::ai_provider::load_embed_slot(
-                &conn,
-                &registry,
-                Some(&indexer),
-                Some(&downloads),
-            )
-            .map_err(|e| e.to_string())
-        });
-        match embed_result {
-            Ok(true) => log::info!("ai: embedding slot hydrated on unlock"),
-            Ok(false) => log::info!("ai: no embedding provider configured"),
-            Err(e) => log::warn!("ai: embedding hydrate failed: {e}"),
-        }
-        // Phase 2 C1: hydrate the memory slot PAIR (gen + embed) from the
-        // now-decrypted settings rows. The registry holds providers in-memory,
-        // so without this `is_memory_enabled()` returns false every session
-        // after a restart despite valid persisted config. Best-effort, same
-        // posture as gen/embed above — a malformed row must not fail unlock;
-        // each loader additionally re-runs `enforce_memory_slot_class` against
-        // the persisted rows (defense-in-depth against a hand-edited DB).
-        let mem_gen_result = state.lock().and_then(|conn| {
-            crate::commands::ai_provider::load_memory_gen_slot(
-                &conn,
-                &registry,
-                Some(&server_manager),
-                Some(&asset_manager),
-            )
-            .map_err(|e| e.to_string())
-        });
-        match mem_gen_result {
-            Ok(true) => log::info!("ai: memory generation slot hydrated on unlock"),
-            Ok(false) => log::info!("ai: no memory generation provider configured"),
-            Err(e) => log::warn!("ai: memory generation hydrate failed: {e}"),
-        }
-        let mem_embed_result = state.lock().and_then(|conn| {
-            crate::commands::ai_provider::load_memory_embed_slot(&conn, &registry, Some(&downloads))
-                .map_err(|e| e.to_string())
-        });
-        match mem_embed_result {
-            Ok(true) => log::info!("ai: memory embedding slot hydrated on unlock"),
-            Ok(false) => log::info!("ai: no memory embedding provider configured"),
-            Err(e) => log::warn!("ai: memory embedding hydrate failed: {e}"),
-        }
-        // Legacy single-slot fallback removed (R11+ installs use gen + embed slots only).
     }
 
     // Phase 6 v2 R3: run the one-shot v2 cleanup against the now-real DB.
@@ -1145,11 +1154,7 @@ pub async fn recover_with_passphrase<R: tauri::Runtime>(
     // `get_startup_mode` stops reporting it (see `mark_startup_recovered`).
     mark_startup_recovered(&app.state::<std::sync::Mutex<crate::StartupMode>>());
 
-    if let Err(e) = app.emit("app:unlocked", ()) {
-        log::warn!("emit app:unlocked failed (non-fatal): {e}");
-    }
-
-    crate::mcp::lifecycle::spawn_maybe_start_mcp_on_unlock(&app);
+    finish_unlock(&app);
 
     Ok(())
 }

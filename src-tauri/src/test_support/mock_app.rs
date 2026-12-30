@@ -5,12 +5,17 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use rusqlite::Connection;
 use tauri::test::{mock_builder, mock_context, noop_assets};
 use tauri::Manager;
 
+use crate::ai::indexer::EntryIndexer;
+use crate::ai::on_device::download::DownloadManager;
+use crate::ai::on_device::llm_download::LlmAssetManager;
+use crate::ai::on_device::server::LlamaServerManager;
+use crate::ai::provider_registry::ProviderRegistry;
 use crate::db;
 use crate::db::schema::migrate;
 use crate::{AppState, EncryptionKeyState, GDriveSessionState, StartupMode};
@@ -32,7 +37,7 @@ fn placeholder_conn() -> Connection {
     conn
 }
 
-/// Build a mock Tauri app with the states the two T40 commands need.
+/// Build a mock Tauri app with the states the unlock and recovery commands need.
 pub fn mock_app() -> tauri::App<tauri::test::MockRuntime> {
     mock_app_with_state(
         AppState::new(placeholder_conn()),
@@ -54,14 +59,26 @@ pub fn mock_app_with_state(
     );
     let mut ctx = mock_context(noop_assets());
     ctx.config_mut().identifier = unique_identifier();
-    mock_builder()
+    let app = mock_builder()
         .manage(state)
         .manage(key_state)
         .manage(Mutex::new(startup))
         .manage(GDriveSessionState::new())
         .manage(crate::commands::updater::PendingUpdate::default())
+        .manage(ProviderRegistry::default())
+        .manage(EntryIndexer::with_stub())
+        .manage(Arc::new(LlamaServerManager::new()))
         .build(ctx)
-        .expect("mock app")
+        .expect("mock app");
+    // Both only keep the path; nothing is created or downloaded.
+    let data_dir = app.path().app_data_dir().expect("mock app_data_dir");
+    app.manage(Arc::new(DownloadManager::new(
+        data_dir.join("on_device_models"),
+    )));
+    app.manage(Arc::new(LlmAssetManager::new(
+        data_dir.join("on-device-llm"),
+    )));
+    app
 }
 
 /// Best-effort cleanup of the mock identifier's app-data directory.
@@ -82,7 +99,12 @@ pub fn guard_app_data_dir(app: &tauri::App<tauri::test::MockRuntime>) -> AppData
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::crypto::{recover_with_passphrase, reset_recovery_phrase};
+    use crate::ai::embedder::stub_embedder_for_indexer;
+    use crate::ai::on_device::catalog::NOMIC_EMBED_TEXT_V15;
+    use crate::ai::provider::settings_keys;
+    use crate::ai::providers::on_device_embed::PROVIDER_ID as ON_DEVICE_PROVIDER_ID;
+    use crate::commands::ai_provider::load_embed_slot;
+    use crate::commands::crypto::{finish_unlock, recover_with_passphrase, reset_recovery_phrase};
     use crate::commands::sync::{SyncInProgressGuard, SYNC_GUARD_TEST_LOCK, SYNC_IN_PROGRESS_ERR};
     use crate::utils::boot_file::{self, BootFile};
     use crate::utils::encryption::{
@@ -90,6 +112,7 @@ mod tests {
     };
     use rand::rngs::OsRng;
     use rand::RngCore;
+    use std::path::Path;
     use std::sync::mpsc;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
     use tauri::Listener;
@@ -141,13 +164,9 @@ mod tests {
         );
     }
 
-    /// Full-command T11 + emit: recovery must fire `app:unlocked` and purge
-    /// expired AI-audit rows on the swapped-in real connection.
-    #[tokio::test]
-    async fn recover_with_passphrase_emits_app_unlocked_and_purges_expired_audit_rows() {
-        let app = mock_app();
-        let _guard = guard_app_data_dir(&app);
-        let data_dir = _guard.0.clone();
+    /// Write a password vault (`oldpass12`) with a recovery slot into
+    /// `data_dir`, run `seed` on its DB, and return the recovery phrase.
+    fn seed_recoverable_vault(data_dir: &Path, seed: impl FnOnce(&Connection)) -> String {
         let db_path = data_dir.join("memlore.db");
         let boot_path = boot_file::boot_path(&db_path);
 
@@ -160,9 +179,6 @@ mod tests {
             wrap_key_with(&*raw_master, "oldpass12", &kek_salt, KdfParams::FAST).unwrap();
         let recovery_slot = make_recovery_slot(&*raw_master, &mnemonic);
 
-        let now = now_ms();
-        let old_ms = now - 100 * 86_400_000;
-        let recent_ms = now - 86_400_000;
         {
             let sqlcipher_key = derive_sqlcipher_key(&*raw_master);
             let conn = crate::db::open_with_key(&db_path.to_string_lossy(), &*sqlcipher_key)
@@ -172,8 +188,7 @@ mod tests {
             db::set_setting(&conn, db::WRAPPED_ENCRYPTION_KEY_KEY, &wrapped_master_hex).unwrap();
             db::set_setting(&conn, db::KEK_SALT_KEY, &kek_salt_hex).unwrap();
             db::set_encryption_mode(&conn, db::EncryptionMode::Password).unwrap();
-            db::insert_ai_audit_log(&conn, &audit_row(old_ms)).unwrap();
-            db::insert_ai_audit_log(&conn, &audit_row(recent_ms)).unwrap();
+            seed(&conn);
         }
 
         boot_file::save(
@@ -193,6 +208,141 @@ mod tests {
         )
         .unwrap();
 
+        mnemonic.to_string()
+    }
+
+    /// Configure the on-device embedding slot and return the indexer model id
+    /// it must resolve to.
+    fn configure_on_device_embedding(conn: &Connection) -> String {
+        db::set_setting(conn, settings_keys::embed::PROVIDER, ON_DEVICE_PROVIDER_ID).unwrap();
+        db::set_setting(
+            conn,
+            settings_keys::embed::EMBEDDING_MODEL,
+            NOMIC_EMBED_TEXT_V15,
+        )
+        .unwrap();
+        format!("{ON_DEVICE_PROVIDER_ID}:{NOMIC_EMBED_TEXT_V15}")
+    }
+
+    /// The indexer's model id as each `app:unlocked` listener sees it.
+    fn indexer_model_on_unlock(
+        app: &tauri::App<tauri::test::MockRuntime>,
+    ) -> mpsc::Receiver<String> {
+        let (tx, rx) = mpsc::channel();
+        let handle = app.handle().clone();
+        app.listen("app:unlocked", move |_| {
+            let _ = tx.send(handle.state::<EntryIndexer>().model_id());
+        });
+        rx
+    }
+
+    /// What the `app:locked` listener in `lib.rs` does to the indexer.
+    fn swap_indexer_to_stub(app: &tauri::App<tauri::test::MockRuntime>) {
+        app.state::<EntryIndexer>()
+            .swappable()
+            .swap(stub_embedder_for_indexer());
+    }
+
+    /// Regression: an unlock by keyring / Touch ID / Windows Hello left the
+    /// provider registry empty on a cold start and the indexer on the stub
+    /// after a lock, so the semantic index stopped until a password unlock.
+    /// The worker starts on `app:unlocked`, so both must be ready by then.
+    #[test]
+    fn finish_unlock_hydrates_embedding_before_app_unlocked_on_cold_start_and_after_a_lock() {
+        let conn = placeholder_conn();
+        let model_id = configure_on_device_embedding(&conn);
+        let app = mock_app_with_state(
+            AppState::new(conn),
+            EncryptionKeyState::new(),
+            StartupMode::PasswordLocked,
+        );
+        let unlocked = indexer_model_on_unlock(&app);
+
+        for case in ["cold start", "after a lock"] {
+            swap_indexer_to_stub(&app);
+            finish_unlock(app.handle());
+
+            let seen = unlocked
+                .recv_timeout(Duration::from_secs(2))
+                .expect("finish_unlock must emit app:unlocked");
+            assert_eq!(seen, model_id, "{case}");
+            assert!(
+                app.state::<ProviderRegistry>().is_embedding_configured(),
+                "{case}"
+            );
+        }
+    }
+
+    /// A slot that cannot be built must not stop the unlock.
+    #[test]
+    fn finish_unlock_still_emits_app_unlocked_when_a_slot_fails_to_hydrate() {
+        let conn = placeholder_conn();
+        // Hosted provider without an API key: `load_embed_slot` returns Err.
+        db::set_setting(&conn, settings_keys::embed::PROVIDER, "openai").unwrap();
+        db::set_setting(
+            &conn,
+            settings_keys::embed::EMBEDDING_MODEL,
+            "text-embedding-3-small",
+        )
+        .unwrap();
+        assert!(load_embed_slot(&conn, &ProviderRegistry::default(), None, None).is_err());
+        let app = mock_app_with_state(
+            AppState::new(conn),
+            EncryptionKeyState::new(),
+            StartupMode::PasswordLocked,
+        );
+        let unlocked = indexer_model_on_unlock(&app);
+
+        finish_unlock(app.handle());
+
+        unlocked
+            .recv_timeout(Duration::from_secs(2))
+            .expect("finish_unlock must emit app:unlocked");
+        assert!(!app.state::<ProviderRegistry>().is_embedding_configured());
+    }
+
+    /// Same regression through the whole phrase-recovery command.
+    #[tokio::test]
+    async fn recover_with_passphrase_hydrates_embedding_before_app_unlocked() {
+        let app = mock_app();
+        let guard = guard_app_data_dir(&app);
+        let mut model_id = String::new();
+        let mnemonic = seed_recoverable_vault(&guard.0, |conn| {
+            model_id = configure_on_device_embedding(conn);
+        });
+        let unlocked = indexer_model_on_unlock(&app);
+
+        recover_with_passphrase(
+            app.handle().clone(),
+            app.state(),
+            app.state(),
+            mnemonic,
+            "newpass12".into(),
+        )
+        .await
+        .expect("recover_with_passphrase");
+
+        let seen = unlocked
+            .recv_timeout(Duration::from_secs(2))
+            .expect("recover_with_passphrase must emit app:unlocked");
+        assert_eq!(seen, model_id);
+        assert!(app.state::<ProviderRegistry>().is_embedding_configured());
+    }
+
+    /// Full-command T11 + emit: recovery must fire `app:unlocked` and purge
+    /// expired AI-audit rows on the swapped-in real connection.
+    #[tokio::test]
+    async fn recover_with_passphrase_emits_app_unlocked_and_purges_expired_audit_rows() {
+        let app = mock_app();
+        let _guard = guard_app_data_dir(&app);
+        let now = now_ms();
+        let old_ms = now - 100 * 86_400_000;
+        let recent_ms = now - 86_400_000;
+        let mnemonic = seed_recoverable_vault(&_guard.0, |conn| {
+            db::insert_ai_audit_log(conn, &audit_row(old_ms)).unwrap();
+            db::insert_ai_audit_log(conn, &audit_row(recent_ms)).unwrap();
+        });
+
         let (tx, rx) = mpsc::channel();
         let _unlisten = app.listen("app:unlocked", move |_| {
             let _ = tx.send(());
@@ -202,7 +352,7 @@ mod tests {
             app.handle().clone(),
             app.state(),
             app.state(),
-            mnemonic.to_string(),
+            mnemonic,
             "newpass12".into(),
         )
         .await

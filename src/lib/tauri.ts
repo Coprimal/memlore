@@ -1921,6 +1921,19 @@ export const exportData = (
   scope?: ExportScope,
 ): Promise<ExportSummary> => invoke('export_data', { dest, format, scope })
 
+/** One entry of the Markdown export (`MarkdownExportEntry` in `commands/export.rs`). */
+export interface MarkdownExportEntry {
+  /** `content_text` is always null here; the body comes from the Yjs document. */
+  entry: Entry
+  journal: string | null
+  tags: string[]
+  /** `[media id, original file name]` pairs. */
+  media: [string, string][]
+}
+
+export const listMarkdownExportEntries = (): Promise<MarkdownExportEntry[]> =>
+  invoke('list_markdown_export_entries')
+
 export const writeMarkdownZip = (dest: string, entries: [string, string][]): Promise<number> =>
   invoke('write_markdown_zip', { dest, entries })
 
