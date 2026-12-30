@@ -933,6 +933,17 @@ impl RealServerRuntime {
     }
 }
 
+/// PATH with the folder of memlore.exe in front.
+#[cfg(windows)]
+fn path_with_app_dir() -> Option<std::ffi::OsString> {
+    let exe = std::env::current_exe().ok()?;
+    let mut dirs = vec![exe.parent()?.to_path_buf()];
+    dirs.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    std::env::join_paths(dirs).ok()
+}
+
 impl Default for RealServerRuntime {
     fn default() -> Self {
         Self::new()
@@ -971,6 +982,12 @@ impl ServerRuntime for RealServerRuntime {
             // Windows also looks for DLLs in the current folder.
             if let Some(dir) = binary_path.parent() {
                 cmd.current_dir(dir);
+            }
+            // llama.cpp's build needs the Visual C++ runtime and brings none, and a
+            // fresh Windows has none either: let it find the copy next to
+            // memlore.exe. Windows looks in PATH last, after System32.
+            if let Some(path) = path_with_app_dir() {
+                cmd.env("PATH", path);
             }
             Job::new().map_err(|e| format!("failed to create a job object: {e}"))?
         };
