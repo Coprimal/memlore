@@ -933,15 +933,37 @@ impl RealServerRuntime {
     }
 }
 
-/// PATH with the folder of memlore.exe in front.
-#[cfg(windows)]
-fn path_with_app_dir() -> Option<std::ffi::OsString> {
-    let exe = std::env::current_exe().ok()?;
-    let mut dirs = vec![exe.parent()?.to_path_buf()];
-    dirs.extend(std::env::split_paths(
-        &std::env::var_os("PATH").unwrap_or_default(),
-    ));
-    std::env::join_paths(dirs).ok()
+/// The Visual C++ runtime files Memlore ships next to memlore.exe on Windows
+/// (`vcruntime140_1.dll` on x64 only).
+#[cfg(any(windows, test))]
+const VC_RUNTIME: [&str; 4] = [
+    "msvcp140.dll",
+    "msvcp140_1.dll",
+    "vcruntime140.dll",
+    "vcruntime140_1.dll",
+];
+
+/// Copies the Visual C++ runtime from `app_dir` to beside llama-server.
+///
+/// llama.cpp's build needs the runtime and brings none, and a fresh Windows has
+/// none either. Pointing llama-server at the folder of memlore.exe is not
+/// enough: in a Store install that folder is the package, and llama-server runs
+/// without the package's identity, so Windows refuses to load a DLL from it
+/// (0xc0000022). Best effort: without the copies the server still starts where
+/// System32 has a runtime. With them, Windows loads these and not System32's,
+/// so the shipped runtime must be at least as new as the toolset that built the
+/// pinned llama.cpp (check when `SERVER_VERSION_TAG` changes).
+#[cfg(any(windows, test))]
+fn copy_vc_runtime(app_dir: &Path, server_dir: &Path) {
+    for name in VC_RUNTIME {
+        let from = app_dir.join(name);
+        if !from.is_file() {
+            continue;
+        }
+        if let Err(e) = std::fs::copy(&from, server_dir.join(name)) {
+            log::warn!("could not copy {name} beside llama-server: {e}");
+        }
+    }
 }
 
 impl Default for RealServerRuntime {
@@ -982,12 +1004,11 @@ impl ServerRuntime for RealServerRuntime {
             // Windows also looks for DLLs in the current folder.
             if let Some(dir) = binary_path.parent() {
                 cmd.current_dir(dir);
-            }
-            // llama.cpp's build needs the Visual C++ runtime and brings none, and a
-            // fresh Windows has none either: let it find the copy next to
-            // memlore.exe. Windows looks in PATH last, after System32.
-            if let Some(path) = path_with_app_dir() {
-                cmd.env("PATH", path);
+                if let Ok(exe) = std::env::current_exe() {
+                    if let Some(app_dir) = exe.parent() {
+                        copy_vc_runtime(app_dir, dir);
+                    }
+                }
             }
             Job::new().map_err(|e| format!("failed to create a job object: {e}"))?
         };
@@ -1184,6 +1205,29 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    // Regression (Windows, 2026-12-30): from a Store package on a Windows without
+    // the Visual C++ runtime, llama-server died with 0xc0000022. PATH pointed at
+    // the package folder, whose DLLs a process without the package identity may
+    // not load.
+    #[test]
+    fn the_vc_runtime_is_copied_beside_llama_server_and_refreshed() {
+        let app = tempfile::tempdir().unwrap();
+        let server = tempfile::tempdir().unwrap();
+        std::fs::write(app.path().join("vcruntime140.dll"), b"new").unwrap();
+        std::fs::write(app.path().join("msvcp140.dll"), b"new").unwrap();
+        std::fs::write(app.path().join("onnxruntime.dll"), b"other").unwrap();
+        std::fs::write(server.path().join("vcruntime140.dll"), b"stale").unwrap();
+
+        copy_vc_runtime(app.path(), server.path());
+
+        let copied = |name: &str| std::fs::read(server.path().join(name)).ok();
+        assert_eq!(copied("vcruntime140.dll").as_deref(), Some(&b"new"[..]));
+        assert_eq!(copied("msvcp140.dll").as_deref(), Some(&b"new"[..]));
+        // Only the runtime is copied, and a name the app does not ship is skipped.
+        assert_eq!(copied("onnxruntime.dll"), None);
+        assert_eq!(copied("vcruntime140_1.dll"), None);
+    }
 
     // ─── Fake runtime ───────────────────────────────────────────────────────
     //
