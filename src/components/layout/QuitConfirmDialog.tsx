@@ -2,31 +2,43 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { ConfirmDialog } from '../common/ConfirmDialog'
-import { REQUEST_QUIT_EVENT } from '../../lib/requestCloseActiveTab'
+import { flushAndQuit } from '../../hooks/useMenuEvents'
+import { osTraits } from '../../lib/platform'
+import { REQUEST_QUIT_EVENT, type QuitReason } from '../../lib/requestCloseActiveTab'
 
 /**
  * Confirms app quit when the user tries to close the last open tab (⌘W /
- * Window → Close Tab). Listens for `memlore:request-quit` from
- * `requestCloseActiveTab`. Mount at the App root so it works on the lock
- * screen and other non-shell states where tab shortcuts still run.
+ * Window → Close Tab) or, on macOS, the window (red button). Listens for
+ * `memlore:request-quit` from `requestQuit`. Mount at the App root so it works
+ * on the lock screen and other non-shell states where tab shortcuts still run.
  */
 export function QuitConfirmDialog() {
   const { t } = useTranslation('nav')
-  const [open, setOpen] = useState(false)
+  const [reason, setReason] = useState<QuitReason | null>(null)
 
   useEffect(() => {
-    const onRequestQuit = () => setOpen(true)
+    const onRequestQuit = (e: Event) =>
+      setReason((e as CustomEvent<{ reason: QuitReason }>).detail.reason)
     window.addEventListener(REQUEST_QUIT_EVENT, onRequestQuit)
     return () => window.removeEventListener(REQUEST_QUIT_EVENT, onRequestQuit)
   }, [])
 
   return (
     <ConfirmDialog
-      open={open}
+      open={reason !== null}
       title={t('titlebar.quit_confirm.title')}
-      description={t('titlebar.quit_confirm.description')}
+      description={
+        reason === 'window'
+          ? t('titlebar.quit_confirm.window_description')
+          : t('titlebar.quit_confirm.description')
+      }
       confirmLabel={t('titlebar.quit_confirm.confirm')}
       onConfirm={() => {
+        // On macOS `close()` would only raise the close request that asks again.
+        if (osTraits.windowChrome === 'overlay-traffic-lights') {
+          void flushAndQuit().catch((e) => console.error('[quit] quit failed', e))
+          return
+        }
         void getCurrentWindow()
           .close()
           .catch((err: unknown) => {
@@ -35,7 +47,7 @@ export function QuitConfirmDialog() {
             }
           })
       }}
-      onClose={() => setOpen(false)}
+      onClose={() => setReason(null)}
     />
   )
 }

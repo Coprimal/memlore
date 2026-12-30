@@ -628,7 +628,11 @@ pub fn run() {
                     scheduler.request_retry_now();
                 }
             }
-            if let tauri::WindowEvent::CloseRequested { .. } = event {
+            // On macOS nothing stops here: the window stays open, the page asks
+            // first (the user may cancel) and quits through `quit_app`.
+            if matches!(event, tauri::WindowEvent::CloseRequested { .. })
+                && !commands::window_chrome::close_button_asks_first()
+            {
                 on_close_requested(window.app_handle());
             }
         })
