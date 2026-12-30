@@ -111,6 +111,8 @@ export type MediaTheme = {
 export type EditorTheme = {
   fontFamily: string
   headingFontFamily: string
+  /** The page loads the family's files itself; if not, both are CSS names of what is there. */
+  fontEmbedded: boolean
   text: string
   /** List markers, done tasks and the edge of an unticked checkbox. */
   muted: string
@@ -291,7 +293,9 @@ export default function EntryEditorDom({
     const element = mountRef.current
     if (!element) return
     // Starts now, so it runs while the editor is built.
-    const fonts = fontsLoaded(editorTheme.fontFamily)
+    const fonts = editorTheme.fontEmbedded
+      ? fontsLoaded(editorTheme.fontFamily)
+      : Promise.resolve()
     // Tiptap emits `create` from a timer after it builds the view, and y-tiptap
     // renders the document synchronously while the view is built: so this runs
     // once, with the text in the DOM (never if the editor is destroyed first).
@@ -467,7 +471,7 @@ export default function EntryEditorDom({
       <style>
         {/* Below a short text too, where an opaque WebView shows the system's grey in dark. */}
         {`body { background-color: ${editorTheme.page} }` +
-          fontFaceCss(editorTheme.fontFamily) +
+          (editorTheme.fontEmbedded ? fontFaceCss(editorTheme.fontFamily) : '') +
           EDITOR_CSS +
           MEDIA_CSS}
       </style>
@@ -483,9 +487,11 @@ export default function EntryEditorDom({
 
 /** The variables `EDITOR_CSS` paints with. */
 function editorVariables(theme: EditorTheme): CSSProperties {
+  // In quotes, a CSS name such as `-apple-system` would be a family of that name.
+  const family = (name: string) => (theme.fontEmbedded ? JSON.stringify(name) : name)
   const variables: Record<`--editor-${string}`, string> = {
-    '--editor-font': JSON.stringify(theme.fontFamily),
-    '--editor-heading-font': JSON.stringify(theme.headingFontFamily),
+    '--editor-font': family(theme.fontFamily),
+    '--editor-heading-font': family(theme.headingFontFamily),
     '--editor-text': theme.text,
     '--editor-muted': theme.muted,
     '--editor-page': theme.page,

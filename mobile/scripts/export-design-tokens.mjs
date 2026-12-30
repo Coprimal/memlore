@@ -18,11 +18,13 @@
 // radius ladder Signature does not restate) below it. A custom property an
 // exported token needs that no block defines is an error.
 //
-// The colours of the three skins are mobile's own (PALETTES): the desktop's are warm
+// The colours of the four skins are mobile's own (PALETTES): the desktop's are warm
 // paper, greys and outlines, and on the phone the user asked for a brighter, livelier
 // app that separates by fill and space (2026-12-29). Radii, fonts and the gradient of
 // Signature's primary button still are the desktop's, and so are all the values of the
-// two dark Signature surfaces the phone does not ship (NOT_SHIPPED).
+// two dark Signature surfaces the phone does not ship (NOT_SHIPPED). Onyx is only the
+// phone's: what is not a colour of its palette (radii, fonts) is Signature's, and its
+// type is in mobile/src/theme/unistyles.ts.
 //
 // Each theme also gets a `material` object with the flat colours its controls and
 // surfaces are made of (RECIPES); the style sets are composed from them in
@@ -66,7 +68,7 @@ const TOKEN_SELECTORS = [
 ]
 const RADIUS_VARIANTS = ['medium', 'high']
 
-/** The 8 themes: the classes `src/lib/designSystem.ts` stamps on <html>. */
+/** The themes, named after their skin: the classes `src/lib/designSystem.ts` stamps on <html>. */
 const THEMES = {
   signatureLight: ['ds-signature'],
   signatureDark: ['ds-signature', 'dark'],
@@ -76,6 +78,8 @@ const THEMES = {
   cleanDark: ['ds-clean', 'dark'],
   clayLight: ['ds-clay'],
   clayDark: ['ds-clay', 'dark'],
+  onyxLight: ['ds-signature'],
+  onyxDark: ['ds-signature', 'dark'],
 }
 
 /** Corner radius levels (designSystem.ts CornerRadius): low stamps no class. */
@@ -524,7 +528,208 @@ const SIGNATURE_PALETTE = {
   },
 }
 
-const PALETTES = { clay: CLAY_PALETTE, clean: CLEAN_PALETTE, signature: SIGNATURE_PALETTE }
+/** Bright symbols, for a black tile; journals keep hues of their own, which fill. */
+const ONYX_HUES = {
+  '--hue-amber': '#ffc24d',
+  '--hue-violet': '#b7abff',
+  '--hue-teal': '#63d2d8',
+  '--hue-green': '#74da9f',
+  '--hue-rose': '#ff9189',
+  '--hue-pink': '#ff9fd0',
+  '--hue-blue': '#82bbff',
+  '--hue-danger': '#ff7f88',
+  '--hue-accent': '#f4f4f7',
+  '--color-viz-1': '#c98a12',
+  '--color-viz-2': '#7c6cf0',
+  '--color-viz-3': '#1f97a0',
+  '--color-viz-4': '#2f9e63',
+  '--color-viz-5': '#dd5a94',
+  '--color-viz-6': '#3f86e6',
+  // The symbol on a journal's own colour.
+  '--disc-ink': '#ffffff',
+  '--disc-ink-dark': '#17171a',
+  '--danger-ink': '#ffffff',
+  // A pearl capsule on the black tab bar, in light and dark.
+  '--tab-sel-top': '#ffffff',
+  '--tab-sel-ink': '#17171a',
+  '--swipe-favorite': '#f5b301',
+  '--swipe-favorite-ink': '#17171a',
+}
+/**
+ * Onyx: a soft, glossy black. In light it is the action, the icon tiles and the tab bar on
+ * a warm grey page with white cards; in dark it is the cards, and the action is pearl. Gloss
+ * is a vertical gradient (`-top`, `-mid`, `-end`) and a light along the top edge (`-hi`).
+ * `--cta-face` stands in for the whole gradient where one colour is needed.
+ */
+const ONYX_PALETTE = {
+  light: {
+    ...ONYX_HUES,
+    '--color-app': '#f1eff1',
+    '--color-panel-1': '#f1eff1',
+    '--color-panel-2': '#f8f7f8',
+    '--color-panel-3': '#ffffff',
+    '--color-elevated': '#ffffff',
+    '--color-surface-row-hover': '#ebe9ec',
+    '--color-surface-control': '#e6e4e8',
+    '--paper': '#ffffff',
+    '--sheet': 'var(--color-panel-1)',
+    '--scrim': 'rgb(20 19 23 / 0.42)',
+    '--color-fg': '#1b1b1e',
+    '--color-fg-secondary': '#4e4d54',
+    '--color-fg-muted': '#62616a',
+    '--color-fg-inverse': '#ffffff',
+    '--color-border-default': 'rgb(27 27 30 / 0.14)',
+    '--color-border-strong': 'rgb(27 27 30 / 0.28)',
+    '--card-top': '#ffffff',
+    '--card-hi': 'rgb(255 255 255 / 0)',
+    '--cta-face': '#2a2a2e',
+    '--cta-top': '#5b5b63',
+    '--cta-mid': '#34343a',
+    '--cta-end': '#1d1d21',
+    '--cta-hi': 'rgb(255 255 255 / 0.32)',
+    '--cta-ink': '#ffffff',
+    '--color-accent': 'var(--cta-face)',
+    '--color-accent-fill': 'var(--cta-face)',
+    '--color-accent-text': '#1f1f23',
+    '--color-accent-soft': 'rgb(27 27 30 / 0.12)',
+    '--color-accent-wash': '#e6e4e8',
+    '--color-focus-ring': 'var(--cta-face)',
+    '--color-editor-selection': 'rgb(27 27 30 / 0.18)',
+    '--color-editor-highlight': '#ffe58a',
+    '--danger-face': '#cb2d42',
+    '--danger-top': '#d13a4f',
+    '--danger-end': '#b92338',
+    '--color-danger-text': '#b5223a',
+    '--color-success-text': '#0b7a50',
+    '--color-warning-text': '#805200',
+    '--color-success': '#16935f',
+    '--color-warning': '#b87700',
+    '--color-danger': '#d9434f',
+    '--well': '#edebee',
+    '--track': '#e5e3e7',
+    '--raised': '#ffffff',
+    '--raised-top': '#ffffff',
+    '--raised-hi': 'rgb(255 255 255 / 0)',
+    '--notice-warning': '#fbeecb',
+    '--notice-danger': '#fbe2e6',
+    '--mood': '#fbebc4',
+    '--star': '#b87700',
+    '--knob': '#ffffff',
+    '--toggle-track': '#8d8b93',
+    '--bar': '#ffffff',
+    '--tab-bar': '#1f1f23',
+    '--tab-bar-top': '#4c4c54',
+    '--tab-bar-hi': 'rgb(255 255 255 / 0.26)',
+    '--tab-ink': '#c6c5cc',
+    '--tab-sel': '#f4f4f6',
+    '--tab-sel-end': '#dcdce2',
+    '--disc-top': '#54545c',
+    '--disc-end': '#222226',
+    '--disc-hi': 'rgb(255 255 255 / 0.3)',
+    '--press': 'rgb(255 255 255 / 0.14)',
+    // Light and shade: neutral.
+    '--shade-card': 'rgb(30 27 36 / 0.09)',
+    '--shade-near': 'rgb(30 27 36 / 0.06)',
+    '--shade-button': 'rgb(30 27 36 / 0.13)',
+    '--shade-bar': 'rgb(20 19 24 / 0.34)',
+    '--glow': 'rgb(20 20 24 / 0.3)',
+    '--glow-danger': 'var(--glow)',
+  },
+  dark: {
+    ...ONYX_HUES,
+    '--color-app': '#000000',
+    '--color-panel-1': '#000000',
+    '--color-panel-2': '#0d0d0f',
+    '--color-panel-3': '#1a1a1d',
+    '--color-elevated': '#1a1a1d',
+    '--color-surface-row-hover': '#29292e',
+    '--color-surface-control': '#29292e',
+    '--paper': '#0d0d0f',
+    '--sheet': '#111113',
+    '--scrim': 'rgb(0 0 0 / 0.72)',
+    '--color-fg': '#f5f5f7',
+    '--color-fg-secondary': '#c3c3ca',
+    '--color-fg-muted': '#9d9da6',
+    '--color-fg-inverse': '#17171a',
+    '--color-border-default': 'rgb(255 255 255 / 0.16)',
+    '--color-border-strong': 'rgb(255 255 255 / 0.3)',
+    '--card-top': '#27272b',
+    '--card-hi': 'rgb(255 255 255 / 0.1)',
+    '--cta-face': '#e8e8ec',
+    '--cta-top': '#ffffff',
+    '--cta-mid': '#ececf0',
+    '--cta-end': '#cfcfd6',
+    '--cta-hi': 'rgb(255 255 255 / 0.9)',
+    '--cta-ink': '#17171a',
+    '--color-accent': 'var(--cta-face)',
+    '--color-accent-fill': 'var(--cta-face)',
+    '--color-accent-text': '#f0f0f3',
+    '--color-accent-soft': 'rgb(255 255 255 / 0.18)',
+    '--color-accent-wash': '#313137',
+    '--color-focus-ring': '#d9d9df',
+    '--color-editor-selection': 'rgb(255 255 255 / 0.26)',
+    '--color-editor-highlight': '#6b5310',
+    '--danger-face': '#cc3247',
+    '--danger-top': '#d3384c',
+    '--danger-end': '#b9263a',
+    '--color-danger-text': '#ff9aa3',
+    '--color-success-text': '#5fd6a4',
+    '--color-warning-text': '#ffcf6b',
+    '--color-success': '#2fb57c',
+    '--color-warning': '#e0a01c',
+    '--color-danger': '#f0606a',
+    '--well': '#0c0c0e',
+    '--track': '#0c0c0e',
+    '--raised': '#29292e',
+    '--raised-top': '#36363c',
+    '--raised-hi': 'rgb(255 255 255 / 0.14)',
+    '--notice-warning': '#35322c',
+    '--notice-danger': '#40272c',
+    '--mood': '#3c382f',
+    '--star': '#f5b301',
+    '--knob': '#eeeef1',
+    // On the pearl of a switch that is on.
+    '--knob-on': '#1d1d21',
+    '--toggle-track': '#7b7b85',
+    '--bar': '#212125',
+    '--tab-bar': '#212125',
+    '--tab-bar-top': '#38383e',
+    '--tab-bar-hi': 'rgb(255 255 255 / 0.18)',
+    '--tab-ink': '#b4b4bc',
+    '--tab-sel': '#e8e8ec',
+    '--tab-sel-end': '#cfcfd6',
+    '--disc-top': '#4a4a52',
+    '--disc-end': '#2c2c31',
+    '--disc-hi': 'rgb(255 255 255 / 0.26)',
+    '--press': 'rgb(0 0 0 / 0.22)',
+    '--shade-card': 'rgb(0 0 0 / 0.5)',
+    '--shade-near': 'rgb(0 0 0 / 0.24)',
+    '--shade-button': 'rgb(0 0 0 / 0.4)',
+    '--shade-bar': 'rgb(0 0 0 / 0.6)',
+    '--glow': 'rgb(0 0 0 / 0.42)',
+    '--glow-danger': 'var(--glow)',
+  },
+}
+
+const PALETTES = {
+  clay: CLAY_PALETTE,
+  clean: CLEAN_PALETTE,
+  signature: SIGNATURE_PALETTE,
+  onyx: ONYX_PALETTE,
+}
+
+/** What follows another token until a palette sets it. */
+const DEFAULTS = {
+  // The symbol of a disc, the label on red, the one on a segmented control's thumb.
+  '--disc-ink': 'var(--cta-ink)',
+  '--danger-ink': 'var(--cta-ink)',
+  '--thumb-ink': 'var(--cta-ink)',
+  // The knob of a switch that is on.
+  '--knob-on': 'var(--knob)',
+  // The floating tab bar, and its tabs that are not selected; `--bar` is the editor's toolbar.
+  '--tab-bar': 'var(--bar)',
+  '--tab-ink': 'var(--color-fg-muted)',
+}
 
 /**
  * What a skin's controls and surfaces are made of, as flat colours from its palette;
@@ -544,7 +749,7 @@ const RECIPE = {
   ctaFace: 'var(--cta-face)',
   ctaInk: 'var(--cta-ink)',
   dangerFace: 'var(--danger-face)',
-  dangerInk: 'var(--cta-ink)',
+  dangerInk: 'var(--danger-ink)',
   secondary: 'var(--color-accent-wash)',
   secondaryInk: 'var(--color-accent-text)',
   raised: 'var(--raised)',
@@ -552,20 +757,23 @@ const RECIPE = {
   well: 'var(--well)',
   track: 'var(--track)',
   thumb: 'var(--cta-face)',
-  thumbInk: 'var(--cta-ink)',
+  thumbInk: 'var(--thumb-ink)',
   star: 'var(--star)',
   accentWash: 'var(--color-accent-wash)',
   noticeWarning: 'var(--notice-warning)',
   noticeDanger: 'var(--notice-danger)',
   mood: 'var(--mood)',
   knob: 'var(--knob)',
+  knobOn: 'var(--knob-on)',
   toggleTrack: 'var(--toggle-track)',
   sheet: 'var(--sheet)',
   scrim: 'var(--scrim)',
   bar: 'var(--bar)',
+  tabBar: 'var(--tab-bar)',
+  tabInk: 'var(--tab-ink)',
   press: 'var(--press)',
   // The symbol on a full colour: a white one, a dark one on what is too light for that.
-  discInk: 'var(--cta-ink)',
+  discInk: 'var(--disc-ink)',
   discInkDark: 'var(--disc-ink-dark)',
 }
 
@@ -622,6 +830,43 @@ const RECIPES = {
     hueSunflower: 'var(--disc-sunflower)',
     hueCoral: 'var(--hue-coral)',
   },
+  onyx: {
+    ...RECIPE,
+    ...SHADES,
+    // The stops of its gradients, from the top, and the light on each one's edge.
+    cardTop: 'var(--card-top)',
+    cardHi: 'var(--card-hi)',
+    ctaTop: 'var(--cta-top)',
+    ctaMid: 'var(--cta-mid)',
+    ctaEnd: 'var(--cta-end)',
+    ctaHi: 'var(--cta-hi)',
+    dangerTop: 'var(--danger-top)',
+    dangerEnd: 'var(--danger-end)',
+    raisedTop: 'var(--raised-top)',
+    raisedHi: 'var(--raised-hi)',
+    tabBarTop: 'var(--tab-bar-top)',
+    tabBarHi: 'var(--tab-bar-hi)',
+    tabSelTop: 'var(--tab-sel-top)',
+    tabSel: 'var(--tab-sel)',
+    tabSelEnd: 'var(--tab-sel-end)',
+    tabSelInk: 'var(--tab-sel-ink)',
+    discTop: 'var(--disc-top)',
+    discEnd: 'var(--disc-end)',
+    discHi: 'var(--disc-hi)',
+    // The favourite under a swiped row.
+    swipeFavorite: 'var(--swipe-favorite)',
+    swipeFavoriteInk: 'var(--swipe-favorite-ink)',
+    // The symbols on its black tiles.
+    hueAmber: 'var(--hue-amber)',
+    hueViolet: 'var(--hue-violet)',
+    hueTeal: 'var(--hue-teal)',
+    hueGreen: 'var(--hue-green)',
+    hueRose: 'var(--hue-rose)',
+    huePink: 'var(--hue-pink)',
+    hueBlue: 'var(--hue-blue)',
+    hueDanger: 'var(--hue-danger)',
+    hueAccent: 'var(--hue-accent)',
+  },
 }
 
 /** WCAG AA pairs (foreground on background), checked on every theme. `m.*` is the recipe. */
@@ -674,8 +919,8 @@ const SHIPPED_PAIRS = [
   ['warningText', 'm.noticeWarning'],
   ['dangerText', 'm.noticeDanger'],
   // The tab bar's own labels, over what scrolls under it.
-  ['fgMuted', 'm.bar', 'm.page'],
-  ['fgMuted', 'm.bar', 'm.card'],
+  ['m.tabInk', 'm.tabBar', 'm.page'],
+  ['m.tabInk', 'm.tabBar', 'm.card'],
   // A picture or a file that is not there yet, in the text (`mediaTheme`).
   ['fgSecondary', 'surfaceControl'],
 ]
@@ -731,6 +976,64 @@ const SKIN_PAIRS = {
     symbols: [
       ...onDiscs('hueViolet', 'hueTeal', 'hueGreen', 'hueRose', 'huePink', 'hueBlue'),
       ['m.discInkDark', 'm.hueAmber'],
+    ],
+  },
+  onyx: {
+    // Every stop of a gradient, under what is written on it.
+    labels: [
+      ...['fg', 'fgSecondary', 'fgMuted', 'accentText', 'dangerText'].map((ink) => [ink, 'm.cardTop']),
+      ['accentText', 'accentSoft', 'm.cardTop'],
+      ['successText', 'm.card'],
+      ['successText', 'm.cardTop'],
+      ['warningText', 'm.card'],
+      ['warningText', 'm.cardTop'],
+      ...['ctaTop', 'ctaMid', 'ctaEnd'].map((stop) => ['m.ctaInk', `m.${stop}`]),
+      ...['dangerTop', 'dangerEnd'].map((stop) => ['m.dangerInk', `m.${stop}`]),
+      ['fg', 'm.raisedTop'],
+      ['accentText', 'm.raisedTop'],
+      ['m.tabInk', 'm.tabBarTop'],
+      ...['tabSelTop', 'tabSel', 'tabSelEnd'].map((stop) => ['m.tabSelInk', `m.${stop}`]),
+      // The keys of the editor's toolbar.
+      ['fg', 'm.bar'],
+      ['fgMuted', 'm.bar'],
+      // A plain button while it is pressed.
+      ['accentText', 'accentSoft', 'm.secondary'],
+      ...['viz1', 'viz2', 'viz3', 'viz4', 'viz5', 'viz6'].map((hue) => ['fg', `tint.${hue}`, 'm.cardTop']),
+    ],
+    symbols: [
+      ...['m.star', 'success', 'warning', 'danger'].map((ink) => [ink, 'm.cardTop']),
+      ['m.star', 'm.raisedTop'],
+      ...['ctaTop', 'ctaMid', 'ctaEnd'].flatMap((stop) =>
+        ['raised', 'raisedTop', 'card', 'cardTop', 'page', 'sheet', 'track'].map((under) => [
+          `m.${stop}`,
+          `m.${under}`,
+        ]),
+      ),
+      ['m.ctaFace', 'm.raisedTop'],
+      ['m.ctaFace', 'm.cardTop'],
+      // A format key that is on.
+      ...['ctaTop', 'ctaMid', 'ctaEnd'].map((stop) => [`m.${stop}`, 'm.bar']),
+      // The switch: off and on, and one beside the other.
+      ['m.knob', 'm.toggleTrack'],
+      ['m.toggleTrack', 'm.card'],
+      ['m.toggleTrack', 'm.cardTop'],
+      ['m.ctaMid', 'm.toggleTrack'],
+      ...['ctaTop', 'ctaMid', 'ctaEnd'].map((stop) => ['m.knobOn', `m.${stop}`]),
+      // The selected tab on its bar.
+      ...['tabSelTop', 'tabSelEnd'].flatMap((stop) => [
+        [`m.${stop}`, 'm.tabBar'],
+        [`m.${stop}`, 'm.tabBarTop'],
+      ]),
+      // The rings: a focused field, the selected skin.
+      ...['m.card', 'm.cardTop', 'm.well', 'm.page', 'm.sheet'].map((under) => ['focusRing', under]),
+      ...['m.card', 'm.cardTop', 'm.accentWash'].map((under) => ['accent', under]),
+      ...['Amber', 'Violet', 'Teal', 'Green', 'Rose', 'Pink', 'Blue', 'Danger', 'Accent'].flatMap(
+        (hue) => [
+          [`m.hue${hue}`, 'm.discTop'],
+          [`m.hue${hue}`, 'm.discEnd'],
+        ],
+      ),
+      ['m.swipeFavoriteInk', 'm.swipeFavorite'],
     ],
   },
 }
@@ -999,12 +1302,13 @@ let failed = false
 
 for (const [theme, classes] of Object.entries(THEMES)) {
   const props = cascade(decls, classes)
-  const skin = classes[0].slice('ds-'.length)
+  const skin = theme.match(/^[a-z]+/)[0]
   const mode = classes.includes('dark') ? 'dark' : 'light'
   const shipped = !NOT_SHIPPED.includes(theme)
   clips = skin !== 'clay'
   if (shipped) {
-    for (const [name, css] of Object.entries(PALETTES[skin][mode])) props.set(name, css)
+    const palette = { ...DEFAULTS, ...PALETTES[skin][mode] }
+    for (const [name, css] of Object.entries(palette)) props.set(name, css)
   }
   const value = (name) => resolve(props, name, theme)
 

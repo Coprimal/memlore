@@ -16,7 +16,7 @@ const JOINT = 64;
 export function CardSlice(props: { first: boolean; last: boolean; children: ReactNode }) {
   return (
     <View style={[styles.slice, props.first && styles.first, props.last && styles.last]}>
-      <Card style={[!props.first && styles.joinAbove, !props.last && styles.joinBelow]}>
+      <Card slice style={[!props.first && styles.joinAbove, !props.last && styles.joinBelow]}>
         {props.children}
       </Card>
     </View>

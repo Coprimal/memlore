@@ -28,7 +28,7 @@ export function PillGroup<T extends number>(props: {
   const labels = [
     width,
     fontScale,
-    theme.type.buttonSmall.fontFamily,
+    JSON.stringify(theme.type.buttonSmall),
     ...props.options.map(({ label }) => label),
   ].join('|');
 

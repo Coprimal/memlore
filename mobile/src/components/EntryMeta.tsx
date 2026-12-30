@@ -244,7 +244,8 @@ const styles = StyleSheet.create((theme, rt) => {
   return {
     root: {
       gap: theme.space(2),
-      paddingVertical: theme.space(2),
+      paddingTop: theme.space(2),
+      paddingBottom: theme.chipRoom,
       paddingHorizontal: theme.layout.gutter,
     },
     // Wraps rather than leaving the screen: larger text, a phone under 390 pt.

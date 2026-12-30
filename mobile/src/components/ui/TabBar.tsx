@@ -31,9 +31,9 @@ export function TabBar(props: BottomTabBarProps & { symbols: Record<string, TabS
           const { options } = descriptors[route.key];
           const label = options.title ?? route.name;
           const symbols = props.symbols[route.name];
-          const slab = selected ? 'tab' : 'ghost';
+          const slab = selected ? 'tab' : 'tabRest';
           // From the live theme, as in `Slab`.
-          const color = selected ? theme.material.slab.tab.label : theme.colors.fgMuted;
+          const color = theme.material.slab[slab].label;
           return (
             <Slab
               key={route.key}
@@ -99,7 +99,7 @@ const styles = StyleSheet.create((theme, rt) => ({
   },
   panelFloating: {
     borderRadius: theme.shape.chip,
-    ...theme.material.bar,
+    ...theme.material.tabBar,
   },
   tab: {
     flex: 1,

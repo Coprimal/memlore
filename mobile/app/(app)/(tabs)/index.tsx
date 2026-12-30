@@ -459,6 +459,14 @@ function EntryListRow(props: {
   // The one it was mounted in: a row never outlives a change of the list's view.
   const [epoch] = useState(thumbEpoch);
   const preview = row.previewText;
+  // Its lines are counted in this face: another skin's may break them elsewhere.
+  const { fontFamily } = useTheme().theme.type.preview;
+  const measured = `${fontFamily}\n${preview}`;
+  // Counted again since the picture is there. State: the compiler keeps what it read from the notes.
+  const [recount, setRecount] = useState<{ of: string; lines: number } | null>(null);
+  const noted = thumb ? notedPreviewLines(row.id, measured) : null;
+  const lines = recount?.of === measured ? recount.lines : noted;
+  const note = (counted: number) => notePreviewLines(row.id, measured, counted, epoch);
   return (
     <Pressable
       testID={`entry-row-${props.index}`}
@@ -491,13 +499,29 @@ function EntryListRow(props: {
           <Text
             style={styles.preview}
             // A picture narrows the text; one more line would change the row's height.
-            numberOfLines={(thumb && notedPreviewLines(row.id, preview)) || PREVIEW_LINES}
+            numberOfLines={(thumb && lines) || PREVIEW_LINES}
             onTextLayout={(event) => {
-              if (!thumb) notePreviewLines(row.id, preview, event.nativeEvent.lines.length, epoch);
+              if (!thumb) note(event.nativeEvent.lines.length);
             }}
           >
             {preview}
           </Text>
+        ) : null}
+        {/* The picture was there before this face was: counted again, unseen, at the full width. */}
+        {preview && thumb && lines === null ? (
+          <View accessibilityElementsHidden pointerEvents="none" style={styles.uncounted}>
+            <Text
+              style={styles.preview}
+              numberOfLines={PREVIEW_LINES}
+              onTextLayout={(event) => {
+                const counted = event.nativeEvent.lines.length;
+                note(counted);
+                setRecount({ of: measured, lines: counted });
+              }}
+            >
+              {preview}
+            </Text>
+          </View>
         ) : null}
         {thumb ? (
           <EntryThumb key={thumb.mediaId} thumb={thumb} reduceMotion={props.reduceMotion} />
@@ -653,6 +677,12 @@ const styles = StyleSheet.create((theme, rt) => ({
     ...theme.type.caption,
     top: theme.textDrop.sm,
     color: theme.colors.fgMuted,
+  },
+  uncounted: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    opacity: 0,
   },
   preview: {
     ...theme.type.preview,

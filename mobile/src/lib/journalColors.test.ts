@@ -4,7 +4,16 @@ import tokens from '../theme/tokens.generated.json';
 
 import { contrast, journalChip, journalColors, symbolInk } from './journalColors';
 
-const { clayLight, clayDark, cleanLight, cleanDark, signatureLight, signatureDark } = tokens.themes;
+const {
+  clayLight,
+  clayDark,
+  cleanLight,
+  cleanDark,
+  signatureLight,
+  signatureDark,
+  onyxLight,
+  onyxDark,
+} = tokens.themes;
 
 // A journal's colour can be any the user chose on the desktop: extremes, and some between.
 const CHOSEN = ['#000000', '#ffffff', '#ffff00', '#00ffff', '#7c3aed', '#10b981', '#ff0000'];
@@ -35,6 +44,8 @@ describe('symbolInk', () => {
   it.each([
     ['Clay light', clayLight],
     ['Clay dark', clayDark],
+    ['Onyx light', onyxLight],
+    ['Onyx dark', onyxDark],
   ] as const)('keeps a symbol at 3:1 on a full colour, whatever the colour (%s)', (_, theme) => {
     const { viz1, viz2, viz3, viz4, viz5, viz6 } = theme.colors;
     const { discInk, discInkDark } = theme.material;
@@ -53,6 +64,8 @@ describe('journalChip', () => {
     ['Clean dark', cleanDark, 0.22],
     ['Signature light', signatureLight, 0.16],
     ['Signature dark', signatureDark, 0.22],
+    ['Onyx light', onyxLight, 0.16],
+    ['Onyx dark', onyxDark, 0.22],
   ] as const)('keeps a name at 4.5:1 on its colour, whatever the colour (%s)', (_, theme, tint) => {
     const { fg, viz1, viz2, viz3, viz4, viz5, viz6 } = theme.colors;
     for (const under of [theme.material.card, theme.material.page]) {

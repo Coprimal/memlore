@@ -8,6 +8,7 @@ describe('coerceSkin', () => {
     [null, 'clay'],
     ['', 'clay'],
     ['Clean', 'clay'],
+    ['Onyx', 'clay'],
     ['lumen', 'clay'],
     [1, 'clay'],
     [true, 'clay'],
@@ -16,6 +17,7 @@ describe('coerceSkin', () => {
     ['clay', 'clay'],
     ['clean', 'clean'],
     ['signature', 'signature'],
+    ['onyx', 'onyx'],
   ])('reads %j as %s', (stored, skin) => {
     expect(coerceSkin(stored)).toBe(skin);
   });

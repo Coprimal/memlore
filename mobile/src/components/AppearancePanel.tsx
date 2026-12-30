@@ -6,11 +6,19 @@ import { Card } from '@/src/components/ui/Card';
 import { SectionHeader } from '@/src/components/ui/SectionHeader';
 import { setSkin, useSkin } from '@/src/hooks/useSkin';
 import { useTheme } from '@/src/hooks/useTheme';
-import { t } from '@/src/i18n';
+import { t, type TKey } from '@/src/i18n';
 import { type Skin, SKINS } from '@/src/lib/skin';
 import { SKIN_THEMES } from '@/src/theme/unistyles';
 
-/** The app's look: Clay, Clean or Signature, each shown as it is in the phone's light or dark. */
+/** Onyx is only the phone's: the desktop has no name for it. */
+const LABELS: Record<Skin, TKey> = {
+  clay: 'settings:appearance.design_system.clay.label',
+  clean: 'settings:appearance.design_system.clean.label',
+  signature: 'settings:appearance.design_system.signature.label',
+  onyx: 'mobile.design_system_onyx',
+};
+
+/** The app's look: Clay, Clean, Signature or Onyx, each shown as it is in the phone's light or dark. */
 export function AppearancePanel() {
   const selected = useSkin();
   return (
@@ -44,7 +52,7 @@ function SkinTile(props: { skin: Skin; selected: boolean; onPress: () => void })
     <Pressable
       testID={`design-system-${props.skin}`}
       accessibilityRole="radio"
-      accessibilityLabel={t(`settings:appearance.design_system.${props.skin}.label`)}
+      accessibilityLabel={t(LABELS[props.skin])}
       accessibilityState={{ selected: props.selected }}
       onPress={props.onPress}
       style={({ pressed }) => [styles.tile, pressed && styles.pressed]}
@@ -58,7 +66,7 @@ function SkinTile(props: { skin: Skin; selected: boolean; onPress: () => void })
         minimumFontScale={0.7}
         style={[styles.label, props.selected && styles.labelSelected]}
       >
-        {t(`settings:appearance.design_system.${props.skin}.label`)}
+        {t(LABELS[props.skin])}
       </Text>
       {props.selected ? (
         <View style={styles.check}>
@@ -106,13 +114,16 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space(4),
     padding: theme.layout.card,
   },
+  // Two by two.
   tiles: {
     flexDirection: 'row',
-    gap: theme.space(2),
+    flexWrap: 'wrap',
+    gap: theme.space(3),
   },
   // The ring of the selected one takes no room, so nothing moves with the choice.
   tile: {
-    flex: 1,
+    flexBasis: '40%',
+    flexGrow: 1,
     gap: theme.space(1.5),
     padding: theme.space(2),
   },

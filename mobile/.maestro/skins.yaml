@@ -93,3 +93,47 @@ appId: app.memlore.mobile
 - assertVisible:
     id: design-system-signature
     selected: false
+
+# Onyx is only the phone's (the desktop has no such skin): stored and read back too.
+- tapOn:
+    id: design-system-onyx
+- extendedWaitUntil:
+    visible:
+      id: design-system-onyx
+      selected: true
+    timeout: 5000
+- assertVisible:
+    id: design-system-clay
+    selected: false
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: unlock-button
+    timeout: 15000
+- tapOn:
+    id: password-input
+- inputText: "12345678"
+- tapOn:
+    id: unlock-button
+- extendedWaitUntil:
+    visible:
+      id: entry-count
+    timeout: 30000
+- tapOn:
+    id: settings-tab
+- extendedWaitUntil:
+    visible:
+      id: design-system-onyx
+      selected: true
+    timeout: 10000
+- tapOn:
+    id: design-system-clay
+- extendedWaitUntil:
+    visible:
+      id: design-system-clay
+      selected: true
+    timeout: 5000
+- assertVisible:
+    id: design-system-onyx
+    selected: false

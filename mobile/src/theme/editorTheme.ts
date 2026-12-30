@@ -4,11 +4,12 @@ import { useTheme } from '@/src/hooks/useTheme';
 /** The live theme's values for `EntryEditorDom` (its `editorTheme` prop). */
 export function useEditorTheme(): EditorTheme {
   const { theme } = useTheme();
-  const { colors, radii, type } = theme;
+  const { colors, radii, editorFont } = theme;
   return {
-    fontFamily: type.prose.fontFamily,
+    fontFamily: editorFont.family,
+    fontEmbedded: editorFont.embedded,
     // Like the desktop, whose headings follow the chosen entry font (`applyFont` in src/lib/themeColors.ts).
-    headingFontFamily: type.prose.fontFamily,
+    headingFontFamily: editorFont.family,
     text: colors.fg,
     muted: colors.fgMuted,
     page: colors.paper,
