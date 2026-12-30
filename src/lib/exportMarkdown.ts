@@ -58,6 +58,9 @@ function renderInline(nodes: JSONContent[] | undefined): string {
         const id = (node.attrs?.id as string | null) ?? ''
         return `[${label}](entry:${id})`
       }
+      if (node.type === 'inlineMath') {
+        return `$${(node.attrs?.latex as string | null) ?? ''}$`
+      }
       return renderNode(node).trimEnd()
     })
     .join('')
@@ -146,6 +149,9 @@ function renderNode(node: JSONContent): string {
       return `[Audio](${src})\n\n`
     }
 
+    case 'blockMath':
+      return `$$\n${(node.attrs?.latex as string | null) ?? ''}\n$$\n\n`
+
     case 'table':
       return renderTable(node)
 
@@ -205,7 +211,8 @@ function renderTable(table: JSONContent): string {
  *
  * Handles: paragraph, heading (h1-h3), bold, italic, strike, code inline,
  * codeBlock, blockquote, bulletList, orderedList, taskList, table,
- * horizontalRule, hardBreak, link, image, video, audio, mention.
+ * horizontalRule, hardBreak, link, image, video, audio, mention, inline and
+ * block math (as `$…$` and `$$…$$`).
  *
  * Unknown node types produce an HTML comment:
  *   `<!-- unsupported: <type> -->`

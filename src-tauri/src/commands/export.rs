@@ -4,6 +4,8 @@
 //!
 //! - `export_data` — writes a `.memlore.zip` archive (JSON format) or
 //!   plain-text zip to a caller-supplied path.
+//! - `list_markdown_export_entries` — lists what the frontend renders for the
+//!   Markdown export; carries the sync catch-up guard for that path.
 //! - `write_markdown_zip` — receives frontend-rendered Markdown strings and
 //!   writes them into a zip at `dest`.
 //!
@@ -240,28 +242,11 @@ fn export_data_to_path(
 
         // ── Collect all data ────────────────────────────────────────────────
 
-        // Unfiltered list so we can drop invisible journals (and their entries)
-        // from the export — always-exclude all vaults (decision 10).
-        let all_journals = db::list_journals_unfiltered(&conn).map_err(|e| e.to_string())?;
+        let ExportSet {
+            journals,
+            entries: visible_entries,
+        } = collect_export_set(&conn)?;
         let all_tags = db::list_tags(&conn, None).map_err(|e| e.to_string())?;
-
-        let invisible_journal_ids: std::collections::HashSet<String> = all_journals
-            .iter()
-            .filter(|journal| journal.is_invisible)
-            .map(|journal| journal.id.clone())
-            .collect();
-        // journals.json / journal_count must not leak invisible journals.
-        let journals: Vec<_> = all_journals
-            .into_iter()
-            .filter(|journal| !journal.is_invisible)
-            .collect();
-        let visible_entries: Vec<_> = db::list_all_entries(&conn)
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .filter(|entry| {
-                !entry.is_invisible && !invisible_journal_ids.contains(&entry.journal_id)
-            })
-            .collect();
 
         // Filter entries by scope.
         // TODO(perf): Journal and DateRange variants fetch all entries then filter in Rust.
@@ -617,6 +602,97 @@ pub fn export_data(
     )
 }
 
+// ─── Which entries an export contains ────────────────────────────────────────
+/// The journals and entries every user-facing export format may contain.
+struct ExportSet {
+    journals: Vec<db::Journal>,
+    entries: Vec<db::Entry>,
+}
+
+/// The entry list of every export format: every live entry, locked ones
+/// included, except invisible entries and entries of invisible journals (all
+/// vaults, whether or not one is open). Trashed entries are left out.
+fn collect_export_set(conn: &rusqlite::Connection) -> Result<ExportSet, String> {
+    // Unfiltered list so we can drop invisible journals (and their entries)
+    // from the export — always-exclude all vaults (decision 10).
+    let all_journals = db::list_journals_unfiltered(conn).map_err(|e| e.to_string())?;
+    let invisible_journal_ids: std::collections::HashSet<String> = all_journals
+        .iter()
+        .filter(|journal| journal.is_invisible)
+        .map(|journal| journal.id.clone())
+        .collect();
+    // journals.json / journal_count must not leak invisible journals.
+    let journals = all_journals
+        .into_iter()
+        .filter(|journal| !journal.is_invisible)
+        .collect();
+    let entries = db::list_all_entries(conn)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|entry| !entry.is_invisible && !invisible_journal_ids.contains(&entry.journal_id))
+        .collect();
+    Ok(ExportSet { journals, entries })
+}
+
+/// What the frontend needs, besides the Yjs document, to render one entry as
+/// Markdown.
+#[derive(Debug, Serialize)]
+pub struct MarkdownExportEntry {
+    /// `content_text` is always `None` here: the frontend renders the Yjs
+    /// document, so sending the text too would double the IPC payload.
+    pub entry: db::Entry,
+    pub journal: Option<String>,
+    pub tags: Vec<String>,
+    /// `[media id, original file name]` pairs.
+    pub media: Vec<(String, String)>,
+}
+
+fn collect_markdown_export_entries(
+    conn: &rusqlite::Connection,
+) -> Result<Vec<MarkdownExportEntry>, String> {
+    let ExportSet { journals, entries } = collect_export_set(conn)?;
+    let journal_names: std::collections::HashMap<String, String> =
+        journals.into_iter().map(|j| (j.id, j.name)).collect();
+    entries
+        .into_iter()
+        .map(|mut entry| {
+            entry.content_text = None;
+            let tags = db::get_tags_for_entry(conn, &entry.id)
+                .map_err(|e| format!("get_tags_for_entry {}: {e}", entry.id))?;
+            let media = db::get_media_for_entry(conn, &entry.id)
+                .map_err(|e| format!("get_media_for_entry {}: {e}", entry.id))?;
+            Ok(MarkdownExportEntry {
+                journal: journal_names.get(&entry.journal_id).cloned(),
+                tags: tags.into_iter().map(|t| t.name).collect(),
+                media: media.into_iter().map(|m| (m.id, m.file_name)).collect(),
+                entry,
+            })
+        })
+        .collect()
+}
+
+/// List the entries of a Markdown export: the same set as the other formats,
+/// behind the same catch-up guard and unlock gate as `export_data`. The
+/// frontend renders each one and passes the files to `write_markdown_zip`.
+#[tauri::command(async)]
+pub fn list_markdown_export_entries(
+    state: State<'_, AppState>,
+    key_state: State<'_, EncryptionKeyState>,
+) -> Result<Vec<MarkdownExportEntry>, String> {
+    list_markdown_export_entries_inner(&state, &key_state)
+}
+
+fn list_markdown_export_entries_inner(
+    state: &AppState,
+    key_state: &EncryptionKeyState,
+) -> Result<Vec<MarkdownExportEntry>, String> {
+    key_state.with_key(|_key| {
+        let conn = state.lock()?;
+        ensure_export_sync_catchup_complete(&conn)?;
+        collect_markdown_export_entries(&conn)
+    })
+}
+
 /// Receives frontend-rendered Markdown content and packages it into a zip.
 ///
 /// `entries` is an array of `[filename, markdown_content]` pairs.
@@ -628,7 +704,7 @@ pub fn export_data(
 /// cause a visible UI freeze during `JSON.stringify` on the frontend.
 /// TODO: stream entries in batches or move Markdown rendering to Rust to
 /// eliminate the IPC bottleneck (follow-up, post-Phase 5 MVP).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn write_markdown_zip(
     app: AppHandle,
     dest: String,
@@ -651,8 +727,10 @@ pub fn write_markdown_zip(
 
     match result {
         Ok(count) => {
-            std::fs::rename(&tmp_path, &dest_path)
-                .map_err(|e| format!("Failed to finalize markdown zip: {e}"))?;
+            std::fs::rename(&tmp_path, &dest_path).map_err(|e| {
+                let _ = std::fs::remove_file(&tmp_path);
+                format!("Failed to finalize markdown zip: {e}")
+            })?;
             Ok(count)
         }
         Err(e) => {
@@ -1316,6 +1394,100 @@ mod tests {
         archive.by_index(0).unwrap().read_to_end(&mut buf).unwrap();
         let content = String::from_utf8(buf).unwrap();
         assert!(content.contains("Plain Title"), "title in txt");
+    }
+
+    // ── Markdown export lists exactly the plain-text entry set ───────────────
+    #[test]
+    fn markdown_export_lists_exactly_the_plain_text_entries() {
+        let state = make_state();
+        let ks = make_key_state();
+        let jid = journal_id(&state);
+        let (locked_id, locked_journal_entry_id, plain_id) = {
+            let conn = state.lock().unwrap();
+            let locked_jid = crate::db::create_journal(&conn, "Locked", None).unwrap().id;
+            let invisible_jid = crate::db::create_journal(&conn, "Invisible", None)
+                .unwrap()
+                .id;
+            let add = |journal_id: &str, title: &str| {
+                crate::db::create_entry(
+                    &conn,
+                    crate::db::CreateEntryParams {
+                        journal_id,
+                        title: Some(title),
+                        content_text: Some("body"),
+                        preview_text: None,
+                        entry_date: 1_700_000_000,
+                    },
+                )
+                .unwrap()
+                .id
+            };
+            let plain = add(&jid, "Plain");
+            let locked = add(&jid, "Locked entry");
+            let in_locked_journal = add(&locked_jid, "In locked journal");
+            let invisible = add(&jid, "Invisible entry");
+            add(&invisible_jid, "In invisible journal");
+            let trashed = add(&jid, "Trashed");
+            crate::db::set_entry_locked(&conn, &locked, true).unwrap();
+            crate::db::set_journal_locked(&conn, &locked_jid, true).unwrap();
+            crate::db::set_entry_invisible(&conn, &invisible, true, Some("test-vault")).unwrap();
+            crate::db::set_journal_invisible(&conn, &invisible_jid, true, Some("test-vault"))
+                .unwrap();
+            crate::db::trash_entry(&conn, &trashed, 1_700_000_100).unwrap();
+            (locked, in_locked_journal, plain)
+        };
+
+        let dest_dir = tempfile::tempdir().expect("tempdir");
+        let dest = dest_dir.path().join("export.zip");
+        super::export_data_inner(
+            None,
+            &state,
+            &ks,
+            dest.to_string_lossy().to_string(),
+            super::ExportFormat::PlainText,
+            super::ExportScope::All,
+        )
+        .expect("plain-text export should succeed");
+        let archive = zip::ZipArchive::new(std::fs::File::open(&dest).unwrap()).unwrap();
+        let mut plain_text_ids: Vec<String> = archive
+            .file_names()
+            .map(|name| name.trim_end_matches(".txt").to_string())
+            .collect();
+        plain_text_ids.sort();
+
+        let mut markdown_ids: Vec<String> = super::list_markdown_export_entries_inner(&state, &ks)
+            .expect("markdown list should succeed")
+            .into_iter()
+            .map(|row| row.entry.id)
+            .collect();
+        markdown_ids.sort();
+
+        let mut expected = vec![plain_id, locked_id, locked_journal_entry_id];
+        expected.sort();
+        assert_eq!(markdown_ids, plain_text_ids);
+        assert_eq!(markdown_ids, expected);
+    }
+
+    #[test]
+    fn markdown_export_is_refused_while_catchup_is_incomplete_or_app_is_locked() {
+        let state = make_state();
+        let locked = EncryptionKeyState::new();
+        assert!(super::list_markdown_export_entries_inner(&state, &locked)
+            .unwrap_err()
+            .to_lowercase()
+            .contains("locked"));
+
+        {
+            let conn = state.lock().unwrap();
+            crate::db::set_sync_provider(&conn, "local").unwrap();
+            crate::db::set_sync_config_json(&conn, "{\"root_path\":\"/tmp/memlore-sync\"}")
+                .unwrap();
+            crate::db::set_sync_enabled(&conn, true).unwrap();
+            crate::db::set_sync_catchup_complete(&conn, false).unwrap();
+        }
+        let error =
+            super::list_markdown_export_entries_inner(&state, &make_key_state()).unwrap_err();
+        assert_eq!(error, "SYNC_CATCHUP_INCOMPLETE: pulled=0 total=0");
     }
 
     // ── Test 7: write_markdown_zip creates zip from entries ──────────────────
