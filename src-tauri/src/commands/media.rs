@@ -1,6 +1,3 @@
-use crate::utils::thumbnail::{
-    generate_thumbnail, supports_thumbnail, DEFAULT_JPEG_QUALITY, DEFAULT_MAX_EDGE,
-};
 use crate::{AppState, EncryptionKeyState};
 use rusqlite::Connection;
 use serde::Serialize;
@@ -17,7 +14,7 @@ pub const MEDIA_CACHE_STATS_EVENT: &str = "media-cache:stats-changed";
 // Re-export the provider factory from the sync command module.
 use crate::commands::sync::make_configured_provider;
 use crate::db::queries::LockedView;
-use crate::db::{CreateMediaParams, Media};
+use crate::db::Media;
 use crate::sync::provider::SyncProvider;
 
 pub use crate::ops::media::PickImageResult;
@@ -25,8 +22,9 @@ pub use crate::ops::media::PickImageResult;
 pub(crate) use crate::ops::media::SANITIZED_FILENAME_MAX_BYTES;
 pub(crate) use crate::ops::media::{
     delete_media_inner, is_safe_cache_filename, mime_from_ext, remove_media_files_best_effort,
-    sanitize_attachment_filename, save_attached_file_to_media_dir,
-    update_media_insertion_mode_impl, validate_cloud_path,
+    resolve_compression_mode, resolve_video_compression_mode, sanitize_attachment_filename,
+    save_attached_file_to_media_dir, save_media_to_media_dir, update_media_insertion_mode_impl,
+    validate_cloud_path, validate_insertion_mode,
 };
 
 /// Result of a multi-clip video pick. `saved` is every clip that was written;
@@ -37,36 +35,6 @@ pub(crate) use crate::ops::media::{
 pub struct PickVideosResult {
     pub saved: Vec<PickImageResult>,
     pub rejected: Vec<String>,
-}
-
-/// Generate a JPEG thumbnail beside the original image and return its path.
-///
-/// Returns `Ok(None)` if the MIME type doesn't support thumbnails (e.g., SVG)
-/// or if generation fails — the caller treats missing thumbnails as non-fatal
-/// per the chunk-6b rollback spec ("thumbnail failure falls back to full media").
-fn generate_thumbnail_beside(
-    media_dir: &Path,
-    media_uuid: &str,
-    mime_type: &str,
-    source_bytes: &[u8],
-) -> Option<PathBuf> {
-    if !supports_thumbnail(mime_type) {
-        return None;
-    }
-    let thumb_bytes = match generate_thumbnail(source_bytes, DEFAULT_MAX_EDGE, DEFAULT_JPEG_QUALITY)
-    {
-        Ok(b) => b,
-        Err(e) => {
-            log::warn!("thumbnail generation failed for {media_uuid}: {e}");
-            return None;
-        }
-    };
-    let thumb_path = media_dir.join(format!("{media_uuid}.thumb.jpg"));
-    if let Err(e) = std::fs::write(&thumb_path, &thumb_bytes) {
-        log::warn!("write thumbnail for {media_uuid}: {e}");
-        return None;
-    }
-    Some(thumb_path)
 }
 
 /// Maximum number of photos a single PHPicker invocation will accept.
@@ -80,234 +48,6 @@ pub const MAX_PHOTO_SELECTION: usize = 20;
 /// resident-memory ceiling. 5 × 100 MB (default) = 500 MB peak, safe on an
 /// 8 GB Mac.
 pub const MAX_VIDEO_SELECTION: usize = 5;
-
-/// Read the user's media-compression preference from the settings table
-/// and decode it into a `CompressionMode`. Missing or malformed settings
-/// fall back to `Standard` — that's the value the Settings UI ships with
-/// by default, and it gives sensible savings for typical phone photos.
-pub(crate) fn resolve_compression_mode(
-    conn: &Connection,
-) -> crate::utils::image_compression::CompressionMode {
-    let mode_str = crate::db::get_setting(conn, "media_compression_mode")
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let edge = crate::db::get_setting(conn, "media_compression_max_edge")
-        .ok()
-        .flatten()
-        .and_then(|s| s.parse::<u32>().ok());
-    let quality = crate::db::get_setting(conn, "media_compression_quality")
-        .ok()
-        .flatten()
-        .and_then(|s| s.parse::<u8>().ok());
-    crate::utils::image_compression::CompressionMode::from_settings(&mode_str, edge, quality)
-}
-
-/// Read the configured per-file upload size limits (in bytes) from the
-/// settings table. Mirrors how `resolve_compression_mode` reads the
-/// compression settings. Both getters return `i64::MAX` for the `-1`
-/// "unlimited" sentinel, so callers can treat `i64::MAX` as "no cap" and
-/// compare byte lengths (`i64`) directly against the limit without special
-/// cases.
-///
-/// Falls back to the queries-layer defaults on any read/parse error so a
-/// broken settings row never blocks all imports.
-fn resolve_upload_limits(conn: &Connection) -> (i64, i64) {
-    let photo = crate::db::queries::get_media_max_photo_upload_bytes(conn).unwrap_or_else(|e| {
-        log::warn!("read media_max_photo_upload_bytes, using default: {e}");
-        crate::db::queries::DEFAULT_MEDIA_MAX_PHOTO_UPLOAD_BYTES
-    });
-    let video = crate::db::queries::get_media_max_video_upload_bytes(conn).unwrap_or_else(|e| {
-        log::warn!("read media_max_video_upload_bytes, using default: {e}");
-        crate::db::queries::DEFAULT_MEDIA_MAX_VIDEO_UPLOAD_BYTES
-    });
-    (photo, video)
-}
-
-/// Validate that `mode` is either `"inline"` or `"attached"`.
-/// Returns `Ok(())` or an `Err` string suitable for a Tauri command result.
-pub(crate) fn validate_insertion_mode(mode: &str) -> Result<(), String> {
-    if mode == "inline" || mode == "attached" {
-        Ok(())
-    } else {
-        Err(format!(
-            "insertion_mode must be 'inline' or 'attached', got '{mode}'"
-        ))
-    }
-}
-
-/// Copy raw media bytes into the media directory, generate a thumbnail when
-/// the MIME supports one, and insert a `media` row. Shared by `pick_image`,
-/// `pick_video`, and the clipboard-paste command so every ingest path goes
-/// through the same sync/encryption plumbing.
-///
-/// EXIF extraction and thumbnail generation are guarded by the MIME top-level
-/// — video bytes skip both without incurring a spurious decode attempt.
-///
-/// Atomicity: if the `media` row insert fails after the file has been
-/// written, the freshly-written file is removed (best-effort) so the media
-/// directory never accumulates orphans with no referencing DB row.
-///
-/// Pure over (conn, fs) — no Tauri state; testable directly with an
-/// in-memory DB and a temp dir.
-pub(crate) fn save_media_to_media_dir(
-    conn: &Connection,
-    media_dir: &Path,
-    entry_id: &str,
-    bytes: &[u8],
-    extension: &str,
-    insertion_mode: &str,
-) -> Result<PickImageResult, String> {
-    // Refuse before compressing or writing anything: a trashed entry is read-only.
-    crate::db::require_live_entry(conn, entry_id).map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(media_dir).map_err(|e| e.to_string())?;
-
-    let ext_input = extension.to_lowercase();
-    let mime_input = mime_from_ext(&ext_input);
-
-    // Optional image compression — controlled by settings keys, defaults
-    // to Standard preset. Pass-through unchanged for video, audio, SVG,
-    // HEIC, or any non-image MIME; pass-through for already-small JPEGs.
-    //
-    // For images we run the escalation ladder via `compress_to_fit` so the
-    // configured photo upload limit is enforced AFTER compression, not
-    // before: a 12 MB phone JPEG recompressed to 1.5 MB must be accepted
-    // even though the raw source is over the limit. Only when no ladder
-    // rung fits (or the format is incompressible AND over the limit) do we
-    // abort this file's import, surfacing the actual byte size + configured
-    // limit so the frontend can show a meaningful message.
-    let mode = resolve_compression_mode(conn);
-    let (photo_limit, _video_limit) = resolve_upload_limits(conn);
-    let (effective_bytes, effective_mime, ext) = if mime_input.starts_with("image/") {
-        let outcome = crate::utils::image_compression::compress_to_fit(
-            bytes,
-            mime_input,
-            &ext_input,
-            mode,
-            photo_limit,
-        )
-        .map_err(|e| match e {
-            crate::utils::image_compression::CompressToFitError::StillTooLarge {
-                final_bytes,
-                limit_bytes,
-            } => format!(
-                "IMAGE_TOO_LARGE:{final_bytes}:{limit_bytes}:image could not be compressed under the configured limit ({} bytes final, {} bytes limit)",
-                final_bytes, limit_bytes
-            ),
-            crate::utils::image_compression::CompressToFitError::Incompressible {
-                bytes: b,
-                limit_bytes,
-            } => format!(
-                "IMAGE_TOO_LARGE:{b}:{limit_bytes}:format cannot be compressed ({} bytes, {} bytes limit)",
-                b, limit_bytes
-            ),
-        })?;
-        (outcome.bytes, outcome.mime, outcome.ext)
-    } else {
-        (bytes.to_vec(), mime_input.to_string(), ext_input.clone())
-    };
-    let bytes: &[u8] = &effective_bytes;
-    let mime_type: &str = &effective_mime;
-    let is_image = mime_type.starts_with("image/");
-
-    let media_uuid = uuid::Uuid::new_v4().to_string();
-    let dest_name = format!("{media_uuid}.{ext}");
-    let dest_path = media_dir.join(&dest_name);
-
-    std::fs::write(&dest_path, bytes).map_err(|e| e.to_string())?;
-
-    let file_size = dest_path.metadata().map(|m| m.len() as i64).unwrap_or(0);
-    let local_path = dest_path.to_string_lossy().into_owned();
-
-    // Only images carry meaningful EXIF — skip the decode attempt for video.
-    let exif = if is_image {
-        crate::utils::exif::extract_exif(&dest_path).ok()
-    } else {
-        None
-    };
-
-    // Read intrinsic pixel dimensions for the skeleton aspect-ratio. Two
-    // sources, tried in order:
-    //   1) EXIF `PixelXDimension`/`PixelYDimension` — works for HEIC (the
-    //      iPhone Photo Library default), which `image` crate cannot decode
-    //      without the `heif` feature flag. kamadak-exif sniffs HEIF
-    //      containers so we already have a working reader.
-    //   2) `image::ImageReader::into_dimensions()` — header-only parse, used
-    //      as fallback for PNG/WebP/etc. that don't carry EXIF.
-    // Best-effort: video/audio/SVG and any decode failure leave `None`.
-    let (width, height): (Option<i64>, Option<i64>) = if is_image {
-        let from_exif = exif.as_ref().and_then(|e| match (e.width, e.height) {
-            (Some(w), Some(h)) if w > 0 && h > 0 => Some((w as i64, h as i64)),
-            _ => None,
-        });
-        let dims = from_exif.or_else(|| {
-            image::ImageReader::new(std::io::Cursor::new(bytes))
-                .with_guessed_format()
-                .ok()
-                .and_then(|r| r.into_dimensions().ok())
-                .map(|(w, h)| (w as i64, h as i64))
-        });
-        match dims {
-            Some((w, h)) => (Some(w), Some(h)),
-            None => (None, None),
-        }
-    } else {
-        (None, None)
-    };
-
-    let media = match crate::db::create_media(
-        conn,
-        CreateMediaParams {
-            entry_id,
-            file_name: &dest_name,
-            file_type: mime_type,
-            storage_path: &local_path,
-            file_size: Some(file_size),
-            sort_order: 0,
-            insertion_mode,
-            exif_date: exif.as_ref().and_then(|e| e.date),
-            exif_latitude: exif.as_ref().and_then(|e| e.latitude),
-            exif_longitude: exif.as_ref().and_then(|e| e.longitude),
-            width,
-            height,
-        },
-    ) {
-        Ok(m) => m,
-        Err(e) => {
-            // Best-effort cleanup: the file was written above but the DB row
-            // failed, so nothing references it. Never leak orphans on insert
-            // failure — a delete error here is logged but does not mask the
-            // DB error we propagate to the caller. Mirrors the cleanup already
-            // applied by `save_attached_file_to_media_dir`.
-            if let Err(remove_err) = std::fs::remove_file(&dest_path) {
-                log::warn!("failed to remove orphaned media file {dest_name}: {remove_err}");
-            }
-            return Err(e.to_string());
-        }
-    };
-
-    // Thumbnail generation is best-effort and only runs for images (in-process
-    // `image` crate). Videos do not get a thumbnail — the frontend renders
-    // them via `<video preload="metadata">` (browser fetches frame 0) or a
-    // placeholder icon for cloud-only items.
-    if is_image {
-        if let Some(thumb_path) =
-            generate_thumbnail_beside(media_dir, &media_uuid, mime_type, bytes)
-        {
-            let thumb_str = thumb_path.to_string_lossy().into_owned();
-            if let Err(e) =
-                crate::db::update_media_thumbnail_path(conn, &media.id, Some(&thumb_str))
-            {
-                log::warn!("store thumbnail_path for {}: {e}", media.id);
-            }
-        }
-    }
-
-    Ok(PickImageResult {
-        media_id: media.id,
-        local_path,
-    })
-}
 
 /// Opens a native file picker, copies the selected image to the app's media
 /// directory, inserts a `media` row (upload_status = 'pending'), and returns
@@ -572,14 +312,14 @@ async fn pick_from_pictures_folder(
     filter_name: &str,
     extensions: &[&str],
     max: usize,
-) -> Vec<(String, PathBuf)> {
+) -> Vec<(String, std::path::PathBuf)> {
     let mut dialog = rfd::AsyncFileDialog::new()
         .set_title(title)
         .add_filter(filter_name, extensions);
     if let Ok(dir) = app.path().picture_dir().or_else(|_| app.path().home_dir()) {
         dialog = dialog.set_directory(dir);
     }
-    let mut picked: Vec<(String, PathBuf)> = dialog
+    let mut picked: Vec<(String, std::path::PathBuf)> = dialog
         .pick_files()
         .await
         .unwrap_or_default()
@@ -694,23 +434,6 @@ async fn generate_video_thumbnail_best_effort(
     if let Err(e) = crate::db::update_media_thumbnail_path(&conn, &media_id, Some(&thumb_str)) {
         log::warn!("store video thumbnail_path for {media_id}: {e}");
     }
-}
-
-/// Read the user's video-compression preference from the settings table and
-/// decode it into a `VideoCompressionMode`. Mirrors `resolve_compression_mode`
-/// for the image path. Missing or malformed settings fall back to `Standard`.
-pub(crate) fn resolve_video_compression_mode(
-    conn: &Connection,
-) -> crate::utils::video_compression::VideoCompressionMode {
-    let mode_str = crate::db::get_setting(conn, "video_compression_mode")
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let edge = crate::db::get_setting(conn, "video_compression_max_edge")
-        .ok()
-        .flatten()
-        .and_then(|s| s.parse::<u32>().ok());
-    crate::utils::video_compression::VideoCompressionMode::from_settings(&mode_str, edge)
 }
 
 /// Opportunistically transcode the video at `src` to a smaller H.264/AAC `.mp4`
@@ -3104,8 +2827,6 @@ mod tests {
         );
     }
 
-    // ── save_media_to_media_dir tests ────────────────────────────────────────
-
     /// Build an in-memory PNG for ingestion tests.
     fn test_png_bytes(w: u32, h: u32) -> Vec<u8> {
         use image::{ImageBuffer, ImageFormat, Rgb};
@@ -3116,121 +2837,6 @@ mod tests {
             .write_to(&mut std::io::Cursor::new(&mut out), ImageFormat::Png)
             .unwrap();
         out
-    }
-
-    #[test]
-    fn save_image_writes_file_inserts_media_and_generates_thumbnail() {
-        let conn = setup_db();
-        let dir = TempDir::new().unwrap();
-        let jid = crate::db::create_journal(&conn, "J", None).unwrap().id;
-        let eid = crate::db::create_entry(
-            &conn,
-            crate::db::CreateEntryParams {
-                journal_id: &jid,
-                title: None,
-                content_text: None,
-                preview_text: None,
-                entry_date: 1_000_000,
-            },
-        )
-        .unwrap()
-        .id;
-
-        let png = test_png_bytes(800, 600);
-        let result = save_media_to_media_dir(&conn, dir.path(), &eid, &png, "png", "inline")
-            .expect("save ok");
-
-        // Media row exists.
-        let media = crate::db::get_media(&conn, &result.media_id)
-            .unwrap()
-            .expect("media row");
-        assert_eq!(media.file_type, "image/png");
-        assert!(Path::new(&media.storage_path).exists(), "original written");
-        assert!(media.thumbnail_path.is_some(), "thumbnail path recorded");
-
-        // Thumbnail file exists and is a JPEG of reduced size.
-        let thumb_path = media.thumbnail_path.unwrap();
-        let thumb_bytes = std::fs::read(&thumb_path).unwrap();
-        assert_eq!(&thumb_bytes[..3], &[0xFF, 0xD8, 0xFF], "JPEG magic bytes");
-        let decoded = image::load_from_memory(&thumb_bytes).unwrap();
-        assert!(
-            decoded.width() <= 512 && decoded.height() <= 512,
-            "thumbnail fits within max edge"
-        );
-    }
-
-    #[test]
-    fn save_image_does_not_fail_when_bytes_are_not_an_image() {
-        // Thumbnail generation is best-effort — invalid image bytes should
-        // still succeed the insert (just without a thumbnail).
-        let conn = setup_db();
-        let dir = TempDir::new().unwrap();
-        let jid = crate::db::create_journal(&conn, "J", None).unwrap().id;
-        let eid = crate::db::create_entry(
-            &conn,
-            crate::db::CreateEntryParams {
-                journal_id: &jid,
-                title: None,
-                content_text: None,
-                preview_text: None,
-                entry_date: 1_000_000,
-            },
-        )
-        .unwrap()
-        .id;
-
-        let garbage = b"not an image".to_vec();
-        let result = save_media_to_media_dir(&conn, dir.path(), &eid, &garbage, "png", "inline");
-        assert!(result.is_ok(), "insert must not block on thumb failure");
-        let media = crate::db::get_media(&conn, &result.unwrap().media_id)
-            .unwrap()
-            .unwrap();
-        assert!(media.thumbnail_path.is_none());
-    }
-
-    #[test]
-    fn save_image_populates_exif_date_when_present() {
-        // Uses tests/fixtures/with_exif_date.jpg — a minimal JPEG whose APP1
-        // segment contains DateTimeOriginal = "2023:06:15 10:30:00" (UTC).
-        // Expected timestamp: parse_exif_datetime("2023:06:15 10:30:00").
-        let conn = setup_db();
-        let dir = TempDir::new().unwrap();
-        let jid = crate::db::create_journal(&conn, "J", None).unwrap().id;
-        let eid = crate::db::create_entry(
-            &conn,
-            crate::db::CreateEntryParams {
-                journal_id: &jid,
-                title: None,
-                content_text: None,
-                preview_text: None,
-                entry_date: 1_000_000,
-            },
-        )
-        .unwrap()
-        .id;
-
-        // Load the fixture JPEG that has EXIF DateTimeOriginal embedded.
-        let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/with_exif_date.jpg");
-        let jpeg_bytes = std::fs::read(&fixture_path)
-            .unwrap_or_else(|e| panic!("fixture not found at {fixture_path:?}: {e}"));
-
-        let result = save_media_to_media_dir(&conn, dir.path(), &eid, &jpeg_bytes, "jpg", "inline")
-            .expect("save ok");
-        let media = crate::db::get_media(&conn, &result.media_id)
-            .unwrap()
-            .expect("media row");
-
-        // The fixture encodes "2023:06:15 10:30:00" as DateTimeOriginal.
-        // parse_exif_datetime treats it as UTC → should be a timestamp in 2023.
-        assert!(
-            media.exif_date.is_some(),
-            "exif_date must be populated from fixture EXIF"
-        );
-        let ts = media.exif_date.unwrap();
-        // 2023-06-15 00:00:00 UTC = 1_686_787_200; 10:30:00 UTC = 1_686_787_200 + 37_800
-        assert!(ts > 1_686_000_000, "timestamp should be in 2023: {ts}");
-        assert!(ts < 1_720_000_000, "timestamp should be before 2024: {ts}");
     }
 
     #[test]
@@ -3253,41 +2859,6 @@ mod tests {
         assert_eq!(mime_from_ext("mov"), "video/quicktime");
         assert_eq!(mime_from_ext("webm"), "video/webm");
         assert_eq!(mime_from_ext("m4v"), "video/x-m4v");
-    }
-
-    #[test]
-    fn save_video_writes_file_and_inserts_media_row_with_video_mime() {
-        let conn = setup_db();
-        let dir = TempDir::new().unwrap();
-        let jid = crate::db::create_journal(&conn, "J", None).unwrap().id;
-        let eid = crate::db::create_entry(
-            &conn,
-            crate::db::CreateEntryParams {
-                journal_id: &jid,
-                title: None,
-                content_text: None,
-                preview_text: None,
-                entry_date: 1_000_000,
-            },
-        )
-        .unwrap()
-        .id;
-
-        // Fake MP4 bytes — `save_media_to_media_dir` doesn't decode, it just
-        // writes + inserts, so any byte payload exercises the video branch.
-        let fake_mp4 = b"\x00\x00\x00\x18ftypmp42fake video bytes".to_vec();
-        let result = save_media_to_media_dir(&conn, dir.path(), &eid, &fake_mp4, "mp4", "inline")
-            .expect("save ok");
-
-        let media = crate::db::get_media(&conn, &result.media_id)
-            .unwrap()
-            .expect("media row");
-        assert_eq!(media.file_type, "video/mp4");
-        assert!(
-            Path::new(&media.storage_path).exists(),
-            "video file written"
-        );
-        assert_eq!(std::fs::read(&media.storage_path).unwrap(), fake_mp4);
     }
 
     #[tokio::test]
@@ -3442,44 +3013,6 @@ mod tests {
         .unwrap()
         .id;
         (conn, eid)
-    }
-
-    #[test]
-    fn pick_image_with_attached_mode() {
-        // save_media_to_media_dir with insertion_mode = "attached" → row has attached.
-        let (conn, eid) = setup_with_entry();
-        let dir = TempDir::new().unwrap();
-        let result =
-            save_media_to_media_dir(&conn, dir.path(), &eid, b"fake bytes", "png", "attached")
-                .expect("save ok");
-        let media = crate::db::get_media(&conn, &result.media_id)
-            .unwrap()
-            .expect("media row");
-        assert_eq!(media.insertion_mode, "attached");
-    }
-
-    #[test]
-    fn save_pasted_image_defaults_to_inline() {
-        // save_media_to_media_dir with insertion_mode = "inline" → row has inline.
-        let (conn, eid) = setup_with_entry();
-        let dir = TempDir::new().unwrap();
-        let result =
-            save_media_to_media_dir(&conn, dir.path(), &eid, b"fake bytes", "png", "inline")
-                .expect("save ok");
-        let media = crate::db::get_media(&conn, &result.media_id)
-            .unwrap()
-            .expect("media row");
-        assert_eq!(media.insertion_mode, "inline");
-    }
-
-    #[test]
-    fn insertion_mode_invalid_value_returns_error() {
-        // validate_insertion_mode("invalid") → Err
-        let result = validate_insertion_mode("invalid");
-        assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .contains("insertion_mode must be 'inline' or 'attached'"));
     }
 
     #[test]
@@ -3828,20 +3361,6 @@ mod tests {
         .unwrap_or(0)
     }
 
-    /// Helper: build a JPEG large enough to be a realistic "phone photo" —
-    /// used by the recompress-and-accept test so the source is comfortably
-    /// over a tight limit but the ladder can squeeze it under.
-    fn test_large_jpeg_bytes(w: u32, h: u32) -> Vec<u8> {
-        use image::{ImageBuffer, ImageFormat, Rgb};
-        let img: ImageBuffer<Rgb<u8>, Vec<u8>> =
-            ImageBuffer::from_fn(w, h, |x, y| Rgb([(x % 256) as u8, (y % 256) as u8, 128]));
-        let mut out = Vec::new();
-        image::DynamicImage::ImageRgb8(img)
-            .write_to(&mut std::io::Cursor::new(&mut out), ImageFormat::Jpeg)
-            .unwrap();
-        out
-    }
-
     /// Partial batch: two clips under the cap and one over it. Fitting clips
     /// are saved; the oversized filename is reported in `rejected` so the
     /// frontend can explain why fewer videos landed.
@@ -3896,78 +3415,6 @@ mod tests {
             format!("VIDEO_TOO_LARGE:big-a.mp4:{}", limit / (1024 * 1024))
         );
         assert_eq!(media_count(&conn, &eid), 0);
-    }
-
-    /// Scenario 2 (photo recompressed + accepted): a large JPEG that is over
-    /// the configured photo limit in raw form but fits once the escalation
-    /// ladder runs must be accepted, with a media row inserted and the file
-    /// written to the media dir. This is the core value of running the ladder
-    /// BEFORE the size check.
-    #[test]
-    fn over_limit_photo_recompressed_and_accepted() {
-        let conn = setup_db();
-        let dir = TempDir::new().unwrap();
-        let eid = make_entry(&conn);
-
-        // Build a big JPEG and measure its raw size, then set the photo limit
-        // just below the raw size so the source is "over the limit" before
-        // compression. Standard compression (2400px, q85) on a 4000x3000
-        // synthetic image yields a much smaller JPEG, so the ladder's first
-        // attempt already fits.
-        let big = test_large_jpeg_bytes(4000, 3000);
-        let raw_len = big.len() as i64;
-        // Limit = raw - 1 byte: raw source is strictly over.
-        let limit = (raw_len - 1).max(1024 * 1024); // keep >= 1 MB floor
-        crate::db::queries::set_media_max_photo_upload_bytes(&conn, limit).unwrap();
-
-        let result = save_media_to_media_dir(&conn, dir.path(), &eid, &big, "jpg", "inline")
-            .expect("recompressed photo must be accepted");
-
-        // Media row exists + file written.
-        let media = crate::db::get_media(&conn, &result.media_id)
-            .unwrap()
-            .expect("media row");
-        assert_eq!(media.file_type, "image/jpeg");
-        assert!(Path::new(&media.storage_path).exists(), "file written");
-        // The persisted bytes must be UNDER the configured limit.
-        let persisted_len = std::fs::metadata(&media.storage_path).unwrap().len() as i64;
-        assert!(
-            persisted_len <= limit,
-            "persisted photo ({persisted_len} bytes) must be under the limit ({limit} bytes)"
-        );
-    }
-
-    /// Scenario 3 (incompressible + over-limit photo rejected): an HEIC byte
-    /// stream (which `compress_to_fit` cannot shrink) larger than the limit
-    /// must be rejected with an `IMAGE_TOO_LARGE:...:Incompressible`-style
-    /// error, no media row, no file in the media dir.
-    #[test]
-    fn incompressible_over_limit_photo_rejected() {
-        let conn = setup_db();
-        let dir = TempDir::new().unwrap();
-        let eid = make_entry(&conn);
-
-        // 1 MB floor means the smallest configurable limit is 1 MB. Make the
-        // fake HEIC 2 MB so it is clearly over.
-        crate::db::queries::set_media_max_photo_upload_bytes(&conn, 1024 * 1024).unwrap();
-        let fake_heic = vec![0xAAu8; 2 * 1024 * 1024];
-
-        let err = save_media_to_media_dir(&conn, dir.path(), &eid, &fake_heic, "heic", "inline")
-            .expect_err("incompressible over-limit HEIC must be rejected");
-        assert!(
-            err.starts_with("IMAGE_TOO_LARGE:"),
-            "expected IMAGE_TOO_LARGE error, got: {err}"
-        );
-        // No media row.
-        assert_eq!(media_count(&conn, &eid), 0, "no media row on rejection");
-        // No file written to the media dir (the dir only contains nothing
-        // or files unrelated to this import).
-        let heic_files = std::fs::read_dir(dir.path())
-            .unwrap()
-            .filter_map(Result::ok)
-            .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("heic"))
-            .count();
-        assert_eq!(heic_files, 0, "no .heic file written on rejection");
     }
 
     /// Scenario 4 (mixed batch): a batch with one fitting PNG and one
@@ -4051,37 +3498,6 @@ mod tests {
             .unwrap();
         assert_eq!(status, "pending", "the attach must reach the manifest");
         assert_eq!(version, version_before + 1, "marked pending once per batch");
-    }
-
-    /// Scenario 5 (unlimited): with the photo limit set to `-1`
-    /// (`get_media_max_photo_upload_bytes` returns `i64::MAX`), a file of
-    /// any size must be accepted — including a large JPEG that would
-    /// otherwise exceed the default 5 MB limit.
-    #[test]
-    fn unlimited_setting_accepts_any_size_photo() {
-        let conn = setup_db();
-        let dir = TempDir::new().unwrap();
-        let eid = make_entry(&conn);
-
-        // Unlimited sentinel.
-        crate::db::queries::set_media_max_photo_upload_bytes(&conn, -1).unwrap();
-        let limit = crate::db::queries::get_media_max_photo_upload_bytes(&conn).unwrap();
-        assert_eq!(
-            limit,
-            i64::MAX,
-            "unlimited sentinel must read back as i64::MAX"
-        );
-
-        // A JPEG large enough to exceed the default 5 MB cap (if the limit
-        // were the default). Synthetic 5000x4000 JPEGs land well above that.
-        let big = test_large_jpeg_bytes(5000, 4000);
-        let result = save_media_to_media_dir(&conn, dir.path(), &eid, &big, "jpg", "inline")
-            .expect("unlimited limit must accept any size");
-
-        let media = crate::db::get_media(&conn, &result.media_id)
-            .unwrap()
-            .expect("media row");
-        assert!(Path::new(&media.storage_path).exists(), "file written");
     }
 
     // ── read_media_thumbnail_bytes logic tests ───────────────────────────────
@@ -4650,69 +4066,6 @@ mod tests {
         assert!(err.contains("photo_bytes"), "got: {err}");
     }
 
-    // ── C1: save_media_to_media_dir must not leak orphan files on DB failure ──
-
-    #[test]
-    fn save_media_dir_removes_file_when_db_insert_fails() {
-        // Inject a guaranteed DB-insert failure by dropping the `media` table
-        // AFTER the schema is set up. `save_media_to_media_dir` writes the
-        // file, THEN calls `create_media`; that insert must fail and the
-        // written file must be cleaned up (no orphan). This is the cheapest
-        // reliable failure injection in this codebase — closing/locking an
-        // in-memory SQLite connection mid-call is awkward in a single thread.
-        let conn = setup_db();
-
-        // We need a real entry_id so any earlier validation would pass; the
-        // entry row itself is irrelevant once `media` is gone.
-        let jid = crate::db::create_journal(&conn, "J", None).unwrap().id;
-        let eid = crate::db::create_entry(
-            &conn,
-            crate::db::CreateEntryParams {
-                journal_id: &jid,
-                title: None,
-                content_text: None,
-                preview_text: None,
-                entry_date: 1_000_000,
-            },
-        )
-        .unwrap()
-        .id;
-
-        // Drop the table so `create_media` returns a SqliteFailure (no such
-        // table). The file write happens before the insert, so this exercises
-        // the cleanup branch.
-        conn.execute_batch("DROP TABLE media;").unwrap();
-
-        let dir = TempDir::new().unwrap();
-        // A tiny valid PNG (1x1) so compression + thumbnail paths are happy.
-        let png = [
-            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, // PNG signature
-        ];
-
-        let result = save_media_to_media_dir(&conn, dir.path(), &eid, &png, "png", "inline");
-        assert!(result.is_err(), "expected DB-insert failure, got Ok");
-
-        // The cleanup is the actual fix under test: assert NO file with a
-        // `.png` extension remains in the media dir (the UUID-prefixed dest
-        // name is random, so glob for the extension).
-        let leftover: Vec<_> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .filter_map(Result::ok)
-            .filter(|e| {
-                e.path()
-                    .extension()
-                    .and_then(|x| x.to_str())
-                    .map(|ext| ext.eq_ignore_ascii_case("png"))
-                    .unwrap_or(false)
-            })
-            .collect();
-        assert!(
-            leftover.is_empty(),
-            "orphaned media file must be removed on DB-insert failure, but found: {:?}",
-            leftover.iter().map(|e| e.path()).collect::<Vec<_>>()
-        );
-    }
-
     // ── Phase 9: Trash guard ─────────────────────────────────────────────
 
     fn trashed_msg() -> String {
@@ -4738,22 +4091,6 @@ mod tests {
             },
         )
         .unwrap()
-    }
-
-    #[test]
-    fn save_media_refuses_trashed_entry_and_writes_nothing() {
-        let (conn, eid) = setup_with_entry();
-        crate::db::trash_entry(&conn, &eid, 1_700_000_000).unwrap();
-        let dir = TempDir::new().unwrap();
-
-        let err = save_media_to_media_dir(&conn, dir.path(), &eid, b"bytes", "png", "inline")
-            .unwrap_err();
-
-        assert_eq!(err, trashed_msg());
-        assert!(crate::db::get_media_for_entry(&conn, &eid)
-            .unwrap()
-            .is_empty());
-        assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
     }
 
     #[test]

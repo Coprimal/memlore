@@ -49,6 +49,7 @@ import { registerEditorFlush } from '../../lib/editorFlush'
 import { autosaveDelay } from '../../lib/autosaveDelay'
 import { toast } from '../../lib/toast'
 import { consumeTitleFocus } from '../../lib/newEntry'
+import { titleForTemplate } from '../../lib/templateTitle'
 import { useTabStore } from '../../stores/tabStore'
 import { Editor } from '../editor/Editor'
 import { EditorFindBar } from '../editor/EditorFindBar'
@@ -1265,9 +1266,10 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
   const handleApplyTemplate = useCallback(
     (template: Template) => {
       if (!entry) return
-      handleTitleChange(template.name)
+      const newTitle = titleForTemplate(title, template, t)
+      if (newTitle) handleTitleChange(newTitle)
     },
-    [entry, handleTitleChange],
+    [entry, title, t, handleTitleChange],
   )
 
   // Cleanup timers on unmount

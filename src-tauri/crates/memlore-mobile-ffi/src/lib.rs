@@ -10,6 +10,7 @@
 //! `*_inner` vault helpers are only called from here, never exported. Error
 //! messages carry no key material.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -38,12 +39,16 @@ use zeroize::Zeroizing;
 
 use crate::drive::PendingOAuth;
 use crate::keystore::{DriveTokenStore, OsKeyStore};
+use crate::media::MediaFetches;
 use crate::sync::{MobileCredentialStore, MobileScheduler, SyncReport};
 
 pub use drive::{ConnectOutcomeFfi, DriveConnectStartFfi, DriveStatusFfi};
-pub use entries::{EntryDetailFfi, EntryPageFfi, EntryRowFfi, TrashRowFfi};
-pub use icloud::{FolderAccess, FolderPrepareFfi};
+pub use entries::{EntryDetailFfi, EntryPageFfi, EntryRowFfi, InlineMediaFfi, TrashRowFfi};
+pub use icloud::{FileReadyFfi, FolderAccess, FolderPrepareFfi};
 pub use locks::LockStateFfi;
+pub use media::{
+    EntryMediaFfi, EntryThumbFfi, MediaFileFfi, MediaIngestPolicyFfi, MediaPreviewFfi,
+};
 pub use organize::{JournalFfi, TagFfi};
 pub use search::{SearchFiltersFfi, SearchResultFfi};
 pub use sync::{SyncBlockedFfi, SyncObserver, SyncPhaseFfi, SyncStatusFfi};
@@ -55,8 +60,10 @@ mod entries;
 mod icloud;
 mod keystore;
 mod locks;
+mod media;
 mod onboard;
 mod organize;
+mod outline;
 mod search;
 mod sync;
 mod templates;
@@ -152,6 +159,12 @@ pub enum MemloreError {
     /// was written into it.
     #[error("this folder is not a Memlore sync folder")]
     NotASyncFolder,
+    /// The photo or video is over the upload cap; nothing was attached.
+    #[error("the file is larger than the limit of {limit_bytes} bytes")]
+    MediaTooLarge { limit_bytes: i64 },
+    /// The media's bytes are not on this device and cannot be fetched now.
+    #[error("this media is not available on this device right now")]
+    MediaUnavailable,
 }
 
 fn io(msg: String) -> MemloreError {
@@ -288,6 +301,11 @@ pub struct MemloreEngine {
     // this queues once settings sync brings an embed provider).
     indexer: EntryIndexer,
     lock_session: Mutex<LockSession>,
+    /// The media attached since the last unlock, which `lock()` sweeps
+    /// (`media.rs`). Memory only.
+    session_media: Mutex<HashSet<String>>,
+    /// The running media fetches, which `lock()` aborts (`media.rs`).
+    media_fetches: MediaFetches,
     /// The Drive refresh token (Keychain) and the OAuth client id. Shared
     /// with `hooks`, which persists a pending cloud session through it.
     credentials: Arc<MobileCredentialStore>,
@@ -392,6 +410,7 @@ impl MemloreEngine {
                 io(e)
             }
         })?;
+        self.prepare_media_dir();
         self.rearm_sync_on_launch();
         Ok(())
     }
@@ -413,9 +432,18 @@ impl MemloreEngine {
     ///
     /// A running sync is ended before the keys are cleared (bounded wait,
     /// see `sync.rs`), and no new one can start until they are (the sync
-    /// slot stays held), so no key copy outlives the lock. Nor does a Drive
-    /// credential in memory: the live session and an unfinished sign-in go
-    /// (after an unlock the session is rebuilt from the Keychain).
+    /// slot stays held). Unless that wait times out, no key copy of a sync
+    /// outlives the lock. Nor does a Drive credential in memory: the live
+    /// session and an unfinished sign-in go (after an unlock the session is
+    /// rebuilt from the Keychain).
+    ///
+    /// Media attached since the unlock that no saved document shows are
+    /// deleted before the keys go. Queue the editor's last save before this
+    /// call, or its new media are lost with it. Running media fetches are
+    /// aborted, without a wait for iCloud or the network, and end with
+    /// `Locked` unless they finish before the keys go. Only one that is
+    /// decrypting is waited for (local work), so once this returns no fetch
+    /// holds a key copy or writes a decrypted file (`media.rs`).
     // TODO(later): see docs/LATER.md ("Mobile M1 notes", Phase 2 review suggestions).
     pub fn lock(&self) -> Result<(), MemloreError> {
         if let Err(e) = self.lock_and_close()? {
@@ -476,6 +504,7 @@ impl MemloreEngine {
             &self.hooks,
         )
         .map_err(biometric_unlock_err)?;
+        self.prepare_media_dir();
         self.rearm_sync_on_launch();
         Ok(())
     }
@@ -653,6 +682,8 @@ impl MemloreEngine {
             hooks,
             indexer: EntryIndexer::with_stub(),
             lock_session: Mutex::new(LockSession::default()),
+            session_media: Mutex::new(HashSet::new()),
+            media_fetches: MediaFetches::default(),
             credentials,
             live_session: Mutex::new(None),
             oauth: Mutex::new(None),
@@ -681,7 +712,10 @@ impl MemloreEngine {
         self.end_lock_session();
         *self.live_session.lock().unwrap_or_else(|p| p.into_inner()) = None;
         *self.oauth.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        let session_media = self.sweep_session_media();
+        self.sweep_stale_media_files();
         self.key_state.clear_key().map_err(io)?;
+        drop(session_media);
         drop(sync_slot);
         Ok(
             boot_file::load(&boot_file::boot_path(&self.db_path)).and_then(|boot| {
@@ -992,7 +1026,7 @@ mod tests {
     }
 
     /// A created (so unlocked) vault whose os_kek lives in memory.
-    fn unlocked_engine() -> (tempfile::TempDir, Arc<MemloreEngine>) {
+    pub(crate) fn unlocked_engine() -> (tempfile::TempDir, Arc<MemloreEngine>) {
         let dir = tempfile::TempDir::new().unwrap();
         let engine = MemloreEngine::with_keystore(
             dir.path().to_string_lossy().into_owned(),
@@ -2154,6 +2188,104 @@ mod tests {
             .open_invisible_vault(VAULT_B_PASSWORD.to_string())
             .unwrap();
         assert!(lists_secret(), "removing empty vaults removed a full one");
+    }
+
+    /// The Journals tab's count is what the Entries tab lists for that
+    /// journal: locked entries only while shown (Covered or Revealed, and not
+    /// Revealed any more once the verifier is gone), invisible ones only while
+    /// their vault is open, trashed ones never. A journal the list refuses
+    /// (locked, invisible, unknown) is refused the same way.
+    #[test]
+    fn listed_entry_count_follows_the_lists_view() {
+        let (_dir, engine) = unlocked_engine();
+        let f = locked_fixture(&engine);
+        let secret = engine.create_entry("Secret".to_string(), None).unwrap();
+        engine
+            .open_invisible_vault(VAULT_A_PASSWORD.to_string())
+            .unwrap();
+        engine.set_entry_invisible(secret, true).unwrap();
+        let hidden_journal = engine.create_journal("Hidden".to_string()).unwrap().id;
+        engine
+            .create_entry("In hidden".to_string(), Some(hidden_journal.clone()))
+            .unwrap();
+        engine
+            .set_journal_invisible(hidden_journal.clone(), true)
+            .unwrap();
+        let expect = |count: u64, state: &str| {
+            assert_eq!(
+                engine.listed_entry_count(f.home.clone()).unwrap(),
+                count,
+                "{state}"
+            );
+            let listed = engine.list_entries(Some(f.home.clone()), 1).unwrap();
+            assert_eq!(listed.total, count, "{state}: the list");
+        };
+        let refusal = |journal: &str| {
+            let count = engine.listed_entry_count(journal.to_string());
+            let list = engine.list_entries(Some(journal.to_string()), 1);
+            assert_eq!(
+                format!("{:?}", count.as_ref().err()),
+                format!("{:?}", list.err()),
+                "{journal}: refused unlike the list"
+            );
+            count.err()
+        };
+
+        expect(2, "Hidden, vault open");
+        assert_eq!(
+            engine.listed_entry_count(hidden_journal.clone()).unwrap(),
+            1,
+            "vault open: the invisible journal"
+        );
+        engine.close_invisible_vault();
+        expect(1, "Hidden, vault closed");
+        assert!(matches!(
+            refusal(&hidden_journal),
+            Some(MemloreError::NotFound)
+        ));
+        assert!(matches!(
+            refusal(&f.locked_journal),
+            Some(MemloreError::NotFound)
+        ));
+
+        db::set_setting(
+            &engine.state.lock().unwrap(),
+            SHOW_EXISTENCE_SETTING,
+            "true",
+        )
+        .unwrap();
+        expect(2, "Covered");
+        assert!(matches!(
+            refusal(&hidden_journal),
+            Some(MemloreError::NotFound)
+        ));
+        assert!(matches!(
+            refusal(&f.locked_journal),
+            Some(MemloreError::SecondLockRequired)
+        ));
+
+        db::set_setting(
+            &engine.state.lock().unwrap(),
+            SHOW_EXISTENCE_SETTING,
+            "false",
+        )
+        .unwrap();
+        assert!(engine
+            .unlock_second_lock(SECOND_LOCK_PASSWORD.to_string())
+            .unwrap());
+        expect(2, "Revealed");
+        assert_eq!(
+            engine.listed_entry_count(f.locked_journal.clone()).unwrap(),
+            1,
+            "Revealed: the locked journal"
+        );
+
+        db::clear_second_lock_verifier(&engine.state.lock().unwrap()).unwrap();
+        expect(1, "no verifier");
+        assert!(matches!(
+            refusal("no-such-journal"),
+            Some(MemloreError::NotFound)
+        ));
     }
 
     /// A version is only taken of a doc with text (the birth doc is blank),

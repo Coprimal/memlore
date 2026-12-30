@@ -1,0 +1,114 @@
+import type { BottomTabBarProps } from 'expo-router/js-tabs';
+import { type SFSymbol, SymbolView } from 'expo-symbols';
+import { Text, View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+
+import { Slab } from './Slab';
+
+import { useTheme } from '@/src/hooks/useTheme';
+
+export type TabSymbols = { rest: SFSymbol; selected: SFSymbol };
+
+/**
+ * The tab bar: a panel that floats over the tabs, or stands across the bottom of
+ * the screen (`theme.tabBar.docked`). The screens run under it, down to the bottom edge:
+ * each leaves `theme.tabBarRoom` under its last row. The keyboard covers it
+ * (no tab has a field of its own: those are in sheets).
+ */
+export function TabBar(props: BottomTabBarProps & { symbols: Record<string, TabSymbols> }) {
+  const { state, descriptors, emitter, navigateToTab } = props;
+  const { theme } = useTheme();
+  const { docked } = theme.tabBar;
+  return (
+    <View
+      pointerEvents={docked ? 'auto' : 'box-none'}
+      style={[styles.root, docked && styles.rootDocked]}
+    >
+      <View pointerEvents="none" style={styles.fade} />
+      <View role="tablist" style={[styles.panel, !docked && styles.panelFloating]}>
+        {state.routes.map((route, index) => {
+          const selected = index === state.index;
+          const { options } = descriptors[route.key];
+          const label = options.title ?? route.name;
+          const symbols = props.symbols[route.name];
+          const slab = selected ? 'tab' : 'tabRest';
+          // From the live theme, as in `Slab`.
+          const color = theme.material.slab[slab].label;
+          return (
+            <Slab
+              key={route.key}
+              testID={options.tabBarButtonTestID}
+              variant={slab}
+              small
+              shape="chip"
+              accessibilityLabel={`${label}, tab, ${index + 1} of ${state.routes.length}`}
+              accessibilityState={{ selected }}
+              // The label does not grow with the text size: a long press shows it large.
+              accessibilityShowsLargeContentViewer
+              accessibilityLargeContentTitle={label}
+              onPress={() => {
+                const event = emitter.emit({
+                  type: 'tabPress',
+                  target: route.key,
+                  canPreventDefault: true,
+                });
+                if (!selected && !event.defaultPrevented) navigateToTab(route.key);
+              }}
+              onLongPress={() => emitter.emit({ type: 'tabLongPress', target: route.key })}
+              style={styles.tab}
+              faceStyle={styles.face}
+            >
+              <SymbolView
+                name={selected ? symbols.selected : symbols.rest}
+                tintColor={color}
+                size={theme.symbol.md}
+              />
+              <Text allowFontScaling={false} numberOfLines={1} style={[styles.label, { color }]}>
+                {label}
+              </Text>
+            </Slab>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create((theme, rt) => ({
+  root: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    paddingBottom: theme.tabBarBottom(rt.insets.bottom),
+    paddingHorizontal: theme.layout.gutter,
+  },
+  rootDocked: {
+    backgroundColor: theme.colors.page,
+  },
+  // The rows go out softly above and under the bar, before they show through its labels.
+  fade: {
+    ...StyleSheet.absoluteFill,
+    top: -theme.space(6),
+    experimental_backgroundImage: theme.material.fadeUp,
+  },
+  panel: {
+    flexDirection: 'row',
+    height: theme.tabBar.height,
+    padding: theme.tabBar.padding,
+  },
+  panelFloating: {
+    borderRadius: theme.shape.chip,
+    ...theme.material.tabBar,
+  },
+  tab: {
+    flex: 1,
+  },
+  face: {
+    flexDirection: 'column',
+  },
+  label: {
+    ...theme.type.tab,
+    top: theme.textDrop.sm,
+  },
+}));

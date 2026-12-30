@@ -346,7 +346,7 @@ impl memlore_engine::vault::VaultPlatformHooks for DesktopVaultHooks {
 /// leaving password unlock untouched) and the post-unlock sweeps (AI audit
 /// retention purge, trash purge, `DesktopVaultHooks::post_unlock`) live in
 /// `memlore_engine::vault::biometric::unlock_with_os_kek`. This command adds
-/// only the desktop tail: the `app:unlocked` event and the MCP start.
+/// only the desktop tail, `commands::crypto::finish_unlock`.
 ///
 /// Errors surface as user-friendly strings so the frontend can fall back to
 /// password entry without leaking low-level OSStatus codes.
@@ -360,7 +360,6 @@ pub fn unlock_with_biometric(
     if !is_os_kek_available() {
         return Err("Biometric unlock is not available on this device".to_string());
     }
-    use tauri::Emitter;
     use tauri::Manager;
 
     let data_dir = app
@@ -385,13 +384,7 @@ pub fn unlock_with_biometric(
     // than the gap itself — or a password re-prompt after biometric unlock,
     // which would destroy the UX benefit of biometrics. Acceptable risk.
 
-    // Emit `app:unlocked` so the AI lock-grace listener cancels its
-    // pending swap-to-stub timer (Phase 6 A3b-1a). Best-effort.
-    if let Err(e) = app.emit("app:unlocked", ()) {
-        log::warn!("emit app:unlocked failed (non-fatal): {e}");
-    }
-
-    crate::mcp::lifecycle::spawn_maybe_start_mcp_on_unlock(&app);
+    crate::commands::crypto::finish_unlock(&app);
     Ok(())
 }
 

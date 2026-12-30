@@ -76,14 +76,22 @@ appId: app.memlore.mobile
 - assertVisible:
     id: new-entry-button
 
-# Settings > Security: delete this phone's vault (confirm, then the password).
+# Settings, last button: delete this phone's vault (confirm, then the password).
+# The end of the screen cannot be centred (centerElement would retry close to its
+# timeout): find it, then one more swipe to the very end lifts it off the tab bar.
 - tapOn:
     id: settings-tab
 - scrollUntilVisible:
     element:
       id: delete-vault
     direction: DOWN
-    centerElement: true
+    timeout: 40000
+- swipe:
+    start: "50%,70%"
+    end: "50%,30%"
+    duration: 400
+- waitForAnimationToEnd:
+    timeout: 3000
 - tapOn:
     id: delete-vault
 - tapOn: "Delete"

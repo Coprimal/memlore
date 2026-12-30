@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
-import { Pressable, Switch, Text, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 
 import type { RelockMinutes } from '@/modules/memlore-core';
 import { ActionButton } from '@/src/components/ActionButton';
@@ -10,6 +10,12 @@ import {
   PasswordSheet,
   type PasswordSheetProps,
 } from '@/src/components/PasswordSheet';
+import { Card } from '@/src/components/ui/Card';
+import { CardSection } from '@/src/components/ui/CardSection';
+import { ClaySwitch } from '@/src/components/ui/ClaySwitch';
+import { ListRow } from '@/src/components/ui/ListRow';
+import { PillGroup } from '@/src/components/ui/PillGroup';
+import { SectionHeader } from '@/src/components/ui/SectionHeader';
 import { type LockSession, useLockSession } from '@/src/hooks/useLockSession';
 import { errorCode } from '@/src/hooks/useVault';
 import { t } from '@/src/i18n';
@@ -74,38 +80,45 @@ export function SecondLockPanel() {
 
   if (!session.loaded) {
     return (
-      <View testID="second-lock-panel" style={styles.section}>
-        <Text style={styles.sectionTitle}>{t('settings:security.tabs.second_lock')}</Text>
-        <View style={styles.placeholder} />
+      <View testID="second-lock-panel">
+        <SectionHeader title={t('settings:security.tabs.second_lock')} symbol="lock.shield.fill" />
+        <Card>
+          <View style={styles.placeholder} />
+        </Card>
       </View>
     );
   }
 
   return (
-    <View testID="second-lock-panel" style={styles.section}>
-      <Text style={styles.sectionTitle}>{t('settings:security.tabs.second_lock')}</Text>
-      <Text style={styles.body}>{t('settings:security.second_lock.description')}</Text>
-      {session.enabled ? (
-        <EnabledControls
-          session={session}
-          locking={locking}
-          onLockNow={() => void lockNow()}
-          onSheet={setSheet}
-          onChange={(action, failed) => void change(action, failed)}
-        />
-      ) : (
-        <>
-          <Text style={styles.warning}>
-            {t('settings:security.second_lock.no_recovery_warning')}
-          </Text>
-          <ActionButton
-            testID="second-lock-set"
-            label={t('settings:security.second_lock.set_button')}
-            onPress={() => setSheet('set')}
-          />
-        </>
-      )}
-      <ErrorText message={error} />
+    <View testID="second-lock-panel">
+      <SectionHeader title={t('settings:security.tabs.second_lock')} symbol="lock.shield.fill" />
+      <View style={styles.stack}>
+        <Card>
+          {session.enabled ? (
+            <EnabledControls
+              session={session}
+              locking={locking}
+              onLockNow={() => void lockNow()}
+              onSheet={setSheet}
+              onChange={(action, failed) => void change(action, failed)}
+            />
+          ) : (
+            <CardSection
+              first
+              body={t('settings:security.second_lock.description')}
+              warning={t('settings:security.second_lock.no_recovery_warning')}
+            >
+              <ActionButton
+                testID="second-lock-set"
+                variant="secondary"
+                label={t('settings:security.second_lock.set_button')}
+                onPress={() => setSheet('set')}
+              />
+            </CardSection>
+          )}
+        </Card>
+        <ErrorText message={error} />
+      </View>
       <PasswordSheet
         visible={sheet !== null}
         onClose={closeSheet}
@@ -123,90 +136,90 @@ function EnabledControls(props: {
   onChange: (action: () => Promise<void>, failed: string) => void;
 }) {
   const { session } = props;
-  const { theme } = useUnistyles();
   return (
     <>
-      {session.revealed ? (
-        <ActionButton
-          testID="second-lock-lock-now"
-          label={t('mobile.second_lock_lock_now')}
-          disabled={props.locking}
-          onPress={props.onLockNow}
-        />
-      ) : (
-        <ActionButton
-          testID="second-lock-reveal"
-          label={t('nav:sidebar.unlock_second_lock')}
-          onPress={() => props.onSheet('reveal')}
-        />
-      )}
-      <View style={styles.row}>
-        <View style={styles.rowText}>
-          <Text style={styles.rowLabel}>
-            {t('settings:security.second_lock.show_existence_title')}
-          </Text>
-          <Text style={styles.hint}>{t('settings:security.second_lock.show_existence_hint')}</Text>
-        </View>
-        <Switch
-          testID="second-lock-existence-toggle"
-          accessibilityLabel={t('settings:security.second_lock.show_existence_title')}
-          value={session.showExistence}
-          onValueChange={(next) =>
-            props.onChange(
-              () => session.setShowExistence(next),
-              t('settings:security.second_lock.visibility_failed'),
-            )
-          }
-          trackColor={{ false: theme.colors.borderStrong, true: theme.colors.accent }}
-          ios_backgroundColor={theme.colors.borderStrong}
-        />
-      </View>
-      <Text style={styles.subTitle}>{t('settings:security.second_lock.auto_lock_title')}</Text>
-      <Text style={styles.body}>{t('settings:security.second_lock.auto_lock_hint')}</Text>
-      <View style={styles.pills}>
-        {RELOCK_OPTIONS.map((minutes) => {
-          const selected = session.autoLockMinutes === minutes;
-          return (
-            <Pressable
-              key={minutes}
-              testID={`second-lock-minutes-${minutes}`}
-              accessibilityRole="button"
-              accessibilityState={{ selected }}
-              onPress={() => {
-                if (selected) return;
-                props.onChange(
-                  () => session.setAutoLockMinutes(minutes),
-                  t('settings:security.second_lock.auto_lock_failed'),
-                );
-              }}
-              style={styles.pill(selected)}
-            >
-              <Text style={styles.pillLabel(selected)}>
-                {minutes === 0
-                  ? t('settings:security.second_lock.auto_lock_never')
-                  : t('settings:security.second_lock.auto_lock_minutes', { count: minutes })}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
-      <Text style={styles.subTitle}>{t('settings:security.second_lock.password_title')}</Text>
-      <Text style={styles.body}>{t('settings:security.second_lock.password_hint')}</Text>
-      <ActionButton
-        testID="second-lock-change"
-        label={t('settings:security.second_lock.change_button')}
-        onPress={() => props.onSheet('change')}
+      <CardSection first body={t('settings:security.second_lock.description')}>
+        {session.revealed ? (
+          <ActionButton
+            testID="second-lock-lock-now"
+            variant="secondary"
+            label={t('mobile.second_lock_lock_now')}
+            disabled={props.locking}
+            onPress={props.onLockNow}
+          />
+        ) : (
+          <ActionButton
+            testID="second-lock-reveal"
+            variant="secondary"
+            label={t('nav:sidebar.unlock_second_lock')}
+            onPress={() => props.onSheet('reveal')}
+          />
+        )}
+      </CardSection>
+      <ListRow
+        label={t('settings:security.second_lock.show_existence_title')}
+        hint={t('settings:security.second_lock.show_existence_hint')}
+        trailing={
+          <ClaySwitch
+            testID="second-lock-existence-toggle"
+            accessibilityLabel={t('settings:security.second_lock.show_existence_title')}
+            value={session.showExistence}
+            onValueChange={(next) =>
+              props.onChange(
+                () => session.setShowExistence(next),
+                t('settings:security.second_lock.visibility_failed'),
+              )
+            }
+          />
+        }
       />
-      <Text style={styles.subTitle}>{t('settings:security.second_lock.disable_title')}</Text>
-      <Text style={styles.body}>{t('settings:security.second_lock.disable_hint')}</Text>
-      <Pressable
-        testID="second-lock-disable"
-        accessibilityRole="button"
-        onPress={() => props.onSheet('disable')}
-        style={styles.dangerButton}
+      <CardSection
+        afterRow
+        title={t('settings:security.second_lock.auto_lock_title')}
+        body={t('settings:security.second_lock.auto_lock_hint')}
       >
-        <Text style={styles.dangerLabel}>{t('settings:security.second_lock.disable_title')}</Text>
-      </Pressable>
+        <PillGroup
+          options={RELOCK_OPTIONS.map((minutes) => ({
+            value: minutes,
+            label:
+              minutes === 0
+                ? t('settings:security.second_lock.auto_lock_never')
+                : t('settings:security.second_lock.auto_lock_minutes', { count: minutes }),
+            testID: `second-lock-minutes-${minutes}`,
+          }))}
+          selected={session.autoLockMinutes}
+          onSelect={(minutes) => {
+            if (minutes === session.autoLockMinutes) return;
+            props.onChange(
+              () => session.setAutoLockMinutes(minutes),
+              t('settings:security.second_lock.auto_lock_failed'),
+            );
+          }}
+        />
+      </CardSection>
+      <CardSection
+        title={t('settings:security.second_lock.password_title')}
+        body={t('settings:security.second_lock.password_hint')}
+      >
+        <ActionButton
+          testID="second-lock-change"
+          variant="secondary"
+          label={t('settings:security.second_lock.change_button')}
+          onPress={() => props.onSheet('change')}
+        />
+      </CardSection>
+      <CardSection
+        title={t('settings:security.second_lock.disable_title')}
+        body={t('settings:security.second_lock.disable_hint')}
+      >
+        <ActionButton
+          testID="second-lock-disable"
+          variant="caution"
+          symbol="lock.open"
+          label={t('settings:security.second_lock.disable_title')}
+          onPress={() => props.onSheet('disable')}
+        />
+      </CardSection>
     </>
   );
 }
@@ -224,8 +237,9 @@ function sheetProps(
         title: t('settings:security.second_lock.set_button'),
         description: t('settings:security.second_lock.description'),
         warning: t('settings:security.second_lock.no_recovery_warning'),
-        placeholder: t('settings:security.second_lock.new_placeholder', { count }),
-        confirmPlaceholder: t('settings:security.second_lock.confirm_placeholder'),
+        // Not the longer `new_placeholder`, which a narrow phone cuts: the title says which password.
+        placeholder: t('settings:security.second_lock.change_new_placeholder', { count }),
+        confirmPlaceholder: t('settings:security.second_lock.change_confirm_placeholder'),
         submitLabel: t('settings:security.second_lock.enable_button'),
         failedMessage: t('settings:security.second_lock.set_failed'),
         onSubmit: (password) => session.setPassword(password),
@@ -234,7 +248,7 @@ function sheetProps(
       return {
         title: t('settings:security.second_lock.change_button'),
         description: t('settings:security.second_lock.password_hint'),
-        currentPlaceholder: t('settings:security.second_lock.current_placeholder'),
+        currentPlaceholder: t('settings:security.password.current_placeholder'),
         placeholder: t('settings:security.second_lock.change_new_placeholder', { count }),
         confirmPlaceholder: t('settings:security.second_lock.change_confirm_placeholder'),
         submitLabel: t('settings:security.second_lock.update_button'),
@@ -270,90 +284,12 @@ function sheetProps(
 }
 
 const styles = StyleSheet.create((theme) => ({
-  section: {
+  // The card, then an error under it.
+  stack: {
     gap: theme.space(3),
   },
-  sectionTitle: {
-    fontSize: 17,
-    fontWeight: '600',
-    color: theme.colors.fg,
-    marginTop: theme.space(3),
-  },
-  subTitle: {
-    fontSize: 15,
-    fontWeight: '600',
-    color: theme.colors.fg,
-    marginTop: theme.space(2),
-  },
-  body: {
-    fontSize: 15,
-    color: theme.colors.fgSecondary,
-  },
-  warning: {
-    fontSize: 15,
-    color: theme.colors.warningText,
-  },
-  // The cheap stand-in until the lock state is read (same card shape as a row).
+  // The cheap stand-in until the lock state is read.
   placeholder: {
     height: theme.space(14),
-    borderWidth: 1,
-    borderRadius: theme.radii.xl,
-    borderColor: theme.colors.borderDefault,
-    backgroundColor: theme.colors.elevated,
-  },
-  // The Security panel's row shape (SecurityPanel.tsx).
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space(3),
-    paddingVertical: theme.space(3),
-    paddingHorizontal: theme.space(4),
-    borderWidth: 1,
-    borderRadius: theme.radii.xl,
-    borderColor: theme.colors.borderDefault,
-    backgroundColor: theme.colors.elevated,
-  },
-  rowText: {
-    flex: 1,
-    gap: theme.space(1),
-  },
-  rowLabel: {
-    fontSize: 17,
-    color: theme.colors.fg,
-  },
-  hint: {
-    fontSize: 13,
-    color: theme.colors.fgSecondary,
-  },
-  pills: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: theme.space(2),
-  },
-  pill: (selected: boolean) => ({
-    paddingVertical: theme.space(2),
-    paddingHorizontal: theme.space(4),
-    borderWidth: 1,
-    borderRadius: theme.radii.button,
-    borderColor: selected ? theme.colors.accent : theme.colors.borderDefault,
-    backgroundColor: selected ? theme.colors.accent : theme.colors.elevated,
-  }),
-  pillLabel: (selected: boolean) => ({
-    fontSize: 15,
-    fontWeight: selected ? '600' : '400',
-    color: selected ? theme.colors.fgInverse : theme.colors.fg,
-  }),
-  dangerButton: {
-    alignItems: 'center',
-    paddingVertical: theme.space(3),
-    borderWidth: 1,
-    borderRadius: theme.radii.button,
-    borderColor: theme.colors.dangerBorder,
-    backgroundColor: theme.colors.dangerBg,
-  },
-  dangerLabel: {
-    fontSize: 17,
-    fontWeight: '600',
-    color: theme.colors.dangerText,
   },
 }));

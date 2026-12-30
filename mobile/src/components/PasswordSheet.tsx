@@ -1,34 +1,30 @@
 import { useEffect, useState } from 'react';
-import {
-  ActivityIndicator,
-  KeyboardAvoidingView,
-  Modal,
-  Pressable,
-  ScrollView,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { Text } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 
-import { ErrorText } from '@/src/components/ErrorText';
-import { noteActivity } from '@/src/hooks/useLockSession';
+import { ActionButton } from '@/src/components/ActionButton';
+import { FormError } from '@/src/components/FormScreen';
+import { PasswordInput } from '@/src/components/PasswordInput';
+import { FormCard } from '@/src/components/ui/FormCard';
+import { NoticeBox } from '@/src/components/ui/NoticeBox';
+import { Sheet } from '@/src/components/ui/Sheet';
+import { useDelayed } from '@/src/hooks/useDelayed';
 import { errorCode } from '@/src/hooks/useVault';
 import { t } from '@/src/i18n';
+import { warning } from '@/src/lib/haptics';
 
 // Mirrors MIN_SECOND_LOCK_PASSWORD_LEN and MIN_INVISIBLE_PASSWORD_LEN in
 // memlore-engine (ops/), which still validate it. Counted in code points.
 export const MIN_LOCK_PASSWORD_LEN = 4;
 
-/** How long a call may run before its spinner shows (fast calls never flash it). */
-const SPINNER_DELAY_MS = 150;
-
 export type PasswordSheetProps = {
   visible: boolean;
   title: string;
   description?: string;
-  /** Shown in the danger colour, e.g. what a disable clears. */
+  /** What to know first, in a notice: no recovery, what a disable clears. */
   warning?: string;
+  /** What it does cannot be undone: the notice and the button are red. */
+  destructive?: boolean;
   /** The main field: the password, or the new one when `currentPlaceholder` is set. */
   placeholder: string;
   /** Adds a first field for the current password (a change flow). */
@@ -44,10 +40,10 @@ export type PasswordSheetProps = {
   onSubmit: (password: string, current: string) => Promise<boolean | void>;
   /** Shown when the call rejects with an unexpected error; default `mobile.error`. */
   failedMessage?: string;
-  /** Cancel or a successful submit (no swipe down: `allowSwipeDismissal` stays off). */
+  /** Cancel or a successful submit; a tap beside the sheet does nothing. */
   onClose: () => void;
   /**
-   * iOS only: the sheet finished sliding away. A follow-up that hides an
+   * iOS only: the sheet is gone. A follow-up that hides an
    * outer Modal waits for this, or UIKit drops that dismissal mid-transition
    * and leaves a blank sheet on screen.
    */
@@ -55,7 +51,7 @@ export type PasswordSheetProps = {
 };
 
 /**
- * A page sheet asking for a password (second lock, invisible vault). The
+ * A sheet asking for a password (second lock, invisible vault). The
  * values live only in this component's state and are cleared when it closes;
  * they are never logged.
  *
@@ -70,7 +66,7 @@ export function PasswordSheet(props: PasswordSheetProps) {
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const spinner = useDelayed(busy, SPINNER_DELAY_MS);
+  const spinner = useDelayed(busy);
 
   // One place that forgets the values: whenever the sheet is not shown.
   useEffect(() => {
@@ -104,19 +100,24 @@ export function PasswordSheet(props: PasswordSheetProps) {
     setError(null);
     setBusy(true);
     let message: string | null = null;
+    let wrong = false;
     try {
       const ok = await props.onSubmit(password, current);
-      if (ok === false) message = t('editor:second_lock_prompt.error_incorrect');
+      wrong = ok === false;
     } catch (e) {
       const code = errorCode(e);
       if (code === 'ERR_WRONG_PASSWORD') {
-        message = t('editor:second_lock_prompt.error_incorrect');
+        wrong = true;
       } else if (code === 'ERR_FORMAT') {
         message = t('settings:security.second_lock.too_short', { count: MIN_LOCK_PASSWORD_LEN });
       } else if (code !== 'ERR_LOCKED') {
         // ERR_LOCKED: the lock screen covers everything; just close.
         message = props.failedMessage ?? t('mobile.error');
       }
+    }
+    if (wrong) {
+      message = t('editor:second_lock_prompt.error_incorrect');
+      warning();
     }
     setBusy(false);
     if (message === null) {
@@ -131,175 +132,70 @@ export function PasswordSheet(props: PasswordSheetProps) {
   }
 
   return (
-    <Modal
+    <Sheet
+      testID="password-sheet"
       visible={visible}
-      animationType="slide"
-      presentationStyle="pageSheet"
-      onRequestClose={close}
-      onDismiss={props.onDismissed}
+      title={props.title}
+      left={{
+        label: t('editor:second_lock_prompt.cancel'),
+        onPress: close,
+        testID: 'password-sheet-cancel',
+        disabled: busy,
+      }}
+      spinner={spinner}
+      onClose={close}
+      onDismissed={props.onDismissed}
+      locked
+      tall
     >
-      {/* Belt and braces: harmless if the root capture already sees these touches. */}
-      <View testID="password-sheet" style={styles.sheet} onTouchStartCapture={noteActivity}>
-        <View style={styles.header}>
-          <Pressable
-            testID="password-sheet-cancel"
-            accessibilityRole="button"
-            hitSlop={8}
-            disabled={busy}
-            onPress={close}
-          >
-            <Text style={styles.cancel}>{t('editor:second_lock_prompt.cancel')}</Text>
-          </Pressable>
-          <Text style={styles.title} numberOfLines={1}>
-            {props.title}
-          </Text>
-          {spinner ? <ActivityIndicator /> : null}
-          <Pressable
-            testID="password-sheet-submit"
-            accessibilityRole="button"
-            accessibilityState={{ disabled: busy }}
-            hitSlop={8}
-            disabled={busy}
-            onPress={() => void submit()}
-            style={busy ? styles.busy : undefined}
-          >
-            <Text style={styles.submit}>{props.submitLabel}</Text>
-          </Pressable>
-        </View>
-        <KeyboardAvoidingView behavior="padding" style={styles.body}>
-          <ScrollView contentContainerStyle={styles.form} keyboardShouldPersistTaps="handled">
-            {props.description ? <Text style={styles.description}>{props.description}</Text> : null}
-            {props.warning ? <Text style={styles.warning}>{props.warning}</Text> : null}
-            {props.currentPlaceholder !== undefined ? (
-              <PasswordInput
-                testID="password-sheet-current"
-                placeholder={props.currentPlaceholder}
-                value={current}
-                onChangeText={setCurrent}
-                autoFocus
-              />
-            ) : null}
-            <PasswordInput
-              testID="password-sheet-input"
-              placeholder={props.placeholder}
-              value={password}
-              onChangeText={setPassword}
-              autoFocus={props.currentPlaceholder === undefined}
-              onSubmitEditing={
-                props.confirmPlaceholder === undefined ? () => void submit() : undefined
-              }
-            />
-            {props.confirmPlaceholder !== undefined ? (
-              <PasswordInput
-                testID="password-sheet-confirm"
-                placeholder={props.confirmPlaceholder}
-                value={confirm}
-                onChangeText={setConfirm}
-                onSubmitEditing={() => void submit()}
-              />
-            ) : null}
-            <ErrorText message={error} />
-          </ScrollView>
-        </KeyboardAvoidingView>
-      </View>
-    </Modal>
+      {props.description ? <Text style={styles.description}>{props.description}</Text> : null}
+      {props.warning ? (
+        <NoticeBox tone={props.destructive ? 'danger' : 'warning'} text={props.warning} />
+      ) : null}
+      <FormCard>
+        {props.currentPlaceholder !== undefined ? (
+          <PasswordInput
+            testID="password-sheet-current"
+            placeholder={props.currentPlaceholder}
+            value={current}
+            onChangeText={setCurrent}
+            autoFocus
+          />
+        ) : null}
+        <PasswordInput
+          testID="password-sheet-input"
+          placeholder={props.placeholder}
+          value={password}
+          onChangeText={setPassword}
+          autoFocus={props.currentPlaceholder === undefined}
+          onSubmitEditing={props.confirmPlaceholder === undefined ? () => void submit() : undefined}
+        />
+        {props.confirmPlaceholder !== undefined ? (
+          <PasswordInput
+            testID="password-sheet-confirm"
+            placeholder={props.confirmPlaceholder}
+            value={confirm}
+            onChangeText={setConfirm}
+            onSubmitEditing={() => void submit()}
+          />
+        ) : null}
+        <ActionButton
+          testID="password-sheet-submit"
+          variant={props.destructive ? 'danger' : 'primary'}
+          size="lg"
+          label={props.submitLabel}
+          disabled={busy}
+          onPress={() => void submit()}
+        />
+        <FormError message={error} />
+      </FormCard>
+    </Sheet>
   );
-}
-
-function PasswordInput(props: {
-  testID: string;
-  placeholder: string;
-  value: string;
-  onChangeText: (text: string) => void;
-  autoFocus?: boolean;
-  onSubmitEditing?: () => void;
-}) {
-  const { theme } = useUnistyles();
-  return (
-    <TextInput
-      {...props}
-      accessibilityLabel={props.placeholder}
-      style={styles.input}
-      placeholderTextColor={theme.colors.fgMuted}
-      secureTextEntry
-      autoCapitalize="none"
-      autoCorrect={false}
-      // No iCloud Keychain prompts: these passwords never go to the OS.
-      autoComplete="off"
-      textContentType="none"
-    />
-  );
-}
-
-/** `on`, but only once it has stayed true for `ms`. */
-function useDelayed(on: boolean, ms: number): boolean {
-  const [shown, setShown] = useState(false);
-  useEffect(() => {
-    if (!on) {
-      setShown(false);
-      return;
-    }
-    const timer = setTimeout(() => setShown(true), ms);
-    return () => clearTimeout(timer);
-  }, [on, ms]);
-  return on && shown;
 }
 
 const styles = StyleSheet.create((theme) => ({
-  sheet: {
-    flex: 1,
-    backgroundColor: theme.colors.panel1,
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space(3),
-    paddingVertical: theme.space(4),
-    paddingHorizontal: theme.space(4),
-  },
-  title: {
-    flex: 1,
-    textAlign: 'center',
-    fontSize: 17,
-    fontWeight: '600',
-    color: theme.colors.fg,
-  },
-  cancel: {
-    fontSize: 17,
-    color: theme.colors.accentText,
-  },
-  submit: {
-    fontSize: 17,
-    fontWeight: '600',
-    color: theme.colors.accentText,
-  },
-  busy: {
-    opacity: 0.5,
-  },
-  body: {
-    flex: 1,
-  },
-  form: {
-    gap: theme.space(3),
-    paddingHorizontal: theme.space(4),
-    paddingBottom: theme.space(6),
-  },
   description: {
-    fontSize: 15,
+    ...theme.type.label,
     color: theme.colors.fgSecondary,
-  },
-  warning: {
-    fontSize: 15,
-    color: theme.colors.dangerText,
-  },
-  input: {
-    fontSize: 17,
-    color: theme.colors.fg,
-    paddingVertical: theme.space(3),
-    paddingHorizontal: theme.space(4),
-    borderWidth: 1,
-    borderRadius: theme.radii.xl,
-    borderColor: theme.colors.borderDefault,
-    backgroundColor: theme.colors.elevated,
   },
 }));

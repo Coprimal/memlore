@@ -5,12 +5,8 @@ import { listen } from '@tauri-apps/api/event'
 import { downloadDir } from '@tauri-apps/api/path'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import { openPath } from '@tauri-apps/plugin-opener'
-import {
-  exportData,
-  getSyncStatus,
-  type ExportFormat,
-  type ExportSummary,
-} from '../../../lib/tauri'
+import { exportData, getSyncStatus, type ExportFormat } from '../../../lib/tauri'
+import { exportMarkdownZip } from '../../../lib/bulkMarkdownExport'
 import {
   parseSyncCatchupIncompleteError,
   useSyncCatchup,
@@ -65,7 +61,7 @@ export function ExportModal() {
   const [phase, setPhase] = useState<ExportPhase>('idle')
   const [progress, setProgress] = useState(0)
   const [progressLabel, setProgressLabel] = useState('')
-  const [summary, setSummary] = useState<ExportSummary | null>(null)
+  const [exportedCount, setExportedCount] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [lastExportPath, setLastExportPath] = useState<string | null>(null)
   const [syncConfigured, setSyncConfigured] = useState(false)
@@ -100,7 +96,9 @@ export function ExportModal() {
     if (phase !== 'running') return
 
     const unlisten = listen<ProgressPayload>('export:progress', (event) => {
-      setProgress(event.payload.percent)
+      // Never backwards: the Markdown path renders before the backend's own
+      // progress starts.
+      setProgress((current) => Math.max(current, event.payload.percent))
       setProgressLabel(t(`progress.${event.payload.phase}`))
     })
 
@@ -119,7 +117,7 @@ export function ExportModal() {
     setProgress(0)
     setProgressLabel(t('progress.collecting'))
     setError(null)
-    setSummary(null)
+    setExportedCount(null)
     setExportCatchupError(null)
 
     // Build the output file path.
@@ -129,19 +127,17 @@ export function ExportModal() {
     const filePath = dest.trim().replace(/\/+$/, '') + '/' + filename
 
     try {
-      let result: ExportSummary
-      if (format === 'memlore_json' || format === 'plain_text') {
-        result = await exportData(filePath, format, { kind: 'all' })
+      let count: number
+      if (format === 'markdown') {
+        count = await exportMarkdownZip(filePath, (percent) => {
+          setProgress(percent)
+          setProgressLabel(t('progress.writing'))
+        })
       } else {
-        // Markdown: export JSON first to get entries, then render each to MD.
-        // For now, export as memlore_json and report the summary.
-        // Full markdown rendering (Yjs → JSONContent → MD) is wired in the
-        // ExportModal's Markdown path once @tiptap/y-tiptap is imported in the
-        // calling hook. This stub keeps the modal functional end-to-end.
-        result = await exportData(filePath, 'memlore_json', { kind: 'all' })
+        count = (await exportData(filePath, format, { kind: 'all' })).entry_count
       }
       setLastExportPath(filePath)
-      setSummary(result)
+      setExportedCount(count)
       setPhase('success')
     } catch (err) {
       const catchupError = parseSyncCatchupIncompleteError(err)
@@ -167,7 +163,7 @@ export function ExportModal() {
   const handleReset = useCallback(() => {
     setPhase('idle')
     setProgress(0)
-    setSummary(null)
+    setExportedCount(null)
     setError(null)
     setExportCatchupError(null)
   }, [])
@@ -247,12 +243,12 @@ export function ExportModal() {
       )}
 
       {/* ── Success state ──────────────────────────────────────────────────── */}
-      {phase === 'success' && summary && (
+      {phase === 'success' && exportedCount !== null && (
         <div className="bg-success/10 rounded-xl p-4">
           <div className="flex items-center gap-2">
             <span className="text-base leading-none">✓</span>
             <p className="text-success text-sm font-medium">
-              {t('modal.success')} — {summary.entryCount} entries
+              {t('modal.success_count', { count: exportedCount })}
             </p>
           </div>
           <div className="mt-3 flex gap-2">

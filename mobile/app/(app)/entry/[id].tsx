@@ -6,58 +6,73 @@ import {
   useRouter,
 } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
-import { SymbolView } from 'expo-symbols';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActionSheetIOS,
   Alert,
+  Keyboard,
   KeyboardAvoidingView,
   Linking,
   Platform,
-  Pressable,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import EntryEditorDom, { type EntryEditorHandle, type FormatState } from '@/editor/EntryEditorDom';
+import type { InsertMediaItem } from '@/editor/editorCommands';
 import { type SetContentPayload, templateBody } from '@/editor/templateBody';
-import type { MemloreErrorCode, Template } from '@/modules/memlore-core';
+import type { EntryMedia, MemloreErrorCode, Template } from '@/modules/memlore-core';
+import { AttachmentStrip, useEditorMedia } from '@/src/components/AttachmentStrip';
 import { EditorToolbar } from '@/src/components/EditorToolbar';
-import { EntryMeta, META_ROW_HEIGHT } from '@/src/components/EntryMeta';
+import { EntryMeta } from '@/src/components/EntryMeta';
 import { EntryPlaceholder, placeholderBody } from '@/src/components/EntryPlaceholder';
 import { ErrorText } from '@/src/components/ErrorText';
 import { PasswordSheet } from '@/src/components/PasswordSheet';
+import { IconButton } from '@/src/components/ui/IconButton';
+import { type Menu, MenuSheet } from '@/src/components/ui/MenuSheet';
 import {
   type EntryFlags,
   getCachedRow,
   useEntryActions,
   useEntryDetail,
+  useEntryListsDirty,
 } from '@/src/hooks/useEntries';
 import { useEntryDoc } from '@/src/hooks/useEntryDoc';
+import { type AddMediaResult, useEntryMedia } from '@/src/hooks/useEntryMedia';
 import { noteActivity, useLockSession } from '@/src/hooks/useLockSession';
 import { useTemplateLookup } from '@/src/hooks/useTemplates';
+import { useTheme } from '@/src/hooks/useTheme';
 import { errorCode, useVault } from '@/src/hooks/useVault';
 import { type PendingRestore, takePendingRestore } from '@/src/hooks/useVersions';
 import { t } from '@/src/i18n';
 import { registerFlusher } from '@/src/lib/flushRegistry';
 import { clearPendingRestore } from '@/src/lib/pendingRestore';
+import { useEditorTheme } from '@/src/theme/editorTheme';
 
 /** How long "Entry not found" stays readable before the screen goes back. */
 const NOT_FOUND_BACK_MS = 1000;
 /** The placeholder goes even if the editor never says it is ready. */
 const OVERLAY_FALLBACK_MS = 8000;
+/** From `onReady` to the placeholder's end: the WebView paints its first frame a little later. */
+const FIRST_PAINT_MS = 50;
 /** A title being typed is saved once it has not changed for this long. */
 const TITLE_SAVE_DEBOUNCE_MS = 800;
 /** Leaving waits at most this long for the title and body saves. */
 const FLUSH_CAP_MS = 3000;
+/**
+ * With less than this above the keyboard (at the default text size), title, meta rows, strip and
+ * toolbar leave no line for the text: the meta rows then go while it is typed. The iPhone SE
+ * and mini, and larger text on the others.
+ */
+const WRITING_ROOM = 480;
 /** The DOM side only reports these; checked again before handing a URL to iOS. */
 const EXTERNAL_URL = /^(https?:|mailto:)/i;
 /** The engine's refusal to lock an entry in Trash (desktop `trashedEntryError.ts`). */
 const TRASHED_ENTRY_MESSAGE = 'entry is in Trash; restore it to edit';
 
-/** What a successful reveal retries: both reads, or the lock change that was refused. */
-type RevealFor = 'read' | 'lock' | 'unlock';
+/** What a successful reveal retries: both reads, or the lock change or media open refused. */
+type RevealFor = 'read' | 'lock' | 'unlock' | 'media';
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -79,18 +94,52 @@ function lockFailedMessage(e: unknown): string {
   return t('mobile.error');
 }
 
+/** Why a media item did not open; null for ERR_LOCKED (the lock screen already shows). */
+function mediaErrorText(code: MemloreErrorCode): string | null {
+  if (code === 'ERR_LOCKED') return null;
+  // TODO(later): only a short list of file types opens on the phone (docs/LATER.md
+  // "Mobile media: only some file types open on the phone").
+  if (code === 'ERR_MEDIA_NOT_PREVIEWABLE') return t('mobile.media.not_previewable');
+  if (code === 'ERR_MEDIA_UNAVAILABLE') return t('mobile.media.unavailable');
+  return t('mobile.media.open_failed');
+}
+
+/** Why nothing was attached; null for ERR_LOCKED (the lock screen already shows). */
+function addMediaErrorText(code: MemloreErrorCode, limitMb: number | null): string | null {
+  if (code === 'ERR_LOCKED') return null;
+  if (code === 'ERR_MEDIA_TOO_LARGE' && limitMb !== null) {
+    return t('mobile.media.too_large', { limitMb });
+  }
+  return t('mobile.media.add_failed');
+}
+
+/** The `insertMedia` items of new media, by the strip's rule (an SVG is a plain file: no node). */
+function insertItems(added: EntryMedia[]): InsertMediaItem[] {
+  return added.flatMap(({ id, fileType }) => {
+    const type = fileType.toLowerCase();
+    if (type.startsWith('image/svg')) return [];
+    const kind = (['image', 'video', 'audio'] as const).find((k) => type.startsWith(`${k}/`));
+    return kind ? [{ mediaId: id, kind }] : [];
+  });
+}
+
 /**
- * One entry: its title field and meta row above the DOM editor. The
- * placeholder paints in the push's frame from the list's row cache (then from
- * `getEntry`) and lies over all three until the editor says it is ready; it
- * leaves the meta row's fixed height under its title, so the swap does not
- * jump. Leaving (Back, swipe back) first saves the title and flushes the
- * editor; Move to Trash (header menu) leaves without it. A `template` param
- * (a new entry from the template picker) fills the body once the editor is
- * ready, only while it is still empty; the title is left alone. Version
- * history (header menu) opens at once while it saves; a restore confirmed
- * there runs here on return, after a snapshot of the current content (desktop
- * EditorPanel).
+ * One entry: its title field and meta row above the DOM editor. All three
+ * paint in the push's frame from the list's row cache (then from `getEntry`):
+ * the title and the meta row take no input until `getEntry` answered, and the
+ * placeholder lies over the editor until it says it is ready. Leaving (Back,
+ * swipe back) first saves the title and flushes the editor; Move to Trash
+ * (header menu) leaves without it. A `template` param (a new entry from the
+ * template picker) fills the body once the editor is ready, only while it is
+ * still empty; the title is left alone. Version history (header menu) opens at
+ * once while it saves; a restore confirmed there runs here on return, after a
+ * snapshot of the current content (desktop EditorPanel).
+ *
+ * Media: the editor draws the inline items and the strip under it lists them
+ * all; a tap on either opens the item in the native viewer (`openItem`), and
+ * a failure shows above the strip. The toolbar attaches photos and videos
+ * (`attachMedia`): their nodes are saved at once, and what the saved entry does
+ * not show in the end is deleted when the screen leaves.
  *
  * Second lock: Lock entry / Unlock entry (header menu, only while a second-lock
  * password is set). A read refused with ERR_SECOND_LOCK_REQUIRED (a covered
@@ -113,7 +162,8 @@ export default function EntryScreen() {
   const templateId = typeof params.template === 'string' ? params.template : undefined;
   const router = useRouter();
   const vault = useVault();
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
+  const { fontScale } = useWindowDimensions();
   // The keyboard's frame is in window coordinates; this screen starts below the header.
   const headerHeight = useHeaderHeight();
   const session = useLockSession();
@@ -124,6 +174,18 @@ export default function EntryScreen() {
   const entry = useEntryDetail(id, attempt);
   const doc = useEntryDoc(id, attempt);
   const actions = useEntryActions(id, entry.detail);
+  const media = useEntryMedia(id);
+  const editorMedia = useEditorMedia(media);
+  const inlineMedia = entry.detail?.inlineMedia;
+  const mediaSizes = useMemo(
+    () => Object.fromEntries((inlineMedia ?? []).map((item) => [item.mediaId, item])),
+    [inlineMedia],
+  );
+  const editorTheme = useEditorTheme();
+  // The current one: a list read for an older lock state is dropped, and an
+  // open can outlast a reveal or re-lock.
+  const reloadMedia = useRef(media.reload);
+  reloadMedia.current = media.reload;
   const notFound = entry.notFound || doc.status === 'notFound' || actions.notFound;
   const lockRequired = !notFound && (entry.lockRequired || doc.status === 'lockRequired');
   const failed = !notFound && !lockRequired && (entry.failed || doc.status === 'failed');
@@ -143,11 +205,18 @@ export default function EntryScreen() {
   const vaultOpened = useRef(false);
   // The change to run once a sheet has slid away after a reveal or a vault open.
   const afterReveal = useRef<(() => void) | null>(null);
+  // The media item whose open was refused for want of the reveal.
+  const refusedMedia = useRef<string | null>(null);
+  // An item is opening: another tap is ignored.
+  const openingItem = useRef(false);
+  // Why the last tapped media item did not open.
+  const [mediaError, setMediaError] = useState<string | null>(null);
   // The reads already ran once more after a reveal.
   const readRetried = useRef(false);
 
   const editorRef = useRef<EntryEditorHandle>(null);
   const [overlay, setOverlay] = useState(true);
+  const overlayTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // From `onReady`: null until the editor is ready, false when it opened read-only.
   const [editable, setEditable] = useState<boolean | null>(null);
   // The same, for callbacks that must not wait for a render.
@@ -156,6 +225,10 @@ export default function EntryScreen() {
   const parkedRestore = useRef<PendingRestore | null>(null);
   // From `onFormatState`: the toolbar shows while `focused`.
   const [format, setFormat] = useState<FormatState | null>(null);
+  // Its top edge in the window; null while it is down.
+  const [keyboardTop, setKeyboardTop] = useState<number | null>(null);
+  const keyboardUp = keyboardTop !== null;
+  const [menu, setMenu] = useState<Menu | null>(null);
   // A tap on the placeholder: focus the editor once it is ready.
   const pendingFocus = useRef(false);
   const lookupTemplate = useTemplateLookup();
@@ -180,6 +253,10 @@ export default function EntryScreen() {
   // Hidden by the second lock: the leave must not save (the gate refuses it).
   const gone = useRef(false);
   const mounted = useRef(true);
+  // Media attached on this screen: on leaving, those the entry does not show go.
+  const attachedIds = useRef<string[]>([]);
+  // The save right after an attach; never rejects.
+  const attachFlush = useRef<Promise<boolean>>(Promise.resolve(true));
 
   useEffect(() => {
     if (!notFound) return;
@@ -193,9 +270,24 @@ export default function EntryScreen() {
   // Again for each read after a reveal.
   useEffect(() => {
     setOverlay(true);
-    const timer = setTimeout(() => setOverlay(false), OVERLAY_FALLBACK_MS);
-    return () => clearTimeout(timer);
+    overlayTimer.current = setTimeout(() => setOverlay(false), OVERLAY_FALLBACK_MS);
+    return () => {
+      if (overlayTimer.current) clearTimeout(overlayTimer.current);
+    };
   }, [attempt]);
+
+  // The strip shrinks to its compact tiles while the keyboard is up, whichever
+  // field raised it (it stays: entry-attach-photo.yaml reads `attachment-0` there).
+  useEffect(() => {
+    const show = Keyboard.addListener('keyboardWillShow', (event) =>
+      setKeyboardTop(event.endCoordinates.screenY),
+    );
+    const hide = Keyboard.addListener('keyboardWillHide', () => setKeyboardTop(null));
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
 
   /** Leaves at once, without saving: the entry is hidden by the second lock. */
   const leaveHidden = useCallback(() => {
@@ -320,15 +412,20 @@ export default function EntryScreen() {
     });
   }, []);
 
-  /** Title and body saved (or the cap passed). */
-  const flushEntry = useCallback(
+  /**
+   * Title and body saved (or the cap passed): true once the editor answered
+   * its flush in time. After an attach's own flush, whose answer would count
+   * for this one too.
+   */
+  const flushEntry = useCallback(async (): Promise<boolean> => {
     // A trashed or hidden entry is never saved again (the engine refuses it anyway).
-    () =>
-      trashed.current || gone.current
-        ? Promise.resolve()
-        : Promise.race([Promise.all([flushTitle(), flushEditor()]), delay(FLUSH_CAP_MS)]),
-    [flushTitle, flushEditor],
-  );
+    if (trashed.current || gone.current) return false;
+    const saves = Promise.all([flushTitle(), attachFlush.current.then(flushEditor)]);
+    return Promise.race([
+      saves.then(([, flushed]) => flushed),
+      delay(FLUSH_CAP_MS).then(() => false),
+    ]);
+  }, [flushTitle, flushEditor]);
 
   // Save before lock: every lock flushes this entry first while it is open.
   useEffect(
@@ -349,9 +446,15 @@ export default function EntryScreen() {
     }
     if (flushing.current) return;
     flushing.current = true;
-    void flushEntry().then(() => {
+    void flushEntry().then((flushed) => {
       // A lock during the flush already removed the screen.
       if (!mounted.current) return;
+      // Only after a save that ended well: one that lands later could still show
+      // them. The next lock deletes what is left here.
+      if (flushed && doc.lastSaveError() === null) {
+        void media.removeUnreferenced(attachedIds.current);
+        attachedIds.current = [];
+      }
       setLeaving(true);
       repeat();
     });
@@ -425,7 +528,8 @@ export default function EntryScreen() {
     async (canEdit: boolean) => {
       editableRef.current = canEdit;
       setEditable(canEdit);
-      setOverlay(false);
+      if (overlayTimer.current) clearTimeout(overlayTimer.current);
+      overlayTimer.current = setTimeout(() => setOverlay(false), FIRST_PAINT_MS);
       const restore = parkedRestore.current;
       parkedRestore.current = null;
       if (restore) {
@@ -462,6 +566,111 @@ export default function EntryScreen() {
       },
     ]);
   }, []);
+
+  // A sync that changed entries (or a lock change) bumps the lists: this one too.
+  const listsDirty = useEntryListsDirty();
+  const seenListsDirty = useRef(listsDirty);
+  useEffect(() => {
+    if (seenListsDirty.current === listsDirty) return;
+    seenListsDirty.current = listsDirty;
+    void reloadMedia.current();
+  }, [listsDirty]);
+
+  /**
+   * Opens a media item tapped in the strip or the editor; true once its viewer
+   * is up. A failure shows its reason above the strip; a refusal for want of
+   * the reveal shows the sheet and tries once more after a reveal.
+   */
+  const openItem = useCallback(
+    async (mediaId: string, retried = false): Promise<boolean> => {
+      if (openingItem.current) return false;
+      openingItem.current = true;
+      setMediaError(null);
+      const code = await media.open(mediaId);
+      openingItem.current = false;
+      if (code === null) {
+        // Its file is on the phone now: a tile without a picture asks again.
+        void reloadMedia.current();
+        return true;
+      }
+      if (!mounted.current) return false;
+      if (code === 'ERR_SECOND_LOCK_REQUIRED' && !retried) {
+        refusedMedia.current = mediaId;
+        revealed.current = false;
+        setRevealFor('media');
+        return false;
+      }
+      setMediaError(mediaErrorText(code));
+      return false;
+    },
+    [media.open],
+  );
+
+  // The editor's tap: it must reject when nothing opened, or the node loads again.
+  const openMedia = useCallback(
+    async (mediaId: string) => {
+      if (!(await openItem(mediaId))) throw new Error('not opened');
+    },
+    [openItem],
+  );
+
+  /**
+   * Attaches what `add` brings: the nodes go in and are saved at once (a lock
+   * deletes media the stored entry does not show), then the strip reads again.
+   * When the entry is no longer open for editing (the user left, or is
+   * leaving), the new media is deleted instead; after a lock that call is
+   * refused, and the lock already deleted it.
+   */
+  const attachMedia = useCallback(
+    async (add: () => Promise<AddMediaResult>) => {
+      const closed = () => !mounted.current || flushing.current || trashed.current || gone.current;
+      if (closed()) return;
+      setMediaError(null);
+      const result = await add();
+      if ('error' in result) {
+        if (mounted.current) setMediaError(addMediaErrorText(result.error, result.limitMb));
+        return;
+      }
+      const { added } = result;
+      if (added.length === 0) return;
+      const ids = added.map((item) => item.id);
+      const editorExec = editorRef.current?.exec;
+      if (closed() || !editorExec || !editableRef.current) {
+        void media.removeUnreferenced(ids);
+        return;
+      }
+      attachedIds.current.push(...ids);
+      editorExec('insertMedia', JSON.stringify(insertItems(added)));
+      attachFlush.current = flushEditor();
+      await attachFlush.current;
+      if (mounted.current) void reloadMedia.current();
+    },
+    [media.removeUnreferenced, flushEditor],
+  );
+
+  /** The toolbar's attach button: where the photo or video comes from. */
+  function openAttach() {
+    setMenu({
+      title: t('mobile.media.attach'),
+      items: [
+        {
+          symbol: 'photo.on.rectangle',
+          label: t('mobile.media.photo_library'),
+          // The menu has gone by now; one frame more to be sure, then the picker.
+          onPress: () => void requestAnimationFrame(() => void attachMedia(media.pick)),
+        },
+        ...(media.cameraAvailable
+          ? [
+              {
+                symbol: 'camera' as const,
+                label: t('mobile.media.camera'),
+                onPress: () => void requestAnimationFrame(() => void attachMedia(media.capture)),
+              },
+            ]
+          : []),
+      ],
+    });
+  }
 
   /** `actions.trash()` saves the open edits first; on success the screen goes back. */
   const moveToTrash = useCallback(async () => {
@@ -621,8 +830,9 @@ export default function EntryScreen() {
 
   /**
    * The reveal sheet closed: retry what it was for after a reveal, else leave
-   * a covered entry. A lock change runs once the sheet has slid away (iOS): an
-   * Alert shown while the sheet is still dismissing may never appear.
+   * a covered entry. A lock change or a media open runs once the sheet has slid
+   * away (iOS): an Alert or a viewer shown while the sheet is still dismissing
+   * may never appear.
    */
   const closeReveal = useCallback(() => {
     const why = revealFor;
@@ -638,10 +848,14 @@ export default function EntryScreen() {
       readRetried.current = true;
       setAttempt((n) => n + 1);
     } else if (why !== null && ok) {
-      afterReveal.current = () => void changeLock(why === 'lock', true);
+      const mediaId = refusedMedia.current;
+      afterReveal.current = () => {
+        if (why !== 'media') void changeLock(why === 'lock', true);
+        else if (mediaId !== null) void openItem(mediaId, true);
+      };
       if (Platform.OS !== 'ios') runAfterReveal();
     }
-  }, [revealFor, leaveHidden, changeLock]);
+  }, [revealFor, leaveHidden, changeLock, openItem]);
 
   /** The vault sheet closed: the move continues only after a vault opened. */
   function closeVaultSheet() {
@@ -656,69 +870,62 @@ export default function EntryScreen() {
   // Shown once the entry is read.
   const canMoveInvisible = entry.detail !== null;
 
+  function confirmTrash() {
+    Alert.alert(t('editor:entry_card.delete_title'), t('mobile.trash_confirm_body'), [
+      { text: t('editor:entry_card.delete_cancel'), style: 'cancel' },
+      {
+        text: t('editor:entry_card.delete_confirm'),
+        style: 'destructive',
+        onPress: () => void moveToTrash(),
+      },
+    ]);
+  }
+
   /**
-   * The header menu: Version history; Move to Trash, then its confirmation
-   * (decision 7); then Lock entry / Unlock entry when `canLock` (index 2);
-   * then Add to invisible vault / Remove from invisible once the entry is
-   * read (index 3 after the lock item, else 2).
+   * The header menu: Version history; Lock entry / Unlock entry when
+   * `canLock`; Add to invisible vault / Remove from invisible once the entry
+   * is read; Move to Trash, then its confirmation (decision 7).
    */
-  const openMenu = useCallback(() => {
-    const options = [
-      t('editor:entry_context.version_history'),
-      t('editor:entry_card.delete_title'),
-    ];
-    if (canLock) options.push(locked ? t('mobile.entry_lock.unlock') : t('mobile.entry_lock.lock'));
-    const invisibleIndex = canMoveInvisible ? options.length : -1;
+  function openMenu() {
     // Decided now, as the menu shows it: a refresh before the tap never flips it.
     const wantInvisible = !invisible;
-    if (canMoveInvisible) {
-      options.push(
-        invisible
-          ? t('editor:entry_context.remove_invisible')
-          : t('editor:entry_context.add_to_invisible_vault'),
-      );
-    }
-    options.push(t('common:confirm_dialog.cancel'));
-    ActionSheetIOS.showActionSheetWithOptions(
-      {
-        options,
-        destructiveButtonIndex: 1,
-        cancelButtonIndex: options.length - 1,
-      },
-      (index) => {
-        if (index === 0) {
-          openHistory();
-          return;
-        }
-        if (index === 2 && canLock) {
-          void changeLock(!locked);
-          return;
-        }
-        if (index === invisibleIndex) {
-          startInvisible(wantInvisible, locked);
-          return;
-        }
-        if (index !== 1) return;
-        Alert.alert(t('editor:entry_card.delete_title'), t('mobile.trash_confirm_body'), [
-          { text: t('editor:entry_card.delete_cancel'), style: 'cancel' },
-          {
-            text: t('editor:entry_card.delete_confirm'),
-            style: 'destructive',
-            onPress: () => void moveToTrash(),
-          },
-        ]);
-      },
-    );
-  }, [
-    moveToTrash,
-    openHistory,
-    canLock,
-    locked,
-    changeLock,
-    canMoveInvisible,
-    invisible,
-    startInvisible,
-  ]);
+    const wantLock = !locked;
+    setMenu({
+      title: t('editor:entry_context.menu_aria'),
+      items: [
+        {
+          symbol: 'clock.arrow.circlepath',
+          label: t('editor:entry_context.version_history'),
+          onPress: openHistory,
+        },
+        ...(canLock
+          ? [
+              {
+                symbol: wantLock ? ('lock.shield' as const) : ('lock.open' as const),
+                label: wantLock ? t('mobile.entry_lock.lock') : t('mobile.entry_lock.unlock'),
+                onPress: () => void changeLock(wantLock),
+              },
+            ]
+          : []),
+        ...(canMoveInvisible
+          ? [
+              {
+                symbol: wantInvisible ? ('eye.slash' as const) : ('eye' as const),
+                label: wantInvisible
+                  ? t('editor:entry_context.add_to_invisible_vault')
+                  : t('editor:entry_context.remove_invisible'),
+                onPress: () => startInvisible(wantInvisible, locked),
+              },
+            ]
+          : []),
+        {
+          symbol: 'trash',
+          label: t('editor:entry_card.delete_title'),
+          onPress: confirmTrash,
+        },
+      ],
+    });
+  }
 
   const onChangeTitle = (value: string) => {
     // Keys are not touches: typing the title keeps the second lock's reveal.
@@ -733,7 +940,7 @@ export default function EntryScreen() {
     // Nothing of a hidden entry shows while the screen leaves.
     return (
       <View style={styles.screen}>
-        <Stack.Screen options={{ headerTitle: '', headerRight: () => null }} />
+        <Stack.Screen options={{ unstable_headerRightItems: () => [] }} />
       </View>
     );
   }
@@ -741,7 +948,7 @@ export default function EntryScreen() {
   if (notFound || failed) {
     return (
       <View style={styles.screen}>
-        <Stack.Screen options={{ headerTitle: '', headerRight: () => null }} />
+        <Stack.Screen options={{ unstable_headerRightItems: () => [] }} />
         <View style={styles.message}>
           <ErrorText message={notFound ? t('editor:panel.not_found') : t('mobile.error')} />
         </View>
@@ -786,38 +993,44 @@ export default function EntryScreen() {
     />
   );
 
-  const placeholderTitle = (entry.detail ?? row)?.title ?? null;
+  // Until then the title and the meta show cached values: an edit made on them
+  // would be lost or shown stale when the entry's own arrive.
+  const loaded = entry.detail !== null;
+  const shownTitle = title ?? (entry.detail ?? row)?.title ?? '';
   // Once the entry is read, its own text (even empty) replaces the preview.
-  const body = entry.detail
-    ? placeholderBody(entry.detail.contentText ?? '')
-    : (row?.previewText ?? null);
+  const text = entry.detail ? (entry.detail.contentText ?? '') : null;
+  const body = text === null ? (row?.previewText ?? null) : placeholderBody(text);
+
+  // Also during an attach: the picker can take the editor's focus.
+  const toolbar = editable === true && format !== null && (format.focused || media.adding);
+  const cramped =
+    keyboardTop !== null && format?.focused === true && keyboardTop / fontScale < WRITING_ROOM;
 
   // One sheet for both: the read after a reveal swaps the content above it,
   // never the sliding sheet itself.
   return (
     <View style={styles.screen}>
       {lockRequired ? (
-        <Stack.Screen options={{ headerTitle: '', headerRight: () => null }} />
+        <Stack.Screen options={{ unstable_headerRightItems: () => [] }} />
       ) : (
         <>
           <Stack.Screen
             options={{
-              headerTitle: '',
-              headerRight: () => (
-                <Pressable
-                  testID="entry-menu"
-                  accessibilityRole="button"
-                  accessibilityLabel={t('editor:pills.more_aria')}
-                  hitSlop={8}
-                  onPress={openMenu}
-                >
-                  <SymbolView
-                    name="ellipsis.circle"
-                    tintColor={theme.colors.accentText}
-                    size={24}
-                  />
-                </Pressable>
-              ),
+              unstable_headerRightItems: () => [
+                {
+                  type: 'custom',
+                  // iOS 26 would draw its glass disc behind the button.
+                  hidesSharedBackground: true,
+                  element: (
+                    <IconButton
+                      testID="entry-menu"
+                      symbol="ellipsis"
+                      accessibilityLabel={t('editor:pills.more_aria')}
+                      onPress={openMenu}
+                    />
+                  ),
+                },
+              ],
             }}
           />
           {/* The WebView frame ends at the toolbar, which sits right above the keyboard. */}
@@ -829,20 +1042,29 @@ export default function EntryScreen() {
             <TextInput
               testID="entry-title-input"
               style={styles.title}
-              value={title ?? placeholderTitle ?? ''}
+              value={shownTitle}
               onChangeText={onChangeTitle}
+              onFocus={() => {
+                // An earlier tap on the placeholder must not take the focus from here.
+                pendingFocus.current = false;
+              }}
               onBlur={() => void flushTitle()}
               onSubmitEditing={() => void flushTitle()}
-              editable={title !== null && editable !== false}
+              editable={loaded && title !== null && editable !== false}
               placeholder={t('nav:media_gallery.untitled')}
               placeholderTextColor={theme.colors.fgMuted}
+              // The caret's colour, as in the body.
+              selectionColor={theme.colors.accent}
               returnKeyType="done"
             />
-            <EntryMeta
-              meta={actions.meta}
-              actions={{ ...actions, move }}
-              canAddTags={entry.detail !== null}
-            />
+            {/* Not `disabled`, which dims: this usually lasts a few frames. */}
+            <View
+              pointerEvents={loaded ? 'auto' : 'none'}
+              accessibilityElementsHidden={!loaded}
+              style={cramped && styles.folded}
+            >
+              <EntryMeta meta={actions.meta} actions={{ ...actions, move }} />
+            </View>
             <View style={styles.editor}>
               {doc.status === 'ready' && doc.stateB64 !== null ? (
                 <EntryEditorDom
@@ -856,26 +1078,57 @@ export default function EntryScreen() {
                   onLinkPress={onLinkPress}
                   onRestored={onRestored}
                   onActivity={onEditorActivity}
+                  {...editorMedia}
+                  mediaSizes={mediaSizes}
+                  editorTheme={editorTheme}
+                  openMedia={openMedia}
                   readOnly={false}
-                  dom={{ style: { flex: 1 }, hideKeyboardAccessoryView: true }}
+                  dom={{
+                    // The colour makes WebKit draw a light scroll bar on a dark page.
+                    style: { flex: 1, backgroundColor: editorTheme.page },
+                    hideKeyboardAccessoryView: true,
+                  }}
                 />
               ) : null}
+              {overlay ? (
+                <EntryPlaceholder
+                  body={body}
+                  media={inlineMedia}
+                  cut={text !== null && body !== text}
+                  style={StyleSheet.absoluteFill}
+                  onPress={() => {
+                    // Ready already, and only waiting to paint: `onReady` will not come again.
+                    if (editableRef.current) editorRef.current?.exec?.('focusEnd');
+                    else pendingFocus.current = true;
+                  }}
+                />
+              ) : null}
+              <View pointerEvents="none" style={styles.fade} />
             </View>
-            {editable === true && format?.focused ? (
-              <EditorToolbar state={format} exec={exec} />
+            <AttachmentStrip
+              media={media.media}
+              openingId={media.openingId}
+              error={
+                mediaError ??
+                (media.error && media.media.length === 0
+                  ? t('nav:media_gallery.entry_load_failed')
+                  : null)
+              }
+              loadPreview={media.loadPreview}
+              onOpen={(mediaId) => void openItem(mediaId)}
+              atBottom={!toolbar && !keyboardUp}
+              compact={keyboardUp}
+            />
+            {toolbar ? (
+              <EditorToolbar
+                state={format}
+                exec={exec}
+                adding={media.adding}
+                onAttach={openAttach}
+              />
             ) : null}
           </KeyboardAvoidingView>
-          {overlay ? (
-            <EntryPlaceholder
-              title={placeholderTitle}
-              body={body}
-              style={StyleSheet.absoluteFill}
-              spacerHeight={META_ROW_HEIGHT}
-              onPress={() => {
-                pendingFocus.current = true;
-              }}
-            />
-          ) : null}
+          <MenuSheet testID="entry-menu-sheet" menu={menu} onClose={() => setMenu(null)} />
         </>
       )}
       {/* No ScrollView above them here, so their first tap is never taken. */}
@@ -892,16 +1145,28 @@ const styles = StyleSheet.create((theme) => ({
   message: {
     padding: theme.space(4),
   },
-  // EntryPlaceholder's title metrics, so the swap does not jump.
   title: {
-    paddingTop: 12,
-    paddingBottom: 0,
-    paddingHorizontal: 12,
-    fontSize: 22,
-    fontWeight: '600',
+    ...theme.type.entryTitle,
+    paddingTop: theme.space(3),
+    paddingBottom: theme.space(1),
+    paddingHorizontal: theme.layout.gutter,
     color: theme.colors.fg,
+  },
+  // Not unmounted: its sheets and their choices are in it.
+  folded: {
+    display: 'none',
   },
   editor: {
     flex: 1,
+  },
+  // Text scrolls out softly under the meta rows. As high as the editor's own top padding, so
+  // it lies over nothing at rest.
+  fade: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: theme.space(3),
+    experimental_backgroundImage: `linear-gradient(180deg, ${theme.colors.paper} 0%, ${theme.colors.paper}00 100%)`,
   },
 }));

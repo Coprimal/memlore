@@ -1,28 +1,26 @@
 import { Stack } from 'expo-router';
-import { SymbolView } from 'expo-symbols';
 import { useEffect, useRef, useState } from 'react';
-import {
-  ActionSheetIOS,
-  ActivityIndicator,
-  Alert,
-  Animated,
-  Modal,
-  Pressable,
-  ScrollView,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { Alert, ScrollView, Text, View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 
 import type { MemloreErrorCode, Template } from '@/modules/memlore-core';
+import { ActionButton } from '@/src/components/ActionButton';
 import { ErrorText } from '@/src/components/ErrorText';
-import { templateLabel } from '@/src/components/TemplatePicker';
+import { FormError } from '@/src/components/FormScreen';
+import { templateLabel, templateSymbol } from '@/src/components/TemplatePicker';
+import { Card } from '@/src/components/ui/Card';
+import { EmptyState } from '@/src/components/ui/EmptyState';
+import { FadeIn } from '@/src/components/ui/FadeIn';
+import { FormCard } from '@/src/components/ui/FormCard';
+import { IconButton } from '@/src/components/ui/IconButton';
+import { ListRow } from '@/src/components/ui/ListRow';
+import { type Menu, MenuSheet } from '@/src/components/ui/MenuSheet';
+import { SectionHeader } from '@/src/components/ui/SectionHeader';
+import { Sheet } from '@/src/components/ui/Sheet';
+import { TextField } from '@/src/components/ui/TextField';
+import { useDelayed } from '@/src/hooks/useDelayed';
 import { useTemplates } from '@/src/hooks/useTemplates';
 import { t } from '@/src/i18n';
-
-/** How long a load runs before its spinner shows (fast loads never flash it). */
-const SPINNER_DELAY_MS = 150;
 
 /** The form sheet: closed, a new template, or the custom template being edited. */
 type FormTarget = { kind: 'closed' } | { kind: 'new' } | { kind: 'edit'; template: Template };
@@ -30,16 +28,16 @@ type FormTarget = { kind: 'closed' } | { kind: 'new' } | { kind: 'edit'; templat
 /**
  * Settings > Templates (desktop TemplatesSettings): the user's own, then the
  * built-ins, read-only. A tap on a custom template edits its name and
- * description, a long press deletes it after a confirmation. Content is never
+ * description; its menu also deletes it after a confirmation. Content is never
  * edited here: saving stores none (desktop's form does the same).
  */
 export default function TemplatesScreen() {
   const list = useTemplates();
-  const { theme } = useUnistyles();
   const [form, setForm] = useState<FormTarget>({ kind: 'closed' });
+  const [menu, setMenu] = useState<Menu | null>(null);
   // A delete that failed for another reason than a lock.
   const [changeFailed, setChangeFailed] = useState(false);
-  const showSpinner = useDelayed(list.loading && list.templates.length === 0, SPINNER_DELAY_MS);
+  const showSpinner = useDelayed(list.loading && list.templates.length === 0);
   const builtIns = list.templates
     .filter((tpl) => tpl.isPredefined)
     .sort((a, b) => a.sortOrder - b.sortOrder);
@@ -66,20 +64,22 @@ export default function TemplatesScreen() {
   }
 
   function openMenu(template: Template) {
-    ActionSheetIOS.showActionSheetWithOptions(
-      {
-        title: template.name,
-        options: [
-          t('settings:templates_section.delete'),
-          t('settings:templates_section.cancel'),
-        ],
-        destructiveButtonIndex: 0,
-        cancelButtonIndex: 1,
-      },
-      (index) => {
-        if (index === 0) confirmDelete(template);
-      },
-    );
+    setMenu({
+      title: template.name,
+      items: [
+        {
+          symbol: 'pencil',
+          label: t('editor:template_form.edit_title'),
+          onPress: () => setForm({ kind: 'edit', template }),
+        },
+        {
+          symbol: 'trash',
+          hue: 'danger',
+          label: t('settings:templates_section.delete'),
+          onPress: () => confirmDelete(template),
+        },
+      ],
+    });
   }
 
   return (
@@ -87,17 +87,21 @@ export default function TemplatesScreen() {
       <Stack.Screen
         options={{
           title: t('settings:categories.templates.label'),
-          headerRight: () => (
-            <Pressable
-              testID="new-template-button"
-              accessibilityRole="button"
-              accessibilityLabel={t('settings:templates_section.new')}
-              hitSlop={8}
-              onPress={() => setForm({ kind: 'new' })}
-            >
-              <SymbolView name="plus" tintColor={theme.colors.accentText} size={22} />
-            </Pressable>
-          ),
+          unstable_headerRightItems: () => [
+            {
+              type: 'custom',
+              // iOS 26 would draw its glass disc behind the button.
+              hidesSharedBackground: true,
+              element: (
+                <IconButton
+                  testID="new-template-button"
+                  symbol="plus"
+                  accessibilityLabel={t('settings:templates_section.new')}
+                  onPress={() => setForm({ kind: 'new' })}
+                />
+              ),
+            },
+          ],
         }}
       />
       <ScrollView contentContainerStyle={styles.content}>
@@ -106,48 +110,70 @@ export default function TemplatesScreen() {
           <FadeIn visible={showSpinner} />
         ) : (
           <>
-            <Text style={styles.sectionHeader}>
-              {t('settings:templates_section.custom_heading')}
-            </Text>
-            {custom.length === 0 ? (
-              <Text testID="templates-empty" style={styles.empty}>
-                {t('settings:templates_section.empty')}
-              </Text>
-            ) : (
-              custom.map((tpl, index) => (
-                <Pressable
-                  key={tpl.id}
-                  testID={`template-row-${index}`}
-                  accessibilityRole="button"
-                  accessibilityActions={[
-                    { name: 'delete', label: t('settings:templates_section.delete') },
-                  ]}
-                  onAccessibilityAction={(event) => {
-                    if (event.nativeEvent.actionName === 'delete') confirmDelete(tpl);
-                  }}
-                  onPress={() => setForm({ kind: 'edit', template: tpl })}
-                  onLongPress={() => openMenu(tpl)}
-                  style={styles.row}
-                >
-                  <TemplateText label={tpl.name} description={tpl.description} />
-                  <SymbolView name="chevron.right" tintColor={theme.colors.fgMuted} size={14} />
-                </Pressable>
-              ))
-            )}
-            <Text style={styles.sectionHeader}>
-              {t('settings:templates_section.builtin_heading')}
-            </Text>
-            {builtIns.map((tpl) => {
-              const { label, description } = templateLabel(tpl);
-              return (
-                <View key={tpl.id} style={styles.row}>
-                  <TemplateText label={label} description={description} />
-                </View>
-              );
-            })}
+            <SectionHeader
+              title={t('settings:templates_section.custom_heading')}
+              symbol="doc.text.fill"
+            />
+            <Card>
+              {custom.length === 0 ? (
+                <EmptyState
+                  testID="templates-empty"
+                  symbol="doc.text"
+                  title={t('settings:templates_section.empty')}
+                />
+              ) : (
+                custom.map((tpl, index) => (
+                  <ListRow
+                    key={tpl.id}
+                    testID={`template-row-${index}`}
+                    symbol={templateSymbol(tpl)}
+                    label={tpl.name}
+                    named
+                    hint={tpl.description ?? undefined}
+                    clamped
+                    accessibilityActions={[
+                      { name: 'delete', label: t('settings:templates_section.delete') },
+                    ]}
+                    onAccessibilityAction={(event) => {
+                      if (event.nativeEvent.actionName === 'delete') confirmDelete(tpl);
+                    }}
+                    trailing={
+                      <IconButton
+                        symbol="ellipsis"
+                        size={40}
+                        accessibilityLabel={t('editor:pills.more_aria')}
+                        onPress={() => openMenu(tpl)}
+                      />
+                    }
+                    onPress={() => setForm({ kind: 'edit', template: tpl })}
+                    onLongPress={() => openMenu(tpl)}
+                  />
+                ))
+              )}
+            </Card>
+            <SectionHeader
+              title={t('settings:templates_section.builtin_heading')}
+              symbol="sparkles"
+            />
+            <Card>
+              {builtIns.map((tpl) => {
+                const { label, description } = templateLabel(tpl);
+                return (
+                  <ListRow
+                    key={tpl.id}
+                    symbol={templateSymbol(tpl)}
+                    label={label}
+                    named
+                    hint={description ?? undefined}
+                    clamped
+                  />
+                );
+              })}
+            </Card>
           </>
         )}
       </ScrollView>
+      <MenuSheet testID="template-menu" menu={menu} onClose={() => setMenu(null)} />
       <TemplateForm
         target={form}
         create={list.createTemplate}
@@ -158,33 +184,20 @@ export default function TemplatesScreen() {
   );
 }
 
-function TemplateText(props: { label: string; description: string | null }) {
-  return (
-    <View style={styles.text}>
-      <Text style={styles.name} numberOfLines={1}>
-        {props.label}
-      </Text>
-      {props.description ? (
-        <Text style={styles.description} numberOfLines={2}>
-          {props.description}
-        </Text>
-      ) : null}
-    </View>
-  );
-}
-
 type SaveResult = Template | MemloreErrorCode;
 
-/** desktop TemplateForm: a name (required) and a description, in a page sheet. */
+/** desktop TemplateForm: a name (required) and a description. */
 function TemplateForm(props: {
   target: FormTarget;
   create: (name: string, description: string) => Promise<SaveResult>;
   update: (id: string, name: string, description: string) => Promise<SaveResult>;
   onClose: () => void;
 }) {
-  const { theme } = useUnistyles();
   const { target } = props;
-  const editing = target.kind === 'edit' ? target.template : null;
+  // Its texts stay while the sheet fades away.
+  const shown = useRef(target);
+  if (target.kind !== 'closed') shown.current = target;
+  const editing = shown.current.kind === 'edit' ? shown.current.template : null;
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -221,198 +234,70 @@ function TemplateForm(props: {
   }
 
   return (
-    <Modal
+    <Sheet
+      testID="template-form"
       visible={target.kind !== 'closed'}
-      animationType="slide"
-      presentationStyle="pageSheet"
-      onRequestClose={props.onClose}
+      title={
+        editing ? t('editor:template_form.edit_title') : t('editor:template_form.create_title')
+      }
+      left={{ label: t('editor:template_form.cancel'), disabled: saving, onPress: props.onClose }}
+      onClose={props.onClose}
+      locked
+      tall
     >
-      <View testID="template-form" style={styles.sheet}>
-        <View style={styles.sheetHeader}>
-          <Pressable accessibilityRole="button" hitSlop={8} onPress={props.onClose}>
-            <Text style={styles.cancel}>{t('editor:template_form.cancel')}</Text>
-          </Pressable>
-          <Text style={styles.sheetTitle} numberOfLines={1}>
-            {t(editing ? 'editor:template_form.edit_title' : 'editor:template_form.create_title')}
-          </Text>
-          <Pressable
-            testID="template-save-button"
-            accessibilityRole="button"
-            hitSlop={8}
-            disabled={saving}
-            onPress={() => void save()}
-            style={saving ? styles.busy : undefined}
-          >
-            <Text style={styles.save}>
-              {editing ? t('editor:template_form.save') : t('editor:template_form.create')}
-            </Text>
-          </Pressable>
-        </View>
-        <ScrollView contentContainerStyle={styles.form} keyboardShouldPersistTaps="handled">
+      <FormCard>
+        <View style={styles.field}>
           <Text style={styles.label}>{t('editor:template_form.name_label')}</Text>
-          <TextInput
+          <TextField
             testID="template-name-input"
-            style={styles.input}
             value={name}
             onChangeText={(value) => {
               setName(value);
               setError(null);
             }}
             placeholder={t('editor:template_form.name_placeholder')}
-            placeholderTextColor={theme.colors.fgMuted}
             accessibilityLabel={t('editor:template_form.name_label')}
             autoFocus
             returnKeyType="next"
           />
-          <ErrorText message={error} />
+        </View>
+        <View style={styles.field}>
           <Text style={styles.label}>{t('editor:template_form.description_label')}</Text>
-          <TextInput
+          <TextField
             testID="template-description-input"
-            style={[styles.input, styles.multiline]}
             value={description}
             onChangeText={setDescription}
             placeholder={t('editor:template_form.description_placeholder')}
-            placeholderTextColor={theme.colors.fgMuted}
             accessibilityLabel={t('editor:template_form.description_label')}
             multiline
           />
-        </ScrollView>
-      </View>
-    </Modal>
+        </View>
+        <ActionButton
+          testID="template-save-button"
+          size="lg"
+          label={editing ? t('editor:template_form.save') : t('editor:template_form.create')}
+          disabled={saving}
+          onPress={() => void save()}
+        />
+        <FormError message={error} />
+      </FormCard>
+    </Sheet>
   );
 }
 
-/** A spinner that fades in once `visible` turns true. */
-function FadeIn({ visible }: { visible: boolean }) {
-  const { theme } = useUnistyles();
-  const opacity = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    if (!visible) {
-      opacity.setValue(0);
-      return;
-    }
-    const fade = Animated.timing(opacity, { toValue: 1, duration: 200, useNativeDriver: true });
-    fade.start();
-    return () => fade.stop();
-  }, [visible, opacity]);
-  if (!visible) return null;
-  return (
-    <Animated.View style={[styles.spinner, { opacity }]}>
-      <ActivityIndicator color={theme.colors.fgMuted} />
-    </Animated.View>
-  );
-}
-
-/** `on`, but only once it has stayed true for `ms`. */
-function useDelayed(on: boolean, ms: number): boolean {
-  const [shown, setShown] = useState(false);
-  useEffect(() => {
-    if (!on) {
-      setShown(false);
-      return;
-    }
-    const timer = setTimeout(() => setShown(true), ms);
-    return () => clearTimeout(timer);
-  }, [on, ms]);
-  return on && shown;
-}
-
-const styles = StyleSheet.create((theme) => ({
+const styles = StyleSheet.create((theme, rt) => ({
   screen: {
     flex: 1,
   },
   content: {
-    paddingBottom: theme.space(6),
+    paddingBottom: rt.insets.bottom + theme.space(6),
+    paddingHorizontal: theme.layout.gutter,
   },
-  sectionHeader: {
-    paddingTop: theme.space(5),
-    paddingBottom: theme.space(1.5),
-    paddingHorizontal: theme.space(4),
-    fontSize: 13,
-    fontWeight: '600',
-    color: theme.colors.fgMuted,
-  },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space(3),
-    paddingVertical: theme.space(3),
-    paddingHorizontal: theme.space(4),
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: theme.colors.borderSubtle,
-  },
-  text: {
-    flex: 1,
-    gap: theme.space(1),
-  },
-  name: {
-    fontSize: 17,
-    color: theme.colors.fg,
-  },
-  description: {
-    fontSize: 15,
-    color: theme.colors.fgSecondary,
-  },
-  empty: {
-    paddingVertical: theme.space(3),
-    paddingHorizontal: theme.space(4),
-    fontSize: 15,
-    color: theme.colors.fgMuted,
-  },
-  spinner: {
-    paddingVertical: theme.space(6),
-    alignItems: 'center',
-  },
-  sheet: {
-    flex: 1,
-    backgroundColor: theme.colors.panel1,
-  },
-  sheetHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space(3),
-    paddingVertical: theme.space(4),
-    paddingHorizontal: theme.space(4),
-  },
-  sheetTitle: {
-    flex: 1,
-    textAlign: 'center',
-    fontSize: 17,
-    fontWeight: '600',
-    color: theme.colors.fg,
-  },
-  cancel: {
-    fontSize: 17,
-    color: theme.colors.accentText,
-  },
-  save: {
-    fontSize: 17,
-    fontWeight: '600',
-    color: theme.colors.accentText,
-  },
-  busy: {
-    opacity: 0.4,
-  },
-  form: {
-    gap: theme.space(2),
-    paddingHorizontal: theme.space(4),
+  field: {
+    gap: theme.space(1.5),
   },
   label: {
-    marginTop: theme.space(2),
-    fontSize: 15,
-    fontWeight: '600',
-    color: theme.colors.fgSecondary,
-  },
-  input: {
-    paddingVertical: theme.space(2.5),
-    paddingHorizontal: theme.space(3),
-    borderRadius: theme.radii.sm,
-    backgroundColor: theme.colors.surfaceControl,
-    fontSize: 17,
+    ...theme.type.label,
     color: theme.colors.fg,
-  },
-  multiline: {
-    minHeight: theme.space(24),
-    textAlignVertical: 'top',
   },
 }));

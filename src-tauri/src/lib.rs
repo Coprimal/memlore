@@ -929,6 +929,7 @@ pub fn run() {
             commands::audio::get_recording_levels,
             // Export (E1/E2)
             commands::export::export_data,
+            commands::export::list_markdown_export_entries,
             commands::export::write_markdown_zip,
             // Import (E3)
             commands::import::import_data,

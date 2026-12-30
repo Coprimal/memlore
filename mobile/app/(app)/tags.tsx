@@ -1,77 +1,70 @@
 import { Stack } from 'expo-router';
-import { SymbolView } from 'expo-symbols';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ActionSheetIOS,
-  ActivityIndicator,
-  Alert,
-  Animated,
-  FlatList,
-  Pressable,
-  Text,
-  View,
-} from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useEffect, useMemo, useState } from 'react';
+import { Alert, FlatList, View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 
-import type { MemloreErrorCode, Tag } from '@/modules/memlore-core';
+import type { Tag } from '@/modules/memlore-core';
 import { ErrorText } from '@/src/components/ErrorText';
+import { NameSheet } from '@/src/components/NameSheet';
+import { CardSlice } from '@/src/components/ui/CardSlice';
+import { EmptyState } from '@/src/components/ui/EmptyState';
+import { FadeIn } from '@/src/components/ui/FadeIn';
+import { IconButton } from '@/src/components/ui/IconButton';
+import { ListRow } from '@/src/components/ui/ListRow';
+import { type Menu, MenuSheet } from '@/src/components/ui/MenuSheet';
+import { useDelayed } from '@/src/hooks/useDelayed';
+import { useLockSession } from '@/src/hooks/useLockSession';
 import { useTags } from '@/src/hooks/useOrganize';
 import { t } from '@/src/i18n';
 
-/** How long a load runs before its spinner shows (fast loads never flash it). */
-const SPINNER_DELAY_MS = 150;
-
 /**
- * Every tag, sorted by name. A long press renames it (a name another tag
- * holds is refused, no merge) or deletes it after a confirmation, which takes
+ * Every tag, sorted by name. A tap opens its menu: rename it (a name another tag
+ * holds is refused, no merge) or delete it after a confirmation, which takes
  * it off every entry, locked ones included (desktop parity).
  */
 export default function TagsScreen() {
   const list = useTags();
-  const { theme } = useUnistyles();
   // A rename or delete that failed for another reason than its name.
   const [changeFailed, setChangeFailed] = useState(false);
-  const showSpinner = useDelayed(list.loading && list.tags.length === 0, SPINNER_DELAY_MS);
+  const [menu, setMenu] = useState<Menu | null>(null);
+  // The tag being renamed; it stays while the sheet fades away.
+  const [naming, setNaming] = useState<{ tag: Tag | null; open: boolean }>({
+    tag: null,
+    open: false,
+  });
+  const { generation } = useLockSession();
+  // A re-lock may hide the tag these name.
+  useEffect(() => {
+    setMenu(null);
+    setNaming((current) => ({ ...current, open: false }));
+  }, [generation]);
+  const showSpinner = useDelayed(list.loading && list.tags.length === 0);
   // Sorted here: a rename replaces the tag in place.
   const tags = useMemo(
     () => [...list.tags].sort((a, b) => a.name.localeCompare(b.name)),
     [list.tags],
   );
 
-  function showRefusal(code: MemloreErrorCode) {
-    if (code === 'ERR_NAME_TAKEN') Alert.alert(t('nav:tag_editor.errors.name_taken'));
-    else if (code === 'ERR_FORMAT') Alert.alert(t('nav:tag_editor.name_required'));
-    // A lock shows the unlock screen instead.
-    else if (code !== 'ERR_LOCKED') setChangeFailed(true);
-  }
-
-  async function saveName(tag: Tag, name: string) {
+  /** Null once stored (or locked: the unlock screen covers it), else why not. */
+  async function saveName(name: string): Promise<string | null> {
+    if (!naming.tag) return null;
     setChangeFailed(false);
-    const result = await list.renameTag(tag.id, name);
-    if (typeof result === 'string') showRefusal(result);
+    const result = await list.renameTag(naming.tag.id, name);
+    if (typeof result !== 'string' || result === 'ERR_LOCKED') return null;
+    if (result === 'ERR_NAME_TAKEN') return t('nav:tag_editor.errors.name_taken');
+    if (result === 'ERR_FORMAT') return t('nav:tag_editor.name_required');
+    return t('mobile.error');
   }
 
   async function remove(tag: Tag) {
     setChangeFailed(false);
     const code = await list.deleteTag(tag.id);
-    if (code !== null) showRefusal(code);
+    // A lock shows the unlock screen instead.
+    if (code !== null && code !== 'ERR_LOCKED') setChangeFailed(true);
   }
 
   function rename(tag: Tag) {
-    Alert.prompt(
-      t('nav:tag_editor.edit_title'),
-      undefined,
-      [
-        { text: t('nav:tag_editor.cancel'), style: 'cancel' },
-        {
-          text: t('nav:tag_editor.save'),
-          // Trimmed by the hook; an empty name is refused without a call.
-          onPress: (name?: string) => void saveName(tag, name ?? ''),
-        },
-      ],
-      'plain-text',
-      tag.name,
-    );
+    setNaming({ tag, open: true });
   }
 
   function confirmDelete(tag: Tag) {
@@ -91,130 +84,104 @@ export default function TagsScreen() {
   }
 
   function openMenu(tag: Tag) {
-    ActionSheetIOS.showActionSheetWithOptions(
-      {
-        title: tag.name,
-        options: [
-          t('mobile.journal.rename'),
-          t('nav:tag_editor.delete'),
-          t('nav:tag_editor.cancel'),
-        ],
-        destructiveButtonIndex: 1,
-        cancelButtonIndex: 2,
-      },
-      (index) => {
-        if (index === 0) rename(tag);
-        else if (index === 1) confirmDelete(tag);
-      },
-    );
+    setMenu({
+      title: tag.name,
+      items: [
+        { symbol: 'pencil', label: t('mobile.journal.rename'), onPress: () => rename(tag) },
+        {
+          symbol: 'trash',
+          hue: 'danger',
+          label: t('nav:tag_editor.delete'),
+          onPress: () => confirmDelete(tag),
+        },
+      ],
+    });
   }
 
   return (
     <View style={styles.screen}>
       <Stack.Screen options={{ title: t('nav:tags') }} />
-      <ErrorText message={list.error || changeFailed ? t('mobile.error') : null} />
+      {list.error || changeFailed ? (
+        <View style={styles.error}>
+          <ErrorText message={t('mobile.error')} />
+        </View>
+      ) : null}
       <FlatList
         data={tags}
         keyExtractor={(tag) => tag.id}
+        contentContainerStyle={[styles.list, tags.length === 0 && styles.listEmpty]}
         renderItem={({ item, index }) => (
-          <Pressable
-            testID={`tag-row-${index}`}
-            accessibilityRole="button"
-            accessibilityActions={[
-              { name: 'rename', label: t('mobile.journal.rename') },
-              { name: 'delete', label: t('nav:tag_editor.delete') },
-            ]}
-            onAccessibilityAction={(event) => {
-              if (event.nativeEvent.actionName === 'rename') rename(item);
-              else if (event.nativeEvent.actionName === 'delete') confirmDelete(item);
-            }}
-            onLongPress={() => openMenu(item)}
-            style={styles.row}
-          >
-            <SymbolView name="tag" tintColor={theme.colors.fgMuted} size={16} />
-            <Text style={styles.name} numberOfLines={1}>
-              {item.name}
-            </Text>
-          </Pressable>
+          <CardSlice first={index === 0} last={index === tags.length - 1}>
+            <ListRow
+              testID={`tag-row-${index}`}
+              symbol="tag"
+              label={item.name}
+              named
+              clamped
+              accessibilityActions={[
+                { name: 'rename', label: t('mobile.journal.rename') },
+                { name: 'delete', label: t('nav:tag_editor.delete') },
+              ]}
+              onAccessibilityAction={(event) => {
+                if (event.nativeEvent.actionName === 'rename') rename(item);
+                else if (event.nativeEvent.actionName === 'delete') confirmDelete(item);
+              }}
+              trailing={
+                <IconButton
+                  symbol="ellipsis"
+                  size={40}
+                  accessibilityLabel={t('editor:pills.more_aria')}
+                  onPress={() => openMenu(item)}
+                />
+              }
+              onPress={() => openMenu(item)}
+              onLongPress={() => openMenu(item)}
+            />
+          </CardSlice>
         )}
         ListEmptyComponent={
           list.loading ? (
             <FadeIn visible={showSpinner} />
           ) : list.error ? undefined : (
-            <View testID="tags-empty" style={styles.empty}>
-              <Text style={styles.emptyTitle}>{t('nav:tags_view.empty_title')}</Text>
-            </View>
+            <EmptyState testID="tags-empty" symbol="tag" title={t('nav:tags_view.empty_title')} />
           )
+        }
+      />
+      <MenuSheet testID="tag-menu" menu={menu} onClose={() => setMenu(null)} />
+      <NameSheet
+        visible={naming.open}
+        title={t('nav:tag_editor.edit_title')}
+        symbol="tag.fill"
+        initialName={naming.tag?.name ?? ''}
+        placeholder={t('nav:tag_editor.name_placeholder')}
+        accessibilityLabel={t('nav:tag_editor.name_label')}
+        requiredMessage={t('nav:tag_editor.name_required')}
+        submitLabel={t('nav:tag_editor.save')}
+        onSubmit={saveName}
+        onClose={() => setNaming((current) => ({ ...current, open: false }))}
+        onDismissed={() =>
+          setNaming((current) => (current.open ? current : { ...current, tag: null }))
         }
       />
     </View>
   );
 }
 
-/** A spinner that fades in once `visible` turns true. */
-function FadeIn({ visible }: { visible: boolean }) {
-  const { theme } = useUnistyles();
-  const opacity = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    if (!visible) {
-      opacity.setValue(0);
-      return;
-    }
-    const fade = Animated.timing(opacity, { toValue: 1, duration: 200, useNativeDriver: true });
-    fade.start();
-    return () => fade.stop();
-  }, [visible, opacity]);
-  if (!visible) return null;
-  return (
-    <Animated.View style={[styles.spinner, { opacity }]}>
-      <ActivityIndicator color={theme.colors.fgMuted} />
-    </Animated.View>
-  );
-}
-
-/** `on`, but only once it has stayed true for `ms`. */
-function useDelayed(on: boolean, ms: number): boolean {
-  const [shown, setShown] = useState(false);
-  useEffect(() => {
-    if (!on) {
-      setShown(false);
-      return;
-    }
-    const timer = setTimeout(() => setShown(true), ms);
-    return () => clearTimeout(timer);
-  }, [on, ms]);
-  return on && shown;
-}
-
-const styles = StyleSheet.create((theme) => ({
+const styles = StyleSheet.create((theme, rt) => ({
   screen: {
     flex: 1,
   },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space(3),
-    paddingVertical: theme.space(3.5),
-    paddingHorizontal: theme.space(4),
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: theme.colors.borderSubtle,
+  error: {
+    paddingTop: theme.space(1),
+    paddingBottom: theme.space(2),
+    paddingHorizontal: theme.layout.gutter,
   },
-  name: {
-    flex: 1,
-    fontSize: 17,
-    color: theme.colors.fg,
+  list: {
+    paddingBottom: rt.insets.bottom,
   },
-  empty: {
-    paddingVertical: theme.space(10),
-    paddingHorizontal: theme.space(6),
-  },
-  emptyTitle: {
-    textAlign: 'center',
-    fontSize: 15,
-    color: theme.colors.fgSecondary,
-  },
-  spinner: {
-    paddingVertical: theme.space(6),
-    alignItems: 'center',
+  // An empty state sits in the middle of the free space.
+  listEmpty: {
+    flexGrow: 1,
+    justifyContent: 'center',
   },
 }));

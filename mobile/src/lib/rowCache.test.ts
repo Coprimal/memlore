@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { EntryRow } from '@/modules/memlore-core';
-import { clearRowCache, enableRowCache, getCachedRow, putCachedRow } from './rowCache';
+import {
+  clearRowCache,
+  enableRowCache,
+  getCachedRow,
+  putCachedRow,
+  removeCachedRow,
+} from './rowCache';
+import { notedPreviewLines, notePreviewLines, thumbEpoch } from './thumbCache';
 
 const row = { id: 'e1', title: 'Title' } as EntryRow;
 
@@ -36,5 +43,19 @@ describe('rowCache', () => {
     putCachedRow({ ...plain, isLocked: true });
     expect(getCachedRow('e1')).toBeUndefined();
     clearRowCache();
+  });
+
+  // What a row's layout says about its text goes with the row: a lock, a trash.
+  it('forgets the preview lines of a row, and takes none that come after a lock', () => {
+    const before = thumbEpoch();
+    notePreviewLines('e1', 'text', 1, before);
+    expect(notedPreviewLines('e1', 'text')).toBe(1);
+    expect(notedPreviewLines('e1', 'other')).toBeNull();
+    removeCachedRow('e1');
+    expect(notedPreviewLines('e1', 'text')).toBeNull();
+
+    clearRowCache();
+    notePreviewLines('e1', 'text', 1, before);
+    expect(notedPreviewLines('e1', 'text')).toBeNull();
   });
 });

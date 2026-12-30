@@ -1,30 +1,32 @@
 import { useRouter } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useEffect, useRef, useState } from 'react';
-import {
-  ActionSheetIOS,
-  ActivityIndicator,
-  Alert,
-  FlatList,
-  Platform,
-  Pressable,
-  RefreshControl,
-  Text,
-  View,
-} from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { Alert, Platform, RefreshControl, ScrollView, View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 
 import type { Journal, MemloreErrorCode } from '@/modules/memlore-core';
 import { ErrorText } from '@/src/components/ErrorText';
+import { NameSheet } from '@/src/components/NameSheet';
 import { PasswordSheet } from '@/src/components/PasswordSheet';
+import { Card } from '@/src/components/ui/Card';
+import { EmptyState } from '@/src/components/ui/EmptyState';
+import { FadeIn } from '@/src/components/ui/FadeIn';
+import { IconButton } from '@/src/components/ui/IconButton';
+import { ListRow } from '@/src/components/ui/ListRow';
+import { type Menu, MenuSheet } from '@/src/components/ui/MenuSheet';
+import { ScreenHeader } from '@/src/components/ui/ScreenHeader';
+import { useDelayed } from '@/src/hooks/useDelayed';
 import { useLockSession } from '@/src/hooks/useLockSession';
 import { useJournals } from '@/src/hooks/useOrganize';
 import { useSync, useSyncRefresh } from '@/src/hooks/useSync';
+import { useTheme } from '@/src/hooks/useTheme';
 import { errorCode } from '@/src/hooks/useVault';
 import { t } from '@/src/i18n';
+import { journalColors } from '@/src/lib/journalColors';
 
-/** How long a load runs before its spinner shows (fast loads never flash it). */
-const SPINNER_DELAY_MS = 150;
+/** Entry counts by journal id. */
+type Counts = Record<string, number>;
+const NO_COUNTS: Counts = {};
 
 /**
  * The listed journals. A tap shows the Entries tab filtered by that journal;
@@ -44,7 +46,7 @@ const SPINNER_DELAY_MS = 150;
  */
 export default function JournalsScreen() {
   const router = useRouter();
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   const list = useJournals();
   const session = useLockSession();
   const sync = useSync();
@@ -55,6 +57,12 @@ export default function JournalsScreen() {
   const revealed = useRef(false);
   // The vault password sheet is open; `afterReveal` runs once a vault opened.
   const [vaultSheet, setVaultSheet] = useState(false);
+  const [menu, setMenu] = useState<Menu | null>(null);
+  // What the name sheet is for; its text stays while the sheet fades away.
+  const [naming, setNaming] = useState<{ journal: Journal | null; open: boolean }>({
+    journal: null,
+    open: false,
+  });
   // Under Hidden (show existence off) the next read omits a locked journal;
   // until then it is left out. So is an invisible one once its vault closed.
   const listed = list.journals.filter((journal) => !journal.isInvisible || session.vaultOpen);
@@ -62,10 +70,41 @@ export default function JournalsScreen() {
     ? listed
     : listed.filter((journal) => !journal.isLocked || session.revealed);
   // The first sync after onboarding may still bring the journals.
-  const showSpinner = useDelayed(
-    (list.loading || sync.awaitingFirstSync) && shown.length === 0,
-    SPINNER_DELAY_MS,
-  );
+  const showSpinner = useDelayed((list.loading || sync.awaitingFirstSync) && shown.length === 0);
+  const [counts, setCounts] = useState<Counts>(NO_COUNTS);
+  const { journals, visibleEntryCount } = list;
+  const { revealed: lockRevealed } = session;
+
+  // A re-lock may hide the journal these name.
+  useEffect(() => {
+    setMenu(null);
+    setNaming((current) => (current.journal ? { ...current, open: false } : current));
+  }, [session.generation]);
+
+  // Read once the list is on screen, again with each list read: what the
+  // Entries tab lists, so hidden entries never show in a count. The old counts
+  // stay up meanwhile; a lock or vault change empties the list, and the counts
+  // with it.
+  useEffect(() => {
+    if (journals.length === 0) {
+      setCounts(NO_COUNTS);
+      return;
+    }
+    let active = true;
+    const counted = journals.filter((journal) => isCounted(journal, lockRevealed));
+    void Promise.all(
+      counted.map(async (journal) => [journal.id, await visibleEntryCount(journal.id)] as const),
+    ).then((read) => {
+      if (!active) return;
+      const next: Counts = {};
+      // Null when it could not be read: that row shows no count.
+      for (const [id, count] of read) if (count !== null) next[id] = count;
+      setCounts(next);
+    });
+    return () => {
+      active = false;
+    };
+  }, [journals, visibleEntryCount, lockRevealed]);
 
   /** Shows the reveal sheet at once; `then` runs after a successful reveal. */
   function askReveal(then: () => void) {
@@ -166,36 +205,16 @@ export default function JournalsScreen() {
     }
   }
 
-  function newJournal() {
-    Alert.prompt(
-      t('settings:journals_section.form.title_new'),
-      undefined,
-      [
-        { text: t('settings:journals_section.form.cancel'), style: 'cancel' },
-        {
-          text: t('settings:journals_section.form.create'),
-          // Trimmed by the hook; an empty name creates nothing.
-          onPress: (name?: string) => void list.createJournal(name ?? ''),
-        },
-      ],
-      'plain-text',
-    );
+  function rename(journal: Journal) {
+    setNaming({ journal, open: true });
   }
 
-  function rename(journal: Journal) {
-    Alert.prompt(
-      t('mobile.journal.rename_title'),
-      undefined,
-      [
-        { text: t('settings:journals_section.form.cancel'), style: 'cancel' },
-        {
-          text: t('settings:journals_section.form.save'),
-          onPress: (name?: string) => void list.renameJournal(journal.id, name ?? ''),
-        },
-      ],
-      'plain-text',
-      journal.name,
-    );
+  /** Creates or renames; null once stored, else why not. */
+  async function saveName(name: string): Promise<string | null> {
+    const saved = naming.journal
+      ? await list.renameJournal(naming.journal.id, name)
+      : await list.createJournal(name);
+    return saved ? null : t('settings:journals_section.save_failed');
   }
 
   /**
@@ -256,100 +275,63 @@ export default function JournalsScreen() {
 
   /**
    * Rename, Delete (then its confirmation), Lock journal / Unlock journal
-   * (index 2, when `lockLabel`), Add to invisible vault / Remove from
-   * invisible (index 3 after the lock item, else 2), Cancel. On a locked
-   * journal not revealed, each asks for the reveal first.
+   * (when `lockLabel`), Add to invisible vault / Remove from invisible. On a
+   * locked journal not revealed, each asks for the reveal first.
    */
   function openMenu(journal: Journal) {
     const lock = lockLabel(journal);
     // Decided now, as the menu shows it: a refresh before the tap never flips it.
     const wantLock = !journal.isLocked;
     const wantInvisible = !journal.isInvisible;
-    const options = [t('mobile.journal.rename'), t('settings:journals_section.delete')];
-    if (lock !== null) options.push(lock);
-    const invisibleIndex = options.length;
-    options.push(invisibleLabel(wantInvisible));
-    options.push(t('settings:journals_section.form.cancel'));
-    ActionSheetIOS.showActionSheetWithOptions(
-      {
-        title: journal.name,
-        options,
-        destructiveButtonIndex: 1,
-        cancelButtonIndex: options.length - 1,
-      },
-      (index) => {
-        if (index === 0) gated(journal, () => rename(journal));
-        else if (index === 1) gated(journal, () => void confirmDelete(journal));
-        else if (index === 2 && lock !== null) {
-          gated(journal, () => void changeLock(journal, wantLock));
-        } else if (index === invisibleIndex) {
-          gated(journal, () => startInvisible(journal, wantInvisible));
-        }
-      },
-    );
+    setMenu({
+      title: journal.name,
+      items: [
+        {
+          symbol: 'pencil',
+          label: t('mobile.journal.rename'),
+          onPress: () => gated(journal, () => rename(journal)),
+        },
+        ...(lock !== null
+          ? [
+              {
+                symbol: wantLock ? ('lock.shield' as const) : ('lock.open' as const),
+                label: lock,
+                onPress: () => gated(journal, () => void changeLock(journal, wantLock)),
+              },
+            ]
+          : []),
+        {
+          symbol: wantInvisible ? 'eye.slash' : 'eye',
+          label: invisibleLabel(wantInvisible),
+          onPress: () => gated(journal, () => startInvisible(journal, wantInvisible)),
+        },
+        {
+          symbol: 'trash',
+          hue: 'danger',
+          label: t('settings:journals_section.delete'),
+          onPress: () => gated(journal, () => void confirmDelete(journal)),
+        },
+      ],
+    });
   }
+
+  const colors = journalColors(shown, theme.colors);
 
   return (
     <View style={styles.screen}>
-      <View style={styles.header}>
-        <Pressable
-          testID="new-journal-button"
-          accessibilityRole="button"
-          accessibilityLabel={t('settings:journals_section.form.title_new')}
-          hitSlop={8}
-          onPress={newJournal}
-        >
-          <SymbolView name="plus" tintColor={theme.colors.accentText} size={24} />
-        </Pressable>
-      </View>
-      <ErrorText message={list.error ? t('mobile.error') : null} />
-      <FlatList
-        data={shown}
-        keyExtractor={(journal) => journal.id}
-        renderItem={({ item, index }) => {
-          const lock = lockLabel(item);
-          return (
-            <Pressable
-              // Locked and not revealed (Covered): `journal-row-locked`, like `entry-row-locked`.
-              testID={
-                item.isLocked && !session.revealed ? 'journal-row-locked' : `journal-row-${index}`
-              }
-              accessibilityRole="button"
-              accessibilityValue={
-                item.isLocked ? { text: t('nav:media_gallery.badge.locked') } : undefined
-              }
-              accessibilityActions={[
-                { name: 'rename', label: t('mobile.journal.rename') },
-                { name: 'delete', label: t('settings:journals_section.delete') },
-                ...(lock !== null ? [{ name: 'lock', label: lock }] : []),
-                { name: 'invisible', label: invisibleLabel(!item.isInvisible) },
-              ]}
-              onAccessibilityAction={(event) => {
-                const action = event.nativeEvent.actionName;
-                if (action === 'rename') gated(item, () => rename(item));
-                else if (action === 'delete') gated(item, () => void confirmDelete(item));
-                else if (action === 'lock') {
-                  const wantLock = !item.isLocked;
-                  gated(item, () => void changeLock(item, wantLock));
-                } else if (action === 'invisible') {
-                  const wantInvisible = !item.isInvisible;
-                  gated(item, () => startInvisible(item, wantInvisible));
-                }
-              }}
-              onPress={() => openJournal(item)}
-              onLongPress={() => openMenu(item)}
-              style={styles.row}
-            >
-              {item.isLocked ? (
-                <SymbolView name="lock.fill" tintColor={theme.colors.fgMuted} size={14} />
-              ) : null}
-              <Text style={styles.name} numberOfLines={1}>
-                {item.name}
-              </Text>
-              <SymbolView name="chevron.right" tintColor={theme.colors.fgMuted} size={14} />
-            </Pressable>
-          );
-        }}
+      <ScreenHeader
+        title={t('mobile.tab_journals')}
+        right={
+          <IconButton
+            testID="new-journal-button"
+            symbol="plus"
+            accessibilityLabel={t('settings:journals_section.form.title_new')}
+            onPress={() => setNaming({ journal: null, open: true })}
+          />
+        }
+      />
+      <ScrollView
+        contentContainerStyle={styles.content}
         refreshControl={
           <RefreshControl
             refreshing={pull.refreshing}
@@ -357,10 +339,93 @@ export default function JournalsScreen() {
             tintColor={theme.colors.fgMuted}
           />
         }
-        ListEmptyComponent={
-          showSpinner ? (
-            <ActivityIndicator style={styles.spinner} color={theme.colors.fgMuted} />
-          ) : undefined
+      >
+        <ErrorText message={list.error ? t('mobile.error') : null} />
+        <FadeIn visible={showSpinner} />
+        {shown.length > 0 ? (
+          <Card>
+            {shown.map((item, index) => {
+              const lock = lockLabel(item);
+              const count = isCounted(item, session.revealed) ? counts[item.id] : undefined;
+              return (
+                <ListRow
+                  key={item.id}
+                  // Locked and not revealed (Covered): `journal-row-locked`, like
+                  // `entry-row-locked`.
+                  testID={
+                    item.isLocked && !session.revealed
+                      ? 'journal-row-locked'
+                      : `journal-row-${index}`
+                  }
+                  symbol="book.closed.fill"
+                  color={colors.get(item.id)}
+                  label={item.name}
+                  named
+                  // Its line is kept from the first frame, so no row grows when the counts arrive.
+                  hint={count !== undefined ? t('nav:entry_list.entry_count', { count }) : '\u00a0'}
+                  clamped
+                  accessibilityValue={
+                    item.isLocked ? { text: t('nav:media_gallery.badge.locked') } : undefined
+                  }
+                  accessibilityActions={[
+                    { name: 'rename', label: t('mobile.journal.rename') },
+                    { name: 'delete', label: t('settings:journals_section.delete') },
+                    ...(lock !== null ? [{ name: 'lock', label: lock }] : []),
+                    { name: 'invisible', label: invisibleLabel(!item.isInvisible) },
+                  ]}
+                  onAccessibilityAction={(event) => {
+                    const action = event.nativeEvent.actionName;
+                    if (action === 'rename') gated(item, () => rename(item));
+                    else if (action === 'delete') gated(item, () => void confirmDelete(item));
+                    else if (action === 'lock') {
+                      const wantLock = !item.isLocked;
+                      gated(item, () => void changeLock(item, wantLock));
+                    } else if (action === 'invisible') {
+                      const wantInvisible = !item.isInvisible;
+                      gated(item, () => startInvisible(item, wantInvisible));
+                    }
+                  }}
+                  trailing={
+                    <>
+                      {item.isLocked ? (
+                        <SymbolView name="lock.fill" tintColor={theme.colors.fgMuted} size={14} />
+                      ) : null}
+                      <SymbolView name="chevron.right" tintColor={theme.colors.fgMuted} size={14} />
+                    </>
+                  }
+                  onPress={() => openJournal(item)}
+                  onLongPress={() => openMenu(item)}
+                />
+              );
+            })}
+          </Card>
+        ) : list.loading || sync.awaitingFirstSync || list.error ? null : (
+          <EmptyState symbol="book.closed" title={t('settings:journals_section.empty')} />
+        )}
+      </ScrollView>
+      <MenuSheet testID="journal-menu" menu={menu} onClose={() => setMenu(null)} />
+      <NameSheet
+        visible={naming.open}
+        title={
+          naming.journal
+            ? t('mobile.journal.rename_title')
+            : t('settings:journals_section.form.title_new')
+        }
+        symbol="book.closed.fill"
+        color={naming.journal ? colors.get(naming.journal.id) : undefined}
+        initialName={naming.journal?.name ?? ''}
+        placeholder={t('settings:journals_section.form.name_placeholder')}
+        accessibilityLabel={t('settings:journals_section.form.name_label')}
+        requiredMessage={t('settings:journals_section.form.name_required')}
+        submitLabel={
+          naming.journal
+            ? t('settings:journals_section.form.save')
+            : t('settings:journals_section.form.create')
+        }
+        onSubmit={saveName}
+        onClose={() => setNaming((current) => ({ ...current, open: false }))}
+        onDismissed={() =>
+          setNaming((current) => (current.open ? current : { ...current, journal: null }))
         }
       />
       {/* Outside the list: a list ancestor would take the sheet's first tap. */}
@@ -404,45 +469,19 @@ function invisibleLabel(invisible: boolean): string {
     : t('editor:entry_context.remove_invisible');
 }
 
-/** `on`, but only once it has stayed true for `ms`. */
-function useDelayed(on: boolean, ms: number): boolean {
-  const [shown, setShown] = useState(false);
-  useEffect(() => {
-    if (!on) {
-      setShown(false);
-      return;
-    }
-    const timer = setTimeout(() => setShown(true), ms);
-    return () => clearTimeout(timer);
-  }, [on, ms]);
-  return on && shown;
+/** Whether the journal's row can show a count: a covered one refuses it. */
+function isCounted(journal: Journal, revealed: boolean): boolean {
+  return !journal.isLocked || revealed;
 }
 
-const styles = StyleSheet.create((theme) => ({
+const styles = StyleSheet.create((theme, rt) => ({
   screen: {
     flex: 1,
   },
-  header: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-    paddingVertical: theme.space(2),
-    paddingHorizontal: theme.space(4),
-  },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space(2),
-    paddingVertical: theme.space(3.5),
-    paddingHorizontal: theme.space(4),
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: theme.colors.borderSubtle,
-  },
-  name: {
-    flex: 1,
-    fontSize: 17,
-    color: theme.colors.fg,
-  },
-  spinner: {
-    paddingVertical: theme.space(6),
+  content: {
+    gap: theme.space(3),
+    paddingTop: theme.space(3),
+    paddingBottom: theme.tabBarRoom(rt.insets.bottom),
+    paddingHorizontal: theme.layout.gutter,
   },
 }));

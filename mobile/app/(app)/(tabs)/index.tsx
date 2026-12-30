@@ -1,57 +1,70 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
-import { useEffect, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Animated,
-  Platform,
-  Pressable,
-  RefreshControl,
-  SectionList,
-  Text,
-  View,
-} from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Platform, Pressable, RefreshControl, SectionList, Text, View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 
 import type { EntryRow, Template } from '@/modules/memlore-core';
+import { ActionButton } from '@/src/components/ActionButton';
+import { EntryRowTop } from '@/src/components/EntryRowTop';
+import { EntrySwipe } from '@/src/components/EntrySwipe';
+import { EntryThumb } from '@/src/components/EntryThumb';
 import { ErrorText } from '@/src/components/ErrorText';
 import { JournalPicker } from '@/src/components/JournalPicker';
 import { PasswordSheet } from '@/src/components/PasswordSheet';
 import { TemplatePicker } from '@/src/components/TemplatePicker';
+import { Card } from '@/src/components/ui/Card';
+import { EmptyState } from '@/src/components/ui/EmptyState';
+import { FadeIn } from '@/src/components/ui/FadeIn';
+import { IconButton } from '@/src/components/ui/IconButton';
+import { ScreenHeader } from '@/src/components/ui/ScreenHeader';
+import { useDelayed } from '@/src/hooks/useDelayed';
 import { useEntries } from '@/src/hooks/useEntries';
+import { useEntryThumb, useEntryThumbs } from '@/src/hooks/useEntryThumbs';
 import { useLockSession } from '@/src/hooks/useLockSession';
 import { useSync, useSyncRefresh } from '@/src/hooks/useSync';
 import { useJournals } from '@/src/hooks/useOrganize';
+import { useReduceMotion } from '@/src/hooks/useReduceMotion';
+import { useTheme } from '@/src/hooks/useTheme';
 import { activeLocale, t } from '@/src/i18n';
 import { type DayKey, groupByDay } from '@/src/lib/dayGroups';
+import { tapLight } from '@/src/lib/haptics';
+import { journalColors } from '@/src/lib/journalColors';
+import { notedPreviewLines, notePreviewLines, thumbEpoch } from '@/src/lib/thumbCache';
+
+/** The lines a row's preview may take. */
+const PREVIEW_LINES = 2;
 
 const timeFormat = new Intl.DateTimeFormat(activeLocale, { hour: 'numeric', minute: '2-digit' });
-// The desktop's day labels (formatGroupDateLabel in src/lib/dates.ts).
 const dayFormat = new Intl.DateTimeFormat(activeLocale, {
   weekday: 'short',
   month: 'short',
   day: 'numeric',
 });
-const dayYearFormat = new Intl.DateTimeFormat(activeLocale, {
+const monthDayFormat = new Intl.DateTimeFormat(activeLocale, { month: 'long', day: 'numeric' });
+const monthDayYearFormat = new Intl.DateTimeFormat(activeLocale, {
   year: 'numeric',
-  month: 'short',
+  month: 'long',
   day: 'numeric',
 });
+const weekdayFormat = new Intl.DateTimeFormat(activeLocale, { weekday: 'long' });
 
-/** How long a load runs before its spinner shows (fast loads never flash it). */
-const SPINNER_DELAY_MS = 150;
-
-function dayLabel(key: DayKey, now: Date): string {
-  if (key === 'today') return t('nav:entry_list.today');
-  if (key === 'yesterday') return t('nav:entry_list.yesterday');
+/** A day's heading and what stands small beside it: "Today" + the date, else the date + its weekday. */
+function dayTitle(key: DayKey, now: Date): { title: string; caption: string } {
+  if (key === 'today') return { title: t('nav:entry_list.today'), caption: dayFormat.format(now) };
+  if (key === 'yesterday') {
+    const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    return { title: t('nav:entry_list.yesterday'), caption: dayFormat.format(date) };
+  }
   const [year, month, day] = key.split('-').map(Number);
   const date = new Date(year, month - 1, day);
-  return (year === now.getFullYear() ? dayFormat : dayYearFormat).format(date);
+  const format = year === now.getFullYear() ? monthDayFormat : monthDayYearFormat;
+  return { title: format.format(date), caption: weekdayFormat.format(date) };
 }
 
 /**
  * The entries of every listed journal, or of the one in the `journal` param
- * (set by the Journals tab and the filter picker), newest first, grouped by day.
+ * (set by the Journals tab and the filter picker), newest first, one card each under its day.
  * While an invisible vault is open, an eye in the header closes it; a new
  * entry goes into the filtered journal (a vault journal included).
  */
@@ -65,7 +78,9 @@ export default function EntriesScreen() {
   const session = useLockSession();
   const sync = useSync();
   const pull = useSyncRefresh();
-  const { theme } = useUnistyles();
+  // Once for the list: every row that asked would listen for itself.
+  const reduceMotion = useReduceMotion();
+  const { theme } = useTheme();
   const [pickerOpen, setPickerOpen] = useState(false);
   const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
   // Both new-entry buttons dim at once while `createEntry` runs.
@@ -73,14 +88,24 @@ export default function EntriesScreen() {
   // The covered row whose reveal sheet is open; the entry it opens once revealed.
   const [revealFor, setRevealFor] = useState<string | null>(null);
   const openAfterReveal = useRef<string | null>(null);
+  // Shuts the row that is swiped open.
+  const closeSwiped = useRef<(() => void) | null>(null);
   // The first sync after onboarding may still bring the entries: the empty
-  // list shows the loading placeholder, not "no entries".
-  const waiting = list.loading || sync.awaitingFirstSync;
-  const showSpinner = useDelayed(waiting && list.rows.length === 0, SPINNER_DELAY_MS);
+  // list shows the loading placeholder, not "no entries". A reload of a list
+  // already read as empty (each focus) keeps "no entries" up.
+  const waiting = (list.loading && list.total !== 0) || sync.awaitingFirstSync;
+  const showSpinner = useDelayed(waiting && list.rows.length === 0);
   // The vault indicator was tapped: it and the vault's rows go in the tap's
   // frame, while the close saves the open edits first.
   const [closingVault, setClosingVault] = useState(false);
   const vaultShown = session.vaultOpen && !closingVault;
+
+  // A covered row has no picture, and is never asked about.
+  const readable = useMemo(
+    () => list.rows.filter((row) => !row.isLocked || session.revealed),
+    [list.rows, session.revealed],
+  );
+  useEntryThumbs(readable, list.view);
 
   const now = new Date();
   // A locked row while not revealed is redacted by the engine (Covered). Under
@@ -93,9 +118,14 @@ export default function EntriesScreen() {
   let index = 0;
   const sections = groupByDay(shown, now).map((group) => ({
     key: group.key,
-    title: dayLabel(group.key, now),
+    ...dayTitle(group.key, now),
     // The flat index across sections, for `entry-row-<index>`.
-    data: group.items.map((row) => ({ row, index: index++ })),
+    data: group.items.map((row, i) => ({
+      row,
+      index: index++,
+      first: i === 0,
+      last: i === group.items.length - 1,
+    })),
   }));
 
   // The journal the list last started loading, so an older failure never counts.
@@ -126,14 +156,32 @@ export default function EntriesScreen() {
   const filterLabel =
     listedJournals.find((journal) => journal.id === journalId)?.name ??
     t('nav:entry_list.filter.journal.all');
+  // Rows name their journal only where the list mixes several.
+  const colors = journalColors(listedJournals, theme.colors);
+  const rowJournals =
+    journalId === null && listedJournals.length > 1
+      ? new Map(
+          listedJournals.map(({ id, name }) => [
+            id,
+            { name, color: colors.get(id) ?? theme.colors.viz1 },
+          ]),
+        )
+      : null;
 
   function selectJournal(id: string | null) {
     setPickerOpen(false);
     router.setParams({ journal: id ?? '' });
   }
 
+  /** One row at a time is swiped open (`close` is the next one's), and none while the list moves. */
+  function closeSwipe(close: (() => void) | null = null) {
+    if (closeSwiped.current !== close) closeSwiped.current?.();
+    closeSwiped.current = close;
+  }
+
   // The tap navigates in the same frame; the entry screen shows the cached row.
   function open(id: string) {
+    closeSwipe();
     router.push({ pathname: '/entry/[id]', params: { id } });
   }
 
@@ -171,6 +219,7 @@ export default function EntriesScreen() {
 
   async function newEntry() {
     if (creating) return;
+    tapLight();
     setCreating(true);
     try {
       const id = await list.createEntry();
@@ -197,8 +246,8 @@ export default function EntriesScreen() {
 
   return (
     <View style={styles.screen}>
-      <View style={styles.header}>
-        <View style={styles.headerStart}>
+      <ScreenHeader
+        title={
           <Pressable
             testID="journal-filter-button"
             accessibilityRole="button"
@@ -206,78 +255,109 @@ export default function EntriesScreen() {
             accessibilityValue={{ text: filterLabel }}
             hitSlop={8}
             onPress={() => setPickerOpen(true)}
-            style={styles.filter}
+            style={({ pressed }) => [styles.filter, pressed && styles.filterPressed]}
           >
-            <Text style={styles.filterLabel} numberOfLines={1}>
+            <Text
+              style={styles.filterLabel}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.6}
+            >
               {filterLabel}
             </Text>
             <FilterChevron />
           </Pressable>
+        }
+        caption={
           <Text testID="entry-count" style={styles.count}>
             {list.total === null ? '…' : t('nav:entry_list.entry_count', { count: list.total })}
           </Text>
+        }
+        right={
+          <>
+            {vaultShown ? (
+              <IconButton
+                testID="invisible-vault-indicator"
+                symbol="eye"
+                variant="accent"
+                accessibilityLabel={t('nav:sidebar.lock_invisible')}
+                onPress={() => void closeVault()}
+              />
+            ) : null}
+            <IconButton
+              testID="search-button"
+              symbol="magnifyingglass"
+              accessibilityLabel={t('mobile.search.title')}
+              onPress={() => router.push('/search')}
+            />
+            <IconButton
+              testID="new-from-template-button"
+              symbol="doc.badge.plus"
+              accessibilityLabel={t('editor:templates.modal_title')}
+              disabled={creating}
+              onPress={() => setTemplatePickerOpen(true)}
+            />
+          </>
+        }
+      />
+      {list.error ? (
+        <View style={styles.error}>
+          <ErrorText message={t('mobile.error')} />
         </View>
-        <View style={styles.headerEnd}>
-          {vaultShown ? (
-            <Pressable
-              testID="invisible-vault-indicator"
-              accessibilityRole="button"
-              accessibilityLabel={t('nav:sidebar.lock_invisible')}
-              hitSlop={8}
-              onPress={() => void closeVault()}
-            >
-              <VaultOpenIcon />
-            </Pressable>
-          ) : null}
-          <Pressable
-            testID="search-button"
-            accessibilityRole="button"
-            accessibilityLabel={t('mobile.search.title')}
-            hitSlop={8}
-            onPress={() => router.push('/search')}
-          >
-            <SearchIcon />
-          </Pressable>
-          <Pressable
-            testID="new-from-template-button"
-            accessibilityRole="button"
-            accessibilityLabel={t('editor:templates.modal_title')}
-            hitSlop={8}
-            disabled={creating}
-            onPress={() => setTemplatePickerOpen(true)}
-            style={creating ? styles.busy : undefined}
-          >
-            <NewFromTemplateIcon />
-          </Pressable>
-          <Pressable
-            testID="new-entry-button"
-            accessibilityRole="button"
-            accessibilityLabel={t('nav:new_entry')}
-            hitSlop={8}
-            disabled={creating}
-            onPress={() => void newEntry()}
-            style={creating ? styles.busy : undefined}
-          >
-            <NewEntryIcon />
-          </Pressable>
-        </View>
-      </View>
-      <ErrorText message={list.error ? t('mobile.error') : null} />
+      ) : null}
       <SectionList
         sections={sections}
         keyExtractor={(item) => item.row.id}
         renderItem={({ item }) => {
           const { row } = item;
-          if (row.isLocked && !session.revealed) {
-            // The tap shows the reveal sheet at once (no data needed).
-            return <CoveredRow row={row} onPress={() => askReveal(row.id)} />;
+          const covered = row.isLocked && !session.revealed;
+          const place = [styles.card, item.first && styles.cardFirst, item.last && styles.cardLast];
+          if (covered) {
+            return (
+              <Card style={place}>
+                {/* The tap shows the reveal sheet at once (no data needed). */}
+                <CoveredRow row={row} onPress={() => askReveal(row.id)} />
+              </Card>
+            );
           }
-          return <EntryListRow row={row} index={item.index} onPress={() => open(row.id)} />;
+          const onFavorite = () => void list.toggleFavorite(row.id);
+          const onTrash = () => void list.trash(row.id);
+          return (
+            <EntrySwipe
+              favorite={row.isFavorite}
+              onFavorite={onFavorite}
+              onTrash={onTrash}
+              onOpen={closeSwipe}
+              style={place}
+            >
+              <Card>
+                <EntryListRow
+                  row={row}
+                  readable={!covered && (!row.isInvisible || vaultShown)}
+                  index={item.index}
+                  journal={rowJournals?.get(row.journalId)}
+                  reduceMotion={reduceMotion}
+                  onPress={() => open(row.id)}
+                  onFavorite={onFavorite}
+                  onTrash={onTrash}
+                />
+              </Card>
+            </EntrySwipe>
+          );
         }}
         renderSectionHeader={({ section }) => (
-          <Text style={styles.sectionHeader}>{section.title}</Text>
+          <View accessible accessibilityRole="header" style={styles.sectionHeader}>
+            <View pointerEvents="none" style={styles.fadeAbove} />
+            <View pointerEvents="none" style={styles.fadeBelow} />
+            <Text style={[styles.dayTitle, section.key === 'today' && styles.today]}>
+              {section.title}
+            </Text>
+            <Text style={styles.dayCaption}>{section.caption}</Text>
+          </View>
         )}
         stickySectionHeadersEnabled
+        onScrollBeginDrag={() => closeSwipe()}
+        contentContainerStyle={styles.listContent}
         onEndReached={() => void list.loadMore()}
         onEndReachedThreshold={0.5}
         refreshControl={
@@ -291,11 +371,36 @@ export default function EntriesScreen() {
           waiting ? (
             <FadeIn visible={showSpinner} />
           ) : list.error ? undefined : (
-            <Text style={styles.empty}>{t('nav:entry_list.empty.no_entries')}</Text>
+            <EmptyState
+              image={require('@/assets/images/mascot.png')}
+              title={t('mobile.entries.empty_title')}
+              hint={t('mobile.entries.empty_hint')}
+              action={
+                <ActionButton
+                  testID="entries-empty-create"
+                  size="lg"
+                  symbol="square.and.pencil"
+                  label={t('nav:new_entry')}
+                  disabled={creating}
+                  onPress={() => void newEntry()}
+                />
+              }
+            />
           )
         }
         ListFooterComponent={list.loadingMore ? <DelayedFooterSpinner /> : undefined}
       />
+      <View style={styles.compose}>
+        <IconButton
+          testID="new-entry-button"
+          symbol="square.and.pencil"
+          variant="accent"
+          size={64}
+          accessibilityLabel={t('nav:new_entry')}
+          disabled={creating}
+          onPress={() => void newEntry()}
+        />
+      </View>
       <JournalPicker
         visible={pickerOpen}
         title={t('nav:entry_list.filter.journal.menu_label')}
@@ -329,192 +434,228 @@ export default function EntriesScreen() {
 }
 
 function FilterChevron() {
-  const { theme } = useUnistyles();
-  return <SymbolView name="chevron.down" tintColor={theme.colors.fgSecondary} size={13} />;
+  const { theme } = useTheme();
+  return (
+    <SymbolView name="chevron.down" tintColor={theme.colors.fgSecondary} size={theme.symbol.sm} />
+  );
 }
 
-function VaultOpenIcon() {
-  const { theme } = useUnistyles();
-  return <SymbolView name="eye" tintColor={theme.colors.accentText} size={22} />;
-}
-
-function SearchIcon() {
-  const { theme } = useUnistyles();
-  return <SymbolView name="magnifyingglass" tintColor={theme.colors.accentText} size={22} />;
-}
-
-function NewFromTemplateIcon() {
-  const { theme } = useUnistyles();
-  return <SymbolView name="doc.badge.plus" tintColor={theme.colors.accentText} size={22} />;
-}
-
-function NewEntryIcon() {
-  const { theme } = useUnistyles();
-  return <SymbolView name="square.and.pencil" tintColor={theme.colors.accentText} size={24} />;
-}
-
-function EntryListRow(props: { row: EntryRow; index: number; onPress: () => void }) {
-  const { theme } = useUnistyles();
-  const { row } = props;
+function EntryListRow(props: {
+  row: EntryRow;
+  /** Its picture may show: not while it is covered, or once its vault closed. */
+  readable: boolean;
+  index: number;
+  /** Named after the time when given. */
+  journal?: { name: string; color: string };
+  reduceMotion: boolean;
+  onPress: () => void;
+  /** What a swipe offers, for VoiceOver. */
+  onFavorite: () => void;
+  onTrash: () => void;
+}) {
+  const { row, journal } = props;
+  const loaded = useEntryThumb(row.id);
+  const thumb = props.readable ? loaded : null;
+  // The one it was mounted in: a row never outlives a change of the list's view.
+  const [epoch] = useState(thumbEpoch);
+  const preview = row.previewText;
+  // Its lines are counted in this face: another skin's may break them elsewhere.
+  const { fontFamily } = useTheme().theme.type.preview;
+  const measured = `${fontFamily}\n${preview}`;
+  // Counted again since the picture is there. State: the compiler keeps what it read from the notes.
+  const [recount, setRecount] = useState<{ of: string; lines: number } | null>(null);
+  const noted = thumb ? notedPreviewLines(row.id, measured) : null;
+  const lines = recount?.of === measured ? recount.lines : noted;
+  const note = (counted: number) => notePreviewLines(row.id, measured, counted, epoch);
   return (
     <Pressable
       testID={`entry-row-${props.index}`}
       accessibilityRole="button"
+      accessibilityActions={[
+        {
+          name: 'favorite',
+          label: t(row.isFavorite ? 'editor:pills.fav_remove' : 'editor:pills.fav_add'),
+        },
+        { name: 'trash', label: t('mobile.entries.swipe_trash') },
+      ]}
+      onAccessibilityAction={(event) => {
+        if (event.nativeEvent.actionName === 'favorite') props.onFavorite();
+        else if (event.nativeEvent.actionName === 'trash') props.onTrash();
+      }}
       onPress={props.onPress}
-      style={styles.row}
+      style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
     >
-      <View style={styles.rowTop}>
+      <View style={[styles.rowBody, thumb && styles.rowBodyPictured]}>
+        <EntryRowTop
+          when={timeFormat.format(row.entryDate * 1000)}
+          journal={journal}
+          favorite={row.isFavorite}
+          emotion={row.emotion}
+        />
         <Text style={styles.title} numberOfLines={1}>
           {row.title?.trim() || t('nav:media_gallery.untitled')}
         </Text>
-        {row.emotion ? (
-          <View
-            accessibilityLabel={t('editor:entry_card.mood_aria', {
-              mood: t(`editor:emotion.${row.emotion}`),
-            })}
-            style={[
-              styles.dot,
-              row.emotion === 'good'
-                ? styles.dotGood
-                : row.emotion === 'neutral'
-                  ? styles.dotNeutral
-                  : styles.dotBad,
-            ]}
-          />
+        {preview ? (
+          <Text
+            style={styles.preview}
+            // A picture narrows the text; one more line would change the row's height.
+            numberOfLines={(thumb && lines) || PREVIEW_LINES}
+            onTextLayout={(event) => {
+              if (!thumb) note(event.nativeEvent.lines.length);
+            }}
+          >
+            {preview}
+          </Text>
         ) : null}
-        {row.isFavorite && (
-          <SymbolView
-            accessibilityLabel={t('editor:entry_card.favorite_aria')}
-            name="star.fill"
-            tintColor={theme.colors.warning}
-            size={14}
-          />
-        )}
-        <Text style={styles.time}>{timeFormat.format(row.entryDate * 1000)}</Text>
+        {/* The picture was there before this face was: counted again, unseen, at the full width. */}
+        {preview && thumb && lines === null ? (
+          <View accessibilityElementsHidden pointerEvents="none" style={styles.uncounted}>
+            <Text
+              style={styles.preview}
+              numberOfLines={PREVIEW_LINES}
+              onTextLayout={(event) => {
+                const counted = event.nativeEvent.lines.length;
+                note(counted);
+                setRecount({ of: measured, lines: counted });
+              }}
+            >
+              {preview}
+            </Text>
+          </View>
+        ) : null}
+        {thumb ? (
+          <EntryThumb key={thumb.mediaId} thumb={thumb} reduceMotion={props.reduceMotion} />
+        ) : null}
       </View>
-      {row.previewText ? (
-        <Text style={styles.preview} numberOfLines={2}>
-          {row.previewText}
-        </Text>
-      ) : null}
     </Pressable>
   );
 }
 
 /** A locked entry shown redacted (Covered): a lock and its time, nothing else. */
 function CoveredRow(props: { row: EntryRow; onPress: () => void }) {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   return (
     <Pressable
       testID="entry-row-locked"
       accessibilityRole="button"
       onPress={props.onPress}
-      style={styles.row}
+      style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
     >
-      <View style={styles.rowTop}>
-        <SymbolView name="lock.fill" tintColor={theme.colors.fgMuted} size={14} />
-        <Text style={styles.lockedTitle} numberOfLines={1}>
-          {t('editor:entry_card.locked_entry')}
-        </Text>
-        <Text style={styles.time}>{timeFormat.format(props.row.entryDate * 1000)}</Text>
+      <View style={styles.rowBody}>
+        <View style={styles.rowTop}>
+          <SymbolView name="lock.fill" tintColor={theme.colors.fgMuted} size={14} />
+          <Text style={styles.lockedTitle} numberOfLines={1}>
+            {t('editor:entry_card.locked_entry')}
+          </Text>
+          <Text style={styles.time}>{timeFormat.format(props.row.entryDate * 1000)}</Text>
+        </View>
       </View>
     </Pressable>
   );
 }
 
 function DelayedFooterSpinner() {
-  const visible = useDelayed(true, SPINNER_DELAY_MS);
+  const visible = useDelayed(true);
   return <FadeIn visible={visible} />;
 }
 
-/** A spinner that fades in once `visible` turns true. */
-function FadeIn({ visible }: { visible: boolean }) {
-  const { theme } = useUnistyles();
-  const opacity = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    if (!visible) {
-      opacity.setValue(0);
-      return;
-    }
-    const fade = Animated.timing(opacity, { toValue: 1, duration: 200, useNativeDriver: true });
-    fade.start();
-    return () => fade.stop();
-  }, [visible, opacity]);
-  if (!visible) return null;
-  return (
-    <Animated.View style={[styles.spinner, { opacity }]}>
-      <ActivityIndicator color={theme.colors.fgMuted} />
-    </Animated.View>
-  );
-}
-
-/** `on`, but only once it has stayed true for `ms`. */
-function useDelayed(on: boolean, ms: number): boolean {
-  const [shown, setShown] = useState(false);
-  useEffect(() => {
-    if (!on) {
-      setShown(false);
-      return;
-    }
-    const timer = setTimeout(() => setShown(true), ms);
-    return () => clearTimeout(timer);
-  }, [on, ms]);
-  return on && shown;
-}
-
-const styles = StyleSheet.create((theme) => ({
+const styles = StyleSheet.create((theme, rt) => ({
   screen: {
     flex: 1,
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: theme.space(2),
-    paddingHorizontal: theme.space(4),
-  },
-  headerStart: {
-    flex: 1,
-    gap: theme.space(0.5),
-  },
-  headerEnd: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space(5),
   },
   filter: {
     flexDirection: 'row',
     alignItems: 'center',
     alignSelf: 'flex-start',
-    gap: theme.space(1),
+    gap: theme.space(1.5),
+  },
+  filterPressed: {
+    opacity: 0.6,
   },
   filterLabel: {
     flexShrink: 1,
-    fontSize: 17,
-    fontWeight: '600',
+    ...theme.type.screenTitle,
     color: theme.colors.fg,
   },
   count: {
-    fontSize: 15,
-    color: theme.colors.fgSecondary,
+    ...theme.type.caption,
+    color: theme.colors.fgMuted,
   },
-  busy: {
-    opacity: 0.4,
+  error: {
+    paddingBottom: theme.space(2),
+    paddingHorizontal: theme.space(5),
+  },
+  // The last row scrolls clear of the compose button, which is above the tab bar.
+  listContent: {
+    paddingBottom: theme.tabBarRoom(rt.insets.bottom) + theme.space(16),
+  },
+  compose: {
+    position: 'absolute',
+    right: theme.layout.gutter,
+    bottom: theme.tabBarRoom(rt.insets.bottom),
   },
   sectionHeader: {
-    paddingVertical: theme.space(1.5),
-    paddingHorizontal: theme.space(4),
-    fontSize: 13,
-    fontWeight: '600',
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: theme.space(2),
+    paddingTop: theme.space(1),
+    paddingHorizontal: theme.layout.gutter,
+    // Opaque: the cards scroll under the sticky label.
+    backgroundColor: theme.colors.page,
+  },
+  // The label's edges are soft where they cut a card's shadow, or a card that scrolls under it.
+  fadeAbove: {
+    position: 'absolute',
+    bottom: '100%',
+    left: 0,
+    right: 0,
+    height: theme.space(6),
+    transform: [{ scaleY: -1 }],
+    experimental_backgroundImage: theme.material.fadeDown,
+  },
+  fadeBelow: {
+    position: 'absolute',
+    top: '100%',
+    left: 0,
+    right: 0,
+    height: theme.space(2),
+    experimental_backgroundImage: theme.material.fadeDown,
+  },
+  dayTitle: {
+    ...theme.type.section,
+    color: theme.colors.fg,
+  },
+  today: {
+    color: theme.colors.accentText,
+  },
+  dayCaption: {
+    ...theme.type.caption,
     color: theme.colors.fgMuted,
-    backgroundColor: theme.colors.surfaceGroupHeader,
+  },
+  card: {
+    marginBottom: theme.layout.gap,
+    marginHorizontal: theme.layout.gutter,
+  },
+  // Clear of the fades of its day's label and of the next one's.
+  cardFirst: {
+    marginTop: theme.space(2),
+  },
+  cardLast: {
+    marginBottom: theme.space(6),
   },
   row: {
-    gap: theme.space(1),
-    paddingVertical: theme.space(3),
-    paddingHorizontal: theme.space(4),
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: theme.colors.borderSubtle,
+    paddingHorizontal: theme.layout.card,
+  },
+  rowPressed: {
+    backgroundColor: theme.colors.rowPressed,
+  },
+  rowBody: {
+    gap: theme.space(0.5),
+    paddingVertical: theme.space(3.5),
+  },
+  // Room for the picture, which is absolute.
+  rowBodyPictured: {
+    paddingRight: theme.space(20) + theme.space(3.5),
   },
   rowTop: {
     flexDirection: 'row',
@@ -522,48 +663,29 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space(2),
   },
   title: {
-    flex: 1,
-    fontSize: 17,
-    fontWeight: '600',
+    ...theme.type.rowTitle,
     color: theme.colors.fg,
   },
+  // The UI face: it is the app's label, not an entry's title.
   lockedTitle: {
     flex: 1,
-    fontSize: 17,
-    fontWeight: '600',
+    ...theme.type.body,
+    top: theme.textDrop.md,
     color: theme.colors.fgMuted,
-  },
-  dot: {
-    width: theme.space(2.5),
-    height: theme.space(2.5),
-    borderRadius: theme.space(1.25),
-  },
-  dotGood: {
-    backgroundColor: theme.colors.emotionGood,
-  },
-  dotNeutral: {
-    backgroundColor: theme.colors.emotionNeutral,
-  },
-  dotBad: {
-    backgroundColor: theme.colors.emotionBad,
   },
   time: {
-    fontSize: 13,
+    ...theme.type.caption,
+    top: theme.textDrop.sm,
     color: theme.colors.fgMuted,
+  },
+  uncounted: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    opacity: 0,
   },
   preview: {
-    fontSize: 15,
-    lineHeight: 20,
+    ...theme.type.preview,
     color: theme.colors.fgSecondary,
-  },
-  empty: {
-    paddingVertical: theme.space(10),
-    textAlign: 'center',
-    fontSize: 15,
-    color: theme.colors.fgMuted,
-  },
-  spinner: {
-    paddingVertical: theme.space(6),
-    alignItems: 'center',
   },
 }));

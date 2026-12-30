@@ -1,56 +1,38 @@
-import { Tabs } from 'expo-router';
-import { type SFSymbol, SymbolView } from 'expo-symbols';
-import type { ColorValue } from 'react-native';
-import { useUnistyles } from 'react-native-unistyles';
+import { Tabs } from 'expo-router/js-tabs';
 
+import { TabBar, type TabSymbols } from '@/src/components/ui/TabBar';
+import { useTheme } from '@/src/hooks/useTheme';
 import { t } from '@/src/i18n';
 
-/** The tab bar: Entries, Journals and Settings. */
+const SYMBOLS: Record<string, TabSymbols> = {
+  index: { rest: 'book', selected: 'book.fill' },
+  journals: { rest: 'books.vertical', selected: 'books.vertical.fill' },
+  settings: { rest: 'gearshape', selected: 'gearshape.fill' },
+};
+
+/** Entries, Journals and Settings, over which `TabBar` floats. Each tab draws its own `ScreenHeader`. */
 export default function TabsLayout() {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   return (
     <Tabs
+      tabBar={(props) => <TabBar {...props} symbols={SYMBOLS} />}
       screenOptions={{
-        headerStyle: { backgroundColor: theme.colors.panel1 },
-        headerTintColor: theme.colors.fg,
-        headerShadowVisible: false,
-        sceneStyle: { backgroundColor: theme.colors.panel1 },
-        tabBarStyle: {
-          backgroundColor: theme.colors.panel1,
-          borderTopColor: theme.colors.borderSubtle,
-        },
-        tabBarActiveTintColor: theme.colors.accentText,
-        tabBarInactiveTintColor: theme.colors.fgMuted,
+        headerShown: false,
+        sceneStyle: { backgroundColor: theme.colors.page },
       }}
     >
       <Tabs.Screen
         name="index"
-        options={{
-          title: t('nav:entries'),
-          tabBarButtonTestID: 'entries-tab',
-          tabBarIcon: ({ color, size }) => tabIcon('book', color, size),
-        }}
+        options={{ title: t('nav:entries'), tabBarButtonTestID: 'entries-tab' }}
       />
       <Tabs.Screen
         name="journals"
-        options={{
-          title: t('mobile.tab_journals'),
-          tabBarButtonTestID: 'journals-tab',
-          tabBarIcon: ({ color, size }) => tabIcon('books.vertical', color, size),
-        }}
+        options={{ title: t('mobile.tab_journals'), tabBarButtonTestID: 'journals-tab' }}
       />
       <Tabs.Screen
         name="settings"
-        options={{
-          title: t('nav:settings'),
-          tabBarButtonTestID: 'settings-tab',
-          tabBarIcon: ({ color, size }) => tabIcon('gearshape', color, size),
-        }}
+        options={{ title: t('nav:settings'), tabBarButtonTestID: 'settings-tab' }}
       />
     </Tabs>
   );
-}
-
-function tabIcon(name: SFSymbol, color: ColorValue, size: number) {
-  return <SymbolView name={name} tintColor={color} size={size} />;
 }

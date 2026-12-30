@@ -1940,12 +1940,13 @@ export type ExportScope =
   | { kind: 'journal'; journal_id: string }
   | { kind: 'date_range'; start: number; end: number }
 
+/** Field names as the backend sends them (`ops::backup::ExportSummary`, snake_case). */
 export interface ExportSummary {
-  entryCount: number
-  journalCount: number
-  tagCount: number
-  mediaCount: number
-  mediaSkipped: number
+  entry_count: number
+  journal_count: number
+  tag_count: number
+  media_count: number
+  media_skipped: number
 }
 
 export const exportData = (
@@ -1953,6 +1954,19 @@ export const exportData = (
   format?: ExportFormat,
   scope?: ExportScope,
 ): Promise<ExportSummary> => invoke('export_data', { dest, format, scope })
+
+/** One entry of the Markdown export (`MarkdownExportEntry` in `commands/export.rs`). */
+export interface MarkdownExportEntry {
+  /** `content_text` is always null here; the body comes from the Yjs document. */
+  entry: Entry
+  journal: string | null
+  tags: string[]
+  /** `[media id, original file name]` pairs. */
+  media: [string, string][]
+}
+
+export const listMarkdownExportEntries = (): Promise<MarkdownExportEntry[]> =>
+  invoke('list_markdown_export_entries')
 
 export const writeMarkdownZip = (dest: string, entries: [string, string][]): Promise<number> =>
   invoke('write_markdown_zip', { dest, entries })

@@ -292,7 +292,8 @@
     },
     "corner_radius": {
       "title": "Bo góc",
-      "hint": "Đổi hình các nút và điều khiển dạng nút trong giao diện Clean.",
+      "hint_clean": "Đổi hình các nút và điều khiển dạng nút trong giao diện Clean.",
+      "hint_signature": "Đổi hình thẻ, bảng và hộp thoại trong giao diện Signature. Nút vẫn giữ dạng viên thuốc.",
       "radiogroup_label": "Bo góc",
       "low": {
         "label": "Thấp",

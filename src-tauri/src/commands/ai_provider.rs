@@ -3503,7 +3503,7 @@ pub fn load_gen_slot(
 
 /// **C10 fix — already-configured installs:** this is the natural, cheap,
 /// idempotent startup/unlock re-hydration site (called once per unlock —
-/// see `commands::crypto::initialize_encryption`), so once the stored
+/// see `commands::crypto::finish_unlock`), so once the stored
 /// config is confirmed valid it also runs
 /// `maybe_default_background_indexing_enabled`. This is what brings an
 /// install that configured a Local/OnDevice embedding slot BEFORE this

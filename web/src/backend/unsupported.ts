@@ -284,6 +284,7 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   'export_data',
   'export_media_to_path',
   'import_data',
+  'list_markdown_export_entries',
   'preview_apple_journal_import',
   'write_apple_journal_import_report',
   'write_markdown_zip',

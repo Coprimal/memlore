@@ -1,21 +1,32 @@
 import { useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, Switch, Text, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { ActivityIndicator, Alert, Text, View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 
 import type { AutoLockSeconds, BiometricKind } from '@/modules/memlore-core';
+import { ActionButton } from '@/src/components/ActionButton';
 import { ErrorText, errorMessage } from '@/src/components/ErrorText';
 import { PasswordSheet } from '@/src/components/PasswordSheet';
+import { Card } from '@/src/components/ui/Card';
+import { CardSection } from '@/src/components/ui/CardSection';
+import { ClaySwitch } from '@/src/components/ui/ClaySwitch';
+import { Disc } from '@/src/components/ui/Disc';
+import { ListRow } from '@/src/components/ui/ListRow';
+import { PillGroup } from '@/src/components/ui/PillGroup';
+import { SectionHeader } from '@/src/components/ui/SectionHeader';
+import { useDelayed } from '@/src/hooks/useDelayed';
 import { useSync } from '@/src/hooks/useSync';
+import { useTheme } from '@/src/hooks/useTheme';
 import type { useVault } from '@/src/hooks/useVault';
 import { type AuthKey, t } from '@/src/i18n';
 
 type Vault = ReturnType<typeof useVault>;
 
-const AUTO_LOCK_OPTIONS: readonly { seconds: AutoLockSeconds; label: AuthKey }[] = [
-  { seconds: 0, label: 'mobile.auto_lock_0' },
-  { seconds: 60, label: 'mobile.auto_lock_60' },
-  { seconds: 300, label: 'mobile.auto_lock_300' },
-  { seconds: 900, label: 'mobile.auto_lock_900' },
+/** In full, for VoiceOver: the control shows "Now", "5m". */
+const AUTO_LOCK_OPTIONS: readonly { seconds: AutoLockSeconds; spoken: AuthKey }[] = [
+  { seconds: 0, spoken: 'mobile.auto_lock_0' },
+  { seconds: 60, spoken: 'mobile.auto_lock_60' },
+  { seconds: 300, spoken: 'mobile.auto_lock_300' },
+  { seconds: 900, spoken: 'mobile.auto_lock_900' },
 ];
 
 /** The product name, never translated. */
@@ -24,37 +35,40 @@ export function biometricName(kind: BiometricKind): string {
 }
 
 /**
- * Face ID/Touch ID, the auto-lock interval and deleting this phone's vault.
- * Rendered in the Settings tab, behind the unlocked guard, so a lock unmounts it.
+ * Face ID/Touch ID and the auto-lock interval. Rendered in the Settings tab,
+ * behind the unlocked guard, so a lock unmounts it.
  */
 export function SecurityPanel({ vault }: { vault: Vault }) {
   return (
-    <>
-      <Text style={styles.title}>{t('mobile.security')}</Text>
-      <BiometricRow vault={vault} />
-      <Text style={styles.sectionTitle}>{t('mobile.auto_lock_title')}</Text>
-      <Text style={styles.body}>{t('mobile.auto_lock_description')}</Text>
-      <View style={styles.pills}>
-        {AUTO_LOCK_OPTIONS.map(({ seconds, label }) => {
-          const selected = vault.autoLockSeconds === seconds;
-          return (
-            <Pressable
-              key={seconds}
-              testID={`auto-lock-${seconds}`}
-              accessibilityRole="button"
-              accessibilityState={{ selected, disabled: vault.busy }}
+    <View>
+      <SectionHeader title={t('mobile.security')} symbol="lock.fill" />
+      <View style={styles.stack}>
+        <Card>
+          <BiometricRow vault={vault} />
+          <CardSection
+            afterRow
+            title={t('mobile.auto_lock_title')}
+            body={t('mobile.auto_lock_description')}
+          >
+            <PillGroup
+              options={AUTO_LOCK_OPTIONS.map(({ seconds, spoken }) => ({
+                value: seconds,
+                label:
+                  seconds === 0
+                    ? t('mobile.auto_lock_now')
+                    : t('settings:security.second_lock.auto_lock_minutes', { count: seconds / 60 }),
+                spoken: t(spoken),
+                testID: `auto-lock-${seconds}`,
+              }))}
+              selected={vault.autoLockSeconds}
               disabled={vault.busy}
-              onPress={() => void vault.setAutoLockSeconds(seconds)}
-              style={styles.pill(selected)}
-            >
-              <Text style={styles.pillLabel(selected)}>{t(label)}</Text>
-            </Pressable>
-          );
-        })}
+              onSelect={(seconds) => void vault.setAutoLockSeconds(seconds)}
+            />
+          </CardSection>
+        </Card>
+        <ErrorText message={errorMessage(vault.error)} />
       </View>
-      <ErrorText message={errorMessage(vault.error)} />
-      <DeleteVaultRow />
-    </>
+    </View>
   );
 }
 
@@ -62,9 +76,9 @@ export function SecurityPanel({ vault }: { vault: Vault }) {
  * Deletes this phone's vault: a confirmation that says everything on this
  * phone goes, with the entries Drive does not hold yet (or that nothing is
  * synced), then the password. On success the app shows the first-launch
- * screen (`useSync().deleteVault`).
+ * screen (`useSync().deleteVault`). The last thing on the Settings tab.
  */
-function DeleteVaultRow() {
+export function DeleteVaultButton() {
   const sync = useSync();
   const [sheetOpen, setSheetOpen] = useState(false);
   // The confirmation's text, also the password sheet's warning.
@@ -103,19 +117,20 @@ function DeleteVaultRow() {
 
   return (
     <>
-      <Pressable
+      <ActionButton
         testID="delete-vault"
-        accessibilityRole="button"
+        label={t('mobile.delete_vault.row')}
+        variant="danger"
+        size="lg"
+        symbol="trash"
         onPress={() => void confirm()}
-        style={styles.dangerButton}
-      >
-        <Text style={styles.dangerLabel}>{t('mobile.delete_vault.row')}</Text>
-      </Pressable>
+      />
       <PasswordSheet
         visible={sheetOpen}
         title={t('mobile.delete_vault.sheet_title')}
         description={t('mobile.delete_vault.sheet_description')}
         warning={warning}
+        destructive
         placeholder={t('lock.password_placeholder')}
         submitLabel={t('mobile.delete_vault.submit')}
         onSubmit={(password) => sync.deleteVault(password)}
@@ -126,12 +141,13 @@ function DeleteVaultRow() {
 }
 
 function BiometricRow({ vault }: { vault: Vault }) {
-  const { theme } = useUnistyles();
+  const { theme } = useTheme();
   // The switch moves at once; it settles on the stored state once the call
   // ends, so a cancel or a failure flips it back.
   const [optimistic, setOptimistic] = useState<boolean | null>(null);
   const { available, kind, enabled } = vault.biometric;
   const name = biometricName(kind);
+  const spinner = useDelayed(vault.busy && optimistic !== null);
 
   async function toggle(next: boolean) {
     if (vault.busy) return;
@@ -145,7 +161,8 @@ function BiometricRow({ vault }: { vault: Vault }) {
 
   if (!available) {
     return (
-      <View testID="biometric-row" style={styles.row}>
+      <View testID="biometric-row" accessible style={styles.note}>
+        <Disc symbol="faceid" />
         <Text style={styles.reason}>
           {kind === 'none'
             ? t('mobile.biometric_unavailable')
@@ -156,90 +173,44 @@ function BiometricRow({ vault }: { vault: Vault }) {
   }
 
   return (
-    <View testID="biometric-row" style={styles.row}>
-      <Text style={styles.rowLabel}>{t('mobile.unlock_with_biometric', { kind: name })}</Text>
-      {vault.busy && optimistic !== null ? <ActivityIndicator /> : null}
-      <Switch
-        testID="biometric-switch"
-        accessibilityLabel={t('mobile.unlock_with_biometric', { kind: name })}
-        value={optimistic ?? enabled}
-        disabled={vault.busy}
-        onValueChange={(next) => void toggle(next)}
-        trackColor={{ false: theme.colors.borderStrong, true: theme.colors.accent }}
-        ios_backgroundColor={theme.colors.borderStrong}
-      />
-    </View>
+    <ListRow
+      testID="biometric-row"
+      symbol={kind === 'touchID' ? 'touchid' : 'faceid'}
+      label={t('mobile.unlock_with_biometric', { kind: name })}
+      trailing={
+        <>
+          {spinner ? <ActivityIndicator color={theme.colors.fgMuted} /> : null}
+          <ClaySwitch
+            testID="biometric-switch"
+            accessibilityLabel={t('mobile.unlock_with_biometric', { kind: name })}
+            value={optimistic ?? enabled}
+            disabled={vault.busy}
+            onValueChange={(next) => void toggle(next)}
+          />
+        </>
+      }
+    />
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  title: {
-    fontSize: 28,
-    fontWeight: '700',
-    color: theme.colors.fg,
+  // The card, then an error under it.
+  stack: {
+    gap: theme.space(3),
   },
-  sectionTitle: {
-    fontSize: 17,
-    fontWeight: '600',
-    color: theme.colors.fg,
-    marginTop: theme.space(3),
-  },
-  body: {
-    fontSize: 15,
-    color: theme.colors.fgSecondary,
-  },
-  row: {
+  // The card's first row when there is no Face ID to switch (`ListRow`'s height).
+  note: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: theme.space(3),
-    paddingVertical: theme.space(3),
-    paddingHorizontal: theme.space(4),
-    borderWidth: 1,
-    borderRadius: theme.radii.xl,
-    borderColor: theme.colors.borderDefault,
-    backgroundColor: theme.colors.elevated,
-  },
-  rowLabel: {
-    flex: 1,
-    fontSize: 17,
-    color: theme.colors.fg,
+    minHeight: theme.layout.row,
+    paddingVertical: theme.space(2.5),
+    paddingHorizontal: theme.layout.card,
   },
   reason: {
     flex: 1,
-    fontSize: 15,
+    ...theme.type.label,
+    top: theme.textDrop.md,
     color: theme.colors.fgSecondary,
   },
-  pills: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: theme.space(2),
-  },
-  pill: (selected: boolean) => ({
-    paddingVertical: theme.space(2),
-    paddingHorizontal: theme.space(4),
-    borderWidth: 1,
-    borderRadius: theme.radii.button,
-    borderColor: selected ? theme.colors.accent : theme.colors.borderDefault,
-    backgroundColor: selected ? theme.colors.accent : theme.colors.elevated,
-  }),
-  // The delete row's destructive button.
-  dangerButton: {
-    alignItems: 'center',
-    marginTop: theme.space(3),
-    paddingVertical: theme.space(3),
-    borderWidth: 1,
-    borderRadius: theme.radii.button,
-    borderColor: theme.colors.dangerBorder,
-    backgroundColor: theme.colors.dangerBg,
-  },
-  dangerLabel: {
-    fontSize: 17,
-    fontWeight: '600',
-    color: theme.colors.dangerText,
-  },
-  pillLabel: (selected: boolean) => ({
-    fontSize: 15,
-    fontWeight: selected ? '600' : '400',
-    color: selected ? theme.colors.fgInverse : theme.colors.fg,
-  }),
 }));
