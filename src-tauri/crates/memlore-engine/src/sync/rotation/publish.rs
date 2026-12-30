@@ -77,16 +77,7 @@ where
         db::get_sync_recovery_generation(&conn).map_err(|e| e.to_string())?
     };
     provider.configure_recovery_fence(local_generation, None);
-    let control = crate::sync::recovery::read_sync_control(provider)
-        .await
-        .map_err(|error| format!("publish_keyring: recovery control read failed: {error}"))?
-        .ok_or_else(|| "publish_keyring: cloud recovery control is missing".to_string())?;
-    if control.recovery_lease.is_some() || control.recovery_generation != local_generation {
-        return Err(format!(
-            "publish_keyring: recovery authority mismatch (control={}, local={local_generation})",
-            control.recovery_generation
-        ));
-    }
+    check_recovery_authority(provider, local_generation).await?;
     log::info!("publish_keyring: entering for rotation job {rotation_id}");
     {
         let conn = app_state.lock()?;
@@ -112,26 +103,18 @@ where
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "publish_keyring: cloud _meta.json disappeared".to_string())?;
 
-    if cloud_meta.recovery_generation != local_generation {
-        return Err(format!(
-            "publish_keyring: keyring generation mismatch (meta={}, local={local_generation})",
-            cloud_meta.recovery_generation
-        ));
-    }
+    check_meta_generation(&cloud_meta, local_generation)?;
 
     if cloud_meta.epoch != old_epoch {
         // Another device rotated concurrently. The local DB is already on the new key.
         // This is a degenerate state; abort and surface an explicit error.
-        {
-            let conn = app_state.lock()?;
-            let _ = db::update_rotation_job_state(&conn, rotation_id, state::ABORTED);
-        }
-        return Err(format!(
-            "Concurrent rotation conflict: cloud epoch is {} but expected {}. \
-             Your local DB uses the new key but the cloud keyring was overwritten \
-             by another device. Please complete a force re-pair on this device.",
-            cloud_meta.epoch, old_epoch
-        ));
+        return Err(abort_for_epoch_conflict(
+            app_state,
+            rotation_id,
+            cloud_meta.epoch,
+            old_epoch,
+            true,
+        )?);
     }
 
     // 2. Resolve the recovery mnemonic (after the epoch check so that a
@@ -248,6 +231,40 @@ where
         rotation_id
     );
 
+    Ok(())
+}
+
+/// Refuse to publish while a recovery owns the cloud, or after one this device
+/// has not caught up with. `rotation_preflight` runs the same check.
+pub(super) async fn check_recovery_authority<P: KeyringV2Io>(
+    provider: &P,
+    local_generation: u64,
+) -> Result<(), String> {
+    let control = crate::sync::recovery::read_sync_control(provider)
+        .await
+        .map_err(|error| format!("publish_keyring: recovery control read failed: {error}"))?
+        .ok_or_else(|| "publish_keyring: cloud recovery control is missing".to_string())?;
+    if control.recovery_lease.is_some() || control.recovery_generation != local_generation {
+        return Err(format!(
+            "publish_keyring: recovery authority mismatch (control={}, local={local_generation})",
+            control.recovery_generation
+        ));
+    }
+    Ok(())
+}
+
+/// Refuse a keyring of another recovery generation. `rotation_preflight` runs
+/// the same check.
+pub(super) fn check_meta_generation(
+    cloud_meta: &KeyringMetaV2,
+    local_generation: u64,
+) -> Result<(), String> {
+    if cloud_meta.recovery_generation != local_generation {
+        return Err(format!(
+            "publish_keyring: keyring generation mismatch (meta={}, local={local_generation})",
+            cloud_meta.recovery_generation
+        ));
+    }
     Ok(())
 }
 
@@ -530,6 +547,39 @@ pub async fn resume_finalize_if_published<P: KeyringV2Io>(
     Ok(true)
 }
 
+/// Ends a job whose cloud keyring another device replaced (`_meta.json` is at
+/// another epoch than the job's old one) and returns the error to surface.
+/// `local_commit_ran` is false for a resume stopped before `commit_local_inner`:
+/// the text then makes no claim about which key the local vault uses (it is the
+/// old one, unless an earlier run crashed between its boot-file write and its
+/// settings transaction). The re-pair both texts ask for settles either case.
+/// Both texts keep "force re-pair": the sync blocker is classified by it.
+pub(super) fn abort_for_epoch_conflict(
+    app_state: &AppState,
+    rotation_id: i64,
+    cloud_epoch: u64,
+    old_epoch: u64,
+    local_commit_ran: bool,
+) -> Result<String, String> {
+    {
+        let conn = app_state.lock()?;
+        let _ = db::update_rotation_job_state(&conn, rotation_id, state::ABORTED);
+    }
+    Ok(if local_commit_ran {
+        format!(
+            "Concurrent rotation conflict: cloud epoch is {cloud_epoch} but expected {old_epoch}. \
+             Your local DB uses the new key but the cloud keyring was overwritten \
+             by another device. Please complete a force re-pair on this device."
+        )
+    } else {
+        format!(
+            "Concurrent rotation conflict: cloud epoch is {cloud_epoch} but expected {old_epoch}. \
+             The cloud keyring was overwritten by another device. \
+             Please complete a force re-pair on this device."
+        )
+    })
+}
+
 /// A recovery slot proven to wrap the master of `job.new_fingerprint`, for a
 /// job whose local finalize never ran. `_recovery.json` is another file than
 /// `_meta.json`, so nothing but opening the slot shows whose master it wraps.
@@ -610,7 +660,9 @@ async fn proven_recovery_slot<P: KeyringV2Io>(
 /// not a valid slot. Only a failed read is an error. It reads the bytes itself
 /// because `kio::read_recovery` reports a bad file with the same error type a
 /// provider uses for a broken response.
-async fn read_usable_recovery_slot<P: KeyringV2Io>(provider: &P) -> Result<Option<String>, String> {
+pub(super) async fn read_usable_recovery_slot<P: KeyringV2Io>(
+    provider: &P,
+) -> Result<Option<String>, String> {
     let bytes = match provider.read_file(kio::RECOVERY_PATH).await {
         Ok(bytes) => bytes,
         Err(SyncError::NotFound(_)) => return Ok(None),

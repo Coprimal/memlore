@@ -1542,8 +1542,8 @@ pub fn confirm_rotation_recovery_saved(state: State<'_, AppState>) -> Result<(),
 
 /// Resume an interrupted rotation after a crash or app restart.
 ///
-/// Only the device password is required unless the job is at `publish_keyring`
-/// state, in which case the 24-word mnemonic is also required for revoke jobs.
+/// A rotate or reset job needs only the device password. A revoke job also needs
+/// the 24-word mnemonic, which is checked before the resume writes anything.
 ///
 /// The resume itself is
 /// `memlore_engine::sync::rotation::resume::resume_rotation_inner`; this command

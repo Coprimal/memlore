@@ -19,7 +19,7 @@ use crate::AppState;
 use crate::EncryptionKeyState;
 
 use super::rotate::rotate_keys;
-use super::{publish_keyring, RecoverySource};
+use super::{publish_keyring, rotation_preflight, RecoverySource};
 
 /// What the rotation flows return when the current password does not verify.
 /// The frontend matches it. Same bytes as the error of
@@ -59,7 +59,7 @@ pub fn refuse_current_device_revoke(
 
 /// Revoke a peer device and rotate the master key.
 ///
-/// This is the user-facing "Revoke Device" action. It:
+/// This is the user-facing "Revoke Device" action. After [`rotation_preflight`] it:
 /// 1. Guards that `target_device_id` is not the current device.
 /// 2. Validates `recovery_mnemonic` against the cloud vault (via
 ///    `onboard_validate_passphrase_inner`) to confirm it is THIS vault's phrase,
@@ -90,6 +90,8 @@ pub async fn revoke_device_inner<P: KeyringV2Io>(
     current_password: &Zeroizing<String>,
     recovery_mnemonic: &Zeroizing<String>,
 ) -> Result<(), String> {
+    rotation_preflight(provider, state).await?;
+
     refuse_current_device_revoke(state, target_device_id)?;
 
     // Validate mnemonic early (before creating any job rows).
@@ -236,6 +238,8 @@ pub async fn rotate_master_key_inner<P: KeyringV2Io>(
     current_password: &Zeroizing<String>,
     recovery_mnemonic: &Zeroizing<String>,
 ) -> Result<(), String> {
+    rotation_preflight(provider, state).await?;
+
     // Vault-match: confirm the supplied phrase is THIS vault's phrase by unwrapping
     // the cloud _recovery.json and verifying the master fingerprint against _meta.json.
     // This is a read-only cloud check — zero DB or cloud mutation on mismatch.
@@ -309,6 +313,8 @@ pub async fn reset_recovery_phrase_inner<P: KeyringV2Io>(
     current_password: &Zeroizing<String>,
     new_mnemonic: &Zeroizing<String>,
 ) -> Result<(), String> {
+    rotation_preflight(provider, state).await?;
+
     // ── Vault-identity proof (MUST run before anything is rewritten) ─────────
     //
     // Sibling commands (`rotate_master_key`, `revoke_device`) prove they are
@@ -359,4 +365,168 @@ pub async fn reset_recovery_phrase_inner<P: KeyringV2Io>(
         new_mnemonic,
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sync::keyring_v2::io::{read_meta, write_meta};
+    use crate::sync::keyring_v2::types::{KeyringMetaV2, RecoveryMarker, RECOVERY_MARKER_VERSION};
+    use crate::sync::rotation::resume::tests::{Vault, PEER_ID};
+    use crate::sync::rotation::ROTATION_ALREADY_ACTIVE_ERROR;
+    use crate::sync::sync_control::{SyncControlV1, SYNC_CONTROL_DRIVE_PATH};
+    use crate::utils::boot_file::{self, BootFile};
+    use crate::utils::recovery::generate_recovery_mnemonic;
+
+    #[derive(Debug, Clone, Copy)]
+    enum Blocker {
+        ActiveJob,
+        ControlMissing,
+        LeaseHeld,
+        ControlGenerationAhead,
+        MetaGenerationAhead,
+    }
+
+    async fn put_control(vault: &Vault, lease: Option<RecoveryMarker>) {
+        let control = SyncControlV1 {
+            recovery_generation: 1,
+            recovery_lease: lease,
+            ..SyncControlV1::initial(0)
+        };
+        vault
+            .provider
+            .write_file(
+                SYNC_CONTROL_DRIVE_PATH,
+                &serde_json::to_vec(&control).unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+
+    /// Past the local commit the vault is on the new master, so what the publish
+    /// would refuse has to be refused before anything is written.
+    #[tokio::test]
+    async fn a_rotation_that_could_not_be_published_never_starts() {
+        let mut failed = Vec::new();
+        for blocker in [
+            Blocker::ActiveJob,
+            Blocker::ControlMissing,
+            Blocker::LeaseHeld,
+            Blocker::ControlGenerationAhead,
+            Blocker::MetaGenerationAhead,
+        ] {
+            let vault = Vault::new().await;
+            let dir = tempfile::TempDir::new().unwrap();
+            let boot_path = dir.path().join("boot");
+            let boot = BootFile {
+                mode: db::EncryptionMode::Password,
+                kek_salt: Some("00".repeat(16)),
+                wrapped_key: Some("00".repeat(60)),
+                ..BootFile::default()
+            };
+            boot_file::save(&boot, &boot_path).unwrap();
+
+            let expected = match blocker {
+                Blocker::ActiveJob => {
+                    let conn = vault.state.lock().unwrap();
+                    db::insert_rotation_job(&conn, "old", "new", 1, 2, None).unwrap();
+                    ROTATION_ALREADY_ACTIVE_ERROR
+                }
+                Blocker::ControlMissing => {
+                    vault
+                        .provider
+                        .delete_file(SYNC_CONTROL_DRIVE_PATH)
+                        .await
+                        .unwrap();
+                    "publish_keyring: cloud recovery control is missing"
+                }
+                Blocker::LeaseHeld => {
+                    // At this device's generation: only the lease is in the way.
+                    db::set_setting(
+                        &vault.state.lock().unwrap(),
+                        db::SYNC_RECOVERY_GENERATION_KEY,
+                        "1",
+                    )
+                    .unwrap();
+                    let lease = RecoveryMarker {
+                        version: RECOVERY_MARKER_VERSION,
+                        job_id: 1,
+                        owner_device_id: PEER_ID.to_string(),
+                        operation: "local_to_cloud".to_string(),
+                        recovery_generation: 1,
+                        nonce: "0123456789abcdef".to_string(),
+                        created_at: 0,
+                        updated_at: 0,
+                    };
+                    put_control(&vault, Some(lease)).await;
+                    "publish_keyring: recovery authority mismatch (control=1, local=1)"
+                }
+                Blocker::ControlGenerationAhead => {
+                    put_control(&vault, None).await;
+                    "publish_keyring: recovery authority mismatch (control=1, local=0)"
+                }
+                Blocker::MetaGenerationAhead => {
+                    let meta = KeyringMetaV2 {
+                        recovery_generation: 1,
+                        ..read_meta(&vault.provider).await.unwrap().unwrap()
+                    };
+                    write_meta(&vault.provider, &meta).await.unwrap();
+                    "publish_keyring: keyring generation mismatch (meta=1, local=0)"
+                }
+            };
+            let job = vault.latest_job();
+            let settings = vault.settings();
+            let boot = std::fs::read(&boot_path).unwrap();
+            let new_phrase = generate_recovery_mnemonic().unwrap();
+
+            for flow in ["rotate", "reset", "revoke"] {
+                let (provider, state, keys) = (&vault.provider, &vault.state, &vault.key_state);
+                let (path, password) = (Some(boot_path.as_path()), &vault.password);
+                let result = match flow {
+                    "rotate" => {
+                        rotate_master_key_inner(
+                            provider,
+                            state,
+                            keys,
+                            path,
+                            password,
+                            &vault.phrase,
+                        )
+                        .await
+                    }
+                    "reset" => {
+                        reset_recovery_phrase_inner(
+                            provider,
+                            state,
+                            keys,
+                            path,
+                            password,
+                            &new_phrase,
+                        )
+                        .await
+                    }
+                    _ => {
+                        revoke_device_inner(
+                            provider,
+                            state,
+                            keys,
+                            path,
+                            PEER_ID,
+                            password,
+                            &vault.phrase,
+                        )
+                        .await
+                    }
+                };
+                if result != Err(expected.to_string())
+                    || vault.latest_job() != job
+                    || vault.settings() != settings
+                    || std::fs::read(&boot_path).unwrap() != boot
+                {
+                    failed.push(format!("{blocker:?}, {flow}: {result:?}"));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
 }

@@ -16,9 +16,9 @@
 //! Before leaving the `enumerate` state both the old and the new master keys
 //! are wrapped with the device password and persisted locally as
 //! `rotation_master_old_wrapped_local` and `rotation_master_new_wrapped_local`.
-//! This means crash-resume only requires the device password until
-//! `publish_keyring` time — the 24-word mnemonic is only needed when writing
-//! `_recovery.json`.
+//! This means crash-resume of a rotate or reset job only requires the device
+//! password. A revoke job also needs the 24-word mnemonic for `_recovery.json`:
+//! a resume checks it before its first write, whatever state the job is in.
 //!
 //! # Security decisions
 //!
@@ -44,6 +44,8 @@ pub mod rotate;
 use zeroize::Zeroizing;
 
 use crate::db;
+use crate::sync::keyring_v2::{io as kio, KeyringV2Io};
+use crate::utils::encryption::{decode_content_key_list, key_fingerprint};
 use crate::AppState;
 
 // Re-export the entry points callers need.
@@ -90,6 +92,36 @@ pub mod state {
     pub const PUBLISH_KEYRING: &str = "publish_keyring";
     pub const DONE: &str = "done";
     pub const ABORTED: &str = "aborted";
+}
+
+/// A rotation was started while another one is unfinished on this device.
+pub const ROTATION_ALREADY_ACTIVE_ERROR: &str =
+    "A key rotation is already in progress on this device. Finish it before you start another one.";
+
+/// Refuse a rotation that could not be finished, before anything is written.
+///
+/// `publish_keyring` checks the recovery control and the generations only after
+/// the local commit: the vault is then on a new master its cloud keyring does
+/// not have. An absent `_meta.json` is left to the callers, which report it.
+pub(crate) async fn rotation_preflight<P: KeyringV2Io>(
+    provider: &P,
+    state: &AppState,
+) -> Result<(), String> {
+    let local_generation = {
+        let conn = state.lock()?;
+        if db::find_active_rotation_job(&conn)
+            .map_err(|e| e.to_string())?
+            .is_some()
+        {
+            return Err(ROTATION_ALREADY_ACTIVE_ERROR.to_string());
+        }
+        db::get_sync_recovery_generation(&conn).map_err(|e| e.to_string())?
+    };
+    publish::check_recovery_authority(provider, local_generation).await?;
+    if let Some(meta) = kio::read_meta(provider).await.map_err(|e| e.to_string())? {
+        publish::check_meta_generation(&meta, local_generation)?;
+    }
+    Ok(())
 }
 
 /// Stash format: `<kek_salt_hex>:<wrapped_key_hex>` (salt is 32 hex chars = 16 bytes).
@@ -218,6 +250,94 @@ pub fn discard_orphaned_rotation_job_if_any(state: &AppState) -> Result<bool, St
     // confirm_rotation_recovery_saved (state == done) is the authoritative guard.
 
     Ok(true)
+}
+
+/// End a rotation job that a recovery with the phrase made unresumable: its
+/// master stashes open only with the forgotten password, and an active job
+/// blocks every sync and every new rotation.
+///
+/// Only for a job before its publication, on the master just recovered. The
+/// boot file is the first thing `commit_local_inner` writes, and it then holds
+/// the new master: a boot file that still opens to `old_fingerprint` proves the
+/// job changed nothing but the settings. As in
+/// [`discard_orphaned_rotation_job_if_any`], a later job may hold the only copy
+/// of a live phrase and is never touched.
+///
+/// `boot_content_list` is the boot file's list, wrapped under
+/// `recovered_master`. Without a safe way back to it (see
+/// [`epoch_before_dead_rotation`]) the content-key settings stay as they are.
+pub(crate) fn abort_unresumable_rotation_after_recovery(
+    state: &AppState,
+    recovered_master: &[u8; 32],
+    boot_content_list: Option<&str>,
+) -> Result<(), String> {
+    let conn = state.lock()?;
+    let Some(job) = db::find_active_rotation_job(&conn).map_err(|e| e.to_string())? else {
+        return Ok(());
+    };
+    let is_pre_publication = matches!(
+        job.state.as_str(),
+        state::ENUMERATE | state::REENCRYPT | state::COMMIT_LOCAL
+    );
+    let recovered_fingerprint = hex::encode(key_fingerprint(recovered_master));
+    if !is_pre_publication || job.old_fingerprint != recovered_fingerprint {
+        return Ok(());
+    }
+
+    let settings_list =
+        db::get_setting(&conn, db::WRAPPED_CONTENT_LIST).map_err(|e| e.to_string())?;
+    // Only `rotate_keys` adds its key in the transaction that inserts the job,
+    // at `commit_local`. In a legacy state the extra key is not the job's.
+    let before_rotation = boot_content_list
+        .filter(|_| job.state == state::COMMIT_LOCAL)
+        .and_then(|boot_list| {
+            let epoch =
+                epoch_before_dead_rotation(recovered_master, boot_list, settings_list.as_deref()?)?;
+            Some((boot_list, epoch))
+        });
+
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    db::update_rotation_job_state(&tx, job.id, state::ABORTED).map_err(|e| e.to_string())?;
+    db::delete_setting(&tx, db::ROTATION_MASTER_OLD_WRAPPED_LOCAL).map_err(|e| e.to_string())?;
+    db::delete_setting(&tx, db::ROTATION_MASTER_NEW_WRAPPED_LOCAL).map_err(|e| e.to_string())?;
+    db::clear_rotation_recovery_stash(&tx).map_err(|e| e.to_string())?;
+    if let Some((boot_list, epoch)) = before_rotation {
+        db::set_setting(&tx, db::WRAPPED_CONTENT_LIST, boot_list).map_err(|e| e.to_string())?;
+        db::set_setting(&tx, db::CONTENT_KEY_EPOCH, &epoch.to_string())
+            .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+
+    log::warn!(
+        "recovery ended rotation job {} (state='{}'): it could not be resumed",
+        job.id,
+        job.state
+    );
+    if before_rotation.is_none() {
+        log::warn!("the content-key settings were left alone: no safe boot file list to restore");
+    }
+    Ok(())
+}
+
+/// The boot list's highest epoch, when the settings list is the boot list plus
+/// one newer key: the one `rotate_keys` added. It loads that key only after the
+/// boot file is written, so nothing was encrypted with it.
+///
+/// Any other difference is not the rotation's. The cloud-content migration can
+/// adopt keys into the settings that the boot file does not have; entries use
+/// them, so going back to the boot list would lose them.
+fn epoch_before_dead_rotation(
+    master: &[u8; 32],
+    boot_list: &str,
+    settings_list: &str,
+) -> Option<u32> {
+    let boot_keys = decode_content_key_list(master, boot_list).ok()?;
+    let mut settings_keys = decode_content_key_list(master, settings_list).ok()?;
+    settings_keys.pop_last()?;
+    if settings_keys != boot_keys {
+        return None;
+    }
+    boot_keys.keys().next_back().copied()
 }
 
 #[cfg(test)]
@@ -381,5 +501,83 @@ mod tests {
             })
             .unwrap();
         assert_eq!(state_val, state::ABORTED);
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum AfterRecovery {
+        MaybePublished,
+        OtherMaster,
+        AdoptedKeys,
+        NoBootList,
+    }
+
+    /// A job that may be published, or is of another master, stays whole. A dead
+    /// job ends, but content keys that are not its own are never dropped.
+    #[test]
+    fn a_recovery_drops_only_what_the_dead_rotation_made() {
+        use crate::utils::encryption::encode_content_key_list;
+
+        let master = [1u8; 32];
+        let list = |keys: &[(u32, u8)]| {
+            let keys = keys
+                .iter()
+                .map(|&(epoch, byte)| (epoch, Zeroizing::new([byte; 32])))
+                .collect();
+            encode_content_key_list(&master, &keys).unwrap()
+        };
+        let stashes = [
+            db::ROTATION_MASTER_OLD_WRAPPED_LOCAL,
+            db::ROTATION_MASTER_NEW_WRAPPED_LOCAL,
+            db::ROTATION_NEW_RECOVERY_MNEMONIC_STASH,
+        ];
+        let boot_list = list(&[(1, 11)]);
+        for case in [
+            AfterRecovery::MaybePublished,
+            AfterRecovery::OtherMaster,
+            AfterRecovery::AdoptedKeys,
+            AfterRecovery::NoBootList,
+        ] {
+            let conn = setup_db();
+            let old_master = match case {
+                AfterRecovery::OtherMaster => [2u8; 32],
+                _ => master,
+            };
+            let old_fp = hex::encode(key_fingerprint(&old_master));
+            let id = db::insert_rotation_job(&conn, &old_fp, "fp-new", 1, 2, None).unwrap();
+            let job_state = match case {
+                AfterRecovery::MaybePublished => state::PUBLISH_KEYRING,
+                _ => state::COMMIT_LOCAL,
+            };
+            db::update_rotation_job_state(&conn, id, job_state).unwrap();
+            for stash in stashes {
+                db::set_setting(&conn, stash, "stash").unwrap();
+            }
+            let settings_list = match case {
+                AfterRecovery::AdoptedKeys => list(&[(1, 22), (2, 33)]),
+                _ => list(&[(1, 11), (2, 33)]),
+            };
+            db::set_setting(&conn, db::WRAPPED_CONTENT_LIST, &settings_list).unwrap();
+            db::set_setting(&conn, db::CONTENT_KEY_EPOCH, "2").unwrap();
+            let app_state = AppState::new(conn);
+
+            let boot_list = (case != AfterRecovery::NoBootList).then_some(boot_list.as_str());
+            abort_unresumable_rotation_after_recovery(&app_state, &master, boot_list).unwrap();
+
+            let conn = app_state.lock().unwrap();
+            let ended = matches!(case, AfterRecovery::AdoptedKeys | AfterRecovery::NoBootList);
+            let expected = if ended { state::ABORTED } else { job_state };
+            let job = db::find_latest_rotation_job(&conn).unwrap().unwrap();
+            assert_eq!(job.state, expected, "{case:?}");
+            for stash in stashes {
+                let kept = db::get_setting(&conn, stash).unwrap().is_some();
+                assert_eq!(kept, !ended, "{case:?}: {stash}");
+            }
+            let setting = |key| db::get_setting(&conn, key).unwrap().unwrap();
+            assert!(
+                setting(db::WRAPPED_CONTENT_LIST) == settings_list,
+                "{case:?}: the content-key list changed"
+            );
+            assert_eq!(setting(db::CONTENT_KEY_EPOCH), "2", "{case:?}");
+        }
     }
 }

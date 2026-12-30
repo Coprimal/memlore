@@ -8,6 +8,7 @@ use zeroize::Zeroizing;
 
 use crate::db;
 use crate::db::EncryptionMode;
+use crate::sync::rotation::abort_unresumable_rotation_after_recovery;
 use crate::utils::encryption::{
     decode_content_key_list, derive_sqlcipher_key, generate_encryption_salt, parse_kek_params,
     unwrap_content_key, wrap_content_key, wrap_key_with, KdfParams,
@@ -49,7 +50,8 @@ pub const RECOVERY_PHRASE_DB_KEY_MISMATCH_ERROR: &str =
 ///   3. **Self-verify**: open the real SQLCipher DB with the recovered key. A
 ///      wrong phrase fails here cleanly instead of bricking the vault.
 ///   4. Re-wrap the master under the new password, commit key material +
-///      password hash + boot file, load the key, and unlock.
+///      password hash + boot file, end a rotation that only the old password
+///      could resume, load the key, and unlock.
 ///
 /// The master key is UNCHANGED — only its password wrapping changes — so there
 /// is no PRAGMA rekey (mirrors `change_password`). The recovery slot is carried
@@ -283,6 +285,16 @@ pub fn recover_with_passphrase(
         &boot_path,
     )
     .map_err(|e| format!("Failed to update boot file after recovery: {e}"))?;
+
+    // The old password is gone for good now, and a rotation it could have
+    // resumed with it. Best-effort: the vault is already recovered.
+    if let Err(e) = abort_unresumable_rotation_after_recovery(
+        state,
+        &master_key,
+        boot.wrapped_content_list.as_deref(),
+    ) {
+        log::warn!("recover_with_passphrase: could not end the unfinished rotation: {e}");
+    }
 
     // 6. Load key into state.
     match (content_keys_opt, db_key_opt) {

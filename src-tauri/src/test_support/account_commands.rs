@@ -13,7 +13,7 @@ use std::sync::{Mutex, MutexGuard};
 use memlore_engine::ops::entries::{create_entry_impl, save_entry_content_impl};
 use memlore_engine::vault::biometric::{read_biometric_enabled, write_biometric_enabled};
 use memlore_engine::vault::onboard::{
-    onboard_validate_passphrase_inner, WRONG_RECOVERY_PHRASE_ERROR,
+    onboard_complete_inner, onboard_validate_passphrase_inner, WRONG_RECOVERY_PHRASE_ERROR,
 };
 use memlore_engine::vault::setup::{begin_first_time_setup_inner, confirm_first_time_setup};
 use memlore_engine::vault::startup::startup_init;
@@ -33,9 +33,11 @@ use crate::commands::crypto::{
 use crate::commands::gdrive::GdriveConnectOutcome;
 use crate::commands::keychain::{DesktopVaultHooks, OS_KEK_WIPES};
 use crate::commands::sync::{
-    configured_cloud_provider, SyncInProgressGuard, SYNC_GUARD_TEST_LOCK, SYNC_IN_PROGRESS_ERR,
+    configured_cloud_provider, ensure_safe_to_push, make_configured_provider, SyncInProgressGuard,
+    SYNC_GUARD_TEST_LOCK, SYNC_IN_PROGRESS_ERR,
 };
 use crate::db;
+use crate::sync::engine::{SyncEngine, SyncTrigger};
 use crate::sync::keyring_v2::io::{
     device_slot_path, list_device_slots, read_meta, write_device_slot, write_meta, CONTENT_PATH,
     META_PATH, RECOVERY_PATH,
@@ -404,6 +406,21 @@ impl Vault {
             phrase.map(str::to_string),
         )
         .await
+    }
+
+    /// One engine sync of a device of this vault with the folder cloud.
+    async fn sync_device(&self, state: &AppState, keys: &EncryptionKeyState) {
+        let provider = make_configured_provider(&self.state().lock().unwrap())
+            .unwrap()
+            .unwrap();
+        let device_id = db::get_or_create_device_id(&state.lock().unwrap()).unwrap();
+        let key = keys.with_sync_key(|key| Ok(Zeroizing::new(*key))).unwrap();
+        let snapshot = keys.snapshot_for_engine().unwrap();
+        let summary = SyncEngine::new(provider, device_id)
+            .sync_now(state, &key, &snapshot, SyncTrigger::Manual)
+            .await
+            .unwrap();
+        assert!(summary.errors.is_empty(), "{:?}", summary.errors);
     }
 
     async fn before_rotation(&self) -> BeforeRotation {
@@ -801,6 +818,97 @@ async fn a_rotation_whose_publish_failed_can_be_resumed() {
         vault.assert_rotated(rotation, &before, &vault.phrase).await;
         assert_eq!(vault.resume(phrase).await, Ok(false), "nothing left");
     }
+}
+
+/// A rotation killed right after its job row, then a forgotten password: the
+/// stashes open with the old password only, so recovery ends the job.
+#[tokio::test]
+async fn recovery_ends_a_rotation_that_can_never_resume() {
+    let vault = Vault::create().await;
+    let before = vault.before_rotation().await;
+    let boot = vault.boot_bytes();
+    // A directory in place of its temporary file fails the boot file's save,
+    // the first write after the job row.
+    let blocker = vault.boot_path().with_extension("boot.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    let err = vault
+        .run(Rotation::Rotate, PASSWORD, &vault.phrase)
+        .await
+        .map(|_| ())
+        .unwrap_err();
+    assert!(err.contains("boot file write failed"), "{err}");
+    std::fs::remove_dir(&blocker).unwrap();
+    assert_eq!(vault.latest_job().unwrap().state, job_state::COMMIT_LOCAL);
+    assert!(vault.boot_bytes() == boot, "the boot file changed");
+    assert!(ensure_safe_to_push(&vault.state()).is_err());
+    vault.lock();
+
+    vault.recover(&vault.phrase).await.unwrap();
+
+    assert_eq!(vault.latest_job().unwrap().state, job_state::ABORTED);
+    for stash in [
+        db::ROTATION_MASTER_OLD_WRAPPED_LOCAL,
+        db::ROTATION_MASTER_NEW_WRAPPED_LOCAL,
+        db::ROTATION_NEW_RECOVERY_MNEMONIC_STASH,
+    ] {
+        assert!(vault.setting(stash).is_none(), "kept {stash}");
+    }
+    ensure_safe_to_push(&vault.state()).unwrap();
+    vault.assert_holds_the_keys_of(&before.meta, &before);
+
+    // A device that joins with the phrase reads what is written from here on.
+    let (title, text) = ("After", "Written after the recovery");
+    let entry_id = {
+        let state = vault.state();
+        let conn = state.lock().unwrap();
+        let journal = db::list_journals(&conn, None).unwrap()[0].id.clone();
+        let entry =
+            create_entry_impl(&conn, &journal, Some(title), None, None, 1_700_000_100).unwrap();
+        let (yjs, text, preview) = build_entry_yjs(&[text], &[]);
+        save_entry_content_impl(&conn, &entry.id, &yjs, &text, &preview).unwrap();
+        entry.id
+    };
+    vault.sync_device(&vault.state(), &vault.key_state()).await;
+    let peer_conn = Connection::open_in_memory().unwrap();
+    db::schema::migrate(&peer_conn).unwrap();
+    let peer_keys = EncryptionKeyState::new();
+    let peer_conn = onboard_complete_inner(
+        peer_conn,
+        &peer_keys,
+        &vault.provider(),
+        &vault.phrase,
+        PASSWORD,
+        "Joined peer",
+        None,
+        None,
+        None,
+        &DesktopVaultHooks,
+    )
+    .await
+    .map_err(|(_, e)| e)
+    .unwrap();
+    let peer = AppState::new(peer_conn);
+    vault.sync_device(&peer, &peer_keys).await;
+    let read = db::get_entry(&peer.lock().unwrap(), &entry_id)
+        .unwrap()
+        .expect("the peer has the entry");
+    assert_eq!(read.title.as_deref(), Some(title));
+    assert_eq!(read.content_text.as_deref(), Some(text));
+
+    vault
+        .run(Rotation::Rotate, NEW_PASSWORD, &vault.phrase)
+        .await
+        .unwrap();
+
+    assert_eq!(vault.latest_job().unwrap().state, job_state::DONE);
+    let meta = vault.meta().await;
+    assert_eq!(meta.epoch, before.meta.epoch + 1);
+    // One more, not two: the key of the dead rotation is gone.
+    assert_eq!(meta.content_epoch, before.meta.content_epoch + 1);
+    vault.assert_holds_the_keys_of(&meta, &before);
+    vault.lock();
+    vault.unlock(NEW_PASSWORD).unwrap();
+    vault.assert_holds_the_keys_of(&meta, &before);
 }
 
 #[tokio::test]
