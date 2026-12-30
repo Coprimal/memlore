@@ -71,6 +71,7 @@ pub const KEYCHAIN_SERVICE: &str = crate::app_identity::KEYCHAIN_SERVICE;
 /// Account for the biometric-protected convenience Keychain item (Touch ID ACL).
 /// Only present in password-locked mode when the user opts in to biometric unlock.
 pub const KEYCHAIN_ACCOUNT: &str = "default";
+use memlore_engine::vault::biometric::BiometricUnlockError;
 /// Why an os_kek operation failed. macOS maps a dismissed Touch ID prompt to
 /// `Cancelled` (see the error mapping in `os_key_store`).
 pub(crate) use memlore_engine::vault::OsKekError;
@@ -91,6 +92,32 @@ static BIOMETRIC_OP: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn biometric_op_guard() -> std::sync::MutexGuard<'static, ()> {
     BIOMETRIC_OP.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Codes at the start of a biometric command's error (`CODE: detail`), read by
+/// `src/lib/biometricErrors.ts`. An error without one is any other failure.
+const CANCELLED_CODE: &str = "BIOMETRIC_CANCELLED";
+/// Biometric unlock was refused and usually turned off:
+/// [`is_biometric_unlock_enabled`] says whether.
+const DISABLED_CODE: &str = "BIOMETRIC_DISABLED";
+
+fn unlock_error(e: BiometricUnlockError) -> String {
+    match e {
+        BiometricUnlockError::Cancelled => format!("{CANCELLED_CODE}: {e}"),
+        BiometricUnlockError::Disabled(_) => format!("{DISABLED_CODE}: {e}"),
+        BiometricUnlockError::Failed(_) => e.to_string(),
+    }
+}
+
+/// Enabling hands the key store's error through the engine as a string, and a
+/// dismissed prompt is exactly `OsKekError::Cancelled` there (see
+/// `OsKeyStore::store`).
+fn enable_error(e: String) -> String {
+    if e == OsKekError::Cancelled.to_string() {
+        format!("{CANCELLED_CODE}: {e}")
+    } else {
+        e
+    }
 }
 
 /// The OS key store when this platform has one and it is usable. Not for
@@ -217,6 +244,7 @@ pub fn enable_biometric_unlock(
         &key_state,
         &DesktopVaultHooks,
     )
+    .map_err(enable_error)
 }
 
 /// Disable biometric unlock: clear `os_kek_wrapped_master` from the boot file
@@ -358,7 +386,8 @@ impl memlore_engine::vault::VaultPlatformHooks for DesktopVaultHooks {
 /// only the desktop tail: the `app:unlocked` event and the MCP start.
 ///
 /// Errors surface as user-friendly strings so the frontend can fall back to
-/// password entry without leaking low-level OSStatus codes.
+/// password entry without leaking low-level OSStatus codes. A cancel and a
+/// refusal carry a code in front (see `unlock_error`).
 #[tauri::command(async)]
 pub fn unlock_with_biometric(
     app: tauri::AppHandle,
@@ -382,7 +411,7 @@ pub fn unlock_with_biometric(
         &key_state,
         &DesktopVaultHooks,
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(unlock_error)?;
 
     // TODO(crash-window): biometric unlock does not trigger
     // `startup_keyring_reconcile_if_needed` because the plaintext password
@@ -451,6 +480,31 @@ mod tests {
     // Not compiled on Linux and Windows, which have a store of their own. The
     // Windows rules are tested in `os_key_store::hello`; `backend()` is `None` in
     // Windows test builds, so no test reaches a user's real key.
+
+    // The frontend shows nothing on a cancel and re-reads the setting after a
+    // refusal, by these codes alone.
+    #[test]
+    fn errors_carry_a_code_only_for_a_cancel_and_a_refusal() {
+        use super::{enable_error, unlock_error, BiometricUnlockError, OsKekError};
+
+        assert_eq!(
+            unlock_error(BiometricUnlockError::Cancelled),
+            "BIOMETRIC_CANCELLED: Biometric unlock was cancelled"
+        );
+        assert_eq!(
+            unlock_error(BiometricUnlockError::Disabled("key is missing".into())),
+            "BIOMETRIC_DISABLED: key is missing"
+        );
+        assert_eq!(
+            unlock_error(BiometricUnlockError::Failed("DB open".into())),
+            "DB open"
+        );
+        assert_eq!(
+            enable_error(OsKekError::Cancelled.to_string()),
+            "BIOMETRIC_CANCELLED: os_kek retrieval was cancelled"
+        );
+        assert_eq!(enable_error("keychain is full".into()), "keychain is full");
+    }
 
     // ─── is_biometric_available ──────────────────────────────────────────────
 

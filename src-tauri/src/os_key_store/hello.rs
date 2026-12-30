@@ -546,9 +546,12 @@ mod tests {
             let pc = Pc::new();
             pc.install(STORE).store(&[2; 32]).unwrap();
             break_it(&pc);
+            let stored = pc.install(NSIS).store(&[1; 32]);
+            assert_eq!(stored.is_ok(), *succeeds, "{what}");
+            // `commands::keychain` tells a cancel by exactly this message.
             assert_eq!(
-                pc.install(NSIS).store(&[1; 32]).is_ok(),
-                *succeeds,
+                stored == Err(OsKekError::Cancelled.to_string()),
+                what.ends_with("dismissed"),
                 "{what}"
             );
             pc.hello.create_fails.take();

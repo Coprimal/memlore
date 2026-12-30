@@ -155,8 +155,8 @@ export function EncryptionSettings() {
       // Use the Toggle's intended next-state directly — avoids races where
       // a rapid second toggle would otherwise outrun the store update.
       const result = next ? await enableBiometric() : await disableBiometric()
-      if (!result.success) {
-        setBiometricError(result.error || t('security.biometric.failed'))
+      if (!result.success && result.reason !== 'cancelled') {
+        setBiometricError(t('security.biometric.failed'))
       }
     } finally {
       setIsBiometricBusy(false)

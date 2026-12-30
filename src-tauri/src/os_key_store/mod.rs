@@ -78,7 +78,9 @@ pub(crate) trait OsKeyStore: Send + Sync {
     /// Coarse check: whether this store can be used at all. Real hardware or
     /// enrolment is verified lazily by the OS when the item is accessed.
     fn is_available(&self) -> bool;
-    /// Store the os_kek, replacing any existing item.
+    /// Store the os_kek, replacing any existing item. When the user dismissed the
+    /// OS prompt, the error is exactly `OsKekError::Cancelled.to_string()`:
+    /// `commands::keychain` tells a cancel by it.
     fn store(&self, kek: &[u8; 32]) -> Result<(), String>;
     /// Retrieve the os_kek (may show the OS prompt). See the error mapping above.
     fn retrieve(&self) -> Result<Zeroizing<Vec<u8>>, OsKekError>;

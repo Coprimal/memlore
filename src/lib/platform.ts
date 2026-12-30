@@ -207,6 +207,8 @@ export function revealLabelKey(os: OsTraits['os']): string {
 export interface UnlockLabelKeys {
   button: string
   waiting: string
+  /** Shown when the backend turned this unlock off because its key no longer works. */
+  turnedOff: string
   option: string
   note: string
   unavailableNote: string
@@ -226,6 +228,7 @@ export function unlockLabelKeys(kind: OsTraits['unlockKind']): UnlockLabelKeys {
       return {
         button: 'lock.biometric_unlock',
         waiting: 'lock.biometric_waiting',
+        turnedOff: 'lock.biometric_turned_off',
         option: 'unlock_method.option_os',
         note: 'unlock_method.os_note',
         unavailableNote: 'unlock_method.unavailable_note',
@@ -236,6 +239,7 @@ export function unlockLabelKeys(kind: OsTraits['unlockKind']): UnlockLabelKeys {
       return {
         button: 'lock.keyring_unlock',
         waiting: 'lock.keyring_waiting',
+        turnedOff: 'lock.keyring_turned_off',
         option: 'unlock_method.option_keyring',
         note: 'unlock_method.keyring_note',
         unavailableNote: 'unlock_method.unavailable_note_system',
@@ -246,6 +250,7 @@ export function unlockLabelKeys(kind: OsTraits['unlockKind']): UnlockLabelKeys {
       return {
         button: 'lock.hello_unlock',
         waiting: 'lock.hello_waiting',
+        turnedOff: 'lock.hello_turned_off',
         option: 'unlock_method.option_hello',
         note: 'unlock_method.hello_note',
         unavailableNote: 'unlock_method.unavailable_note_system',
@@ -256,6 +261,7 @@ export function unlockLabelKeys(kind: OsTraits['unlockKind']): UnlockLabelKeys {
       return {
         button: 'lock.system_unlock',
         waiting: 'lock.system_waiting',
+        turnedOff: 'lock.system_turned_off',
         option: 'unlock_method.option_system',
         note: 'unlock_method.system_note',
         unavailableNote: 'unlock_method.unavailable_note_system',

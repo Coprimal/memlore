@@ -79,8 +79,10 @@ export function LockScreen() {
     setIsBiometricLoading(true)
     try {
       const result = await unlockWithBiometric()
-      if (!result.success) {
-        setError(result.error || t('lock.biometric_failed'))
+      if (!result.success && result.reason !== 'cancelled') {
+        setError(
+          result.reason === 'turned_off' ? t(UNLOCK_LABELS.turnedOff) : t('lock.biometric_failed'),
+        )
       }
     } finally {
       setIsBiometricLoading(false)
