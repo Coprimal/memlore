@@ -37,7 +37,9 @@
 #     MEMLORE_RELEASE_SECRETS=<path> points the loader at another file.
 #   docs/release-secrets/AuthKey.p8       App Store Connect API key (notarization).
 #   .ci/memlore.provisionprofile          Developer ID profile embedded by
-#     tauri.conf.json. Required; this script only reads it.
+#     tauri.conf.json. Required; this script only reads it. It must list the
+#     certificate that signs the app: after a new Developer ID certificate,
+#     create a new profile.
 #   ~/.tauri/memlore.key(.password)       Updater (minisign) signing key.
 #   ~/.tauri/memlore.key.pub              Its public key; must equal
 #     plugins.updater.pubkey in tauri.conf.json, and the built .sig is checked
@@ -174,6 +176,34 @@ verify_updater_sig() {
       || die "$sig was not made by the updater key pinned in tauri.conf.json (key id mismatch)"
     echo "ok: updater signature key id matches (install minisign for a full check)"
   fi
+}
+
+# ─── Signing certificate against the provisioning profile ─────────────────────
+#
+# The app's entitlement (keychain-access-groups) is a restricted one: macOS
+# starts the app only when the embedded profile lists the certificate that
+# signed it. v0.2.2 to v0.3.0 were signed with a newer certificate than the
+# profile listed, passed notarization and every check here, and started on no
+# Mac but the one that built them.
+
+# Prints the SHA-1 (uppercase) of each certificate in a decoded profile plist.
+profile_cert_sha1s() {
+  local plist="$1" i=0 b64
+  while b64="$(plutil -extract "DeveloperCertificates.$i" raw "$plist" 2>/dev/null)"; do
+    base64 -d <<<"$b64" | shasum -a 1 | awk '{ print toupper($1) }'
+    i=$((i + 1))
+  done
+}
+
+# assert_cert_in_profile <sha1 of the signing certificate> <decoded profile plist> <what is checked> <what to do>
+assert_cert_in_profile() {
+  local sha1 listed
+  sha1="$(tr '[:lower:]' '[:upper:]' <<<"$1")"
+  listed="$(profile_cert_sha1s "$2")"
+  [[ -n "$listed" ]] || die "$3: the provisioning profile lists no certificate"
+  grep -qx "$sha1" <<<"$listed" \
+    || die "$3: the signing certificate ($sha1) is not in the provisioning profile, so macOS would refuse to start the app. $4"
+  echo "ok: $3: the signing certificate is in the provisioning profile"
 }
 
 # ─── Cleanup ──────────────────────────────────────────────────────────────────
@@ -381,6 +411,12 @@ main() {
     || die "no 'Developer ID Application' identity for team $p_team in the login keychain"
   export APPLE_SIGNING_IDENTITY="$identity"
   echo "ok: APPLE_SIGNING_IDENTITY ($identity)"
+  # `security find-identity` prints `  1) <SHA-1> "<name>"`.
+  local identity_sha1
+  identity_sha1="$(awk -F'"' -v name="$identity" '$2 == name { split($1, f, " "); print f[2]; exit }' <<<"$identities")"
+  [[ "$identity_sha1" =~ ^[0-9A-Fa-f]{40}$ ]] || die "could not read the SHA-1 of the signing identity"
+  assert_cert_in_profile "$identity_sha1" "$PROFILE_PLIST" "preflight" \
+    "Create a Developer ID profile for app.memlore that includes this certificate (the one with the same expiry date as in Keychain Access) and save it as .ci/memlore.provisionprofile"
 
   local tauri_key="$HOME/.tauri/memlore.key"
   [[ -s "$tauri_key" ]] || die "missing: $tauri_key"
@@ -496,6 +532,17 @@ for e in plistlib.loads(sys.stdin.buffer.read()).get("system-entities", []):
   echo "ok: universal ($archs)"
   [[ -f "$app/Contents/embedded.provisionprofile" ]] || die "embedded.provisionprofile missing from the app"
   echo "ok: embedded.provisionprofile"
+  local sign_tmp app_sha1
+  sign_tmp="$(mktemp -d -t memlore-signcheck)"
+  security cms -D -i "$app/Contents/embedded.provisionprofile" >"$sign_tmp/profile.plist" 2>/dev/null \
+    || die "the app's embedded.provisionprofile is not decodable"
+  # codesign writes the chain as <prefix>0 (the signing certificate), <prefix>1, ...
+  codesign -d --extract-certificates="$sign_tmp/cert" "$app" 2>/dev/null \
+    || die "codesign could not read the app's signing certificate"
+  app_sha1="$(shasum -a 1 "$sign_tmp/cert0" | awk '{ print $1 }')"
+  assert_cert_in_profile "$app_sha1" "$sign_tmp/profile.plist" "built app" \
+    "The build did not use the identity or the profile that the preflight checked"
+  rm -rf "$sign_tmp"
   # Touch ID unlock needs keychain-access-groups; a bundle signed without it
   # launches fine and silently loses biometric unlock. Captured first so no
   # pipe can close early under pipefail.
