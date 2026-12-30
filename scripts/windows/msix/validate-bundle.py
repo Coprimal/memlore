@@ -30,7 +30,10 @@ EXE = "memlore.exe"
 MACHINES = {"arm64": 0xAA64, "x64": 0x8664}
 # Must stay equal to what stage_msix in scripts/windows/vm.sh puts next to the
 # manifest.
-ROOT_FILES = {"arm64": [EXE, "onnxruntime.dll"], "x64": [EXE]}
+ROOT_FILES = {
+    "arm64": [EXE, "onnxruntime.dll", "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll"],
+    "x64": [EXE, "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"],
+}
 # What makeappx adds itself. AppxSignature.p7x and AppxMetadata/CodeIntegrity.cat
 # come with signing, so an unsigned package has neither.
 PACKAGING = {"AppxBlockMap.xml", "[Content_Types].xml"}

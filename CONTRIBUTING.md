@@ -114,6 +114,7 @@ The Mac side uses:
 - **makensis** (Homebrew): builds the NSIS `setup.exe`.
 - **A prebuilt static OpenSSL** per target, in `/Volumes/Thi2TB/cargo-target/memlore-openssl/<triple>/`. When `Cargo.lock` bumps `openssl-src`, set `$OpenSslVersion` and `$OpenSslSha256` in `scripts/windows/vm-setup.ps1` to the new version, then rerun `vm.sh setup`. Until then, builds stop with an error.
 - **ONNX Runtime**, arm64 only: Microsoft's official win-arm64 release, linked dynamically, because `ort-sys` downloads x64 objects for that target. The arm64 installer ships `onnxruntime.dll` next to `memlore.exe`. x64 links it statically.
+- **The Visual C++ runtime**: Microsoft's redistributable DLLs, shipped next to `memlore.exe` because a fresh Windows has none. Every build checks that `memlore.exe` and the DLLs next to it import nothing else that Windows lacks (the x64 build imports `directml.dll` and `dxcore.dll`, so it starts on Windows 10 2004, build 19041, or newer). When Microsoft ships a security update of the runtime, raise the `VCRT_*` pins in `scripts/windows/vm.sh`, then rerun `vm.sh setup`.
 
 VMs are named by role. The script takes their VMPal names from the environment only: `MEMLORE_WIN_VM` (the Windows VM) and `MEMLORE_WIN_X64_PC` (the x64 test PC, for `install --pc`).
 

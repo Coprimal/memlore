@@ -165,6 +165,17 @@
   },
   {
     "kind": "other",
+    "name": "Microsoft Visual C++ Runtime",
+    "version": "14.44.35211",
+    "license": "Microsoft Software License Terms for Visual Studio 2022 (Distributable Code)",
+    "url": "https://aka.ms/vs/17/redistribution",
+    "attribution": "Copyright (c) Microsoft Corporation. All rights reserved.",
+    "whereUsed": "Windows installers and Store packages only, next to memlore.exe, for ONNX Runtime. arm64: msvcp140.dll, msvcp140_1.dll, vcruntime140.dll. x64: msvcp140.dll, msvcp140_1.dll, vcruntime140.dll, vcruntime140_1.dll.",
+    "texts": [],
+    "note": "Unmodified files from Microsoft's Visual C++ Redistributable. They are licensed under Microsoft's terms above, not under the AGPL, and may not be modified. Microsoft's terms, not the AGPL, govern their redistribution. Memlore's source compiles without them; the PC then needs the Visual C++ Redistributable installed."
+  },
+  {
+    "kind": "other",
     "name": "multilingual-e5 embedding models (small, base, large)",
     "version": null,
     "license": "MIT",

@@ -10,7 +10,7 @@
 #
 #   setup [--mac-only]     Mac toolchains + the Windows VM's half (vm-setup.ps1, OpenSSL for
 #                          both arches); --mac-only: the Mac half only, no VM needed
-#   selftest               the redaction and test-executable filters on fake output
+#   selftest               the redaction and test-executable filters and the import check, on fake input
 #   check | clippy         cargo xwin check|clippy, lib and bins (no VM)
 #   test [--package <c>]   cross-built test executables + fixtures, run in the Windows VM
 #   example <name>         cargo xwin build --example <name>, copied to the VM's Downloads
@@ -57,6 +57,13 @@
 # x64 keep ort-sys's static build. The version must match the ONNX Runtime API
 # of the ort-sys in Cargo.lock (ORT_SYS_PIN: 2.0.0-rc.9 builds against 1.20.0).
 #
+# Visual C++ runtime. A fresh Windows has none, and ONNX Runtime needs it (the
+# arm64 onnxruntime.dll, and memlore.exe itself on x64), so its DLLs ship next to
+# memlore.exe: in the installers, in the Store packages and next to the test
+# executables. `setup` fetches them from Microsoft into $VCRT_BASE/<version>/ and
+# checks the pinned SHA-256s below. shipped_dlls has the whole list per arch, and
+# check-imports.py refuses a build that imports any other DLL Windows lacks.
+#
 # Installers land in $OUT_BASE/<mode>-<arch>/, the Store bundle in $OUT_BASE/msix/
 # (replaced on each build); MEMLORE_WIN_OUT overrides $OUT_BASE. `msix` leaves the
 # package folders in $OUT_BASE/msix/stage/ for validate-bundle.py --expect-stage;
@@ -94,6 +101,35 @@ ORT_ARM64_DLL_SHA256="72ba338796de548625703c77efa150c03c098c9967a643a8ba9d3249d0
 ORT_ARM64_DIR="$ORT_BASE/$ORT_ARM64_VERSION/$ORT_ARM64_NAME"
 # The members unpacked (not the 317 MB pdb); SHA256SUMS covers the two libs.
 ORT_ARM64_MEMBERS=(lib/onnxruntime.dll lib/onnxruntime.lib LICENSE ThirdPartyNotices.txt VERSION_NUMBER)
+# The Visual C++ runtime, both arches: the redistributable DLLs of Visual Studio
+# 2022 17.14, the packages Microsoft.VC.14.44.17.14.CRT.Redist.<ARM64|X64>.base in
+# the release manifest that https://aka.ms/vs/17/release/channel leads to. The URL
+# has the .vsix's SHA-256 in it, and the manifest names the same one.
+# The version must not be older than the toolset of what loads the DLLs ("The
+# version of the Redistributable installed on the machine must be the same or
+# later than the version of the MSVC Build Tools used to create your application",
+# https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist):
+# onnxruntime.dll 1.20.0 has linker version 14.40, and the xwin cache's CRT, which
+# x64 links, is the 14.44 of the same Visual Studio release.
+# Raise the pin when Microsoft ships a security update of the runtime: Windows Update does not service app-local copies.
+VCRT_BASE="$SSD_BASE/memlore-vcruntime"
+VCRT_VERSION="14.44.35211"
+VCRT_ARM64_URL="https://download.visualstudio.microsoft.com/download/pr/45d3b8dd-bced-4b37-9974-142f748d710c/fc8f37250188509818258582758a3b704810c77b6d25845486d583ea99d9aa1f/Microsoft.VC.14.44.17.14.CRT.Redist.ARM64.base.vsix"
+VCRT_ARM64_SHA256="fc8f37250188509818258582758a3b704810c77b6d25845486d583ea99d9aa1f"
+VCRT_X64_URL="https://download.visualstudio.microsoft.com/download/pr/45d3b8dd-bced-4b37-9974-142f748d710c/4aaf54db0bfc9435f7c3660e1a00237a4b556042bfeea64bde44c2e0194e6ee5/Microsoft.VC.14.44.17.14.CRT.Redist.X64.base.vsix"
+VCRT_X64_SHA256="4aaf54db0bfc9435f7c3660e1a00237a4b556042bfeea64bde44c2e0194e6ee5"
+# The folder in both packages (before <arch>/): the redist folder of that release.
+VCRT_MEMBERS="Contents/VC/Redist/MSVC/14.44.35112"
+# The DLLs taken from each, as in SHA256SUMS: what onnxruntime.dll (arm64) and
+# memlore.exe (x64) import, and what those DLLs import in turn (only x64 has a
+# vcruntime140_1.dll to load: the arm64 package's is an x64 file).
+VCRT_ARM64_SUMS="045faeab0b5710816ae160ea20dae8495ffc11bb51feca15d22aaf7ff3752cb3  msvcp140.dll
+af9dd287c5e5d47186fec391099e140bf9e758245d39c78e94f8cb4ffaada1e5  msvcp140_1.dll
+d8a8513921544569837e400d37cc71302819967ae6defa932266a7ecb41dbaf9  vcruntime140.dll"
+VCRT_X64_SUMS="0f885b509a685d2bbfa652fed26b5fb31d88fbdab0a978c641d1c7b8aa460aa9  msvcp140.dll
+bfad5aef4c63a669e3c140655cdfdf395b6c979b400a447bd5dcb65ed8826c3d  msvcp140_1.dll
+d5e4d9a3e835fa679450145d6a7d94e36573a509317111904d9b3712c30d9066  vcruntime140.dll
+1f2d41c4aa5db0bc33ebf7b66d72943a817d7ce6cbe880502a9403823633093f  vcruntime140_1.dll"
 # makeappx.exe for `msix`, from Microsoft's NuGet package, unpacked in the VM and
 # installed nowhere. The SHA-256 is of the .nupkg whose SHA-512 equals packageHash
 # in NuGet's catalog entry of this version.
@@ -478,6 +514,12 @@ do_selftest() {
     failed=1
   }
 
+  # The import check on synthetic PE files.
+  python3 -I -B "$root/scripts/windows/check-imports.py" --selftest || {
+    echo "selftest FAIL: the import check" >&2
+    failed=1
+  }
+
   [ "$failed" -eq 0 ] || die "selftest failed"
   echo "==> redaction filter: rustc-env lines, Running lines and all four values redacted; exit status kept"
   echo "==> test-executable filter: one test executable listed, build-script env dropped, compiler message redacted"
@@ -690,6 +732,89 @@ setup_ort_arm64() {
   sed 's/^/    /' "$ORT_ARM64_DIR/SHA256SUMS"
 }
 
+# Sets VCRT_URL, VCRT_SHA256, VCRT_SUMS and VCRT_DIR to the pins of arch $1.
+vcrt_pin() {
+  case "$1" in
+    arm64) VCRT_URL="$VCRT_ARM64_URL" VCRT_SHA256="$VCRT_ARM64_SHA256" VCRT_SUMS="$VCRT_ARM64_SUMS" ;;
+    x64) VCRT_URL="$VCRT_X64_URL" VCRT_SHA256="$VCRT_X64_SHA256" VCRT_SUMS="$VCRT_X64_SUMS" ;;
+  esac
+  VCRT_DIR="$VCRT_BASE/$VCRT_VERSION/$1"
+}
+
+# True when the runtime DLLs of arch $1 are unpacked and match the pins.
+vcrt_ok() {
+  vcrt_pin "$1"
+  [ -f "$VCRT_DIR/SHA256SUMS" ] && [ "$(cat "$VCRT_DIR/SHA256SUMS")" = "$VCRT_SUMS" ] &&
+    (cd "$VCRT_DIR" && shasum -a 256 --check --quiet SHA256SUMS) >/dev/null 2>&1
+}
+
+# Microsoft's Visual C++ runtime packages, downloaded once into
+# $VCRT_BASE/<version>/ (refused unless the SHA-256 is the pin), and the pinned
+# DLLs unpacked to <arch>/ there. A second run downloads and unpacks nothing.
+setup_vcrt() {
+  local a dir="$VCRT_BASE/$VCRT_VERSION" vsix name got stage members
+  mkdir -p "$dir"
+  for a in arm64 x64; do
+    vcrt_pin "$a"
+    name="$(basename "$VCRT_URL")"
+    vsix="$dir/$name"
+    if [ -f "$vsix" ] && [ "$(sha256_of "$vsix")" = "$VCRT_SHA256" ]; then
+      echo "==> Visual C++ runtime $VCRT_VERSION $a package: cached, SHA-256 ok ($vsix)"
+    else
+      echo "==> downloading $VCRT_URL"
+      rm -f "$vsix" "$vsix.part"
+      curl -fsSL --proto '=https' --tlsv1.2 -o "$vsix.part" "$VCRT_URL" ||
+        die "could not download $VCRT_URL"
+      got="$(sha256_of "$vsix.part")"
+      if [ "$got" != "$VCRT_SHA256" ]; then
+        rm -f "$vsix.part"
+        die "$name has SHA-256 $got, the pin is $VCRT_SHA256: refusing it"
+      fi
+      mv "$vsix.part" "$vsix"
+      echo "==> $name: SHA-256 $got (pinned)"
+    fi
+    if vcrt_ok "$a"; then
+      echo "==> Visual C++ runtime $VCRT_VERSION $a DLLs: $VCRT_DIR (SHA256SUMS ok)"
+      continue
+    fi
+    stage="$dir/.stage"
+    rm -rf "$stage"
+    mkdir -p "$stage"
+    members=()
+    while read -r _ got; do
+      members+=("$VCRT_MEMBERS/$a/Microsoft.VC143.CRT/$got")
+    done <<<"$VCRT_SUMS"
+    # A .vsix is a zip.
+    unzip -q -j "$vsix" "${members[@]}" -d "$stage" || die "could not unpack $vsix"
+    printf '%s\n' "$VCRT_SUMS" >"$stage/SHA256SUMS"
+    (cd "$stage" && shasum -a 256 --check --quiet SHA256SUMS) >&2 ||
+      die "a DLL in $name differs from its pinned SHA-256: refusing it"
+    rm -rf "$VCRT_DIR"
+    mv "$stage" "$VCRT_DIR"
+    vcrt_ok "$a" || die "the unpacked Visual C++ runtime in $VCRT_DIR does not check out"
+    echo "==> Visual C++ runtime $VCRT_VERSION $a DLLs: $VCRT_DIR"
+    sed 's/^/    /' "$VCRT_DIR/SHA256SUMS"
+  done
+}
+
+# Every DLL that ships next to memlore.exe on arch $1, one path per line: the one
+# list for the installer, the Store package, the test bundle and the import check.
+shipped_dlls() {
+  local name
+  [ "$1" != arm64 ] || echo "$ORT_ARM64_DIR/lib/onnxruntime.dll"
+  vcrt_pin "$1"
+  while read -r _ name; do
+    echo "$VCRT_DIR/$name"
+  done <<<"$VCRT_SUMS"
+}
+
+# Refuses the app exe $1 when it, or a DLL shipped with it ($2 and on), imports a
+# DLL that is neither shipped nor part of Windows: the app would not start.
+check_imports() {
+  python3 -I -B "$root/scripts/windows/check-imports.py" "$@" ||
+    die "refusing $1: a DLL that is missing next to it keeps the app from starting (shipped_dlls in vm.sh)"
+}
+
 # Runs vm-setup.ps1 (copied to $GUEST_BUILD) in the VM, output through redaction.
 guest_setup() {
   "${VMPAL[@]}" exec "$vm" --timeout 6h -- powershell.exe -NoProfile -NonInteractive \
@@ -742,6 +867,7 @@ setup_vm() {
 do_setup() {
   setup_mac
   setup_ort_arm64
+  setup_vcrt
   [ "$mac_only" -eq 1 ] || setup_vm
   echo "WIN OK setup $arch"
 }
@@ -804,10 +930,10 @@ fetch_sdk_tools() {
 
 # $1/tools (makeappx.exe and what it loads) and one package folder per arch,
 # $1/arm64 and $1/x64, with what the NSIS installer puts in the install folder:
-# memlore.exe, plus onnxruntime.dll on arm64. Must stay equal to ROOT_FILES in
+# memlore.exe and shipped_dlls. Must stay equal to ROOT_FILES in
 # msix/validate-bundle.py.
 stage_msix() {
-  local a src="$root/scripts/windows/msix"
+  local a f src="$root/scripts/windows/msix"
   mkdir -p "$1/tools"
   unzip -q "$SDK_TOOLS_NUPKG" "${MAKEAPPX_MEMBERS[@]/#/$MAKEAPPX_DIR/}" -d "$1/nupkg" ||
     die "could not unpack $SDK_TOOLS_NUPKG"
@@ -821,7 +947,13 @@ stage_msix() {
   done
   cp "$msix_arm64" "$1/arm64/memlore.exe"
   cp "$msix_x64" "$1/x64/memlore.exe"
-  cp "$ORT_ARM64_DIR/lib/onnxruntime.dll" "$1/arm64/"
+  for a in arm64 x64; do
+    while IFS= read -r f; do
+      cp "$f" "$1/$a/"
+    done < <(shipped_dlls "$a")
+    echo "==> import check of the $a package"
+    check_imports "$1/$a/memlore.exe" "$1/$a/"*.dll
+  done
 }
 
 do_msix() {
@@ -832,6 +964,9 @@ do_msix() {
     [ -f "$f" ] || die "no app exe at $f"
   done
   ort_arm64_ok || die "no verified ONNX Runtime $ORT_ARM64_VERSION win-arm64 in $ORT_ARM64_DIR: $SETUP_HINT"
+  for a in arm64 x64; do
+    vcrt_ok "$a" || die "no verified Visual C++ runtime $VCRT_VERSION in $VCRT_DIR: $SETUP_HINT"
+  done
   fetch_sdk_tools
   run="memlore-msix-$(date +%m%d%H%M%S)"
   work="$out/work"
@@ -979,6 +1114,11 @@ preflight_toolchain
 # An inherited value must never change how ort-sys links (x64 stays static).
 unset ORT_LIB_LOCATION ORT_LIB_PROFILE ORT_PREFER_DYNAMIC_LINK
 [ "$arch" != arm64 ] || preflight_ort_arm64
+case "$mode" in test | build-*)
+  vcrt_ok "$arch" || die "no verified Visual C++ runtime $VCRT_VERSION in $VCRT_DIR: $SETUP_HINT"
+  echo "==> Visual C++ runtime $VCRT_VERSION $arch: $VCRT_DIR (SHA256SUMS ok)"
+  ;;
+esac
 
 # Cross-build environment, for the Windows target only. The clang shim
 # rewrites cargo-xwin's /imsvc flags for ring on aarch64; LNK4099 (no PDBs
@@ -1189,8 +1329,8 @@ do_test() {
     printf '%s\t%s\n' "$(basename "$exe")" "${crate//\//\\}" >>"$bundle/tests.tsv"
     n=$((n + 1))
   done <"$list"
-  # arm64 test executables that link ort load onnxruntime.dll from their folder.
-  [ "$arch" != arm64 ] || cp "$ORT_ARM64_DIR/lib/onnxruntime.dll" "$bundle/bin/"
+  # Test executables that link ort load these from their folder.
+  while IFS= read -r f; do cp "$f" "$bundle/bin/"; done < <(shipped_dlls "$arch")
 
   # Fixtures, mirrored at each crate dir's real build path below root/
   # (tracked and new untracked files alike).
@@ -1233,7 +1373,8 @@ do_test() {
 
 # --- build-debug / build-rc / build-release ---------------------------------------
 do_build() {
-  local profile=release debug_args=() nsis_dir setups setup out exes name
+  local profile=release debug_args=() nsis_dir setups setup out exes name f
+  local dlls=() names="" resources=""
   if [ "$mode" = build-debug ]; then
     profile=debug
     debug_args=(--debug)
@@ -1251,14 +1392,16 @@ do_build() {
   rm -rf "$nsis_dir"
 
   # NSIS only, through the config: on a macOS host the tauri CLI's --bundles
-  # accepts the host's formats only (ios, app, dmg). arm64 adds onnxruntime.dll
-  # as a bundle resource at the install root, next to memlore.exe.
-  local config='{"bundle":{"targets":["nsis"],"createUpdaterArtifacts":false}}' note=""
-  if [ "$arch" = arm64 ]; then
-    config='{"bundle":{"targets":["nsis"],"createUpdaterArtifacts":false,"resources":{"'"$ORT_ARM64_DIR"'/lib/onnxruntime.dll":"onnxruntime.dll"}}}'
-    note=", onnxruntime.dll next to memlore.exe"
-  fi
-  echo "==> tauri build ${debug_args[*]+${debug_args[*]} }--runner cargo-xwin --target $triple (bundle targets [nsis], createUpdaterArtifacts off$note)"
+  # accepts the host's formats only (ios, app, dmg). The DLLs are bundle
+  # resources at the install root, next to memlore.exe.
+  while IFS= read -r f; do
+    dlls+=("$f")
+    name="$(basename "$f")"
+    names+=" $name"
+    resources+="${resources:+,}\"$f\":\"$name\""
+  done < <(shipped_dlls "$arch")
+  local config='{"bundle":{"targets":["nsis"],"createUpdaterArtifacts":false,"resources":{'"$resources"'}}}'
+  echo "==> tauri build ${debug_args[*]+${debug_args[*]} }--runner cargo-xwin --target $triple (bundle targets [nsis], createUpdaterArtifacts off, next to memlore.exe:$names)"
   run_redacted bash scripts/tauri.sh build ${debug_args[@]+"${debug_args[@]}"} --runner cargo-xwin \
     --target "$triple" --config "$config" -- --locked ||
     die "tauri build failed for $triple"
@@ -1284,6 +1427,8 @@ do_build() {
       echo "==> build variable $name: present in $(basename "${exes[0]}")"
     done
   fi
+
+  check_imports "$target_dir/$triple/$profile/memlore.exe" "${dlls[@]}"
 
   out="$OUT_BASE/$mode-$arch"
   rm -rf "$out"
