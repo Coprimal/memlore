@@ -76,10 +76,43 @@ pub(crate) fn restart_appimage<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     app.cleanup_before_exit();
     let mut cmd = Command::new(appimage);
     use_host_env(&mut cmd);
+    // Our start folder is in our mount (`AppRun` moves there).
+    cmd.current_dir(relaunch_dir(
+        std::env::var_os("OWD"),
+        std::env::var_os("HOME"),
+    ));
+    // The AppImage runtime leaves descriptors open in every program it starts,
+    // on purpose: one on its mount (1023) and its keepalive pipe (a low
+    // number). Passed on, they would keep the mount of this version, and its
+    // runtime, alive as long as the next one runs. So all of them, not 1023 only.
+    // SAFETY: the closure runs in the forked child before `exec` and only calls
+    // `fcntl`, which is async-signal-safe; it allocates nothing.
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        cmd.pre_exec(|| {
+            for fd in 3..1024 {
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
+            Ok(())
+        });
+    }
     match cmd.args(env.args_os.iter().skip(1)).spawn() {
         Ok(_) => std::process::exit(0),
         Err(e) => log::error!("restart: the AppImage did not start: {e}"),
     }
+}
+
+/// Where the relaunched AppImage starts: `owd`, the folder the user started this
+/// one in, else `home`, else `/`. Never a folder in an AppImage's mount: ours is
+/// about to go, and the new runtime reports its start folder as `OWD`.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+fn relaunch_dir(owd: Option<OsString>, home: Option<OsString>) -> PathBuf {
+    [owd, home]
+        .into_iter()
+        .flatten()
+        .map(PathBuf::from)
+        .find(|dir| dir.is_absolute() && !in_mount(dir) && dir.is_dir())
+        .unwrap_or_else(|| PathBuf::from("/"))
 }
 
 /// Whether this process runs from the AppImage that `$APPDIR` and `$APPIMAGE`
@@ -246,6 +279,32 @@ fn va_decoders_off() -> String {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    // An app relaunched from a folder of the old AppImage keeps that mount alive
+    // and tells the new one (`OWD`) that the user started it there.
+    #[test]
+    fn the_relaunched_app_starts_in_a_folder_of_the_host() {
+        let home = tempfile::tempdir().unwrap();
+        let started = tempfile::tempdir().unwrap();
+        let mount = home.path().join(".mount_MemlorAbC/usr");
+        std::fs::create_dir_all(&mount).unwrap();
+        let os = |p: &Path| Some(p.as_os_str().to_owned());
+
+        for (owd, expected) in [
+            (os(started.path()), started.path()),
+            (os(&mount), home.path()),
+            (os(Path::new("relative")), home.path()),
+            (os(&home.path().join("gone")), home.path()),
+            (None, home.path()),
+        ] {
+            assert_eq!(
+                relaunch_dir(owd.clone(), os(home.path())),
+                expected,
+                "{owd:?}"
+            );
+        }
+        assert_eq!(relaunch_dir(os(&mount), None), Path::new("/"));
+    }
 
     #[test]
     fn a_child_gets_the_users_entries_and_none_of_the_appimages() {
