@@ -170,6 +170,10 @@ export function useEntries(journalId: string | null) {
       }
     }
   }, [journalId, lockState]);
+  // A reload asked for after an await must read the journal shown now, not the
+  // one of the render that started the action (its rows would show under the new name).
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
 
   useFocusEffect(
     useCallback(() => {
@@ -223,6 +227,62 @@ export function useEntries(journalId: string | null) {
     }
   }, [journalId]);
 
+  /** A change of one listed entry was refused: the list as the engine has it, then the error. */
+  async function refused(id: string, e: unknown) {
+    const code = errorCode(e);
+    if (code === 'ERR_LOCKED') {
+      vault.markLocked();
+      return;
+    }
+    await refreshRef.current();
+    // Gone or locked meanwhile: the list just read says it.
+    if (code === 'ERR_NOT_FOUND' || code === 'ERR_SECOND_LOCK_REQUIRED') removeCachedRow(id);
+    else setError(true);
+  }
+
+  // Bumped by each toggle of an entry: only its latest one settles on the engine's answer.
+  const toggles = useRef(new Map<string, number>());
+
+  /** Turns the row's star at once, then settles on the engine's value. Never rejects. */
+  async function toggleFavorite(id: string): Promise<void> {
+    const seq = (toggles.current.get(id) ?? 0) + 1;
+    toggles.current.set(id, seq);
+    const show = (favorite: (before: boolean) => boolean) =>
+      setRows((prev) =>
+        prev.map((row) => (row.id === id ? { ...row, isFavorite: favorite(row.isFavorite) } : row)),
+      );
+    show((before) => !before);
+    try {
+      const isFavorite = await MemloreCore.toggleEntryFavorite(id);
+      const cached = getCachedRow(id);
+      if (cached) putCachedRow({ ...cached, isFavorite });
+      if (seq !== toggles.current.get(id)) return;
+      show(() => isFavorite);
+      // A reload under way may have read the star before.
+      if (inFlight.current) void refreshRef.current();
+    } catch (e) {
+      await refused(id, e);
+    }
+  }
+
+  /**
+   * Takes the row away at once, saves every open edit (at most 3 s), then moves
+   * the entry to Trash, as the entry screen's menu does. Never rejects; the
+   * list is read again either way, so a refusal brings the row back.
+   */
+  async function trash(id: string): Promise<void> {
+    setRows((prev) => prev.filter((row) => row.id !== id));
+    setTotal((count) => (count === null ? null : Math.max(0, count - 1)));
+    try {
+      await flushAll(TRASH_FLUSH_MS);
+      await MemloreCore.trashEntry(id);
+      removeCachedRow(id);
+      await refreshRef.current();
+    } catch (e) {
+      await refused(id, e);
+    }
+  }
+
   // Read before the last lock change, or for another journal: never shown.
   const stale = readIn !== lockState;
   return {
@@ -237,6 +297,8 @@ export function useEntries(journalId: string | null) {
     refresh,
     loadMore,
     createEntry,
+    toggleFavorite,
+    trash,
   };
 }
 

@@ -1,0 +1,166 @@
+# Swipe actions and About (M8a phase 9): a swipe left uncovers the trash, which
+# only a tap runs (the entry is then in Recently deleted); a full swipe right
+# turns the star on, a short one uncovers the button for it; Settings > About
+# has the version and the fonts with their licence.
+#
+# Runs against the Release simulator build (see vault-create-unlock.yaml).
+appId: app.memlore.mobile
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible:
+      id: backup-notice
+    timeout: 15000
+- tapOn:
+    id: password-input
+- inputText: "12345678"
+- tapOn:
+    id: confirm-password-input
+- inputText: "12345678"
+- tapOn:
+    id: create-vault-button
+- extendedWaitUntil:
+    visible:
+      id: recovery-phrase
+    timeout: 30000
+- tapOn:
+    id: phrase-saved-button
+- extendedWaitUntil:
+    visible:
+      id: entry-count
+    timeout: 15000
+
+# Two entries.
+- tapOn:
+    id: new-entry-button
+# The placeholder covers the title field until the editor is ready.
+- extendedWaitUntil:
+    notVisible:
+      id: entry-placeholder
+    timeout: 15000
+- tapOn:
+    id: entry-title-input
+- inputText: "Keep me 9.1"
+- tapOn:
+    point: "10%,7%"
+- extendedWaitUntil:
+    visible:
+      text: ".*Keep me 9.1.*"
+    timeout: 10000
+- tapOn:
+    id: new-entry-button
+- extendedWaitUntil:
+    notVisible:
+      id: entry-placeholder
+    timeout: 15000
+- tapOn:
+    id: entry-title-input
+- inputText: "Swipe me 9.2"
+- tapOn:
+    point: "10%,7%"
+- extendedWaitUntil:
+    visible:
+      text: ".*Swipe me 9.2.*"
+    timeout: 10000
+- extendedWaitUntil:
+    visible: "2 entries"
+    timeout: 10000
+
+# Left: the row opens on the trash action, however far the swipe goes. The entry is still there.
+- swipe:
+    from:
+      text: ".*Swipe me 9.2.*"
+    direction: LEFT
+    duration: 600
+- extendedWaitUntil:
+    visible:
+      id: entry-swipe-trash
+    timeout: 5000
+- assertVisible: "2 entries"
+- tapOn:
+    id: entry-swipe-trash
+- extendedWaitUntil:
+    notVisible:
+      text: ".*Swipe me 9.2.*"
+    timeout: 10000
+- extendedWaitUntil:
+    visible: "1 entry"
+    timeout: 10000
+
+# Right, past half the row: the star is on, and the row has closed. By position: a swipe `from`
+# an element starts at its middle, too late for that. The only row is under the day's label.
+- swipe:
+    start: "15%,22%"
+    end: "95%,22%"
+    duration: 600
+- extendedWaitUntil:
+    visible:
+      text: ".*Favorite.*Keep me 9.1.*"
+    timeout: 5000
+- extendedWaitUntil:
+    notVisible:
+      id: entry-swipe-favorite
+    timeout: 5000
+
+# Right, not that far: the row opens on the button, which turns the star off again.
+- swipe:
+    from:
+      text: ".*Keep me 9.1.*"
+    direction: RIGHT
+    duration: 600
+- extendedWaitUntil:
+    visible:
+      id: entry-swipe-favorite
+    timeout: 5000
+- tapOn:
+    id: entry-swipe-favorite
+- extendedWaitUntil:
+    notVisible:
+      text: ".*Favorite.*Keep me 9.1.*"
+    timeout: 5000
+
+# The trashed entry is in Recently deleted.
+- tapOn:
+    id: settings-tab
+- scrollUntilVisible:
+    element:
+      id: trash-row
+    direction: DOWN
+    centerElement: true
+- tapOn:
+    id: trash-row
+- extendedWaitUntil:
+    visible:
+      id: trash-row-0
+    timeout: 10000
+- assertVisible:
+    text: ".*Swipe me 9.2.*"
+- tapOn:
+    point: "10%,7%"
+
+# About: the version, a font with its copyright line, the licence under them.
+- extendedWaitUntil:
+    visible:
+      id: settings-tab
+    timeout: 5000
+- scrollUntilVisible:
+    element:
+      id: about-row
+    direction: DOWN
+    centerElement: true
+- tapOn:
+    id: about-row
+- extendedWaitUntil:
+    visible:
+      id: about-version
+      text: "Version [0-9.]+"
+    timeout: 10000
+- scrollUntilVisible:
+    element:
+      text: ".*Baloo 2.*Copyright 2019.*"
+    direction: DOWN
+- scrollUntilVisible:
+    element:
+      text: "SIL OPEN FONT LICENSE.*"
+    direction: DOWN

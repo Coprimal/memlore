@@ -5,6 +5,20 @@ import { StyleSheet } from 'react-native-unistyles';
 import { Slab } from '@/src/components/ui/Slab';
 import { useTheme } from '@/src/hooks/useTheme';
 
+type Props = {
+  testID: string;
+  label: string;
+  /** `lg` is a form's main button, `sm` fits a list row or a header. */
+  size?: 'sm' | 'md' | 'lg';
+  symbol?: SFSymbol;
+  disabled?: boolean;
+  onPress: () => void;
+} & (
+  | { variant?: 'primary' | 'danger' | 'ghost'; onPage?: never }
+  // Only these: another one's label is made for its own face.
+  | { variant: 'secondary' | 'caution'; onPage?: boolean }
+);
+
 /**
  * The app's one text button. `ghost` is flat, for what leaves a
  * screen or stands beside a stronger button. `danger` is for the one action of
@@ -12,17 +26,7 @@ import { useTheme } from '@/src/hooks/useTheme';
  * `caution`, the plain button with a red `symbol`. A plain button that stands on
  * the page itself and not in a card is `onPage`: a wash hardly shows there.
  */
-export function ActionButton(props: {
-  testID: string;
-  label: string;
-  variant?: 'primary' | 'secondary' | 'danger' | 'caution' | 'ghost';
-  /** `lg` is a form's main button, `sm` fits a list row or a header. */
-  size?: 'sm' | 'md' | 'lg';
-  symbol?: SFSymbol;
-  onPage?: boolean;
-  disabled?: boolean;
-  onPress: () => void;
-}) {
+export function ActionButton(props: Props) {
   const { theme } = useTheme();
   const variant = props.variant ?? 'primary';
   const slab = variant === 'caution' ? 'secondary' : variant;

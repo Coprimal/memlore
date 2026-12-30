@@ -11,9 +11,9 @@ export interface EntryThumb {
 // so everything that drops the row cache drops these too (rowCache.ts), and so
 // does every change of the list's view (useEntryThumbs).
 const thumbs = new Map<string, EntryThumb>();
-// The lines of a row's preview at the row's full width, with the text they were
-// counted for: the preview keeps them when a picture narrows it.
-const previewLines = new Map<string, { text: string; lines: number }>();
+// The lines of a row's preview at the row's full width, with a hash of the text they
+// were counted for (never the text): the preview keeps them when a picture narrows it.
+const previewLines = new Map<string, { text: number; lines: number }>();
 const listeners = new Map<string, Set<() => void>>();
 let epoch = 0;
 
@@ -45,14 +45,27 @@ export function dropThumbs(): void {
   for (const entryId of dropped) notify(entryId);
 }
 
-export function notePreviewLines(entryId: string, text: string, lines: number): void {
-  previewLines.set(entryId, { text, lines });
+function hash(text: string): number {
+  let h = 0;
+  for (let i = 0; i < text.length; i++) h = (Math.imul(h, 31) + text.charCodeAt(i)) | 0;
+  return h;
+}
+
+/** `at`: the epoch (`thumbEpoch`) the row was drawn in; a count that comes after a drop is not kept. */
+export function notePreviewLines(entryId: string, text: string, lines: number, at: number): void {
+  if (at === epoch) previewLines.set(entryId, { text: hash(text), lines });
+}
+
+/** The entry left the lists: nothing of it stays. */
+export function forgetThumb(entryId: string): void {
+  previewLines.delete(entryId);
+  setThumb(entryId, null);
 }
 
 /** null when that text was never laid out at the row's full width. */
 export function notedPreviewLines(entryId: string, text: string): number | null {
   const noted = previewLines.get(entryId);
-  return noted?.text === text ? noted.lines : null;
+  return noted?.text === hash(text) ? noted.lines : null;
 }
 
 export function subscribeThumb(entryId: string, listener: () => void): () => void {

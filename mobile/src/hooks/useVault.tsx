@@ -8,6 +8,7 @@ import MemloreCore, {
   type StartupMode,
 } from '@/modules/memlore-core';
 import { flushAll } from '@/src/lib/flushRegistry';
+import { warning } from '@/src/lib/haptics';
 import { clearPendingRestore } from '@/src/lib/pendingRestore';
 import { clearRowCache, enableRowCache } from '@/src/lib/rowCache';
 
@@ -335,8 +336,11 @@ function useVaultState() {
         // The refresh hides the button once Face ID is off.
         setError('biometric_disabled');
         void refreshBiometric();
+      } else if (code === 'ERR_WRONG_PASSWORD') {
+        setError('wrong_password');
+        warning();
       } else {
-        setError(code === 'ERR_WRONG_PASSWORD' ? 'wrong_password' : 'failed');
+        setError('failed');
       }
       return false;
     } finally {

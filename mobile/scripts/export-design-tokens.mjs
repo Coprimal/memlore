@@ -90,7 +90,6 @@ const RADII = {
   '2xl': '--radius-2xl',
   button: '--button-radius',
 }
-const ELEVATION = { 1: '--elev-1', 2: '--elev-2', 3: '--elev-3', 4: '--elev-4' }
 const FONTS = {
   sans: '--font-sans',
   display: '--font-display',
@@ -195,9 +194,6 @@ const CLAY_PALETTE = {
     // Light and shade: never grey, always the accent's violet.
     '--shine': 'rgb(255 255 255 / 0.28)',
     '--press': 'rgb(76 70 170 / 0.14)',
-    // What the desktop's `--elev-*` are made of.
-    '--neu-hi': 'var(--shine)',
-    '--amb': 'var(--shade-button)',
     '--shade-card': 'rgb(76 70 170 / 0.11)',
     '--shade-near': 'rgb(76 70 170 / 0.06)',
     '--shade-button': 'rgb(76 70 170 / 0.14)',
@@ -266,8 +262,6 @@ const CLAY_PALETTE = {
     '--bar': 'rgb(38 36 82 / 0.9)',
     '--shine': 'rgb(255 255 255 / 0.25)',
     '--press': 'rgb(0 0 0 / 0.28)',
-    '--neu-hi': 'var(--shine)',
-    '--amb': 'var(--shade-button)',
     '--shade-card': 'rgb(0 0 0 / 0.36)',
     '--shade-near': 'rgb(0 0 0 / 0.12)',
     '--shade-button': 'rgb(0 0 0 / 0.35)',
@@ -332,6 +326,8 @@ const CLEAN_PALETTE = {
     '--color-danger-text': '#bf2339',
     '--color-success-text': '#0b7a50',
     '--color-warning-text': '#8a5a00',
+    // Deeper than in dark, to show as a dot on a card.
+    '--color-warning': '#bb7900',
     '--well': '#e2ebf8',
     '--track': '#e2ebf8',
     '--raised': '#e5eefb',
@@ -449,6 +445,8 @@ const SIGNATURE_PALETTE = {
     '--color-danger-text': '#bf2339',
     '--color-success-text': '#0b7a50',
     '--color-warning-text': '#8a5a00',
+    // Deeper than in dark, to show as a dot on a card.
+    '--color-warning': '#cc8500',
     '--well': '#e7f0fc',
     '--track': '#e4eefb',
     '--raised': '#ffffff',
@@ -682,6 +680,10 @@ const SYMBOL_PAIRS = [
   // The favourite star, on its button and in a list row.
   ['m.star', 'm.raised'],
   ['m.star', 'm.card'],
+  // The dot of the sync status.
+  ['success', 'm.card'],
+  ['warning', 'm.card'],
+  ['danger', 'm.card'],
   // What is selected is known by its fill: beside what is not, and on what it stands on.
   ['m.ctaFace', 'm.raised'],
   ['m.ctaFace', 'm.card'],
@@ -704,7 +706,14 @@ const SKIN_PAIRS = {
       ['m.discInkDark', 'm.hueSunflower'],
     ],
   },
-  clean: { labels: [], symbols: onDiscs('hueAzure', 'hueViolet', 'hueTeal', 'hueSlate') },
+  clean: {
+    labels: [],
+    symbols: [
+      ...onDiscs('hueAzure', 'hueViolet', 'hueTeal', 'hueSlate'),
+      // The favourite under a swiped row.
+      ['m.star', 'm.mood'],
+    ],
+  },
   signature: {
     // Both ends of its gradient, under a label.
     labels: [
@@ -950,23 +959,6 @@ function px(css, where) {
   return Math.round(+m[1] * (m[2] === 'rem' ? 16 : 1) * 100) / 100
 }
 
-/** box-shadow → RN `boxShadow` array (`none` → []). */
-function shadow(css, where) {
-  if (css === 'none') return []
-  return splitTopLevel(css, ',').map((layer) => {
-    const parts = splitTopLevel(layer, ' ').filter(Boolean)
-    const inset = parts[0] === 'inset'
-    if (inset) parts.shift()
-    const lengths = []
-    while (parts.length > 1 && /^-?\d*\.?\d+(px|rem)?$/.test(parts[0])) lengths.push(parts.shift())
-    if (parts.length !== 1 || lengths.length < 2 || lengths.length > 4) {
-      throw new Error(`${where}: unsupported shadow layer "${layer}"`)
-    }
-    const [offsetX, offsetY, blurRadius = 0, spreadDistance = 0] = lengths.map((l) => px(l, where))
-    return { offsetX, offsetY, blurRadius, spreadDistance, color: hex(parts[0], where), inset }
-  })
-}
-
 /** A two-stop linear-gradient → its angle and its colours. */
 function gradient(css, where) {
   const parts = css.match(/^linear-gradient\((\d+)deg,(.*)\)$/)
@@ -1070,13 +1062,10 @@ for (const [theme, classes] of Object.entries(THEMES)) {
     }
   }
 
-  const elevation = {}
-  for (const [key, name] of Object.entries(ELEVATION)) elevation[key] = shadow(value(name), `${theme} ${name}`)
-
   const fonts = {}
   for (const [key, name] of Object.entries(FONTS)) fonts[key] = fontStack(value(name))
 
-  themes[theme] = { colors, material, radii, elevation, fonts }
+  themes[theme] = { colors, material, radii, fonts }
 }
 
 /** A translucent colour laid on an opaque one. */

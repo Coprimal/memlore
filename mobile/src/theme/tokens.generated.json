@@ -43,7 +43,7 @@
         "accentFill": "#0079c7",
         "danger": "#f0436f",
         "success": "#12a05f",
-        "warning": "#d98a00",
+        "warning": "#cc8500",
         "info": "#006fa3",
         "empty": "#7d450d",
         "dangerText": "#bf2339",
@@ -143,48 +143,6 @@
           "2xl": 16,
           "button": 9999
         }
-      },
-      "elevation": {
-        "1": [
-          {
-            "offsetX": 0,
-            "offsetY": 1,
-            "blurRadius": 2,
-            "spreadDistance": 0,
-            "color": "#1a19170f",
-            "inset": false
-          }
-        ],
-        "2": [
-          {
-            "offsetX": 0,
-            "offsetY": 8,
-            "blurRadius": 24,
-            "spreadDistance": 0,
-            "color": "#1a191714",
-            "inset": false
-          }
-        ],
-        "3": [
-          {
-            "offsetX": 0,
-            "offsetY": 12,
-            "blurRadius": 32,
-            "spreadDistance": 0,
-            "color": "#1a19171a",
-            "inset": false
-          }
-        ],
-        "4": [
-          {
-            "offsetX": 0,
-            "offsetY": 20,
-            "blurRadius": 40,
-            "spreadDistance": 0,
-            "color": "#1a19171f",
-            "inset": false
-          }
-        ]
       },
       "fonts": {
         "sans": [
@@ -346,48 +304,6 @@
           "button": 9999
         }
       },
-      "elevation": {
-        "1": [
-          {
-            "offsetX": 0,
-            "offsetY": 1,
-            "blurRadius": 2,
-            "spreadDistance": 0,
-            "color": "#00000059",
-            "inset": false
-          }
-        ],
-        "2": [
-          {
-            "offsetX": 0,
-            "offsetY": 8,
-            "blurRadius": 24,
-            "spreadDistance": 0,
-            "color": "#00000059",
-            "inset": false
-          }
-        ],
-        "3": [
-          {
-            "offsetX": 0,
-            "offsetY": 12,
-            "blurRadius": 32,
-            "spreadDistance": 0,
-            "color": "#00000066",
-            "inset": false
-          }
-        ],
-        "4": [
-          {
-            "offsetX": 0,
-            "offsetY": 24,
-            "blurRadius": 80,
-            "spreadDistance": 0,
-            "color": "#0000008c",
-            "inset": false
-          }
-        ]
-      },
       "fonts": {
         "sans": [
           "Geist Variable",
@@ -501,48 +417,6 @@
           "2xl": 16,
           "button": 9999
         }
-      },
-      "elevation": {
-        "1": [
-          {
-            "offsetX": 0,
-            "offsetY": 1,
-            "blurRadius": 2,
-            "spreadDistance": 0,
-            "color": "#00000059",
-            "inset": false
-          }
-        ],
-        "2": [
-          {
-            "offsetX": 0,
-            "offsetY": 8,
-            "blurRadius": 24,
-            "spreadDistance": 0,
-            "color": "#00000059",
-            "inset": false
-          }
-        ],
-        "3": [
-          {
-            "offsetX": 0,
-            "offsetY": 12,
-            "blurRadius": 32,
-            "spreadDistance": 0,
-            "color": "#00000066",
-            "inset": false
-          }
-        ],
-        "4": [
-          {
-            "offsetX": 0,
-            "offsetY": 24,
-            "blurRadius": 80,
-            "spreadDistance": 0,
-            "color": "#0000008c",
-            "inset": false
-          }
-        ]
       },
       "fonts": {
         "sans": [
@@ -658,64 +532,6 @@
           "button": 9999
         }
       },
-      "elevation": {
-        "1": [
-          {
-            "offsetX": 0,
-            "offsetY": 1,
-            "blurRadius": 2,
-            "spreadDistance": 0,
-            "color": "#00000059",
-            "inset": false
-          }
-        ],
-        "2": [
-          {
-            "offsetX": 0,
-            "offsetY": 8,
-            "blurRadius": 24,
-            "spreadDistance": 0,
-            "color": "#00000059",
-            "inset": false
-          }
-        ],
-        "3": [
-          {
-            "offsetX": 0,
-            "offsetY": 24,
-            "blurRadius": 60,
-            "spreadDistance": -28,
-            "color": "#0000008c",
-            "inset": false
-          },
-          {
-            "offsetX": 0,
-            "offsetY": 1,
-            "blurRadius": 2,
-            "spreadDistance": 0,
-            "color": "#00000066",
-            "inset": false
-          }
-        ],
-        "4": [
-          {
-            "offsetX": 0,
-            "offsetY": 24,
-            "blurRadius": 60,
-            "spreadDistance": -28,
-            "color": "#0000008c",
-            "inset": false
-          },
-          {
-            "offsetX": 0,
-            "offsetY": 1,
-            "blurRadius": 2,
-            "spreadDistance": 0,
-            "color": "#00000066",
-            "inset": false
-          }
-        ]
-      },
       "fonts": {
         "sans": [
           "Geist Variable",
@@ -775,7 +591,7 @@
         "accentFill": "#0b72e7",
         "danger": "#e5484d",
         "success": "#16a06a",
-        "warning": "#d08a00",
+        "warning": "#bb7900",
         "info": "#006ac0",
         "empty": "#775d49",
         "dangerText": "#bf2339",
@@ -863,72 +679,6 @@
           "2xl": 12,
           "button": 9999
         }
-      },
-      "elevation": {
-        "1": [
-          {
-            "offsetX": 0,
-            "offsetY": 1,
-            "blurRadius": 2,
-            "spreadDistance": 0,
-            "color": "#0000000d",
-            "inset": false
-          }
-        ],
-        "2": [
-          {
-            "offsetX": 0,
-            "offsetY": 1,
-            "blurRadius": 3,
-            "spreadDistance": 0,
-            "color": "#0000001a",
-            "inset": false
-          },
-          {
-            "offsetX": 0,
-            "offsetY": 1,
-            "blurRadius": 2,
-            "spreadDistance": -1,
-            "color": "#0000001a",
-            "inset": false
-          }
-        ],
-        "3": [
-          {
-            "offsetX": 0,
-            "offsetY": 4,
-            "blurRadius": 6,
-            "spreadDistance": -1,
-            "color": "#0000001a",
-            "inset": false
-          },
-          {
-            "offsetX": 0,
-            "offsetY": 2,
-            "blurRadius": 4,
-            "spreadDistance": -2,
-            "color": "#0000001a",
-            "inset": false
-          }
-        ],
-        "4": [
-          {
-            "offsetX": 0,
-            "offsetY": 10,
-            "blurRadius": 15,
-            "spreadDistance": -3,
-            "color": "#0000001a",
-            "inset": false
-          },
-          {
-            "offsetX": 0,
-            "offsetY": 4,
-            "blurRadius": 6,
-            "spreadDistance": -4,
-            "color": "#0000001a",
-            "inset": false
-          }
-        ]
       },
       "fonts": {
         "sans": [
@@ -1077,72 +827,6 @@
           "2xl": 12,
           "button": 9999
         }
-      },
-      "elevation": {
-        "1": [
-          {
-            "offsetX": 0,
-            "offsetY": 1,
-            "blurRadius": 2,
-            "spreadDistance": 0,
-            "color": "#0000004d",
-            "inset": false
-          }
-        ],
-        "2": [
-          {
-            "offsetX": 0,
-            "offsetY": 1,
-            "blurRadius": 3,
-            "spreadDistance": 0,
-            "color": "#00000066",
-            "inset": false
-          },
-          {
-            "offsetX": 0,
-            "offsetY": 1,
-            "blurRadius": 2,
-            "spreadDistance": -1,
-            "color": "#00000066",
-            "inset": false
-          }
-        ],
-        "3": [
-          {
-            "offsetX": 0,
-            "offsetY": 4,
-            "blurRadius": 6,
-            "spreadDistance": -1,
-            "color": "#00000073",
-            "inset": false
-          },
-          {
-            "offsetX": 0,
-            "offsetY": 2,
-            "blurRadius": 4,
-            "spreadDistance": -2,
-            "color": "#00000073",
-            "inset": false
-          }
-        ],
-        "4": [
-          {
-            "offsetX": 0,
-            "offsetY": 10,
-            "blurRadius": 15,
-            "spreadDistance": -3,
-            "color": "#00000080",
-            "inset": false
-          },
-          {
-            "offsetX": 0,
-            "offsetY": 4,
-            "blurRadius": 6,
-            "spreadDistance": -4,
-            "color": "#00000080",
-            "inset": false
-          }
-        ]
       },
       "fonts": {
         "sans": [
@@ -1306,80 +990,6 @@
           "2xl": 24,
           "button": 18.4
         }
-      },
-      "elevation": {
-        "1": [
-          {
-            "offsetX": 0,
-            "offsetY": 1,
-            "blurRadius": 0,
-            "spreadDistance": 0,
-            "color": "#ffffff47",
-            "inset": false
-          },
-          {
-            "offsetX": 0,
-            "offsetY": 4,
-            "blurRadius": 12,
-            "spreadDistance": 0,
-            "color": "#4c46aa24",
-            "inset": false
-          }
-        ],
-        "2": [
-          {
-            "offsetX": 0,
-            "offsetY": 1,
-            "blurRadius": 0,
-            "spreadDistance": 0,
-            "color": "#ffffff47",
-            "inset": false
-          },
-          {
-            "offsetX": 0,
-            "offsetY": 10,
-            "blurRadius": 24,
-            "spreadDistance": 0,
-            "color": "#4c46aa24",
-            "inset": false
-          }
-        ],
-        "3": [
-          {
-            "offsetX": 0,
-            "offsetY": 1,
-            "blurRadius": 0,
-            "spreadDistance": 0,
-            "color": "#ffffff47",
-            "inset": false
-          },
-          {
-            "offsetX": 0,
-            "offsetY": 14,
-            "blurRadius": 30,
-            "spreadDistance": 0,
-            "color": "#4c46aa24",
-            "inset": false
-          }
-        ],
-        "4": [
-          {
-            "offsetX": 0,
-            "offsetY": 1,
-            "blurRadius": 0,
-            "spreadDistance": 0,
-            "color": "#ffffff47",
-            "inset": false
-          },
-          {
-            "offsetX": 0,
-            "offsetY": 20,
-            "blurRadius": 44,
-            "spreadDistance": 0,
-            "color": "#4c46aa24",
-            "inset": false
-          }
-        ]
       },
       "fonts": {
         "sans": [
@@ -1545,80 +1155,6 @@
           "2xl": 24,
           "button": 18.4
         }
-      },
-      "elevation": {
-        "1": [
-          {
-            "offsetX": 0,
-            "offsetY": 1,
-            "blurRadius": 0,
-            "spreadDistance": 0,
-            "color": "#ffffff40",
-            "inset": false
-          },
-          {
-            "offsetX": 0,
-            "offsetY": 4,
-            "blurRadius": 12,
-            "spreadDistance": 0,
-            "color": "#00000059",
-            "inset": false
-          }
-        ],
-        "2": [
-          {
-            "offsetX": 0,
-            "offsetY": 1,
-            "blurRadius": 0,
-            "spreadDistance": 0,
-            "color": "#ffffff40",
-            "inset": false
-          },
-          {
-            "offsetX": 0,
-            "offsetY": 10,
-            "blurRadius": 24,
-            "spreadDistance": 0,
-            "color": "#00000059",
-            "inset": false
-          }
-        ],
-        "3": [
-          {
-            "offsetX": 0,
-            "offsetY": 1,
-            "blurRadius": 0,
-            "spreadDistance": 0,
-            "color": "#ffffff40",
-            "inset": false
-          },
-          {
-            "offsetX": 0,
-            "offsetY": 14,
-            "blurRadius": 30,
-            "spreadDistance": 0,
-            "color": "#00000059",
-            "inset": false
-          }
-        ],
-        "4": [
-          {
-            "offsetX": 0,
-            "offsetY": 1,
-            "blurRadius": 0,
-            "spreadDistance": 0,
-            "color": "#ffffff40",
-            "inset": false
-          },
-          {
-            "offsetX": 0,
-            "offsetY": 20,
-            "blurRadius": 44,
-            "spreadDistance": 0,
-            "color": "#00000059",
-            "inset": false
-          }
-        ]
       },
       "fonts": {
         "sans": [

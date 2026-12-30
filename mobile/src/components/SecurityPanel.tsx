@@ -45,7 +45,11 @@ export function SecurityPanel({ vault }: { vault: Vault }) {
       <View style={styles.stack}>
         <Card>
           <BiometricRow vault={vault} />
-          <CardSection title={t('mobile.auto_lock_title')} body={t('mobile.auto_lock_description')}>
+          <CardSection
+            afterRow
+            title={t('mobile.auto_lock_title')}
+            body={t('mobile.auto_lock_description')}
+          >
             <PillGroup
               options={AUTO_LOCK_OPTIONS.map(({ seconds, spoken }) => ({
                 value: seconds,

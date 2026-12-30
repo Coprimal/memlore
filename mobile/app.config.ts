@@ -106,7 +106,8 @@ const config: ExpoConfig = {
         // Clay's `app` colour in light and dark, from the design tokens.
         backgroundColor: tokens.themes.clayLight.colors.app,
         dark: { backgroundColor: tokens.themes.clayDark.colors.app },
-        image: './assets/images/splash-icon.png',
+        // The picture the unlock screen opens with (`ui/BrandHeader`).
+        image: './assets/images/mascot.png',
         imageWidth: 120,
       },
     ],

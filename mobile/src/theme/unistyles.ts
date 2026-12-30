@@ -129,8 +129,8 @@ const symbol = { sm: 18, md: 22 } as const;
 /** A disc's size: `md` in a header or row, `lg` in an empty state, `mood` under an entry's emoji. Its symbol is half as big. */
 const disc = { md: 40, lg: 72, mood: 28 } as const;
 
-/** The screen's side margins, a card's padding, a row's least height, the space between two cards of a list. */
-const layout = { gutter: 20, card: 20, row: 64, gap: 12 } as const;
+/** The screen's side margins, a card's padding, a row's least height, the space between two cards of a list, how wide the action under a swiped card is. */
+const layout = { gutter: 20, card: 20, row: 64, gap: 12, swipe: 84 } as const;
 
 /** How strong a journal's colour is under its name: `OWN_TINT` in export-design-tokens.mjs checks it. */
 const OWN_TINT = { light: 0.16, dark: 0.22 } as const;
@@ -217,6 +217,8 @@ type Material = {
   star: string;
   /** Under an entry's mood. */
   mood: string;
+  /** What a list row uncovers when it is swiped: flat, for its window would cut a shadow. */
+  swipe: Record<'favorite' | 'trash', DiscMaterial>;
   segmented: {
     track: Surface;
     thumb: Paint;
@@ -374,6 +376,10 @@ function clayMaterial({ colors: c, material: m }: ClayTokens, scheme: Scheme): M
     ...fades(m.page),
     star: m.star,
     mood: m.mood,
+    swipe: {
+      favorite: { base: plain(m.hueSunflower), ink: m.discInkDark },
+      trash: { base: plain(m.noticeDanger), ink: c.dangerText },
+    },
     segmented: {
       track: plain(m.track),
       thumb: cta.face,
@@ -514,6 +520,10 @@ function signatureMaterial(t: SignatureTokens, scheme: Scheme): Material {
     panel: { backgroundColor: m.card, boxShadow: lifted },
     sheet: { backgroundColor: m.sheet, boxShadow: lifted },
     bar: { backgroundColor: m.bar, boxShadow: [drop(12, 32, m.shadeBar)] },
+    swipe: {
+      favorite: { base: { backgroundColor: m.hueAmber, boxShadow: [] }, ink: m.discInkDark },
+      trash: { base: controls.notice.danger, ink: c.dangerText },
+    },
     discs: discs((hue) => lit(fills[hue], fills[hue] === m.hueAmber ? m.discInkDark : m.discInk)),
     ownDisc: (color) => lit(color, symbolInk(color, m.discInk, m.discInkDark)),
   };
@@ -550,6 +560,10 @@ function cleanMaterial(t: CleanTokens, scheme: Scheme): Material {
     panel: card,
     sheet: plain(m.sheet),
     bar: plain(m.bar),
+    swipe: {
+      favorite: { base: plain(m.mood), ink: m.star },
+      trash: { base: controls.notice.danger, ink: c.dangerText },
+    },
     discs: discs((hue) => ({ base: plain(fills[hue]), ink: m.discInk })),
     ownDisc: (color) => ({ base: plain(color), ink: symbolInk(color, m.discInk, m.discInkDark) }),
   };

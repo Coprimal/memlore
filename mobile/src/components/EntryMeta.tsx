@@ -15,6 +15,7 @@ import { useJournals } from '@/src/hooks/useOrganize';
 import { useTheme } from '@/src/hooks/useTheme';
 import { activeLocale, t } from '@/src/i18n';
 import { EMOTION_EMOJI } from '@/src/lib/emotions';
+import { tapLight } from '@/src/lib/haptics';
 import { journalColors } from '@/src/lib/journalColors';
 
 // Compact, so the first row fits a phone's width: the year only when it is not
@@ -52,8 +53,6 @@ type Props = {
   /** null until the list's cached row or `getEntry` is known: every control is off. */
   meta: Meta | null;
   actions: EntryMetaActions;
-  /** The tags are known (`getEntry` answered), so adding one can't hide one already on. */
-  canAddTags: boolean;
 };
 
 /**
@@ -61,7 +60,7 @@ type Props = {
  * journal and the tags, each opening its sheet or picker.
  * Changes do not touch the document, so they stay on for a read-only entry too.
  */
-export function EntryMeta({ meta, actions, canAddTags }: Props) {
+export function EntryMeta({ meta, actions }: Props) {
   const { theme } = useTheme();
   const { journals } = useJournals();
   const [sheet, setSheet] = useState<'date' | 'mood' | 'journal' | 'tags' | null>(null);
@@ -108,7 +107,10 @@ export function EntryMeta({ meta, actions, canAddTags }: Props) {
           accessibilityLabel={t(favorite ? 'editor:pills.fav_remove' : 'editor:pills.fav_add')}
           selected={favorite}
           disabled={off}
-          onPress={() => void actions.toggleFavorite()}
+          onPress={() => {
+            tapLight();
+            void actions.toggleFavorite();
+          }}
         />
       </View>
       <View style={styles.row}>
@@ -144,10 +146,10 @@ export function EntryMeta({ meta, actions, canAddTags }: Props) {
           testID="add-tag-button"
           label={t('editor:pills.tag_add')}
           accessibilityLabel={t('editor:pills.tag_list_aria')}
-          accessibilityState={{ disabled: off || !canAddTags }}
+          accessibilityState={{ disabled: off }}
           selected={false}
           outline
-          disabled={off || !canAddTags}
+          disabled={off}
           onPress={() => setSheet('tags')}
         />
       </View>
@@ -166,6 +168,7 @@ export function EntryMeta({ meta, actions, canAddTags }: Props) {
             visible={sheet === 'mood'}
             selected={emotion}
             onSelect={(next) => {
+              tapLight();
               setSheet(null);
               void actions.setEmotion(next);
             }}

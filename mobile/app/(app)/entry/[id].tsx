@@ -1043,7 +1043,7 @@ export default function EntryScreen() {
             />
             {/* Not `disabled`, which dims: this usually lasts a few frames. */}
             <View pointerEvents={loaded ? 'auto' : 'none'} accessibilityElementsHidden={!loaded}>
-              <EntryMeta meta={actions.meta} actions={{ ...actions, move }} canAddTags />
+              <EntryMeta meta={actions.meta} actions={{ ...actions, move }} />
             </View>
             <View style={styles.editor}>
               {doc.status === 'ready' && doc.stateB64 !== null ? (
@@ -1073,7 +1073,9 @@ export default function EntryScreen() {
                   cut={text !== null && body !== text}
                   style={StyleSheet.absoluteFill}
                   onPress={() => {
-                    pendingFocus.current = true;
+                    // Ready already, and only waiting to paint: `onReady` will not come again.
+                    if (editableRef.current) editorRef.current?.exec?.('focusEnd');
+                    else pendingFocus.current = true;
                   }}
                 />
               ) : null}

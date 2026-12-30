@@ -3,6 +3,7 @@ import { useWindowDimensions, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { useTheme } from '@/src/hooks/useTheme';
+import { tapLight } from '@/src/lib/haptics';
 
 import { Pill } from './Pill';
 import { type ChoiceOption, Segmented } from './Segmented';
@@ -32,7 +33,9 @@ export function PillGroup<T extends number>(props: {
   ].join('|');
 
   function select(value: T) {
-    if (!props.disabled) props.onSelect(value);
+    if (props.disabled) return;
+    if (value !== props.selected) tapLight();
+    props.onSelect(value);
   }
 
   if (tooWide !== labels) {

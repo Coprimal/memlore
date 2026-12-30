@@ -1,5 +1,5 @@
 import type { EntryRow } from '@/modules/memlore-core';
-import { dropThumbs, setThumb } from './thumbCache';
+import { dropThumbs, forgetThumb } from './thumbCache';
 
 // Every row a list or an entry read has seen, by id: the entry screen shows its
 // title and preview at once from here, before `getEntry` answers. Cleared and
@@ -27,7 +27,7 @@ export function putCachedRow(row: EntryRow): void {
 
 export function removeCachedRow(id: string): void {
   rows.delete(id);
-  setThumb(id, null);
+  forgetThumb(id);
 }
 
 /**

@@ -17,7 +17,7 @@ import { t } from '@/src/i18n';
 
 /**
  * Appearance, Security (Face ID, auto-lock), Sync (Google Drive or iCloud Drive), Second lock, Invisible lock,
- * the library (Tags, Templates, Recently deleted), the manual Lock and, last, deleting the vault.
+ * the library (Tags, Templates, Recently deleted), About, the manual Lock and, last, deleting the vault.
  */
 export default function SettingsScreen() {
   const vault = useVault();
@@ -57,6 +57,14 @@ export default function SettingsScreen() {
             />
           </Card>
         </View>
+        <Card style={styles.about}>
+          <ListRow
+            testID="about-row"
+            symbol="info.circle"
+            label={t('nav:about')}
+            onPress={() => router.push('/about')}
+          />
+        </Card>
         <View style={styles.lock}>
           <ActionButton
             testID="lock-button"
@@ -90,6 +98,9 @@ const styles = StyleSheet.create((theme, rt) => ({
   content: {
     paddingBottom: theme.tabBarRoom(rt.insets.bottom),
     paddingHorizontal: theme.layout.gutter,
+  },
+  about: {
+    marginTop: theme.space(7),
   },
   lock: {
     marginTop: theme.space(6),

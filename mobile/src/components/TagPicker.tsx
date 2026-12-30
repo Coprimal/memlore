@@ -72,6 +72,8 @@ function TagPickerContent(props: Props) {
     trimmed !== '' &&
     !tags.some((tag) => tag.name.toLowerCase() === trimmed.toLowerCase());
   const selected = new Set(props.selectedTagIds);
+  // A filter has nothing to create: its texts do not offer it.
+  const creates = props.allowCreate !== false;
 
   function toggle(tag: Tag) {
     if (selected.has(tag.id)) props.onRemove(tag.id);
@@ -98,8 +100,16 @@ function TagPickerContent(props: Props) {
           value={query}
           onChangeText={setQuery}
           onSubmitEditing={() => void create()}
-          placeholder={t('editor:tags_popover.search_placeholder')}
-          accessibilityLabel={t('editor:tags_popover.search_aria')}
+          placeholder={t(
+            creates
+              ? 'editor:tags_popover.search_placeholder'
+              : 'settings:journals_section.form.auto_tags_search_aria',
+          )}
+          accessibilityLabel={t(
+            creates
+              ? 'editor:tags_popover.search_aria'
+              : 'settings:journals_section.form.auto_tags_search_aria',
+          )}
           autoCapitalize="none"
           autoCorrect={false}
           clearButtonMode="while-editing"
@@ -149,7 +159,10 @@ function TagPickerContent(props: Props) {
               <ErrorText message={t('mobile.error')} />
             </View>
           ) : tags.length === 0 && trimmed === '' ? (
-            <EmptyState symbol="tag" title={t('editor:tags_popover.empty')} />
+            <EmptyState
+              symbol="tag"
+              title={t(creates ? 'editor:tags_popover.empty' : 'nav:tags_view.empty_title')}
+            />
           ) : undefined
         }
       />

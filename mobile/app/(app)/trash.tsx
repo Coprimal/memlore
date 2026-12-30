@@ -172,7 +172,7 @@ export default function TrashScreen() {
             <EmptyState
               testID="trash-empty"
               symbol="trash"
-              title={t('settings:data_section.trash.empty')}
+              title={t('mobile.trash_empty_title')}
               hint={t('settings:data_section.trash.hint')}
             />
           )

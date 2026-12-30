@@ -7,6 +7,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import type { EntryRow, Template } from '@/modules/memlore-core';
 import { ActionButton } from '@/src/components/ActionButton';
 import { EntryRowTop } from '@/src/components/EntryRowTop';
+import { EntrySwipe } from '@/src/components/EntrySwipe';
 import { EntryThumb } from '@/src/components/EntryThumb';
 import { ErrorText } from '@/src/components/ErrorText';
 import { JournalPicker } from '@/src/components/JournalPicker';
@@ -27,8 +28,9 @@ import { useReduceMotion } from '@/src/hooks/useReduceMotion';
 import { useTheme } from '@/src/hooks/useTheme';
 import { activeLocale, t } from '@/src/i18n';
 import { type DayKey, groupByDay } from '@/src/lib/dayGroups';
+import { tapLight } from '@/src/lib/haptics';
 import { journalColors } from '@/src/lib/journalColors';
-import { notedPreviewLines, notePreviewLines } from '@/src/lib/thumbCache';
+import { notedPreviewLines, notePreviewLines, thumbEpoch } from '@/src/lib/thumbCache';
 
 /** The lines a row's preview may take. */
 const PREVIEW_LINES = 2;
@@ -86,6 +88,8 @@ export default function EntriesScreen() {
   // The covered row whose reveal sheet is open; the entry it opens once revealed.
   const [revealFor, setRevealFor] = useState<string | null>(null);
   const openAfterReveal = useRef<string | null>(null);
+  // Shuts the row that is swiped open.
+  const closeSwiped = useRef<(() => void) | null>(null);
   // The first sync after onboarding may still bring the entries: the empty
   // list shows the loading placeholder, not "no entries". A reload of a list
   // already read as empty (each focus) keeps "no entries" up.
@@ -169,8 +173,15 @@ export default function EntriesScreen() {
     router.setParams({ journal: id ?? '' });
   }
 
+  /** One row at a time is swiped open (`close` is the next one's), and none while the list moves. */
+  function closeSwipe(close: (() => void) | null = null) {
+    if (closeSwiped.current !== close) closeSwiped.current?.();
+    closeSwiped.current = close;
+  }
+
   // The tap navigates in the same frame; the entry screen shows the cached row.
   function open(id: string) {
+    closeSwipe();
     router.push({ pathname: '/entry/[id]', params: { id } });
   }
 
@@ -208,6 +219,7 @@ export default function EntriesScreen() {
 
   async function newEntry() {
     if (creating) return;
+    tapLight();
     setCreating(true);
     try {
       const id = await list.createEntry();
@@ -293,23 +305,39 @@ export default function EntriesScreen() {
         keyExtractor={(item) => item.row.id}
         renderItem={({ item }) => {
           const { row } = item;
-          return (
-            <Card
-              style={[styles.card, item.first && styles.cardFirst, item.last && styles.cardLast]}
-            >
-              {row.isLocked && !session.revealed ? (
-                // The tap shows the reveal sheet at once (no data needed).
+          const covered = row.isLocked && !session.revealed;
+          const place = [styles.card, item.first && styles.cardFirst, item.last && styles.cardLast];
+          if (covered) {
+            return (
+              <Card style={place}>
+                {/* The tap shows the reveal sheet at once (no data needed). */}
                 <CoveredRow row={row} onPress={() => askReveal(row.id)} />
-              ) : (
+              </Card>
+            );
+          }
+          const onFavorite = () => void list.toggleFavorite(row.id);
+          const onTrash = () => void list.trash(row.id);
+          return (
+            <EntrySwipe
+              favorite={row.isFavorite}
+              onFavorite={onFavorite}
+              onTrash={onTrash}
+              onOpen={closeSwipe}
+              style={place}
+            >
+              <Card>
                 <EntryListRow
                   row={row}
+                  readable={!covered && (!row.isInvisible || vaultShown)}
                   index={item.index}
                   journal={rowJournals?.get(row.journalId)}
                   reduceMotion={reduceMotion}
                   onPress={() => open(row.id)}
+                  onFavorite={onFavorite}
+                  onTrash={onTrash}
                 />
-              )}
-            </Card>
+              </Card>
+            </EntrySwipe>
           );
         }}
         renderSectionHeader={({ section }) => (
@@ -323,6 +351,7 @@ export default function EntriesScreen() {
           </View>
         )}
         stickySectionHeadersEnabled
+        onScrollBeginDrag={() => closeSwipe()}
         contentContainerStyle={styles.listContent}
         onEndReached={() => void list.loadMore()}
         onEndReachedThreshold={0.5}
@@ -408,19 +437,38 @@ function FilterChevron() {
 
 function EntryListRow(props: {
   row: EntryRow;
+  /** Its picture may show: not while it is covered, or once its vault closed. */
+  readable: boolean;
   index: number;
   /** Named after the time when given. */
   journal?: { name: string; color: string };
   reduceMotion: boolean;
   onPress: () => void;
+  /** What a swipe offers, for VoiceOver. */
+  onFavorite: () => void;
+  onTrash: () => void;
 }) {
   const { row, journal } = props;
-  const thumb = useEntryThumb(row.id);
+  const loaded = useEntryThumb(row.id);
+  const thumb = props.readable ? loaded : null;
+  // The one it was mounted in: a row never outlives a change of the list's view.
+  const [epoch] = useState(thumbEpoch);
   const preview = row.previewText;
   return (
     <Pressable
       testID={`entry-row-${props.index}`}
       accessibilityRole="button"
+      accessibilityActions={[
+        {
+          name: 'favorite',
+          label: t(row.isFavorite ? 'editor:pills.fav_remove' : 'editor:pills.fav_add'),
+        },
+        { name: 'trash', label: t('mobile.entries.swipe_trash') },
+      ]}
+      onAccessibilityAction={(event) => {
+        if (event.nativeEvent.actionName === 'favorite') props.onFavorite();
+        else if (event.nativeEvent.actionName === 'trash') props.onTrash();
+      }}
       onPress={props.onPress}
       style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
     >
@@ -440,7 +488,7 @@ function EntryListRow(props: {
             // A picture narrows the text; one more line would change the row's height.
             numberOfLines={(thumb && notedPreviewLines(row.id, preview)) || PREVIEW_LINES}
             onTextLayout={(event) => {
-              if (!thumb) notePreviewLines(row.id, preview, event.nativeEvent.lines.length);
+              if (!thumb) notePreviewLines(row.id, preview, event.nativeEvent.lines.length, epoch);
             }}
           >
             {preview}

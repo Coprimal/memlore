@@ -17,6 +17,7 @@ import { isDriveNotConfigured, isSyncBusy, useSync } from '@/src/hooks/useSync';
 import { useTheme } from '@/src/hooks/useTheme';
 import { errorCode } from '@/src/hooks/useVault';
 import { type TKey, t } from '@/src/i18n';
+import { success } from '@/src/lib/haptics';
 
 /** Where a Google account removes an app's access (decision 3: never revoked from here). */
 const GOOGLE_PERMISSIONS_URL = 'https://myaccount.google.com/permissions';
@@ -110,6 +111,16 @@ export function SyncPanel() {
     wasRunning.current = running;
   }, [running]);
 
+  // "Sync now" was tapped: the status it started from, until that sync ends.
+  const syncedFrom = useRef<typeof sync.status | undefined>(undefined);
+  useEffect(() => {
+    const { status } = sync;
+    if (syncedFrom.current === undefined || status === syncedFrom.current) return;
+    if (status === null || status.running) return;
+    syncedFrom.current = undefined;
+    if (status.phase !== 'error' && status.blocked === null) success();
+  }, [sync.status]);
+
   async function connect(provider: SyncProvider) {
     if (action !== null) return;
     setAction(provider === 'icloud' ? 'connect_icloud' : 'connect');
@@ -171,9 +182,12 @@ export function SyncPanel() {
     if (action !== null || running) return;
     setAction('sync');
     setError(null);
+    // Before the call: a sync with nothing to do may report its end before `syncNow` resolves.
+    syncedFrom.current = sync.status;
     try {
-      await sync.syncNow();
+      if (!(await sync.syncNow())) syncedFrom.current = undefined;
     } catch (e) {
+      syncedFrom.current = undefined;
       if (errorCode(e) !== 'ERR_LOCKED') setError(t('mobile.error'));
     } finally {
       setAction(null);
@@ -294,7 +308,7 @@ export function SyncPanel() {
                     : (drive.email ?? providerName('gdrive'))
                 }
               />
-              <CardSection>
+              <CardSection afterRow>
                 <View testID="sync-status" style={styles.stack}>
                   <View style={styles.status}>
                     <View style={styles.dotBox}>

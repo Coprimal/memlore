@@ -64,6 +64,7 @@ export default function AppLayout() {
               headerStyle: { backgroundColor: theme.colors.paper },
             }}
           />
+          <Stack.Screen name="about" options={{ title: t('nav:about') }} />
         </Stack>
       </View>
     </LockSessionProvider>

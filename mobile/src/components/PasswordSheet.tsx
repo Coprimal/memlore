@@ -11,6 +11,7 @@ import { Sheet } from '@/src/components/ui/Sheet';
 import { useDelayed } from '@/src/hooks/useDelayed';
 import { errorCode } from '@/src/hooks/useVault';
 import { t } from '@/src/i18n';
+import { warning } from '@/src/lib/haptics';
 
 // Mirrors MIN_SECOND_LOCK_PASSWORD_LEN and MIN_INVISIBLE_PASSWORD_LEN in
 // memlore-engine (ops/), which still validate it. Counted in code points.
@@ -99,19 +100,24 @@ export function PasswordSheet(props: PasswordSheetProps) {
     setError(null);
     setBusy(true);
     let message: string | null = null;
+    let wrong = false;
     try {
       const ok = await props.onSubmit(password, current);
-      if (ok === false) message = t('editor:second_lock_prompt.error_incorrect');
+      wrong = ok === false;
     } catch (e) {
       const code = errorCode(e);
       if (code === 'ERR_WRONG_PASSWORD') {
-        message = t('editor:second_lock_prompt.error_incorrect');
+        wrong = true;
       } else if (code === 'ERR_FORMAT') {
         message = t('settings:security.second_lock.too_short', { count: MIN_LOCK_PASSWORD_LEN });
       } else if (code !== 'ERR_LOCKED') {
         // ERR_LOCKED: the lock screen covers everything; just close.
         message = props.failedMessage ?? t('mobile.error');
       }
+    }
+    if (wrong) {
+      message = t('editor:second_lock_prompt.error_incorrect');
+      warning();
     }
     setBusy(false);
     if (message === null) {
