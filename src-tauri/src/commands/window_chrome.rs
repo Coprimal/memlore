@@ -92,6 +92,12 @@ pub fn set_titlebar_row_height(
     apply(&window)
 }
 
+/// True where the window's close button only asks to quit (macOS): the page
+/// shows the confirm dialog and quits through `quit_app`.
+pub fn close_button_asks_first() -> bool {
+    cfg!(target_os = "macos")
+}
+
 /// Re-apply the stored row height to `window`'s traffic lights. Queued onto
 /// the main thread so a call from a `Resized` handler lands after AppKit's
 /// own titlebar layout for that frame.

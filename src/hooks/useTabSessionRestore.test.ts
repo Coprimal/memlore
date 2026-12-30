@@ -1,6 +1,8 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { registerEditorFlush } from '../lib/editorFlush'
+import { osTraits } from '../lib/platform'
+import { REQUEST_QUIT_EVENT } from '../lib/requestCloseActiveTab'
 import { makeDefaultTab, useTabStore } from '../stores/tabStore'
 import type { Tab } from '../stores/tabStore'
 import {
@@ -9,14 +11,16 @@ import {
   useTabSessionHydrated,
 } from './useTabSessionRestore'
 
+type CloseHandler = (event: { preventDefault: () => void }) => void | Promise<void>
+
 const { closeHandlers, unlistenClose } = vi.hoisted(() => ({
-  closeHandlers: [] as Array<() => void | Promise<void>>,
+  closeHandlers: [] as CloseHandler[],
   unlistenClose: vi.fn(),
 }))
 
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => ({
-    onCloseRequested: (handler: () => void | Promise<void>) => {
+    onCloseRequested: (handler: CloseHandler) => {
       closeHandlers.push(handler)
       return Promise.resolve(() => {
         unlistenClose()
@@ -137,6 +141,38 @@ describe('flushTabSession', () => {
 })
 
 describe('useFlushTabSessionOnClose', () => {
+  const macChrome = osTraits.windowChrome
+  const preventDefault = vi.fn()
+  const onRequestQuit = vi.fn()
+
+  // Linux and Windows close the window; the macOS test sets its own traits.
+  beforeEach(() => {
+    osTraits.windowChrome = 'custom-controls'
+    preventDefault.mockReset()
+    onRequestQuit.mockReset()
+    window.addEventListener(REQUEST_QUIT_EVENT, onRequestQuit)
+  })
+
+  afterEach(() => {
+    osTraits.windowChrome = macChrome
+    window.removeEventListener(REQUEST_QUIT_EVENT, onRequestQuit)
+  })
+
+  it('on macOS keeps the window and asks to quit instead of storing and closing', async () => {
+    osTraits.windowChrome = 'overlay-traffic-lights'
+    const flush = vi.fn(() => Promise.resolve())
+    const unregister = registerEditorFlush(flush)
+    renderHook(() => useFlushTabSessionOnClose())
+
+    await closeHandlers[0]({ preventDefault })
+    unregister()
+
+    expect(preventDefault).toHaveBeenCalledTimes(1)
+    expect(onRequestQuit).toHaveBeenCalledTimes(1)
+    expect(onRequestQuit.mock.calls[0][0].detail).toEqual({ reason: 'window' })
+    expect(flush).not.toHaveBeenCalled()
+  })
+
   it('flushes when the Tauri close handler fires', async () => {
     seedStore([makeTab({ id: 'close-tab' })], 'close-tab')
     renderHook(() => useFlushTabSessionOnClose())
@@ -147,7 +183,7 @@ describe('useFlushTabSessionOnClose', () => {
 
     expect(closeHandlers.length).toBeGreaterThan(0)
     act(() => {
-      closeHandlers[0]()
+      closeHandlers[0]({ preventDefault })
     })
 
     const parsed = readStoredSession()
@@ -178,7 +214,7 @@ describe('useFlushTabSessionOnClose', () => {
       })
 
       let closed = false
-      const closing = Promise.resolve(closeHandlers[0]()).then(() => {
+      const closing = Promise.resolve(closeHandlers[0]({ preventDefault })).then(() => {
         closed = true
       })
       await new Promise((resolve) => setTimeout(resolve))
@@ -188,6 +224,8 @@ describe('useFlushTabSessionOnClose', () => {
       saved()
       await closing
       expect(closed).toBe(true)
+      expect(preventDefault).not.toHaveBeenCalled()
+      expect(onRequestQuit).not.toHaveBeenCalled()
     })
 
     it.each([
@@ -199,7 +237,7 @@ describe('useFlushTabSessionOnClose', () => {
       vi.useFakeTimers()
       unregister = registerEditorFlush(flush)
 
-      const closing = Promise.resolve(closeHandlers[0]())
+      const closing = Promise.resolve(closeHandlers[0]({ preventDefault }))
       await vi.advanceTimersByTimeAsync(3000)
 
       await expect(closing).resolves.toBeUndefined()
