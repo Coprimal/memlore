@@ -82,12 +82,20 @@ pub(crate) trait OsKeyStore: Send + Sync {
 }
 
 /// The OS key store of the build OS, or `None` where there is none yet.
+///
+/// macOS test builds have none either: some tests run whole commands (a
+/// password change or a recovery wipes the os_kek), and `cargo test` compiles
+/// with the production identifier, so a plain `cargo test` would send a query
+/// or a delete for the user's real Keychain item. `cfg(test)` covers this
+/// crate's inline tests only: an integration test under `src-tauri/tests/` or
+/// a doctest links the normal lib and reaches the real Keychain, so tests of
+/// account commands stay inline.
 pub(crate) fn backend() -> Option<&'static dyn OsKeyStore> {
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", not(test)))]
     {
         Some(&macos::MacKeychain)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(all(target_os = "macos", not(test))))]
     {
         None
     }

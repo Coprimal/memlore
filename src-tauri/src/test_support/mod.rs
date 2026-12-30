@@ -1,3 +1,4 @@
+mod account_commands;
 pub mod mock_app;
 
 /// Compile-probe for the `rmcp` crate (Task 1.1). Server, tools, and

@@ -268,8 +268,8 @@ pub async fn verify_password(app: AppHandle, password: String) -> Result<bool, S
 /// tag verification once the user eventually re-unlocks with the new
 /// password.
 #[tauri::command]
-pub async fn change_password(
-    app: AppHandle,
+pub async fn change_password<R: tauri::Runtime>(
+    app: AppHandle<R>,
     old_password: String,
     new_password: String,
 ) -> Result<(), String> {
@@ -1743,8 +1743,8 @@ fn clear_device_slot_dirty_if_upload_still_current(
 /// - If `device_id` is a non-current device, updates local DB only (you
 ///   cannot write another device's slot — they own it).
 #[tauri::command]
-pub async fn rename_device(
-    app: tauri::AppHandle,
+pub async fn rename_device<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
     device_id: String,
     new_name: String,
@@ -1814,8 +1814,8 @@ pub async fn rename_device(
 /// Useful to pick up new devices that onboarded from another machine since the
 /// last local refresh.
 #[tauri::command]
-pub async fn refresh_devices_from_cloud(
-    app: tauri::AppHandle,
+pub async fn refresh_devices_from_cloud<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
 ) -> Result<Vec<DeviceInfo>, String> {
     let provider = acquire_drive_provider(&app, &state)?;
@@ -1944,8 +1944,8 @@ fn merge_device_slots_into_local(
 ///
 /// Without the 24-word phrase the vault loses its recovery property.
 #[tauri::command]
-pub async fn revoke_device(
-    app: tauri::AppHandle,
+pub async fn revoke_device<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
     key_state: State<'_, crate::EncryptionKeyState>,
     target_device_id: String,
@@ -2081,8 +2081,8 @@ async fn remove_device_inner<P: crate::sync::keyring_v2::KeyringV2Io>(
 /// again it re-uploads its slot and reappears in the list — use
 /// [`revoke_device`] to actually cut a device off.
 #[tauri::command]
-pub async fn remove_device(
-    app: tauri::AppHandle,
+pub async fn remove_device<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
     target_device_id: String,
 ) -> Result<(), String> {
@@ -2190,8 +2190,8 @@ async fn finish_master_rotation<R: tauri::Runtime>(
 /// mutation, preventing `_recovery.json` from being overwritten with a key
 /// derived from the wrong phrase.
 #[tauri::command]
-pub async fn rotate_master_key(
-    app: tauri::AppHandle,
+pub async fn rotate_master_key<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
     key_state: State<'_, crate::EncryptionKeyState>,
     current_password: String,
@@ -2438,8 +2438,8 @@ pub fn confirm_rotation_recovery_saved(state: State<'_, AppState>) -> Result<(),
 /// Only the device password is required unless the job is at `publish_keyring`
 /// state, in which case the 24-word mnemonic is also required for revoke jobs.
 #[tauri::command]
-pub async fn resume_rotation(
-    app: tauri::AppHandle,
+pub async fn resume_rotation<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
     key_state: State<'_, crate::EncryptionKeyState>,
     current_password: String,
@@ -8325,7 +8325,7 @@ mod tests {
     //
     // Real macOS Keychain roundtrips are intentionally NOT exercised here
     // (see `commands::keychain` module doc — the existing codebase convention
-    // is to omit those, e.g. `wipe_biometric_keychain_is_noop_on_non_macos`).
+    // is to omit those, e.g. `wipe_biometric_keychain_is_noop_without_a_store`).
     // These tests operate on the os_kek wrap math (`wrap_content_key` /
     // `unwrap_content_key`) and the `BootFile` / unlock-method contract
     // directly, using a stand-in 32-byte value in place of a real
@@ -8456,16 +8456,12 @@ mod tests {
 
     /// Task 5(b): an os_kek-unavailable platform exposes password only — an
     /// explicit request for os_kek must be a clear, loud error, never a
-    /// silent downgrade. Ignored on macOS because `is_os_kek_available()` is
-    /// `true` there, so the platform-specific contract under test does not
-    /// hold on this machine; it is exercised on non-macOS CI instead.
+    /// silent downgrade. Test builds have no OS key store on any OS, macOS
+    /// included, so they are such a platform; the first assert keeps this from
+    /// ever writing to a real one.
     #[test]
-    #[cfg_attr(
-        target_os = "macos",
-        ignore = "is_os_kek_available() is true on macOS — this contract is for \
-                  platforms without an os_kek backend; see non-macOS CI"
-    )]
     fn phase3_os_kek_unavailable_platform_rejects_explicit_os_kek_request() {
+        assert!(!crate::commands::keychain::is_os_kek_available());
         let master = [3u8; 32];
         let err = resolve_unlock_method_with_os_kek(Some("os_kek"), &master).unwrap_err();
         assert!(

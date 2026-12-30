@@ -46,6 +46,12 @@ pub fn mock_app_with_state(
     key_state: EncryptionKeyState,
     startup: StartupMode,
 ) -> tauri::App<tauri::test::MockRuntime> {
+    // Whole commands run on this app (a password change or a recovery wipes the
+    // os_kek): refuse to build it if a test build could reach the real Keychain.
+    assert!(
+        crate::os_key_store::backend().is_none(),
+        "test builds must have no OS key store"
+    );
     let mut ctx = mock_context(noop_assets());
     ctx.config_mut().identifier = unique_identifier();
     mock_builder()

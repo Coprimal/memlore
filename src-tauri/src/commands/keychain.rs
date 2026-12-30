@@ -282,7 +282,18 @@ pub(crate) fn restore_biometric_keychain_after_rotation<R: tauri::Runtime>(
 /// recover_with_passphrase) already calls it paired with
 /// `clear_biometric_setting`.
 pub(crate) fn wipe_biometric_keychain() -> Result<(), String> {
+    #[cfg(test)]
+    OS_KEK_WIPES.with(|wipes| wipes.set(wipes.get() + 1));
     remove_os_kek()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Wipes requested on this thread: test builds have no OS key store that
+    /// would show them. Per thread, so parallel tests do not see each other's;
+    /// a wipe inside `spawn_blocking` (`change_password`) is not visible to
+    /// the test that caused it.
+    pub(crate) static OS_KEK_WIPES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The desktop's [`memlore_engine::vault::VaultPlatformHooks`]: each method
@@ -407,62 +418,45 @@ mod tests {
     // run meaningfully in CI. The settings-helper tests moved with the
     // helpers to `memlore_engine::vault::biometric`.
 
-    // ─── is_biometric_available ──────────────────────────────────────────────
+    // ─── No OS key store in test builds ──────────────────────────────────────
 
+    /// Guards the developer's real Keychain item: whole-command tests wipe the
+    /// os_kek, so no test build may reach an OS key store (see
+    /// `os_key_store::backend`).
     #[test]
-    fn is_biometric_available_matches_target_os() {
-        let expected = cfg!(target_os = "macos");
-        assert_eq!(is_biometric_available().unwrap(), expected);
+    fn test_builds_have_no_os_key_store() {
+        assert!(os_key_store::backend().is_none());
     }
 
-    // ─── is_os_kek_available ──────────────────────────────────────────────────
-
-    #[test]
-    fn is_os_kek_available_matches_target_os() {
-        let expected = cfg!(target_os = "macos");
-        assert_eq!(is_os_kek_available(), expected);
-    }
-
-    // ─── os_kek CRUD — non-macOS contract only ───────────────────────────────
+    // ─── os_kek CRUD — contract without an OS key store ──────────────────────
     //
-    // On macOS these functions touch the real Keychain (generate/store,
-    // retrieve with a Touch ID prompt, delete) — exactly the class of test
-    // the module already omits from CI (see `wipe_biometric_keychain_is_noop_on_non_macos`
-    // above). Ignored on macOS for the same reason; the non-macOS contract
-    // (always `Unavailable`, never touches anything) is what's under test.
+    // Always `Unavailable`, never touches anything. Test builds have no OS key
+    // store on any OS, so this runs on macOS too; the first assert keeps it
+    // from ever reaching a real one.
 
     #[test]
-    #[cfg_attr(
-        target_os = "macos",
-        ignore = "Touches the real Keychain via generate/retrieve/delete — \
-                  covered by manual QA on macOS"
-    )]
-    fn os_kek_crud_is_unavailable_on_non_macos() {
+    fn os_kek_crud_is_unavailable_without_a_store() {
+        assert!(os_key_store::backend().is_none());
         assert!(matches!(generate_os_kek(), Err(OsKekError::Unavailable)));
         assert!(matches!(get_os_kek(), Err(OsKekError::Unavailable)));
         assert!(
             remove_os_kek().is_ok(),
-            "remove_os_kek must be a no-op, not an error, on non-macOS"
+            "remove_os_kek must be a no-op, not an error, without a store"
         );
     }
 
-    // ─── wipe_biometric_keychain (non-macOS contract) ────────────────────────
+    // ─── wipe_biometric_keychain (contract without an OS key store) ──────────
 
     #[test]
-    #[cfg_attr(
-        target_os = "macos",
-        ignore = "Touches the real Keychain via delete — covered by manual QA on macOS"
-    )]
-    fn wipe_biometric_keychain_is_noop_on_non_macos() {
-        // On non-macOS we just want the call to succeed without DB or
-        // network side effects. On macOS the test is ignored because it
-        // would touch the real user Keychain.
+    fn wipe_biometric_keychain_is_noop_without_a_store() {
+        // The call must succeed without DB or network side effects.
+        assert!(os_key_store::backend().is_none());
         assert!(wipe_biometric_keychain().is_ok());
     }
 
     // macOS keychain roundtrip tests are intentionally omitted in the test
     // suite — real Keychain access requires a machine with the Keychain
     // accessible, which varies by CI environment. Manual QA covers the
-    // store/retrieve/remove roundtrip on macOS. The non-macOS contracts
+    // store/retrieve/remove roundtrip on macOS. The no-store contracts
     // above verify the error-path behavior.
 }
