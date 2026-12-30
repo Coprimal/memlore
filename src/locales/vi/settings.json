@@ -1305,7 +1305,11 @@
       "hint_system": "Mở khóa bằng hệ điều hành thay vì nhập mật khẩu.",
       "aria": "Mở khóa sinh trắc học",
       "failed": "Cập nhật mở khóa sinh trắc học thất bại",
-      "unavailable": "Mở khóa sinh trắc học không có sẵn trên thiết bị này."
+      "unavailable": "Mở khóa sinh trắc học không có sẵn trên thiết bị này.",
+      "warning_hello": "Khi bạn bật Windows Hello hoặc chuyển sang đây, Windows sẽ hỏi xác nhận hai lần: hãy xác nhận cả hai. Một chương trình khác chạy dưới tài khoản Windows của bạn có thể yêu cầu Windows Hello cấp khóa của Memlore. Chỉ cần bạn xác nhận một lần là chương trình đó có thể mở nhật ký, nên hãy chỉ xác nhận yêu cầu do chính bạn bắt đầu trong Memlore. Memlore không biết được máy này có bảo vệ khóa bằng chip bảo mật hay không: hãy đặt mã PIN dài, vì người có bản sao ổ đĩa có thể đoán ra mã PIN ngắn.",
+      "other_install_hello": "Windows Hello đang được thiết lập ở bản Memlore còn lại trên máy này (bản cài từ trình cài đặt hoặc bản Microsoft Store). Ở bản này bạn mở khóa bằng mật khẩu. Chuyển sang đây thì bản kia sẽ không dùng Windows Hello nữa.",
+      "move_hello": "Chuyển Windows Hello sang đây",
+      "move_failed_hello": "Không thể chuyển Windows Hello. Mật khẩu của bạn vẫn dùng được. Hãy thử lại."
     },
     "devices": {
       "title": "Thiết bị đã kết nối",

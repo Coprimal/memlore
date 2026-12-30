@@ -79,14 +79,13 @@ function traitsFor(os: DesktopOs | 'other'): OsTraits {
         photoLibrary: 'photos-app',
         modKey: 'meta',
       }
-    // Linux leaves unlockKind null until the Linux plan sets 'system_keyring';
-    // Windows until its Hello phase sets 'windows_hello'.
+    // Linux leaves unlockKind null until the Linux plan sets 'system_keyring'.
     case 'linux':
     case 'windows':
       return {
         os,
         windowChrome: 'custom-controls',
-        unlockKind: null,
+        unlockKind: os === 'windows' ? 'windows_hello' : null,
         photoLibrary: 'pictures-folder',
         modKey: 'ctrl',
       }
@@ -203,7 +202,7 @@ export function revealLabelKey(os: OsTraits['os']): string {
 
 /**
  * i18n keys of the OS-unlock copy. `settingsHint` is in the `settings`
- * namespace; every other key is in `auth`.
+ * namespace, `warning` names its own; every other key is in `auth`.
  */
 export interface UnlockLabelKeys {
   button: string
@@ -212,6 +211,8 @@ export interface UnlockLabelKeys {
   note: string
   unavailableNote: string
   settingsHint: string
+  /** Shown wherever this unlock is offered. */
+  warning: string | null
 }
 
 /**
@@ -229,6 +230,7 @@ export function unlockLabelKeys(kind: OsTraits['unlockKind']): UnlockLabelKeys {
         note: 'unlock_method.os_note',
         unavailableNote: 'unlock_method.unavailable_note',
         settingsHint: 'security.biometric.hint',
+        warning: null,
       }
     case 'system_keyring':
       return {
@@ -238,6 +240,7 @@ export function unlockLabelKeys(kind: OsTraits['unlockKind']): UnlockLabelKeys {
         note: 'unlock_method.keyring_note',
         unavailableNote: 'unlock_method.unavailable_note_system',
         settingsHint: 'security.biometric.hint_keyring',
+        warning: null,
       }
     case 'windows_hello':
       return {
@@ -247,6 +250,7 @@ export function unlockLabelKeys(kind: OsTraits['unlockKind']): UnlockLabelKeys {
         note: 'unlock_method.hello_note',
         unavailableNote: 'unlock_method.unavailable_note_system',
         settingsHint: 'security.biometric.hint_hello',
+        warning: 'settings:security.biometric.warning_hello',
       }
     case null:
       return {
@@ -256,6 +260,7 @@ export function unlockLabelKeys(kind: OsTraits['unlockKind']): UnlockLabelKeys {
         note: 'unlock_method.system_note',
         unavailableNote: 'unlock_method.unavailable_note_system',
         settingsHint: 'security.biometric.hint_system',
+        warning: null,
       }
   }
 }

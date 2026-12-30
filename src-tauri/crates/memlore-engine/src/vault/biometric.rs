@@ -113,56 +113,62 @@ pub fn enable_biometric_unlock(
     }
 
     let boot_path = boot_file::boot_path(db_path);
-    let existing_boot = boot_file::load(&boot_path)?;
-    if existing_boot.mode != db::EncryptionMode::Password {
-        return Err("Biometric unlock requires a boot file already written by \
-             first-launch password setup."
-            .to_string());
-    }
+    let load_password_boot = || {
+        let boot = boot_file::load(&boot_path)?;
+        if boot.mode != db::EncryptionMode::Password {
+            return Err("Biometric unlock requires a boot file already written by \
+                 first-launch password setup."
+                .to_string());
+        }
+        Ok(boot)
+    };
+    load_password_boot()?;
 
     // Generate a fresh os_kek and wrap the current master under it.
     let os_kek = hooks.generate_os_kek()?;
-    let wrap_result =
-        key_state.with_master(|master| wrap_content_key(&os_kek, master).map(hex::encode));
-    let wrapped_master_hex = match wrap_result {
-        Ok(hex) => hex,
-        Err(e) => {
-            let _ = hooks.remove_os_kek();
+    let result: Result<(), String> = (|| {
+        let wrapped_master_hex =
+            key_state.with_master(|master| wrap_content_key(&os_kek, master).map(hex::encode))?;
+
+        // The prompt may have been open for minutes. Load the boot file only now:
+        // saving an earlier copy would undo a password change or a key rotation
+        // made meanwhile. A password change writes the file under the `AppState`
+        // lock, so hold it from here on. Never take the key lock under it: most
+        // commands take the key lock first, and the two orders deadlock.
+        let conn = state.lock()?;
+        let existing_boot = load_password_boot()?;
+
+        // Password unlock is always present at this point (guarded above),
+        // so enabling os_kek always yields Both, never a pure os_kek-only file.
+        let updated_boot = BootFile {
+            unlock_method: UnlockMethod::Both,
+            os_kek_wrapped_master: Some(wrapped_master_hex),
+            ..existing_boot.clone()
+        };
+        boot_file::save(&updated_boot, &boot_path)
+            .map_err(|e| format!("enable_biometric_unlock: failed to update boot file: {e}"))?;
+
+        if let Err(e) = write_biometric_enabled(&conn, true) {
+            // Roll back the boot file too: one claiming Both with no matching
+            // setting would confuse the next unlock's UI hints.
+            if let Err(restore_err) = boot_file::save(&existing_boot, &boot_path) {
+                log::warn!(
+                    "enable_biometric_unlock: setting write failed AND boot file \
+                     rollback failed — boot file may be inconsistent. setting_err={e} \
+                     rollback_err={restore_err}"
+                );
+            }
             return Err(e);
         }
-    };
-
-    // Password unlock is always present at this point (guarded above),
-    // so enabling os_kek always yields Both, never a pure os_kek-only file.
-    let updated_boot = BootFile {
-        unlock_method: UnlockMethod::Both,
-        os_kek_wrapped_master: Some(wrapped_master_hex),
-        ..existing_boot.clone()
-    };
-    if let Err(e) = boot_file::save(&updated_boot, &boot_path) {
+        Ok(())
+    })();
+    if result.is_err() {
+        // A stranded os_kek with enabled=false would be an invisible secret the
+        // user can't manage from Settings. No lock is held here: removing it can
+        // be slow.
         let _ = hooks.remove_os_kek();
-        return Err(format!(
-            "enable_biometric_unlock: failed to update boot file: {e}"
-        ));
     }
-
-    let conn = state.lock()?;
-    if let Err(e) = write_biometric_enabled(&conn, true) {
-        // Roll back the os_kek AND the boot file — a stranded os_kek with
-        // enabled=false would be an invisible secret the user can't
-        // manage from Settings; a boot file claiming Both with no
-        // matching setting would confuse the next unlock's UI hints.
-        let _ = hooks.remove_os_kek();
-        if let Err(restore_err) = boot_file::save(&existing_boot, &boot_path) {
-            log::warn!(
-                "enable_biometric_unlock: setting write failed AND boot file \
-                 rollback failed — boot file may be inconsistent. setting_err={e} \
-                 rollback_err={restore_err}"
-            );
-        }
-        return Err(e);
-    }
-    Ok(())
+    result
 }
 
 /// Disable biometric unlock: clear `os_kek_wrapped_master` from the boot file
@@ -248,11 +254,15 @@ pub fn restore_biometric_after_rotation(
     }
 
     let boot_path = boot_file::boot_path(db_path);
-    let result: Result<(), String> = (|| {
+    let load_password_boot = || {
         let boot = boot_file::load(&boot_path)?;
         if boot.mode != db::EncryptionMode::Password {
             return Err("boot file is not in password mode".to_string());
         }
+        Ok(boot)
+    };
+    let result: Result<(), String> = (|| {
+        load_password_boot()?;
 
         // Reuse the existing os_kek — it wraps the master, not the other
         // way around, so rotation does not invalidate the os_kek itself.
@@ -260,6 +270,11 @@ pub fn restore_biometric_after_rotation(
         let os_kek = hooks.get_os_kek().map_err(|e| e.to_string())?;
         let wrapped_master_hex =
             key_state.with_master(|master| wrap_content_key(&os_kek, master).map(hex::encode))?;
+
+        // Load again after the prompt, and take no key lock under this one: see
+        // `enable_biometric_unlock`.
+        let _conn = state.lock()?;
+        let boot = load_password_boot()?;
 
         let updated_boot = BootFile {
             unlock_method: if boot.wrapped_key.is_some() {
@@ -570,6 +585,9 @@ pub struct FakeKeystoreHooks {
     pub get_failure: std::sync::Mutex<Option<FakeGetOsKekFailure>>,
     /// When `true`, `generate_os_kek` fails and stores nothing.
     pub fail_generate: std::sync::atomic::AtomicBool,
+    /// Runs once while the next prompt is open: what the rest of the app does
+    /// before the user answers.
+    pub during_prompt: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -577,6 +595,12 @@ impl FakeKeystoreHooks {
     /// The stored os_kek (a copy).
     pub fn stored_key(&self) -> Option<[u8; 32]> {
         *self.key.lock().unwrap()
+    }
+
+    fn prompt(&self) {
+        if let Some(run) = self.during_prompt.lock().unwrap().take() {
+            run();
+        }
     }
 }
 
@@ -598,6 +622,7 @@ impl VaultPlatformHooks for FakeKeystoreHooks {
         if self.fail_generate.load(std::sync::atomic::Ordering::SeqCst) {
             return Err("fake keystore: generate_os_kek failed".to_string());
         }
+        self.prompt();
         let mut bytes = zeroize::Zeroizing::new([0u8; 32]);
         rand::rngs::OsRng.fill_bytes(bytes.as_mut());
         *self.key.lock().unwrap() = Some(*bytes);
@@ -606,6 +631,7 @@ impl VaultPlatformHooks for FakeKeystoreHooks {
 
     fn get_os_kek(&self) -> Result<zeroize::Zeroizing<[u8; 32]>, super::OsKekError> {
         use super::OsKekError;
+        self.prompt();
         match *self.get_failure.lock().unwrap() {
             Some(FakeGetOsKekFailure::NotFound) => return Err(OsKekError::NotFound),
             Some(FakeGetOsKekFailure::Cancelled) => return Err(OsKekError::Cancelled),
@@ -810,6 +836,152 @@ mod tests {
             "the boot file must be restored byte for byte"
         );
         assert_eq!(setting(&state), None);
+    }
+
+    /// The next prompt stays open while something else saves `boot`.
+    fn save_during_prompt(hooks: &FakeKeystoreHooks, db_path: &Path, boot: BootFile) {
+        let boot_path = boot_file::boot_path(db_path);
+        *hooks.during_prompt.lock().unwrap() = Some(Box::new(move || {
+            boot_file::save(&boot, &boot_path).unwrap();
+        }));
+    }
+
+    /// The boot file after a password change (or a key rotation).
+    fn changed_password_boot() -> BootFile {
+        BootFile {
+            kek_salt: Some("12".repeat(16)),
+            wrapped_key: Some("34".repeat(67)),
+            wrapped_content_list: Some("56".repeat(60)),
+            wrapped_db_key: Some("78".repeat(60)),
+            master_wrapped_db_key: Some("9a".repeat(60)),
+            ..password_boot(None)
+        }
+    }
+
+    /// `saved` is `expected` plus the wrap of the master under the stored os_kek.
+    fn assert_only_the_os_kek_wrap_was_added(
+        db_path: &Path,
+        expected: &BootFile,
+        hooks: &FakeKeystoreHooks,
+    ) {
+        let saved = boot_file::load(&boot_file::boot_path(db_path)).unwrap();
+        let wrap = hex::decode(saved.os_kek_wrapped_master.as_deref().unwrap()).unwrap();
+        let os_kek = hooks.stored_key().unwrap();
+        assert_eq!(*unwrap_content_key(&os_kek, &wrap).unwrap(), MASTER);
+        let expected = BootFile {
+            unlock_method: UnlockMethod::Both,
+            os_kek_wrapped_master: saved.os_kek_wrapped_master.clone(),
+            ..expected.clone()
+        };
+        assert_eq!(saved, expected);
+    }
+
+    /// The prompt can stay open for minutes. Writing back the boot file read
+    /// before it would undo a password change: the old password would unlock
+    /// again and the new one would not.
+    #[test]
+    fn enable_keeps_a_boot_file_written_during_the_prompt() {
+        let changed = changed_password_boot();
+        let (_dir, db_path, state, key_state) = unlocked_vault(&password_boot(None));
+        let hooks = FakeKeystoreHooks::default();
+        save_during_prompt(&hooks, &db_path, changed.clone());
+        enable_biometric_unlock(&db_path, &state, &key_state, &hooks).unwrap();
+        assert_only_the_os_kek_wrap_was_added(&db_path, &changed, &hooks);
+
+        // The rollback restores the file from after the prompt, too.
+        let (_dir, db_path, state, key_state) = unlocked_vault(&password_boot(None));
+        fail_biometric_setting_writes(&state);
+        save_during_prompt(&hooks, &db_path, changed.clone());
+        enable_biometric_unlock(&db_path, &state, &key_state, &hooks).unwrap_err();
+        let saved = boot_file::load(&boot_file::boot_path(&db_path)).unwrap();
+        assert_eq!(saved, changed);
+    }
+
+    /// The vault can also be gone by the time the prompt is answered.
+    #[test]
+    fn enable_gives_up_when_the_prompt_outlives_password_mode() {
+        let (_dir, db_path, state, key_state) = unlocked_vault(&password_boot(None));
+        let hooks = FakeKeystoreHooks::default();
+        save_during_prompt(&hooks, &db_path, BootFile::default());
+
+        enable_biometric_unlock(&db_path, &state, &key_state, &hooks).unwrap_err();
+
+        assert_eq!(hooks.stored_key(), None, "the os_kek must be removed");
+        let saved = boot_file::load(&boot_file::boot_path(&db_path)).unwrap();
+        assert_eq!(saved.mode, db::EncryptionMode::Unset);
+        assert_eq!(setting(&state), None);
+    }
+
+    #[test]
+    fn restore_after_rotation_keeps_a_boot_file_written_during_the_prompt() {
+        let changed = changed_password_boot();
+        let (_dir, db_path, state, key_state) = unlocked_vault(&password_boot(None));
+        write_biometric_enabled(&state.lock().unwrap(), true).unwrap();
+        let hooks = FakeKeystoreHooks::default();
+        *hooks.key.lock().unwrap() = Some([5; 32]);
+        save_during_prompt(&hooks, &db_path, changed.clone());
+        restore_biometric_after_rotation(&db_path, &state, &key_state, &hooks);
+        assert_only_the_os_kek_wrap_was_added(&db_path, &changed, &hooks);
+    }
+
+    /// Most commands take the key lock and then the `AppState` lock inside it (an
+    /// autosave during the prompt, for one). Taking them the other way round after
+    /// the prompt hangs the app for good. Everything that could hang runs on
+    /// threads of its own, so a deadlock fails this test and does not block it.
+    #[test]
+    fn no_deadlock_with_a_command_that_takes_the_key_lock_first() {
+        use std::sync::{mpsc, Arc};
+        use std::time::Duration;
+
+        type Run = fn(&Path, &AppState, &EncryptionKeyState, &FakeKeystoreHooks);
+        let cases: [(&str, Run); 2] = [
+            ("enable", |db_path, state, key_state, hooks| {
+                enable_biometric_unlock(db_path, state, key_state, hooks).unwrap()
+            }),
+            ("restore", |db_path, state, key_state, hooks| {
+                restore_biometric_after_rotation(db_path, state, key_state, hooks)
+            }),
+        ];
+        let mut hung = Vec::new();
+        for (what, run) in cases {
+            let boot = password_boot(None);
+            let (_dir, db_path, state, key_state) = unlocked_vault(&boot);
+            write_biometric_enabled(&state.lock().unwrap(), true).unwrap();
+            let app = Arc::new((state, key_state));
+            let hooks = Arc::new(FakeKeystoreHooks::default());
+            *hooks.key.lock().unwrap() = Some([5; 32]);
+            let (done, finished) = mpsc::channel();
+
+            let (command_app, command_done) = (app.clone(), done.clone());
+            *hooks.during_prompt.lock().unwrap() = Some(Box::new(move || {
+                let (has_key_lock, key_locked) = mpsc::channel();
+                std::thread::spawn(move || {
+                    let (state, key_state) = &*command_app;
+                    let command = key_state.with_key(|_| {
+                        has_key_lock.send(()).unwrap();
+                        // Long enough for the flow to go on after the prompt.
+                        std::thread::sleep(Duration::from_millis(300));
+                        state.lock().map(|_| ())
+                    });
+                    command.unwrap();
+                    let _ = command_done.send(());
+                });
+                key_locked.recv().unwrap();
+            }));
+
+            let (flow_app, flow_hooks, flow_db_path) = (app, hooks.clone(), db_path.clone());
+            std::thread::spawn(move || {
+                run(&flow_db_path, &flow_app.0, &flow_app.1, &flow_hooks);
+                let _ = done.send(());
+            });
+
+            if (0..2).all(|_| finished.recv_timeout(Duration::from_secs(5)).is_ok()) {
+                assert_only_the_os_kek_wrap_was_added(&db_path, &boot, &hooks);
+            } else {
+                hung.push(what);
+            }
+        }
+        assert!(hung.is_empty(), "deadlock in {hung:?}");
     }
 
     /// Disable updates the boot file before it removes the key. On an

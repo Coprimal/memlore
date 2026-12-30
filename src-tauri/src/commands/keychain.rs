@@ -25,8 +25,9 @@
 //!
 //! ## Platform gating
 //!
-//! Every function checks `os_key_store::backend()` plus `is_available()`;
-//! only macOS has a backend today. Without one:
+//! Every function checks `os_key_store::backend()` plus, except for removal,
+//! `is_available()`; macOS (Touch ID) and Windows (Windows Hello, when it is set
+//! up) have a backend. Without one:
 //! * `is_biometric_available` / `is_os_kek_available` return `false` cleanly.
 //! * `is_biometric_unlock_enabled` reads the setting and the boot file but is
 //!   meaningful only when combined with a real Keychain.
@@ -36,8 +37,7 @@
 //!   `false`.
 //! * `generate_os_kek` / `get_os_kek` return `OsKekError::Unavailable`.
 //!
-//! TODO(later): Windows Hello (DPAPI / KeyCredentialManager) + Linux Secret
-//! Service (libsecret) — see docs/LATER.md.
+//! TODO(later): Linux Secret Service (libsecret) — see docs/LATER.md.
 //!
 //! ## Password-change interaction
 //!
@@ -93,7 +93,8 @@ fn biometric_op_guard() -> std::sync::MutexGuard<'static, ()> {
     BIOMETRIC_OP.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The OS key store when this platform has one and it is usable.
+/// The OS key store when this platform has one and it is usable. Not for
+/// removal: see [`remove_os_kek`].
 fn available_store() -> Option<&'static dyn OsKeyStore> {
     os_key_store::backend().filter(|store| store.is_available())
 }
@@ -102,8 +103,8 @@ fn available_store() -> Option<&'static dyn OsKeyStore> {
 ///
 /// This is a coarse check: `true` on macOS (actual Touch ID hardware /
 /// enrollment is verified lazily by the OS when the Keychain item is accessed),
-/// `false` everywhere else. The call must never panic — callers include
-/// settings screens that render on every platform.
+/// on Windows whether Windows Hello is set up, `false` elsewhere. The call must
+/// never panic — callers include settings screens that render on every platform.
 #[tauri::command(async)]
 pub fn is_biometric_available() -> Result<bool, String> {
     Ok(is_os_kek_available())
@@ -153,8 +154,11 @@ pub(crate) fn get_os_kek() -> Result<Zeroizing<[u8; 32]>, OsKekError> {
 
 /// Remove the os_kek from the OS keystore. Idempotent — a missing item is
 /// not an error. No-op without an OS key store.
+///
+/// Does not ask `is_available()`: Windows says no while Hello is not set up and
+/// after any error, and "removed" would then be untrue.
 pub(crate) fn remove_os_kek() -> Result<(), String> {
-    match available_store() {
+    match os_key_store::backend() {
         Some(store) => store.remove(),
         None => Ok(()),
     }
@@ -195,8 +199,12 @@ pub fn enable_biometric_unlock(
 ) -> Result<(), String> {
     let _op = biometric_op_guard();
     if !is_os_kek_available() {
-        return Err("Biometric unlock is only supported on macOS".to_string());
+        return Err("Biometric unlock is not available on this device".to_string());
     }
+    // The engine asks for the master only after the new os_kek has replaced the
+    // old one. On Windows that would already have taken Hello from the other
+    // install, so a locked vault stops here.
+    key_state.with_master(|_| Ok(()))?;
     use tauri::Manager;
 
     let data_dir = app
@@ -223,7 +231,7 @@ pub fn disable_biometric_unlock(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let _op = biometric_op_guard();
-    if !is_os_kek_available() {
+    if os_key_store::backend().is_none() {
         let conn = state.lock()?;
         return memlore_engine::vault::biometric::write_biometric_enabled(&conn, false);
     }
@@ -359,7 +367,7 @@ pub fn unlock_with_biometric(
 ) -> Result<(), String> {
     let _op = biometric_op_guard();
     if !is_os_kek_available() {
-        return Err("Biometric unlock is only supported on macOS".to_string());
+        return Err("Biometric unlock is not available on this device".to_string());
     }
     use tauri::Emitter;
     use tauri::Manager;
@@ -396,8 +404,41 @@ pub fn unlock_with_biometric(
     Ok(())
 }
 
+/// Whether Windows Hello unlock is on for this vault, but set up in the other
+/// install: the NSIS and the Microsoft Store build share one vault, and only one
+/// of them can hold the key. Here Hello cannot unlock until
+/// [`move_windows_hello_here`]. Always `false` off Windows.
+#[tauri::command(async)]
+pub fn windows_hello_in_other_install(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    if !os_key_store::held_by_other_install() {
+        return Ok(false);
+    }
+    // A blob file left behind by the other install, with no key in the boot file,
+    // means nothing.
+    is_biometric_unlock_enabled(app, state)
+}
+
+/// Windows only: take Windows Hello unlock over from the other install. This is
+/// [`enable_biometric_unlock`], whose new os_kek replaces the other install's
+/// credential and blob file (`os_key_store::hello`). Needs an unlocked vault.
+#[tauri::command(async)]
+pub fn move_windows_hello_here(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    key_state: State<'_, EncryptionKeyState>,
+) -> Result<(), String> {
+    if !os_key_store::held_by_other_install() {
+        return Err("Windows Hello is not set up in another install".to_string());
+    }
+    enable_biometric_unlock(app, state, key_state)
+}
+
 #[cfg(test)]
 mod tests {
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     use super::*;
 
     // Real biometric roundtrip tests are intentionally omitted — they'd
@@ -406,10 +447,15 @@ mod tests {
     // nothing the feature actually depends on. We keep only the checks that
     // run meaningfully in CI. The settings-helper tests moved with the
     // helpers to `memlore_engine::vault::biometric`.
+    //
+    // Not compiled on Linux and Windows, which have a store of their own. The
+    // Windows rules are tested in `os_key_store::hello`; `backend()` is `None` in
+    // Windows test builds, so no test reaches a user's real key.
 
     // ─── is_biometric_available ──────────────────────────────────────────────
 
     #[test]
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     fn is_biometric_available_matches_target_os() {
         let expected = cfg!(target_os = "macos");
         assert_eq!(is_biometric_available().unwrap(), expected);
@@ -418,6 +464,7 @@ mod tests {
     // ─── is_os_kek_available ──────────────────────────────────────────────────
 
     #[test]
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     fn is_os_kek_available_matches_target_os() {
         let expected = cfg!(target_os = "macos");
         assert_eq!(is_os_kek_available(), expected);
@@ -432,6 +479,7 @@ mod tests {
     // (always `Unavailable`, never touches anything) is what's under test.
 
     #[test]
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     #[cfg_attr(
         target_os = "macos",
         ignore = "Touches the real Keychain via generate/retrieve/delete — \
@@ -449,6 +497,7 @@ mod tests {
     // ─── wipe_biometric_keychain (non-macOS contract) ────────────────────────
 
     #[test]
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     #[cfg_attr(
         target_os = "macos",
         ignore = "Touches the real Keychain via delete — covered by manual QA on macOS"

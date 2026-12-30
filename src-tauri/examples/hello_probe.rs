@@ -75,7 +75,7 @@ mod probe {
         let missing = hello::sign(NAME, b"x").err();
         say(&format!("sign without a credential: {missing:?}"));
 
-        prompt("create", || hello::create_if_missing(NAME))?;
+        prompt("create", || hello::create(NAME))?;
         let result = check_signatures();
         let deleted = hello::delete(NAME);
         say(&format!("delete: {deleted:?}"));
@@ -109,7 +109,7 @@ mod probe {
     }
 
     fn create_and_seal() -> Result<(), HelloError> {
-        prompt("create", || hello::create_if_missing(NAME))?;
+        prompt("create", || hello::create(NAME))?;
         let signature = sign_and_accept(&hello_kek::new_salt())?;
         let blob = hello_kek::seal(&TEST_KEK, &signature, NAME);
         std::fs::write(downloads().join(BLOB), blob).map_err(|e| HelloError::Other(e.to_string()))

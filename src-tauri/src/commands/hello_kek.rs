@@ -21,13 +21,15 @@
 //! `windows::hello`. Frozen by the first Windows release (format doc:
 //! `docs/memory/features/encryption-model.md`).
 
+use std::mem::ManuallyDrop;
+
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use hkdf::Hkdf;
 use rand::{rngs::OsRng, RngCore};
 use rsa::pkcs8::DecodePublicKey;
 use sha2::{Digest, Sha256};
-use zeroize::Zeroizing;
+use zeroize::{zeroize_flat_type, Zeroizing};
 
 const MAGIC: &[u8; 4] = b"MLHK";
 const VERSION: u8 = 1;
@@ -91,6 +93,21 @@ pub fn blob_salt(blob: &[u8]) -> Result<[u8; SALT_LEN], HelloBlobError> {
     Ok(salt)
 }
 
+/// The cipher with its expanded key, overwritten where it lies when it goes.
+/// `aes-gcm` does not wipe it, and `aes` only behind a feature that would change it
+/// for the whole app. Not covered: copies that moves left on the stack, and the
+/// state of HKDF.
+struct WipedCipher(ManuallyDrop<Aes256Gcm>);
+
+impl Drop for WipedCipher {
+    fn drop(&mut self) {
+        let cipher: *mut Aes256Gcm = &mut *self.0;
+        // SAFETY: `cipher` points to a valid value that we own. Its bytes are
+        // only overwritten, and nothing reads or drops it afterwards.
+        unsafe { zeroize_flat_type(cipher) };
+    }
+}
+
 /// A Hello signature that passed the gate: secret, since the wrap key comes
 /// from it. It keeps the salt it was accepted for, so a blob cannot be sealed
 /// with a salt whose challenge was never signed.
@@ -124,14 +141,13 @@ impl HelloSignature {
         })
     }
 
-    // TODO(later): see docs/LATER.md ("Windows plan — Phase 5 notes"): the
-    // AES key schedule is not wiped.
-    fn cipher(&self) -> Aes256Gcm {
+    fn cipher(&self) -> WipedCipher {
         let mut key = Zeroizing::new([0u8; 32]);
         Hkdf::<Sha256>::new(Some(&self.salt), &self.signature)
             .expand(WRAP_INFO, key.as_mut())
             .expect("HKDF expand: 32 bytes is always within the 255*HashLen limit");
-        Aes256Gcm::new_from_slice(key.as_ref()).expect("the key is 32 bytes")
+        let cipher = Aes256Gcm::new_from_slice(key.as_ref()).expect("the key is 32 bytes");
+        WipedCipher(ManuallyDrop::new(cipher))
     }
 }
 
@@ -159,6 +175,7 @@ fn seal_with_nonce(
     };
     let sealed = signature
         .cipher()
+        .0
         .encrypt(Nonce::from_slice(nonce), payload)
         .expect("AES-GCM fails only on gigabytes of input");
     blob.extend_from_slice(&sealed);
@@ -181,6 +198,7 @@ pub fn open(
     };
     signature
         .cipher()
+        .0
         .decrypt(
             Nonce::from_slice(&header[HEADER_LEN - NONCE_LEN..]),
             payload,
@@ -240,7 +258,7 @@ mod tests {
         HelloSignature::accept(&hex::decode(SPKI).unwrap(), &SALT, signature)
     }
 
-    /// Frozen from the first Windows release on (STOP 2 pending): a blob on a
+    /// Frozen from the first Windows release on (approved 2026-12-30): a blob on a
     /// user's disk must open in every later version. After that, never change
     /// this vector; a new layout is a new version byte.
     #[test]

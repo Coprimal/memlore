@@ -8456,14 +8456,13 @@ mod tests {
 
     /// Task 5(b): an os_kek-unavailable platform exposes password only — an
     /// explicit request for os_kek must be a clear, loud error, never a
-    /// silent downgrade. Ignored on macOS because `is_os_kek_available()` is
-    /// `true` there, so the platform-specific contract under test does not
-    /// hold on this machine; it is exercised on non-macOS CI instead.
+    /// silent downgrade. Ignored on the three desktop OSes: each has (or gets)
+    /// an OS key store, so the contract does not hold there.
     #[test]
     #[cfg_attr(
-        target_os = "macos",
-        ignore = "is_os_kek_available() is true on macOS — this contract is for \
-                  platforms without an os_kek backend; see non-macOS CI"
+        any(target_os = "macos", target_os = "linux", target_os = "windows"),
+        ignore = "this OS has an os_kek backend, so an os_kek request could reach \
+                  the user's real key store"
     )]
     fn phase3_os_kek_unavailable_platform_rejects_explicit_os_kek_request() {
         let master = [3u8; 32];

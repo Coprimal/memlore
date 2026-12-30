@@ -1308,7 +1308,11 @@
       "hint_system": "Unlock with your OS instead of typing your password.",
       "aria": "Biometric unlock",
       "failed": "Failed to update biometric unlock",
-      "unavailable": "Biometric unlock is not available on this device."
+      "unavailable": "Biometric unlock is not available on this device.",
+      "warning_hello": "When you turn this on or move it here, Windows asks you to confirm twice: confirm both. Another program running under your Windows account could ask Windows Hello for Memlore's key. One confirmation is enough for it to open your journal, so confirm only requests you started in Memlore. Memlore can't tell whether this PC protects the key with a security chip: choose a long PIN, because a short one could be guessed from a copy of your disk.",
+      "other_install_hello": "Windows Hello is set up in the other Memlore on this PC (the installer version or the Microsoft Store version). Here you unlock with your password. Moving it here turns it off there.",
+      "move_hello": "Move Windows Hello here",
+      "move_failed_hello": "Windows Hello could not be moved. Your password still works. Try again."
     },
     "devices": {
       "title": "Connected devices",

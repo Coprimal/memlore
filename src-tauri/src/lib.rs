@@ -244,6 +244,8 @@ pub fn run() {
             fs::create_dir_all(&data_dir)?;
             #[cfg(windows)]
             commands::packaging::leave_store_marker(&data_dir);
+            #[cfg(windows)]
+            os_key_store::init(&data_dir);
             let db_path = data_dir.join("memlore.db");
 
             // ── Startup encryption detection ──────────────────────────────
@@ -768,6 +770,8 @@ pub fn run() {
             commands::keychain::enable_biometric_unlock,
             commands::keychain::disable_biometric_unlock,
             commands::keychain::unlock_with_biometric,
+            commands::keychain::windows_hello_in_other_install,
+            commands::keychain::move_windows_hello_here,
             // Media
             commands::media::pick_image,
             commands::media::pick_images_from_library,

@@ -117,7 +117,7 @@ pub fn mcp_pipe_name(id: &str, user_sid: &str) -> String {
 /// Windows Hello credential that wraps the os_kek. Part of the blob's AAD
 /// (`commands::hello_kek`), so changing it orphans every blob. Frozen by the
 /// first Windows release.
-#[allow(dead_code)] // used by the Windows Hello key store (Windows plan 6.2)
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const fn hello_credential_name(id: &str) -> &'static str {
     if is_prod(id) {
         "app.memlore.os-kek"
@@ -140,7 +140,7 @@ pub const fn hello_credential_name(id: &str) -> &'static str {
 /// the other's (`hello_blob_file_name(!packaged)`) exists must report
 /// `Unavailable`, never `NotFound`: the self-heal on `NotFound` would wipe the
 /// slot the other install still uses.
-#[allow(dead_code)] // used by the Windows Hello key store (Windows plan 6.2)
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const fn hello_blob_file_name(packaged: bool) -> &'static str {
     if packaged {
         "os_kek.store.hello"

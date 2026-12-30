@@ -884,6 +884,10 @@ export const isBiometricUnlockEnabled = (): Promise<boolean> =>
 export const enableBiometricUnlock = (): Promise<void> => invoke('enable_biometric_unlock')
 export const disableBiometricUnlock = (): Promise<void> => invoke('disable_biometric_unlock')
 export const unlockWithBiometric = (): Promise<void> => invoke('unlock_with_biometric')
+/** Windows: Hello unlock is on, but set up in the other install (installer or Microsoft Store). */
+export const windowsHelloInOtherInstall = (): Promise<boolean> =>
+  invoke('windows_hello_in_other_install')
+export const moveWindowsHelloHere = (): Promise<void> => invoke('move_windows_hello_here')
 
 // Media
 export interface PickImageResult {

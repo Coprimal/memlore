@@ -1167,8 +1167,8 @@ fn run_uninstall(app: &AppHandle, remove_app_bundle: bool, erase_data: bool) -> 
     // contract) on purpose: the reaper is already committed, so the DB holding
     // that setting is about to be deleted along with the boot file. There is no
     // surviving-DB path from here.
-    // TODO(later): keep the Windows Hello credential when the Microsoft Store
-    // build keeps the vault. See docs/LATER.md, "Windows plan — Phase 4 notes".
+    // On Windows the Hello credential stays while the Microsoft Store build has
+    // a blob that needs it (`os_key_store::hello`).
     if let Err(e) = crate::commands::keychain::wipe_biometric_keychain() {
         log::warn!("uninstall: failed to wipe biometric Keychain entry: {e}");
     }

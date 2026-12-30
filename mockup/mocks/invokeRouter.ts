@@ -425,6 +425,7 @@ const SAFE_DEFAULTS: Record<string, unknown | ((args: Record<string, unknown>) =
   get_sync_scope_upgrade_required: false,
   is_biometric_available: false,
   is_biometric_unlock_enabled: false,
+  windows_hello_in_other_install: false,
   list_ai_audit_log: [],
   get_ai_audit_retention_days: 90,
   clear_ai_audit_log: 0,

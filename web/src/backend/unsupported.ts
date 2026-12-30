@@ -98,6 +98,7 @@ export const QUERY_DEFAULTS: Record<string, DefaultValue> = {
   get_pending_first_time_setup: null,
   is_biometric_available: false,
   is_biometric_unlock_enabled: false,
+  windows_hello_in_other_install: false,
   second_lock_status: false,
   // Sync and devices.
   get_sync_catchup_status: { complete: true, pulled: 0, total: 0 },
@@ -353,6 +354,7 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   'confirm_first_time_setup',
   'disable_biometric_unlock',
   'enable_biometric_unlock',
+  'move_windows_hello_here',
   'recover_with_passphrase',
   'unlock_with_biometric',
   'verify_password',
