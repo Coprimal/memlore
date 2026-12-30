@@ -20,9 +20,9 @@
 // The phone app is dark only (2026-12-30): one theme per skin.
 //
 // The colours of the four skins are mobile's own (PALETTES): the desktop's are warm
-// paper, greys and outlines, and on the phone the user asked for a brighter, livelier
-// app that separates by fill and space (2026-12-29). Radii, fonts and the gradient of
-// Signature's primary button still are the desktop's. Onyx is only the phone's: what is
+// paper, greys and outlines, and the phone has four dark looks that separate by fill and
+// space (2026-12-30: "night candy", "graphite", "aurora", "pearl on black"). Radii and fonts
+// still are the desktop's. Onyx is only the phone's: what is
 // not a colour of its palette (radii, fonts) is Signature's, and its type is in
 // mobile/src/theme/unistyles.ts.
 //
@@ -93,253 +93,261 @@ const FONTS = {
   mono: '--font-mono',
 }
 
-/** The bright hues of Clay: under a white symbol, and a journal's colour when it has none of its own. */
+/** Clay's candies: a disc under a dark symbol, and a journal's colour when it has none of its own. */
 const CLAY_HUES = {
-  '--hue-grape': '#8b5cf6',
-  '--hue-mint': '#10a56f',
-  '--hue-pink': '#ec4899',
-  '--hue-sky': '#3b82f6',
-  '--hue-sunflower': '#cc8500',
-  '--hue-coral': '#f2545b',
-  // An icon squircle's yellow, which takes a dark symbol: under a white one it has to go down to
-  // the brown of `--hue-sunflower`.
-  '--disc-sunflower': '#f5b301',
-  '--disc-ink-dark': '#1d1a3b',
-  '--color-viz-1': 'var(--hue-sunflower)',
-  '--color-viz-2': 'var(--hue-grape)',
-  '--color-viz-3': 'var(--hue-coral)',
+  '--hue-lilac': '#b4a2ff',
+  '--hue-mint': '#6fe3b4',
+  '--hue-peach': '#ffb085',
+  '--hue-pink': '#ff94c2',
+  '--hue-sky': '#7cc4ff',
+  '--hue-butter': '#ffd566',
+  // The symbol on a journal's own colour, which may be dark; every candy takes the dark one.
+  '--disc-ink': '#ffffff',
+  '--disc-ink-dark': '#1b1338',
+  '--color-viz-1': 'var(--hue-butter)',
+  '--color-viz-2': 'var(--hue-lilac)',
+  '--color-viz-3': 'var(--hue-peach)',
   '--color-viz-4': 'var(--hue-mint)',
   '--color-viz-5': 'var(--hue-pink)',
   '--color-viz-6': 'var(--hue-sky)',
   '--color-success': 'var(--hue-mint)',
-  '--color-warning': 'var(--hue-sunflower)',
-  '--color-danger': 'var(--hue-coral)',
+  '--color-warning': 'var(--hue-butter)',
+  '--color-danger': 'var(--danger-face)',
 }
 
 /**
- * Clay on mobile: indigo cards in soft shadows on a darker page, a vivid indigo.
- * Set over the desktop's values before anything resolves, so the recipe and the
+ * Clay, "night candy": a warm aubergine-black page, pillowy cards on it, and pastel slabs whose
+ * labels are dark. Set over the desktop's values before anything resolves, so the recipe and the
  * WCAG pairs below see these. Every colour the app reads is here; a token that is
  * not keeps the desktop's Clay value and must not be drawn.
  */
 const CLAY_PALETTE = {
   ...CLAY_HUES,
-  '--color-app': '#121127',
-  '--color-panel-1': '#121127',
-  '--color-panel-2': '#17152f',
-  '--color-panel-3': '#1f1d42',
-  '--color-elevated': '#1f1d42',
-  '--color-selected-tab': '#1f1d42',
-  '--color-chrome': '#121127',
-  '--color-surface-hi': '#27254f',
-  '--color-surface-subtle': '#17152f',
-  '--color-surface-row-hover': '#27254f',
-  '--color-surface-control': '#262452',
-  '--color-surface-control-hover': '#2f2c61',
-  '--paper': '#17152f',
+  '--color-app': '#15121c',
+  '--color-panel-1': '#15121c',
+  '--color-panel-2': '#1a1623',
+  '--color-panel-3': '#211c2c',
+  '--color-elevated': '#211c2c',
+  '--color-selected-tab': '#211c2c',
+  '--color-chrome': '#15121c',
+  '--color-surface-hi': '#2d2740',
+  '--color-surface-subtle': '#1a1623',
+  '--color-surface-row-hover': '#2d2740',
+  '--color-surface-control': '#332c48',
+  '--color-surface-control-hover': '#3d3556',
+  '--paper': '#1a1623',
   // A bottom sheet, one step above the page (page on page would have no edge), and what dims
   // the screen behind it.
-  '--sheet': '#17152f',
-  '--scrim': 'rgb(3 2 12 / 0.72)',
-  '--color-fg': '#f4f2ff',
-  '--color-fg-secondary': '#bfbbe2',
-  '--color-fg-muted': '#9a96c2',
-  '--color-fg-inverse': '#ffffff',
-  '--color-border-subtle': 'rgb(194 192 255 / 0.1)',
-  '--color-border-default': 'rgb(194 192 255 / 0.16)',
-  '--color-border-card': 'rgb(194 192 255 / 0.12)',
-  '--color-border-strong': 'rgb(194 192 255 / 0.3)',
+  '--sheet': '#1a1623',
+  '--scrim': 'rgb(7 5 11 / 0.72)',
+  '--color-fg': '#f5f2ff',
+  '--color-fg-secondary': '#bdb6d0',
+  '--color-fg-muted': '#8f889f',
+  '--color-fg-inverse': 'var(--cta-ink)',
+  '--color-border-subtle': 'rgb(214 204 255 / 0.08)',
+  '--color-border-default': 'rgb(214 204 255 / 0.14)',
+  '--color-border-card': 'rgb(214 204 255 / 0.1)',
+  '--color-border-strong': 'rgb(214 204 255 / 0.3)',
   // The accent: the primary slab, its lip and its ink; then text, washes, focus.
-  '--cta-face': '#6363f2',
-  '--cta-lip': '#4040be',
-  '--cta-ink': '#ffffff',
+  '--cta-face': '#b4a2ff',
+  '--cta-lip': '#8570e0',
+  '--cta-ink': '#1b1338',
   '--color-accent': 'var(--cta-face)',
   '--color-accent-fill': 'var(--cta-face)',
-  '--color-accent-hover': '#7776f7',
-  '--color-accent-text': '#c2c0ff',
-  '--color-accent-soft': 'rgb(120 118 255 / 0.28)',
-  '--color-accent-wash': '#2e2b68',
-  '--wash-lip': '#1c1a49',
+  '--color-accent-hover': '#c4b5ff',
+  '--color-accent-text': '#c9bcff',
+  '--color-accent-soft': 'rgb(180 162 255 / 0.24)',
+  '--color-accent-wash': '#3a3160',
+  '--wash-lip': '#272044',
   // Stronger than the wash, which is close to the keys beside it.
-  '--toggled': '#3d3a8f',
-  '--color-focus-ring': '#8f8dff',
-  '--color-editor-selection': 'rgb(120 118 255 / 0.4)',
+  '--toggled': '#4d4083',
+  '--color-focus-ring': '#b4a2ff',
+  '--color-editor-selection': 'rgb(180 162 255 / 0.36)',
   '--color-editor-highlight': '#6b5310',
-  '--danger-face': '#d9394a',
-  '--danger-lip': '#8f1f2c',
-  '--color-danger-text': '#ff9aa4',
-  '--color-success-text': '#5fd6a4',
-  '--color-warning-text': '#ffcf6b',
+  '--danger-face': '#ff7a85',
+  '--danger-lip': '#cf4f5f',
+  '--danger-ink': '#3a0a14',
+  '--color-danger-text': '#ff9aa3',
+  '--color-success-text': '#8becc5',
+  '--color-warning-text': '#ffdd85',
   // Fills on a card: a field, a track, a notice, the round buttons.
-  '--well': '#161533',
-  '--track': '#161533',
-  '--raised': '#27254f',
-  '--raised-lip': '#1a1838',
-  // Violet with a warm cast: amber mixed into the indigo card turns brown.
-  '--notice-warning': '#3a3266',
-  '--notice-danger': 'color-mix(in srgb, var(--hue-coral) 18%, var(--color-elevated))',
-  '--mood': 'color-mix(in srgb, #f5b301 20%, var(--color-elevated))',
-  '--star': '#f5b301',
-  '--knob': '#d9d7f2',
-  '--toggle-track': '#45427a',
-  '--toggle-lip': '#2d2a5a',
-  '--bar': 'rgb(38 36 82 / 0.9)',
-  '--shine': 'rgb(255 255 255 / 0.25)',
-  '--press': 'rgb(0 0 0 / 0.28)',
-  '--shade-card': 'rgb(0 0 0 / 0.36)',
-  '--shade-near': 'rgb(0 0 0 / 0.12)',
-  '--shade-button': 'rgb(0 0 0 / 0.35)',
-  '--shade-bar': 'rgb(0 0 0 / 0.5)',
-  '--glow': 'rgb(99 99 242 / 0.5)',
-  '--glow-danger': 'rgb(217 57 74 / 0.36)',
+  '--well': '#1a1623',
+  '--track': '#1a1623',
+  '--raised': '#2d2740',
+  '--raised-lip': '#1d182a',
+  // Violet with a warm cast: amber mixed into the card turns brown.
+  '--notice-warning': '#3b3049',
+  '--notice-danger': '#46253a',
+  '--mood': '#3b3352',
+  '--star': 'var(--hue-butter)',
+  '--knob': '#e6e0f7',
+  // On the pastel of a switch that is on.
+  '--knob-on': '#2a1f52',
+  '--toggle-track': '#4c4468',
+  '--toggle-lip': '#aba3c4',
+  '--bar': '#241f31',
+  '--tab-bar': '#2a243b',
+  '--tab-ink': '#aaa2bf',
+  // The light along a top edge: of a coloured slab or a candy, and of a card.
+  '--shine': 'rgb(255 255 255 / 0.45)',
+  '--card-hi': 'rgb(255 255 255 / 0.07)',
+  '--press': 'rgb(27 19 56 / 0.3)',
 }
 
 const CLEAN_HUES = {
-  // A calm set under a white symbol: two blues, a teal, a slate.
-  '--hue-azure': '#0b72e7',
-  '--hue-violet': '#7a63f1',
-  '--hue-teal': '#0d8f98',
-  '--hue-slate': '#5f7390',
-  '--disc-ink-dark': '#0f1b2d',
-  '--color-viz-1': '#b7791f',
-  '--color-viz-2': 'var(--hue-violet)',
-  '--color-viz-3': 'var(--hue-teal)',
-  '--color-viz-4': '#2f9e5f',
-  '--color-viz-5': '#e0567a',
-  '--color-viz-6': '#2f86e8',
-  '--color-success': '#16a06a',
-  '--color-warning': '#d08a00',
-  '--color-danger': '#e5484d',
-}
-/**
- * Clean on mobile: a blue-black page with flat blue fills on it and one azure, nothing
- * cast and nothing drawn around. The same tokens as Clay's, less what only a slab has.
- */
-const CLEAN_PALETTE = {
-  ...CLEAN_HUES,
-  '--color-app': '#0a111b',
-  '--color-panel-1': '#0a111b',
-  '--color-panel-2': '#0f1824',
-  '--color-panel-3': '#152030',
-  '--color-elevated': '#152030',
-  '--color-surface-row-hover': '#1d2b40',
-  // A picture that is not there yet, code: on the page and on a card.
-  '--color-surface-control': '#1d2b40',
-  '--paper': '#0a111b',
-  '--sheet': '#0d1622',
-  '--scrim': 'rgb(2 5 10 / 0.72)',
-  '--color-fg': '#eef4ff',
-  '--color-fg-secondary': '#aebbce',
-  '--color-fg-muted': '#8796ab',
-  '--color-fg-inverse': '#ffffff',
-  '--color-border-default': 'rgb(140 190 255 / 0.18)',
-  '--color-border-strong': 'rgb(140 190 255 / 0.32)',
-  '--cta-face': '#0b72e7',
-  '--cta-ink': '#ffffff',
-  '--color-accent': 'var(--cta-face)',
-  '--color-accent-fill': 'var(--cta-face)',
-  '--color-accent-text': '#8cbeff',
-  '--color-accent-soft': 'rgb(64 146 255 / 0.26)',
-  '--color-accent-wash': '#15315a',
-  '--color-focus-ring': '#4a9bff',
-  '--color-editor-selection': 'rgb(64 146 255 / 0.4)',
-  '--color-editor-highlight': '#6b5310',
-  '--danger-face': '#d92d43',
-  '--color-danger-text': '#ff9aa4',
-  '--color-success-text': '#5fd6a4',
-  '--color-warning-text': '#ffcf6b',
-  '--well': '#0d1622',
-  '--track': '#0d1622',
-  '--raised': '#1d2b40',
-  // Blue with a lighter cast: amber mixed into a dark blue turns olive.
-  '--notice-warning': '#26354e',
-  '--notice-danger': '#3b2440',
-  '--mood': '#2b3b56',
-  '--star': '#f5b301',
-  // Full: a tint is a slate here, and looked off.
-  '--swipe-favorite': 'var(--star)',
-  '--swipe-favorite-ink': 'var(--disc-ink-dark)',
-  '--knob': '#dbe6f7',
-  '--toggle-track': '#3a4d69',
-  '--bar': '#152030',
-  '--press': 'rgb(0 0 0 / 0.25)',
-}
-
-const SIGNATURE_HUES = {
-  // Vivid, under a white symbol; the amber takes a dark one.
-  '--hue-amber': '#ffb020',
-  '--hue-violet': '#7c4dff',
-  '--hue-teal': '#0095a8',
-  '--hue-green': '#12a05f',
-  '--hue-rose': '#f0436f',
-  '--hue-pink': '#dd3fa4',
-  '--hue-blue': '#1a88e8',
-  '--disc-ink-dark': '#0d1f38',
-  '--color-viz-1': '#d98a00',
-  '--color-viz-2': 'var(--hue-violet)',
+  // iOS's own dark hues; the green, the teal and the orange are deeper, to carry a white symbol.
+  '--hue-blue': '#0a84ff',
+  '--hue-indigo': '#5e5ce6',
+  '--hue-teal': '#1391a8',
+  '--hue-green': '#1f9d48',
+  '--hue-orange': '#e06c00',
+  '--hue-pink': '#ff375f',
+  '--hue-purple': '#bf5af2',
+  '--hue-gray': '#7c7c82',
+  '--disc-ink-dark': '#1c1c1e',
+  '--color-viz-1': 'var(--hue-orange)',
+  '--color-viz-2': 'var(--hue-indigo)',
   '--color-viz-3': 'var(--hue-teal)',
   '--color-viz-4': 'var(--hue-green)',
   '--color-viz-5': 'var(--hue-pink)',
   '--color-viz-6': 'var(--hue-blue)',
-  '--color-success': 'var(--hue-green)',
-  '--color-warning': '#d98a00',
-  '--color-danger': 'var(--hue-rose)',
+  '--color-success': '#30d158',
+  '--color-warning': '#ff9f0a',
+  '--color-danger': '#ff453a',
 }
 /**
- * Signature on mobile: navy cards that float over a darker canvas in deep shadows,
- * and the accent's gradient (the desktop's `--grad-accent-fill`) on what is primary or
- * chosen. `--cta-face` is that gradient's lighter end.
+ * Clean, "graphite": iOS's own dark greys, flat groups on true black, and one blue. Nothing
+ * is cast, lit or drawn around. The same tokens as Clay's, less what only a slab has.
  */
-const SIGNATURE_PALETTE = {
-  ...SIGNATURE_HUES,
-  '--color-app': '#0f1930',
-  '--color-panel-1': '#0f1930',
-  '--color-panel-2': '#142039',
-  '--color-panel-3': '#1b2948',
-  '--color-elevated': '#1b2948',
-  '--color-surface-row-hover': '#24355a',
-  '--color-surface-control': '#2a3c64',
-  '--paper': '#142039',
-  '--sheet': '#142039',
-  '--scrim': 'rgb(4 8 16 / 0.7)',
-  '--color-fg': '#f1f6ff',
-  '--color-fg-secondary': '#b9c6db',
-  '--color-fg-muted': '#99a8c0',
+const CLEAN_PALETTE = {
+  ...CLEAN_HUES,
+  '--color-app': '#000000',
+  '--color-panel-1': '#000000',
+  '--color-panel-2': '#0d0d0e',
+  '--color-panel-3': '#1c1c1e',
+  '--color-elevated': '#1c1c1e',
+  '--color-surface-row-hover': '#2c2c2e',
+  // A picture that is not there yet, code: on the page and on a card.
+  '--color-surface-control': '#2c2c2e',
+  '--paper': '#000000',
+  '--sheet': '#0d0d0e',
+  '--scrim': 'rgb(0 0 0 / 0.68)',
+  '--color-fg': '#ffffff',
+  '--color-fg-secondary': '#aeaeb2',
+  '--color-fg-muted': '#949499',
   '--color-fg-inverse': '#ffffff',
-  '--color-border-default': 'rgb(124 196 255 / 0.18)',
-  '--color-border-strong': 'rgb(124 196 255 / 0.32)',
-  '--cta-face': '#0079c7',
+  '--color-border-default': '#38383a',
+  '--color-border-strong': '#545458',
+  '--cta-face': '#0073e7',
   '--cta-ink': '#ffffff',
   '--color-accent': 'var(--cta-face)',
   '--color-accent-fill': 'var(--cta-face)',
-  '--color-accent-text': '#7cc8ff',
-  '--color-accent-soft': 'rgb(60 170 255 / 0.26)',
-  '--color-accent-wash': '#1a3d63',
-  '--color-focus-ring': '#43b0ff',
-  '--color-editor-selection': 'rgb(60 170 255 / 0.4)',
+  '--color-accent-text': '#409cff',
+  '--color-accent-soft': 'rgb(10 132 255 / 0.2)',
+  '--color-accent-wash': '#10294a',
+  '--color-focus-ring': '#0a84ff',
+  '--color-editor-selection': 'rgb(10 132 255 / 0.4)',
   '--color-editor-highlight': '#6b5310',
-  '--danger-face': '#d92d43',
-  '--color-danger-text': '#ff9aa4',
-  '--color-success-text': '#5fd6a4',
-  '--color-warning-text': '#ffcf6b',
-  '--well': '#111d36',
-  '--track': '#111d36',
-  '--raised': '#1e2b4a',
-  // Blue with a lighter cast: amber mixed into a dark blue turns olive.
-  '--notice-warning': '#2c4069',
-  '--notice-danger': '#47294e',
-  '--mood': '#33487a',
-  '--star': '#f5b301',
-  '--knob': '#e3ecfa',
-  '--toggle-track': '#455b8a',
-  '--bar': 'rgb(33 49 86 / 0.92)',
+  '--danger-face': '#d92c22',
+  '--color-danger-text': '#ff453a',
+  '--color-success-text': '#30d158',
+  '--color-warning-text': '#ffb340',
+  '--well': '#2c2c2e',
+  '--track': '#2c2c2e',
+  '--raised': '#2c2c2e',
+  '--notice-warning': '#33291a',
+  '--notice-danger': '#331614',
+  '--mood': '#3a3a3c',
+  '--star': '#ffd60a',
+  '--knob': '#ffffff',
+  '--toggle-track': '#48484a',
+  '--bar': '#1c1c1e',
   '--press': 'rgb(0 0 0 / 0.25)',
-  '--shade-card': 'rgb(3 7 16 / 0.42)',
-  '--shade-near': 'rgb(3 7 16 / 0.16)',
-  '--shade-button': 'rgb(3 7 16 / 0.36)',
-  '--shade-bar': 'rgb(3 7 16 / 0.55)',
-  '--glow': 'rgb(0 128 220 / 0.45)',
-  '--glow-danger': 'rgb(217 45 67 / 0.36)',
+}
+
+const SIGNATURE_HUES = {
+  // From the top left to the bottom right of a circle, under a white symbol; the amber takes a dark one.
+  '--hue-amber': '#ffc04d',
+  '--hue-amber-end': '#ff8a3d',
+  '--hue-violet': '#9065ff',
+  '--hue-violet-end': '#6a3cf0',
+  '--hue-teal': '#1597b0',
+  '--hue-teal-end': '#0c6bb0',
+  '--hue-green': '#159a63',
+  '--hue-green-end': '#0a7f86',
+  '--hue-rose': '#f4476f',
+  '--hue-rose-end': '#c42d92',
+  '--hue-pink': '#e04cb4',
+  '--hue-pink-end': '#9340e6',
+  '--hue-blue': '#2f8bf5',
+  '--hue-blue-end': '#3f58ee',
+  '--disc-ink-dark': '#1a1430',
+  '--color-viz-1': '#ffa53d',
+  '--color-viz-2': '#8a63ff',
+  '--color-viz-3': '#22a6c4',
+  '--color-viz-4': '#2bb57e',
+  '--color-viz-5': '#e85ab8',
+  '--color-viz-6': '#4b8dff',
+  '--color-success': '#2fc48a',
+  '--color-warning': '#ffb347',
+  '--color-danger': '#ff5c7a',
+}
+/**
+ * Signature, "aurora": deep ink, cards afloat on it in a faint glow, and a sweep from blue to
+ * violet on what is primary or chosen. `--cta-face` is the middle of that sweep.
+ */
+const SIGNATURE_PALETTE = {
+  ...SIGNATURE_HUES,
+  '--color-app': '#0a0c16',
+  '--color-panel-1': '#0a0c16',
+  '--color-panel-2': '#0e111e',
+  '--color-panel-3': '#151929',
+  '--color-elevated': '#151929',
+  '--color-surface-row-hover': '#1e2338',
+  '--color-surface-control': '#262c46',
+  '--paper': '#0e111e',
+  '--sheet': '#0e111e',
+  '--scrim': 'rgb(4 5 12 / 0.72)',
+  '--color-fg': '#f2f4ff',
+  '--color-fg-secondary': '#b4bad6',
+  '--color-fg-muted': '#8189a8',
+  '--color-fg-inverse': '#ffffff',
+  '--color-border-default': 'rgb(157 180 255 / 0.16)',
+  '--color-border-strong': 'rgb(157 180 255 / 0.32)',
+  // A card's lower end, a little deeper and bluer than its top.
+  '--card-end': '#11142a',
+  '--card-hi': 'rgb(157 180 255 / 0.12)',
+  '--cta-face': '#565cf5',
+  '--grad-accent-fill': 'linear-gradient(120deg, #2f6beb, #7c4dff)',
+  '--cta-ink': '#ffffff',
+  '--color-accent': 'var(--cta-face)',
+  '--color-accent-fill': 'var(--cta-face)',
+  '--color-accent-text': '#9db4ff',
+  '--color-accent-soft': 'rgb(110 120 255 / 0.26)',
+  '--color-accent-wash': '#242c55',
+  '--color-focus-ring': '#7d8cff',
+  '--color-editor-selection': 'rgb(110 120 255 / 0.42)',
+  '--color-editor-highlight': '#6b5310',
+  '--danger-face': '#d62a50',
+  '--color-danger-text': '#ff5c7a',
+  '--color-success-text': '#5fe0ab',
+  '--color-warning-text': '#ffc870',
+  '--well': '#0f1220',
+  '--track': '#0f1220',
+  '--raised': '#1e2338',
+  // Violet with a lighter cast: amber mixed into a dark blue turns olive.
+  '--notice-warning': '#2c2b4a',
+  '--notice-danger': '#33182f',
+  '--mood': '#2b3156',
+  '--star': '#ffc04d',
+  '--knob': '#f2f4ff',
+  '--toggle-track': '#3c4468',
+  '--bar': 'rgb(28 33 54 / 0.96)',
+  '--tab-ink': '#9aa2c0',
+  '--press': 'rgb(0 0 0 / 0.25)',
+  '--glow': 'rgb(98 92 255 / 0.36)',
+  '--glow-danger': 'rgb(214 42 80 / 0.34)',
+  '--glow-card': 'rgb(88 96 255 / 0.12)',
 }
 
 /** Bright symbols, for a black tile; journals keep hues of their own, which fill. */
@@ -366,8 +374,6 @@ const ONYX_HUES = {
   // A pearl capsule on the black tab bar.
   '--tab-sel-top': '#ffffff',
   '--tab-sel-ink': '#17171a',
-  '--swipe-favorite': '#f5b301',
-  '--swipe-favorite-ink': '#17171a',
 }
 /**
  * Onyx: a soft, glossy black, which is the cards; the action is pearl. Gloss is a vertical gradient
@@ -510,12 +516,12 @@ const RECIPE = {
   tabBar: 'var(--tab-bar)',
   tabInk: 'var(--tab-ink)',
   press: 'var(--press)',
-  // The symbol on a full colour: a white one, a dark one on what is too light for that.
+  // The symbols on a full colour: the light one, the dark one for what is too light for that.
   discInk: 'var(--disc-ink)',
   discInkDark: 'var(--disc-ink-dark)',
 }
 
-/** The shadows of the skins that cast any. */
+/** The shadows of Onyx, which still casts them. */
 const SHADES = {
   shadeCard: 'var(--shade-card)',
   shadeNear: 'var(--shade-near)',
@@ -528,30 +534,41 @@ const SHADES = {
 const RECIPES = {
   signature: {
     ...RECIPE,
-    ...SHADES,
-    // Its icon circles.
+    cardEnd: 'var(--card-end)',
+    cardHi: 'var(--card-hi)',
+    glow: 'var(--glow)',
+    glowDanger: 'var(--glow-danger)',
+    glowCard: 'var(--glow-card)',
+    // Both ends of its icon circles.
     hueAmber: 'var(--hue-amber)',
+    hueAmberEnd: 'var(--hue-amber-end)',
     hueViolet: 'var(--hue-violet)',
+    hueVioletEnd: 'var(--hue-violet-end)',
     hueTeal: 'var(--hue-teal)',
+    hueTealEnd: 'var(--hue-teal-end)',
     hueGreen: 'var(--hue-green)',
+    hueGreenEnd: 'var(--hue-green-end)',
     hueRose: 'var(--hue-rose)',
+    hueRoseEnd: 'var(--hue-rose-end)',
     huePink: 'var(--hue-pink)',
+    huePinkEnd: 'var(--hue-pink-end)',
     hueBlue: 'var(--hue-blue)',
+    hueBlueEnd: 'var(--hue-blue-end)',
   },
   clean: {
     ...RECIPE,
-    // The favourite under a swiped row.
-    swipeFavorite: 'var(--swipe-favorite)',
-    swipeFavoriteInk: 'var(--swipe-favorite-ink)',
     // Its icon squircles.
-    hueAzure: 'var(--hue-azure)',
-    hueViolet: 'var(--hue-violet)',
+    hueBlue: 'var(--hue-blue)',
+    hueIndigo: 'var(--hue-indigo)',
     hueTeal: 'var(--hue-teal)',
-    hueSlate: 'var(--hue-slate)',
+    hueGreen: 'var(--hue-green)',
+    hueOrange: 'var(--hue-orange)',
+    huePink: 'var(--hue-pink)',
+    huePurple: 'var(--hue-purple)',
+    hueGray: 'var(--hue-gray)',
   },
   clay: {
     ...RECIPE,
-    ...SHADES,
     // The lips under its slabs, a key that stays down, its light.
     ctaLip: 'var(--cta-lip)',
     dangerLip: 'var(--danger-lip)',
@@ -560,13 +577,14 @@ const RECIPES = {
     toggled: 'var(--toggled)',
     toggleLip: 'var(--toggle-lip)',
     shine: 'var(--shine)',
+    cardHi: 'var(--card-hi)',
     // Its icon squircles.
-    hueGrape: 'var(--hue-grape)',
+    hueLilac: 'var(--hue-lilac)',
     hueMint: 'var(--hue-mint)',
+    huePeach: 'var(--hue-peach)',
     huePink: 'var(--hue-pink)',
     hueSky: 'var(--hue-sky)',
-    hueSunflower: 'var(--disc-sunflower)',
-    hueCoral: 'var(--hue-coral)',
+    hueButter: 'var(--hue-butter)',
   },
   onyx: {
     ...RECIPE,
@@ -591,9 +609,6 @@ const RECIPES = {
     discTop: 'var(--disc-top)',
     discEnd: 'var(--disc-end)',
     discHi: 'var(--disc-hi)',
-    // The favourite under a swiped row.
-    swipeFavorite: 'var(--swipe-favorite)',
-    swipeFavoriteInk: 'var(--swipe-favorite-ink)',
     // The symbols on its black tiles.
     hueAmber: 'var(--hue-amber)',
     hueViolet: 'var(--hue-violet)',
@@ -671,6 +686,8 @@ const SYMBOL_PAIRS = [
   // The favourite star, on its button and in a list row.
   ['m.star', 'm.raised'],
   ['m.star', 'm.card'],
+  // The two round buttons under a swiped row (the trash's is a label pair above).
+  ['m.discInkDark', 'm.star'],
   // The dot of the sync status.
   ['success', 'm.card'],
   ['warning', 'm.card'],
@@ -683,37 +700,46 @@ const SYMBOL_PAIRS = [
   ['m.ctaFace', 'm.track'],
 ]
 
-/** The symbol on the full colours of a skin's icon discs. */
-const onDiscs = (...fills) =>
-  ['ctaFace', 'dangerFace', ...fills].map((fill) => ['m.discInk', `m.${fill}`])
-
 /** What only one skin draws. */
 const SKIN_PAIRS = {
   clay: {
     // A format key that is on.
     labels: [['accentText', 'm.toggled']],
     symbols: [
-      ...onDiscs('hueGrape', 'hueMint', 'huePink', 'hueSky', 'hueCoral'),
-      ['m.discInkDark', 'm.hueSunflower'],
+      ...['ctaFace', 'dangerFace', 'hueLilac', 'hueMint', 'huePeach', 'huePink', 'hueSky', 'hueButter'].map(
+        (fill) => ['m.discInkDark', `m.${fill}`],
+      ),
+      // The switch: off and on, and one beside the other.
+      ['m.knob', 'm.toggleTrack'],
+      ['m.knobOn', 'm.ctaFace'],
+      ['m.ctaFace', 'm.toggleTrack'],
     ],
   },
   clean: {
     labels: [],
-    symbols: [
-      ...onDiscs('hueAzure', 'hueViolet', 'hueTeal', 'hueSlate'),
-      // The favourite under a swiped row.
-      ['m.swipeFavoriteInk', 'm.swipeFavorite'],
-    ],
+    symbols: ['Blue', 'Indigo', 'Teal', 'Green', 'Orange', 'Pink', 'Purple', 'Gray']
+      .map((hue) => ['m.discInk', `m.hue${hue}`])
+      .concat([['m.discInk', 'm.dangerFace']]),
   },
   signature: {
-    // Both ends of its gradient, under a label.
+    // Both ends of its gradients, under what is written on them.
     labels: [
       ['m.ctaInk', 'm.ctaStart'],
       ['m.ctaInk', 'm.ctaEnd'],
+      ...['fg', 'fgSecondary', 'fgMuted', 'accentText', 'dangerText'].map((ink) => [ink, 'm.cardEnd']),
+      ['accentText', 'accentSoft', 'm.cardEnd'],
     ],
     symbols: [
-      ...onDiscs('hueViolet', 'hueTeal', 'hueGreen', 'hueRose', 'huePink', 'hueBlue'),
+      ...['ctaStart', 'ctaEnd'].flatMap((stop) =>
+        ['raised', 'card', 'cardEnd', 'page', 'sheet', 'track'].map((under) => [`m.${stop}`, `m.${under}`]),
+      ),
+      ...['Violet', 'Teal', 'Green', 'Rose', 'Pink', 'Blue'].flatMap((hue) => [
+        ['m.discInk', `m.hue${hue}`],
+        ['m.discInk', `m.hue${hue}End`],
+      ]),
+      ['m.discInk', 'm.dangerFace'],
       ['m.discInkDark', 'm.hueAmber'],
+      ['m.discInkDark', 'm.hueAmberEnd'],
     ],
   },
   onyx: {
@@ -771,7 +797,6 @@ const SKIN_PAIRS = {
           [`m.hue${hue}`, 'm.discEnd'],
         ],
       ),
-      ['m.swipeFavoriteInk', 'm.swipeFavorite'],
     ],
   },
 }

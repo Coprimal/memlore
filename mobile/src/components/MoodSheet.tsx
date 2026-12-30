@@ -5,18 +5,16 @@ import type { Emotion } from '@/modules/memlore-core';
 import { ActionButton } from '@/src/components/ActionButton';
 import { Sheet } from '@/src/components/ui/Sheet';
 import { Slab } from '@/src/components/ui/Slab';
-import { useTheme } from '@/src/hooks/useTheme';
 import { t } from '@/src/i18n';
 import { EMOTION_EMOJI, EMOTIONS } from '@/src/lib/emotions';
 
-/** The entry's mood: three big faces, and a way back to none. A tap on one is the answer. */
+/** The entry's mood: three big round faces, and a way back to none. A tap on one is the answer. */
 export function MoodSheet(props: {
   visible: boolean;
   selected: Emotion | null;
   onSelect: (emotion: Emotion | null) => void;
   onClose: () => void;
 }) {
-  const { theme } = useTheme();
   return (
     <Sheet
       testID="mood-sheet"
@@ -28,31 +26,35 @@ export function MoodSheet(props: {
       <View style={styles.faces}>
         {EMOTIONS.map((emotion) => {
           const selected = emotion === props.selected;
-          const slab = selected ? 'selected' : 'raised';
           return (
-            <Slab
-              key={emotion}
-              variant={slab}
-              shape="area"
-              testID={`mood-${emotion}`}
-              accessibilityLabel={t(`editor:emotion.${emotion}`)}
-              accessibilityState={{ selected }}
-              onPress={() => props.onSelect(emotion)}
-              style={styles.slab}
-              faceStyle={styles.face}
-            >
-              <Text allowFontScaling={false} style={styles.emoji}>
-                {EMOTION_EMOJI[emotion]}
-              </Text>
-              <Text
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.7}
-                style={[styles.label, { color: theme.material.slab[slab].label }]}
+            <View key={emotion} style={styles.option}>
+              <Slab
+                variant={selected ? 'selected' : 'raised'}
+                shape="chip"
+                testID={`mood-${emotion}`}
+                accessibilityLabel={t(`editor:emotion.${emotion}`)}
+                accessibilityState={{ selected }}
+                // Down over its label, and halfway to the next one.
+                hitSlop={LABEL_SLOP}
+                onPress={() => props.onSelect(emotion)}
+                faceStyle={styles.face}
               >
-                {t(`editor:emotion.${emotion}`)}
-              </Text>
-            </Slab>
+                <Text allowFontScaling={false} style={styles.emoji}>
+                  {EMOTION_EMOJI[emotion]}
+                </Text>
+              </Slab>
+              {/* The circle says it to VoiceOver, and takes the tap. */}
+              <View pointerEvents="none" accessibilityElementsHidden style={styles.name}>
+                <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.7}
+                  style={[styles.label, selected && styles.labelSelected]}
+                >
+                  {t(`editor:emotion.${emotion}`)}
+                </Text>
+              </View>
+            </View>
           );
         })}
       </View>
@@ -68,26 +70,36 @@ export function MoodSheet(props: {
   );
 }
 
+const LABEL_SLOP = { bottom: 36, left: 8, right: 8 };
+
 const styles = StyleSheet.create((theme) => ({
   faces: {
     flexDirection: 'row',
     gap: theme.space(3),
     paddingTop: theme.space(2),
   },
-  slab: {
+  option: {
     flex: 1,
+    alignItems: 'center',
+    gap: theme.space(2),
   },
   face: {
-    flexDirection: 'column',
-    gap: theme.space(1),
-    paddingVertical: theme.space(4),
-    paddingHorizontal: theme.space(1),
+    width: theme.control.mood,
+    height: theme.control.mood,
+  },
+  name: {
+    alignSelf: 'stretch',
   },
   emoji: {
     fontSize: 44,
     lineHeight: 54,
   },
   label: {
+    textAlign: 'center',
     ...theme.type.button,
+    color: theme.colors.fgSecondary,
+  },
+  labelSelected: {
+    color: theme.colors.accentText,
   },
 }));

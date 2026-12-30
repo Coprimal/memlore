@@ -8,6 +8,7 @@ import { StyleSheet } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { UnistylesRuntime } from 'react-native-unistyles';
 
+import { SkinCover } from '@/src/components/ui/SkinCover';
 import { SyncProvider } from '@/src/hooks/useSync';
 import { useTheme } from '@/src/hooks/useTheme';
 import { useVault, VaultProvider } from '@/src/hooks/useVault';
@@ -22,6 +23,7 @@ export default function RootLayout() {
           <RootStack />
         </SyncProvider>
       </VaultProvider>
+      <SkinCover />
     </GestureHandlerRootView>
   );
 }

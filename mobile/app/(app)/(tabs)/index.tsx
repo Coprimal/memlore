@@ -662,7 +662,7 @@ const styles = StyleSheet.create((theme, rt) => ({
   },
   // Room for the picture, which is absolute.
   rowBodyPictured: {
-    paddingRight: theme.space(20) + theme.space(3.5),
+    paddingRight: theme.layout.thumb + theme.space(3.5),
   },
   rowTop: {
     flexDirection: 'row',

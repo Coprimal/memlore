@@ -1,0 +1,263 @@
+# Builds the vault the screenshots are taken of: two journals, eight entries over four days
+# (two in Vietnamese), moods, tags, two favourites, six stock photos (../fixtures/samples, authors in
+# its SOURCES.md) and one locked entry, shown covered at the end.
+#
+# Not a test, and not part of `pnpm mobile:e2e`: that runs the flows at the top of `.maestro` only
+# (Maestro's default, with no config.yaml there). Run it alone, against the Release simulator build:
+#   maestro test mobile/.maestro/scratch/seed-sample-vault.yaml
+#
+# clearState wipes the app's container: never run it on a simulator whose vault you want.
+# Each photo is added right before it is picked as the library's newest, in the order of their dates
+# (10 to 16 December 2026). A library that already holds a later one (the e2e flows add
+# attach-photo.jpg, of 22 December) gives that one instead: seed an erased simulator.
+# The calendar of the date sheet is read in English (US).
+appId: app.memlore.mobile
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible:
+      id: backup-notice
+    timeout: 15000
+- tapOn:
+    id: password-input
+- inputText: "12345678"
+- tapOn:
+    id: confirm-password-input
+- inputText: "12345678"
+- tapOn:
+    id: create-vault-button
+- extendedWaitUntil:
+    visible:
+      id: recovery-phrase
+    timeout: 30000
+- tapOn:
+    id: phrase-saved-button
+- extendedWaitUntil:
+    visible:
+      id: entry-count
+    timeout: 15000
+
+# The second journal.
+- tapOn:
+    id: journals-tab
+- extendedWaitUntil:
+    visible:
+      id: new-journal-button
+    timeout: 5000
+- tapOn:
+    id: new-journal-button
+- extendedWaitUntil:
+    visible:
+      id: name-sheet-input
+    timeout: 5000
+- tapOn:
+    id: name-sheet-input
+- inputText: "Travel"
+- tapOn:
+    id: name-sheet-submit
+- extendedWaitUntil:
+    notVisible:
+      id: name-sheet
+    timeout: 10000
+- tapOn:
+    id: entries-tab
+- extendedWaitUntil:
+    visible:
+      id: entry-count
+    timeout: 5000
+
+- addMedia:
+    - "../fixtures/samples/coffee.jpg"
+- runFlow:
+    file: parts/entry.yaml
+    env:
+      TITLE: "Cà phê sáng đầu tuần"
+      BODY: "Dậy sớm hơn mọi khi và pha một ly cà phê thật chậm. Ngoài hiên còn hơi lạnh, chỉ nghe tiếng chim. Mình muốn giữ thói quen này lâu hơn."
+      DAYS_AGO: "3"
+      MOOD: "good"
+      JOURNAL: ""
+      TAG: "morning"
+      FAVORITE: ""
+      PHOTO: "yes"
+
+- addMedia:
+    - "../fixtures/samples/canal-town.jpg"
+- runFlow:
+    file: parts/entry.yaml
+    env:
+      TITLE: "Phố cũ sau cơn mưa"
+      BODY: "Đi bộ dọc con kênh khi trời vừa tạnh. Nước phản chiếu những mái nhà và ánh đèn vàng. Ngồi lại một quán nhỏ đến tận tối."
+      DAYS_AGO: "1"
+      MOOD: "good"
+      JOURNAL: "Travel"
+      TAG: "walks"
+      FAVORITE: "yes"
+      PHOTO: "yes"
+
+- addMedia:
+    - "../fixtures/samples/mountain-hike.jpg"
+- runFlow:
+    file: parts/entry.yaml
+    env:
+      TITLE: "Above the tree line"
+      BODY: "Four hours up and the clouds were below us. My legs were shaking, but nobody wanted to turn back. We ate our sandwiches in silence and just looked."
+      DAYS_AGO: "3"
+      MOOD: "good"
+      JOURNAL: "Travel"
+      TAG: "walks"
+      FAVORITE: ""
+      PHOTO: "yes"
+
+- addMedia:
+    - "../fixtures/samples/cooking.jpg"
+- runFlow:
+    file: parts/entry.yaml
+    env:
+      TITLE: "Dinner for six"
+      BODY: "Cooked grandma's stew from memory and got the timing almost right. The kitchen was a mess and everyone stayed late. I should do this more often."
+      DAYS_AGO: "2"
+      MOOD: "good"
+      JOURNAL: ""
+      TAG: "family"
+      FAVORITE: ""
+      PHOTO: "yes"
+
+- addMedia:
+    - "../fixtures/samples/tea-and-book.jpg"
+- runFlow:
+    file: parts/entry.yaml
+    env:
+      TITLE: "A chapter and a pot of tea"
+      BODY: "Rain all afternoon, so I finally opened the book from the summer. Two chapters in and I had forgotten my phone. A quiet, ordinary day."
+      DAYS_AGO: "1"
+      MOOD: "neutral"
+      JOURNAL: ""
+      TAG: "reading"
+      FAVORITE: ""
+      PHOTO: "yes"
+
+- addMedia:
+    - "../fixtures/samples/fjord.jpg"
+- runFlow:
+    file: parts/entry.yaml
+    env:
+      TITLE: "The fjord at noon"
+      BODY: "The water was so still that it looked painted. We rented a small boat and let it drift for an hour. This is the view I want to remember."
+      DAYS_AGO: "0"
+      MOOD: "good"
+      JOURNAL: "Travel"
+      TAG: "walks"
+      FAVORITE: "yes"
+      PHOTO: "yes"
+
+- runFlow:
+    file: parts/entry.yaml
+    env:
+      TITLE: "Three small things"
+      BODY: "The neighbour's cat slept on my doormat. A letter came from Mai. I went to bed before eleven."
+      DAYS_AGO: "0"
+      MOOD: "neutral"
+      JOURNAL: ""
+      TAG: "morning"
+      FAVORITE: ""
+      PHOTO: ""
+
+- runFlow:
+    file: parts/entry.yaml
+    env:
+      TITLE: "What I did not say"
+      BODY: "We talked for an hour and I kept the important part to myself. Writing it here first. Tomorrow I will call again."
+      DAYS_AGO: "2"
+      MOOD: "bad"
+      JOURNAL: ""
+      TAG: ""
+      FAVORITE: ""
+      PHOTO: ""
+- extendedWaitUntil:
+    visible:
+      id: entry-count
+      text: "8 entries"
+    timeout: 10000
+
+# The second lock (its password is a test-only value), which also reveals; locked rows stay listed.
+- tapOn:
+    id: settings-tab
+- scrollUntilVisible:
+    element:
+      id: second-lock-set
+    direction: DOWN
+    centerElement: true
+- tapOn:
+    id: second-lock-set
+- extendedWaitUntil:
+    visible:
+      id: password-sheet-confirm
+    timeout: 5000
+- tapOn:
+    id: password-sheet-input
+- inputText: "lockpw45"
+- tapOn:
+    id: password-sheet-confirm
+- inputText: "lockpw45"
+- tapOn:
+    id: password-sheet-submit
+- extendedWaitUntil:
+    visible:
+      id: second-lock-lock-now
+    timeout: 10000
+- scrollUntilVisible:
+    element:
+      id: second-lock-existence-toggle
+    direction: DOWN
+    centerElement: true
+- tapOn:
+    id: second-lock-existence-toggle
+
+# Lock the last entry from its menu.
+- tapOn:
+    id: entries-tab
+- scrollUntilVisible:
+    element:
+      text: ".*What I did not say.*"
+    direction: DOWN
+    centerElement: true
+- tapOn:
+    text: ".*What I did not say.*"
+- extendedWaitUntil:
+    notVisible:
+      id: entry-placeholder
+    timeout: 15000
+- tapOn:
+    id: entry-menu
+- tapOn: "Lock entry"
+- tapOn:
+    point: "10%,7%"
+- extendedWaitUntil:
+    visible:
+      id: entry-count
+    timeout: 10000
+
+# Cover it again.
+- tapOn:
+    id: settings-tab
+- scrollUntilVisible:
+    element:
+      id: second-lock-lock-now
+    direction: DOWN
+    centerElement: true
+- tapOn:
+    id: second-lock-lock-now
+- extendedWaitUntil:
+    visible:
+      id: second-lock-reveal
+    timeout: 10000
+- tapOn:
+    id: entries-tab
+- scrollUntilVisible:
+    element:
+      id: entry-row-locked
+    direction: DOWN
+    centerElement: true
+- assertNotVisible:
+    text: ".*What I did not say.*"

@@ -42,8 +42,8 @@ export function Slab({
   variant: SlabVariant;
   /** A lower lip, for chips and compact buttons. */
   small?: boolean;
-  /** `chip` is a full pill (and a circle when square), `area` for one taller than a line. */
-  shape?: 'control' | 'chip' | 'area';
+  /** `chip` is a full pill, and a circle when square. */
+  shape?: 'control' | 'chip';
   style?: StyleProp<ViewStyle>;
   faceStyle?: StyleProp<ViewStyle>;
   children?: ReactNode;
@@ -57,7 +57,6 @@ export function Slab({
   const sink = useAnimatedStyle(() => ({
     transform: [{ translateY: depth.get() * rise }, { scale: 1 - depth.get() * shrink }],
   }));
-  const restShade = useAnimatedStyle(() => ({ opacity: 1 - depth.get() }));
   const pressShade = useAnimatedStyle(() => ({ opacity: depth.get() }));
   const corner = { borderRadius: theme.shape[shape] };
 
@@ -69,21 +68,7 @@ export function Slab({
         style={[layers.slab, { paddingBottom: rise }, props.disabled && layers.disabled, style]}
       >
         {material.lip ? (
-          <>
-            <Animated.View pointerEvents="none" style={[layers.fill, { bottom: rise }, restShade]}>
-              <View
-                style={[
-                  layers.fill,
-                  corner,
-                  small ? material.ambient.small : material.ambient.rest,
-                ]}
-              />
-            </Animated.View>
-            <Animated.View pointerEvents="none" style={[layers.fill, { top: rise }, pressShade]}>
-              <View style={[layers.fill, corner, material.ambient.pressed]} />
-            </Animated.View>
-            <View pointerEvents="none" style={[layers.fill, { top: rise }, corner, material.lip]} />
-          </>
+          <View pointerEvents="none" style={[layers.fill, { top: rise }, corner, material.lip]} />
         ) : null}
         <Animated.View pointerEvents="none" style={[layers.fill, { bottom: rise }, sink]}>
           <Faces variant={variant} corner={corner} />
@@ -101,8 +86,9 @@ export function Slab({
 
 /**
  * The face at rest. A slab that changes its variant (a chip that is chosen, a tab) fades from
- * one face to the other: each new one goes into the layer that does not show. A slab that
- * never does has one layer.
+ * one face to the other: each new one goes into the layer that does not show. Only the upper
+ * one fades, over a lower one that stays whole: two half faces would let the page through. A
+ * slab that never changes has one layer.
  */
 function Faces({ variant, corner }: { variant: SlabVariant; corner: ViewStyle }) {
   const { theme } = useTheme();
@@ -122,7 +108,13 @@ function Faces({ variant, corner }: { variant: SlabVariant; corner: ViewStyle })
   useEffect(() => {
     blend.set(withTiming(front, FADE));
   }, [front]);
-  const first = useAnimatedStyle(() => ({ opacity: 1 - blend.get() }));
+  // Not over an upper layer with no face of its own (`ghost`, a tab at rest), nor once covered:
+  // its edge would show around the corners.
+  const covered = theme.material.slab[variants[1] ?? variant].face.backgroundColor !== undefined;
+  const first = useAnimatedStyle(() => {
+    const upper = blend.get();
+    return { opacity: covered && upper < 1 ? 1 : 1 - upper };
+  });
   const second = useAnimatedStyle(() => ({ opacity: blend.get() }));
   return variants.map((shown, layer) => (
     <Animated.View key={layer} style={[layers.fill, layer === 0 ? first : second]}>
@@ -132,7 +124,7 @@ function Faces({ variant, corner }: { variant: SlabVariant; corner: ViewStyle })
 }
 
 // The materials come from the live theme and not from a stylesheet: Unistyles
-// does not repaint what is under an animated view when the phone goes dark.
+// does not repaint what is under an animated view when the skin changes.
 //
 // Only the content has a size; what is under it fills the slab. Nothing grows:
 // in a wrapping row, Yoga stretches what grows to the height of the row.

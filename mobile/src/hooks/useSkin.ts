@@ -5,13 +5,28 @@ import type { Skin } from '@/src/lib/skin';
 import { writeSkin } from '@/src/lib/skinStorage';
 import { SKIN_THEMES } from '@/src/theme/unistyles';
 
+/** Runs `swap` while the app is covered. */
+type SkinFade = (swap: () => void) => void;
+
+/** `ui/SkinCover`'s, while it is mounted. */
+let fade: SkinFade | null = null;
+
+export function registerSkinFade(next: SkinFade): () => void {
+  fade = next;
+  return () => {
+    if (fade === next) fade = null;
+  };
+}
+
 /**
- * Turns the whole app over at once, then stores the choice. `dark` stays the
+ * Stores the choice, then turns the whole app over, under a short fade. `dark` stays the
  * only theme: what changes is what it holds.
  */
 export function setSkin(skin: Skin): void {
-  UnistylesRuntime.updateTheme('dark', () => SKIN_THEMES[skin]);
   writeSkin(skin);
+  const swap = () => UnistylesRuntime.updateTheme('dark', () => SKIN_THEMES[skin]);
+  if (fade) fade(swap);
+  else swap();
 }
 
 /** The skin on screen. For the picker alone: anything else draws what the theme says. */

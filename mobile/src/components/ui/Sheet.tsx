@@ -14,7 +14,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { scheduleOnRN } from 'react-native-worklets';
 
 import { FormScroll } from '@/src/components/FormScreen';
-import { noteActivity } from '@/src/hooks/useLockSession';
+import { noteActivity, useSessionEnding } from '@/src/hooks/useLockSession';
 import { useReduceMotion } from '@/src/hooks/useReduceMotion';
 import { useTheme } from '@/src/hooks/useTheme';
 import { SHEET } from '@/src/theme/motion';
@@ -65,11 +65,13 @@ type Props = {
 export function Sheet(props: Props) {
   // Read here, where it is known before the sheet opens.
   const reduceMotion = useReduceMotion();
+  // A sheet whose screen a re-lock takes away goes with it, without a fade.
+  const ending = useSessionEnding();
   return (
     <Modal
       visible={props.visible}
       transparent
-      animationType="fade"
+      animationType={ending ? 'none' : 'fade'}
       onRequestClose={props.onClose}
       onDismiss={props.onDismissed}
     >

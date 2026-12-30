@@ -220,12 +220,7 @@ function TagChip(props: {
   const { theme } = useTheme();
   return (
     <View testID={props.testID} style={styles.tag}>
-      {theme.material.slab.outline.lip ? (
-        <>
-          <View style={styles.tagShadow} />
-          <View style={styles.tagLip} />
-        </>
-      ) : null}
+      {theme.material.slab.outline.lip ? <View style={styles.tagLip} /> : null}
       <View style={styles.tagFace}>
         <Text style={styles.tagName} numberOfLines={1}>
           {props.name}
@@ -246,10 +241,6 @@ function TagChip(props: {
 }
 
 const styles = StyleSheet.create((theme, rt) => {
-  const under = {
-    ...StyleSheet.absoluteFill,
-    borderRadius: theme.shape.chip,
-  };
   return {
     root: {
       gap: theme.space(2),
@@ -282,14 +273,10 @@ const styles = StyleSheet.create((theme, rt) => {
       maxWidth: '100%',
       paddingBottom: theme.rise.sm,
     },
-    tagShadow: {
-      ...under,
-      bottom: theme.rise.sm,
-      ...theme.material.slab.outline.ambient.small,
-    },
     tagLip: {
-      ...under,
+      ...StyleSheet.absoluteFill,
       top: theme.rise.sm,
+      borderRadius: theme.shape.chip,
       ...theme.material.slab.outline.lip,
     },
     tagFace: {

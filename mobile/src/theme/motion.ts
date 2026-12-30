@@ -31,6 +31,9 @@ export const STATE_MS = 180;
 const UNLOCK_MS = 220;
 /** The rows under one that left, closing its gap. */
 const GAP_MS = 220;
+/** The app changing its skin: covered, then uncovered in the new one (180 ms in all). */
+const SKIN_COVER_MS = 70;
+const SKIN_UNCOVER_MS = 110;
 
 /** For what arrives or answers. */
 export const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
@@ -42,6 +45,8 @@ export const FADE: WithTimingConfig = {
   easing: EASE_OUT,
   reduceMotion: ReduceMotion.Never,
 };
+export const SKIN_COVER: WithTimingConfig = { ...FADE, duration: SKIN_COVER_MS };
+export const SKIN_UNCOVER: WithTimingConfig = { ...FADE, duration: SKIN_UNCOVER_MS };
 export const PRESS: WithTimingConfig = { duration: PRESS_MS, easing: EASE_OUT };
 export const STATE: WithTimingConfig = { duration: STATE_MS, easing: EASE_OUT };
 export const SLIDE: WithTimingConfig = { duration: STATE_MS, easing: EASE_IN_OUT };

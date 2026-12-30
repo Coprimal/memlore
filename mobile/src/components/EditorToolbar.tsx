@@ -225,8 +225,10 @@ const styles = StyleSheet.create((theme, rt) => ({
     flex: 1,
     maxWidth: theme.control.iconSmall,
   },
+  // As high as it is wide: a circle on a narrow phone too.
   face: {
-    height: theme.control.iconSmall,
+    width: '100%',
+    aspectRatio: 1,
   },
   done: {
     flexShrink: 0,

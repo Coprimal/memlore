@@ -1,0 +1,192 @@
+# One entry of the sample vault (../seed-sample-vault.yaml), from the Entries tab and back to it.
+# Every variable is always given: '' leaves its step out.
+#   TITLE, BODY   what is written
+#   DAYS_AGO      0 is today
+#   MOOD          bad, neutral or good
+#   JOURNAL       moves it out of the default journal
+#   TAG           put on, and created when there is none of that name
+#   FAVORITE      'yes'
+#   PHOTO         'yes' attaches the newest picture of the library (added just before)
+appId: app.memlore.mobile
+---
+- tapOn:
+    id: new-entry-button
+- extendedWaitUntil:
+    notVisible:
+      id: entry-placeholder
+    timeout: 15000
+- tapOn:
+    id: entry-title-input
+- inputText: ${TITLE}
+# Puts the keyboard away.
+- pressKey: Enter
+
+- runFlow:
+    when:
+      true: ${DAYS_AGO > 0}
+    commands:
+      - runScript:
+          file: day.js
+          env:
+            DAYS_AGO: ${DAYS_AGO}
+      - tapOn:
+          id: entry-date-pill
+      - extendedWaitUntil:
+          visible:
+            id: date-sheet-apply
+          timeout: 5000
+      - waitForAnimationToEnd:
+          timeout: 2000
+      - runFlow:
+          when:
+            true: ${output.lastMonth}
+          commands:
+            - tapOn:
+                text: "Previous Month"
+                optional: true
+            - waitForAnimationToEnd:
+                timeout: 2000
+      # SwiftUI's own calendar. When it cannot be read the entry stays on today, and the seed goes on.
+      - tapOn:
+          text: '.*${output.day}(\D.*)?'
+          optional: true
+      - tapOn:
+          id: date-sheet-apply
+      - extendedWaitUntil:
+          notVisible:
+            id: date-sheet-apply
+          timeout: 5000
+
+- runFlow:
+    when:
+      true: ${MOOD != ''}
+    commands:
+      - tapOn:
+          id: emotion-pill
+      - extendedWaitUntil:
+          visible:
+            id: mood-${MOOD}
+          timeout: 5000
+      - waitForAnimationToEnd:
+          timeout: 2000
+      - tapOn:
+          id: mood-${MOOD}
+      - extendedWaitUntil:
+          notVisible:
+            id: mood-sheet
+          timeout: 5000
+
+- runFlow:
+    when:
+      true: ${FAVORITE == 'yes'}
+    commands:
+      - tapOn:
+          id: favorite-button
+
+- runFlow:
+    when:
+      true: ${JOURNAL != ''}
+    commands:
+      - tapOn:
+          id: journal-pill
+      - extendedWaitUntil:
+          visible:
+            text: ".*${JOURNAL}.*"
+          timeout: 5000
+      - waitForAnimationToEnd:
+          timeout: 2000
+      - tapOn:
+          text: ".*${JOURNAL}.*"
+      - extendedWaitUntil:
+          notVisible:
+            id: journal-picker
+          timeout: 5000
+
+- runFlow:
+    when:
+      true: ${TAG != ''}
+    commands:
+      - tapOn:
+          id: add-tag-button
+      - extendedWaitUntil:
+          visible:
+            id: tag-search-input
+          timeout: 5000
+      - waitForAnimationToEnd:
+          timeout: 2000
+      - tapOn:
+          id: tag-search-input
+      - inputText: ${TAG}
+      - waitForAnimationToEnd:
+          timeout: 2000
+      # In this order: a tag just created would be in the list, and taken off again.
+      - runFlow:
+          when:
+            notVisible:
+              id: tag-create-row
+          commands:
+            - tapOn:
+                id: tag-option-0
+      - runFlow:
+          when:
+            visible:
+              id: tag-create-row
+          commands:
+            - tapOn:
+                id: tag-create-row
+      - extendedWaitUntil:
+          notVisible:
+            id: tag-create-row
+          timeout: 5000
+      - tapOn:
+          id: tag-picker-done
+      - extendedWaitUntil:
+          notVisible:
+            id: tag-picker
+          timeout: 5000
+
+- tapOn:
+    point: "50%,60%"
+- inputText: ${BODY}
+
+# As in entry-attach-photo.yaml: the picker runs outside the app and is tapped by position.
+- runFlow:
+    when:
+      true: ${PHOTO == 'yes'}
+    commands:
+      - tapOn:
+          id: toolbar-attach
+      - extendedWaitUntil:
+          visible: "Photo library"
+          timeout: 5000
+      - waitForAnimationToEnd:
+          timeout: 3000
+      - tapOn: "Photo library"
+      - extendedWaitUntil:
+          visible:
+            id: entry-menu
+          timeout: 5000
+          optional: true
+      - extendedWaitUntil:
+          notVisible:
+            id: entry-menu
+          timeout: 15000
+      - waitForAnimationToEnd:
+          timeout: 5000
+      - tapOn:
+          point: "17%,26%"
+      - waitForAnimationToEnd:
+          timeout: 3000
+      - tapOn:
+          point: "90%,14%"
+      - extendedWaitUntil:
+          visible:
+            id: attachment-0
+          timeout: 30000
+
+- tapOn:
+    point: "10%,7%"
+- extendedWaitUntil:
+    visible:
+      id: entry-count
+    timeout: 10000
