@@ -27,7 +27,7 @@
 //! `full_snapshot.json`.
 
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
@@ -729,6 +729,7 @@ fn list_markdown_export_entries_inner(
 ///
 /// `entries` is an array of `[filename, markdown_content]` pairs.
 /// Progress events (`export:progress`) are emitted as files are written.
+/// Behind the same unlock gate as `export_data`.
 ///
 /// # Known limitation
 /// The entire rendered Markdown payload is serialised through Tauri IPC in a
@@ -739,13 +740,32 @@ fn list_markdown_export_entries_inner(
 #[tauri::command(async)]
 pub fn write_markdown_zip(
     app: AppHandle,
+    key_state: State<'_, EncryptionKeyState>,
     last_export: State<'_, LastExportPath>,
     dest: String,
     entries: Vec<(String, String)>,
 ) -> Result<u64, String> {
     let dest_path = PathBuf::from(&dest);
+    let count = write_markdown_zip_unlocked(&key_state, &dest_path, &entries, |percent, phase| {
+        emit_progress(&app, percent, phase)
+    })?;
+    if let Ok(mut last) = last_export.0.lock() {
+        *last = Some(dest_path);
+    }
+    Ok(count)
+}
+
+/// Writes the zip at `dest_path` through a `.tmp` sibling. Refuses while the
+/// app is locked, before anything touches the path the page named.
+fn write_markdown_zip_unlocked(
+    key_state: &EncryptionKeyState,
+    dest_path: &Path,
+    entries: &[(String, String)],
+    progress: impl Fn(u8, &'static str),
+) -> Result<u64, String> {
+    key_state.with_key(|_key| Ok(()))?;
     let tmp_path = {
-        let mut p = dest_path.clone();
+        let mut p = dest_path.to_path_buf();
         let mut name = p
             .file_name()
             .and_then(|n| n.to_str())
@@ -756,17 +776,14 @@ pub fn write_markdown_zip(
         p
     };
 
-    let result = write_markdown_zip_to_path(&app, &tmp_path, &entries);
-
-    match result {
+    progress(5, "writing");
+    match write_markdown_zip_inner(&tmp_path, entries) {
         Ok(count) => {
-            std::fs::rename(&tmp_path, &dest_path).map_err(|e| {
+            std::fs::rename(&tmp_path, dest_path).map_err(|e| {
                 let _ = std::fs::remove_file(&tmp_path);
                 format!("Failed to finalize markdown zip: {e}")
             })?;
-            if let Ok(mut last) = last_export.0.lock() {
-                *last = Some(dest_path);
-            }
+            progress(100, "done");
             Ok(count)
         }
         Err(e) => {
@@ -774,17 +791,6 @@ pub fn write_markdown_zip(
             Err(e)
         }
     }
-}
-
-fn write_markdown_zip_to_path(
-    app: &AppHandle,
-    dest_path: &PathBuf,
-    entries: &[(String, String)],
-) -> Result<u64, String> {
-    emit_progress(app, 5, "writing");
-    let count = write_markdown_zip_inner(dest_path, entries)?;
-    emit_progress(app, 100, "done");
-    Ok(count)
 }
 
 /// Core zip writer — no AppHandle dependency, safe to call from tests.
@@ -1507,6 +1513,27 @@ mod tests {
         expected.sort();
         assert_eq!(markdown_ids, plain_text_ids);
         assert_eq!(markdown_ids, expected);
+    }
+
+    // The page names the path, and on Windows a path on a network share makes
+    // the system sign in to it: a locked app must not touch it.
+    #[test]
+    fn markdown_zip_writes_nothing_while_the_app_is_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("export.zip");
+        let entries = vec![("a.md".to_string(), "# a".to_string())];
+
+        let locked = EncryptionKeyState::new();
+        let err =
+            super::write_markdown_zip_unlocked(&locked, &dest, &entries, |_, _| {}).unwrap_err();
+        assert!(err.to_lowercase().contains("locked"), "got: {err}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+
+        let count =
+            super::write_markdown_zip_unlocked(&make_key_state(), &dest, &entries, |_, _| {})
+                .unwrap();
+        assert_eq!(count, 1);
+        assert!(dest.is_file());
     }
 
     #[test]

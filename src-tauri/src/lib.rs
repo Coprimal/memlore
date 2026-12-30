@@ -1088,14 +1088,6 @@ pub fn run() {
                     queue.stop();
                 }
             }
-            // `Exit`, not `ExitRequested`: the Dock's Quit on macOS emits only `Exit`.
-            if let tauri::RunEvent::Exit = event {
-                if let Some(queue) =
-                    app.try_state::<std::sync::Arc<commands::compression::CompressionQueue>>()
-                {
-                    queue.stop();
-                }
-            }
         });
 }
 
