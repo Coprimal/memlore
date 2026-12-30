@@ -58,7 +58,9 @@
 # of the ort-sys in Cargo.lock (ORT_SYS_PIN: 2.0.0-rc.9 builds against 1.20.0).
 #
 # Installers land in $OUT_BASE/<mode>-<arch>/, the Store bundle in $OUT_BASE/msix/
-# (replaced on each build); MEMLORE_WIN_OUT overrides $OUT_BASE.
+# (replaced on each build); MEMLORE_WIN_OUT overrides $OUT_BASE. `msix` leaves the
+# package folders in $OUT_BASE/msix/stage/ for validate-bundle.py --expect-stage;
+# the caller deletes them.
 set -euo pipefail
 
 case "$-" in
@@ -832,14 +834,16 @@ do_msix() {
   ort_arm64_ok || die "no verified ONNX Runtime $ORT_ARM64_VERSION win-arm64 in $ORT_ARM64_DIR: $SETUP_HINT"
   fetch_sdk_tools
   run="memlore-msix-$(date +%m%d%H%M%S)"
-  work="$out/stage"
+  work="$out/work"
   guest="$GUEST_MSIX\\$run"
   guest_dirty=0
   rm -rf "$out"
   mkdir -p "$work/$run"
   stage_msix "$work/$run"
   if [ "$mac_only" -eq 1 ]; then
-    echo "==> staged: $work/$run"
+    mv "$work/$run" "$out/stage"
+    rmdir "$work"
+    echo "==> stage: $out/stage"
     echo "WIN OK msix --mac-only"
     return 0
   fi
@@ -875,8 +879,10 @@ do_msix() {
   "${VMPAL[@]}" cp "$vm:Downloads\\$run.msixbundle" "$work/$run.msixbundle" 2>&1 | redact || die "copy from $vm_label failed"
   [ -s "$work/$run.msixbundle" ] || die "no bundle came back from $vm_label"
   mv "$work/$run.msixbundle" "$out/$name"
+  mv "$work/$run" "$out/stage"
   trap - EXIT
   cleanup_msix
+  echo "==> stage: $out/stage"
   echo "==> bundle: $out/$name"
   echo "WIN OK msix"
 }

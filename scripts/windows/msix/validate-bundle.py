@@ -3,6 +3,11 @@
 
     python3 -I -B validate-bundle.py <bundle> --identity-name <name> --publisher <CN=...>
         --version X.Y.Z.0 --min-build-file scripts/windows/msix/min-windows-build.txt
+        [--expect-stage <dir>]
+
+--expect-stage names the folder `vm.sh msix` staged on the Mac (arm64/ and x64/):
+each package must hold exactly those files, byte for byte. makeappx runs in a VM
+that is not trusted, so without it a swapped file goes unseen (one "note:" line).
 
 Exit 0 and one "ok:" line when every check passes, else exit 1 and one "error:"
 line per failure. The bundle is untrusted input: members are read into memory
@@ -10,7 +15,9 @@ only, never extracted, and every name, count and size is checked first.
 """
 
 import argparse
+import hashlib
 import io
+import os
 import re
 import struct
 import sys
@@ -24,6 +31,10 @@ MACHINES = {"arm64": 0xAA64, "x64": 0x8664}
 # Must stay equal to what stage_msix in scripts/windows/vm.sh puts next to the
 # manifest.
 ROOT_FILES = {"arm64": [EXE, "onnxruntime.dll"], "x64": [EXE]}
+# What makeappx adds itself. AppxSignature.p7x and AppxMetadata/CodeIntegrity.cat
+# come with signing, so an unsigned package has neither.
+PACKAGING = {"AppxBlockMap.xml", "[Content_Types].xml"}
+BUNDLE_MANIFEST = "AppxMetadata/AppxBundleManifest.xml"
 CAPABILITIES = ["runFullTrust", "unvirtualizedResources"]
 EXCLUDED = [
     r"$(KnownFolder:LocalAppData)\app.memlore",
@@ -32,6 +43,7 @@ EXCLUDED = [
 MAX_ENTRIES = 1000
 MAX_BYTES = 512 * 1024 * 1024  # one member, and all members of one zip together
 MAX_XML = 1024 * 1024
+END_FIELDS = ["disk number", "directory's disk", "entries on this disk", "entry count", "directory size", "directory offset"]
 
 APPX = "http://schemas.microsoft.com/appx/"
 # makeappx writes the Bundle root and its Identity and Package elements here.
@@ -67,6 +79,34 @@ def parts(version):
     return [int(n) for n in version.split(".")]
 
 
+def check_end_records(f, where):
+    """A zip can name two directories: zipfile reads the ZIP64 end record when
+    there is one, other readers the classic one. Both must lead to the same."""
+    size = f.seek(0, os.SEEK_END)
+    f.seek(max(0, size - 42))
+    tail = f.read()
+    if len(tail) < 22 or tail[-22:-18] != b"PK\x05\x06" or tail[-2:] != b"\0\0":
+        raise Invalid("%s: its last 22 bytes are not a zip end record without a comment" % where)
+    classic = struct.unpack("<4H2L", tail[-18:-2])
+    end, directory = size - 22, classic[4:]
+    if len(tail) == 42 and tail[:4] == b"PK\x06\x07":
+        end = struct.unpack("<Q", tail[8:16])[0]
+        f.seek(size - 98)
+        record = f.read(56)
+        # Some zipfile versions read the record at this fixed place, whatever
+        # the locator says, so the record may not carry extra data either.
+        if end != size - 98 or record[:12] != b"PK\x06\x06" + struct.pack("<Q", 44):
+            raise Invalid("%s: its ZIP64 end record is not the 56 bytes before its locator" % where)
+        zip64 = struct.unpack("<2L4Q", record[16:])
+        for name, short, long, unset in zip(END_FIELDS, classic, zip64, (0xFFFF,) * 4 + (0xFFFFFFFF,) * 2):
+            if short not in (long, unset):
+                raise Invalid("%s: its two end records disagree on the %s (%d and %d)" % (where, name, short, long))
+        classic, directory = zip64, zip64[4:]
+    if sum(directory) != end:
+        raise Invalid("%s: its directory does not end at its end record" % where)
+    return classic[3]
+
+
 def open_zip(data, where):
     """The zip and its {decoded name: ZipInfo}, once every entry is acceptable."""
     try:
@@ -74,6 +114,9 @@ def open_zip(data, where):
     except Exception as e:  # a damaged zip raises more than BadZipFile
         raise Invalid("%s: not a readable zip (%s)" % (where, e))
     infos = archive.infolist()
+    # zipfile walks the directory by its size, other readers by this count.
+    if check_end_records(archive.fp, where) != len(infos):
+        raise Invalid("%s: its end record does not count %d entries" % (where, len(infos)))
     if len(infos) > MAX_ENTRIES:
         raise Invalid("%s: %d entries, the limit is %d" % (where, len(infos), MAX_ENTRIES))
     if sum(i.file_size for i in infos) > MAX_BYTES:
@@ -91,6 +134,13 @@ def open_zip(data, where):
         if name.casefold() in seen:
             raise Invalid("%s: entry %r is there twice" % (where, name))
         seen.add(name.casefold())
+        # An Info-ZIP Unicode Path field gives an entry a second name. makeappx
+        # writes no extra field but the ZIP64 one.
+        extra = info.extra
+        if extra and (len(extra) < 4 or extra[:2] != b"\x01\0" or struct.unpack("<H", extra[2:4])[0] != len(extra) - 4):
+            raise Invalid("%s: entry %r has an extra field that is not one ZIP64 field" % (where, name))
+        if info.compress_type == zipfile.ZIP_STORED and info.compress_size != info.file_size:
+            raise Invalid("%s: stored entry %r has two sizes" % (where, name))
         entries[name] = info
     return archive, entries
 
@@ -106,6 +156,62 @@ def read(archive, entries, name, limit, where):
         return archive.read(info)
     except Exception as e:  # zlib, CRC, encrypted or unsupported member
         raise Invalid("%s: cannot read %s (%s)" % (where, name, e))
+
+
+def sha256(stream):
+    digest = hashlib.sha256()
+    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def read_stage(stage, arch):
+    """{name in the package: SHA-256} of the files staged for arch."""
+    folder, files = os.path.join(stage, arch), {}
+
+    def fail(error):  # os.walk skips what it cannot read unless told otherwise
+        raise error
+
+    try:
+        for parent, folders, names in os.walk(folder, onerror=fail):
+            for name in folders + names:
+                path = os.path.join(parent, name)
+                if os.path.islink(path):
+                    raise Invalid("the stage has a symlink: %s" % path)
+                if name in names:
+                    with open(path, "rb") as f:
+                        files[os.path.relpath(path, folder).replace(os.sep, "/")] = sha256(f)
+    except OSError as e:
+        raise Invalid("cannot read the stage: %s" % e)
+    if not files:
+        raise Invalid("the stage has no files in %s" % folder)
+    return files
+
+
+def check_contents(archive, entries, staged, where, errors):
+    # Names as they are in the zip, neither decoded nor case-folded.
+    held = {info.orig_filename: info for info in entries.values()}
+    for name in sorted(set(held) - set(staged) - PACKAGING):
+        errors.append("%s: holds %s, which was not staged" % (where, name))
+    for name in sorted(PACKAGING):
+        if name not in held:
+            errors.append("%s: does not hold %s" % (where, name))
+        else:
+            # Their content is makeappx's, but reading makes zipfile compare the
+            # entry's two headers and its CRC.
+            read(archive, entries, name, MAX_BYTES, where)
+    for name, want in sorted(staged.items()):
+        if name not in held:
+            errors.append("%s: does not hold %s, which was staged" % (where, name))
+            continue
+        try:
+            # open_zip limited file_size, and zipfile returns no more than that.
+            with archive.open(held[name]) as member:
+                got = sha256(member)
+        except Exception as e:  # zlib, CRC, encrypted or unsupported member
+            raise Invalid("%s: cannot read %s (%s)" % (where, name, e))
+        if got != want:
+            errors.append("%s: %s is not the staged file (SHA-256 %s, staged %s)" % (where, name, got, want))
 
 
 def data_offset(archive, info):
@@ -219,9 +325,11 @@ def check_manifest(root, entries, min_build, where, errors):
             errors.append("%s: no %s, which its manifest references" % (where, asset))
 
 
-def check_package(data, expected, min_build, where, errors):
+def check_package(data, expected, min_build, staged, where, errors):
     archive, entries = open_zip(io.BytesIO(data), where)
     check_unsigned(entries, where, errors)
+    if staged:
+        check_contents(archive, entries, staged, where, errors)
     root = read_xml(archive, entries, "AppxManifest.xml", where)
     if root.tag != FOUNDATION + "Package":
         raise Invalid("%s: AppxManifest.xml has the root %s" % (where, root.tag))
@@ -243,11 +351,11 @@ def check_package(data, expected, min_build, where, errors):
             errors.append("%s: %s has PE machine 0x%04x, which is not %s" % (where, EXE, machine, arch))
 
 
-def check_bundle(path, expected, min_build, errors):
+def check_bundle(path, expected, min_build, stage, errors):
     where = "bundle"
     archive, entries = open_zip(path, where)
     check_unsigned(entries, where, errors)
-    root = read_xml(archive, entries, "AppxMetadata/AppxBundleManifest.xml", where)
+    root = read_xml(archive, entries, BUNDLE_MANIFEST, where)
     if root.tag != BUNDLE + "Bundle":
         raise Invalid("%s: AppxBundleManifest.xml has the root %s" % (where, root.tag))
     identities = root.findall(BUNDLE + "Identity")
@@ -263,6 +371,14 @@ def check_bundle(path, expected, min_build, errors):
     held = sorted(n for n in entries if re.search(r"\.(msix|appx)(bundle)?$", n, re.IGNORECASE))
     if files != held:
         errors.append("%s: its manifest lists the packages %s, but it holds %s" % (where, files, held))
+    for name in sorted(i.orig_filename for i in entries.values()):
+        if name not in PACKAGING and name != BUNDLE_MANIFEST and name not in files:
+            errors.append("%s: holds %s, which is neither a listed package nor a packaging file" % (where, name))
+    for name in sorted(PACKAGING):
+        if name not in entries:
+            errors.append("%s: does not hold %s" % (where, name))
+        else:
+            read(archive, entries, name, MAX_BYTES, where)
     for package in listed:
         arch, name = package.get("Architecture"), str(package.get("FileName"))
         inside = "package " + name
@@ -283,7 +399,7 @@ def check_bundle(path, expected, min_build, errors):
                         "%s: %s of %s is %r in the bundle manifest, but %d in the zip"
                         % (where, attribute, name, package.get(attribute), actual)
                     )
-            check_package(data, {**expected, "ProcessorArchitecture": arch}, min_build, inside, errors)
+            check_package(data, {**expected, "ProcessorArchitecture": arch}, min_build, stage.get(arch), inside, errors)
         except Invalid as e:
             errors.append(str(e))
 
@@ -305,9 +421,10 @@ def main():
     parser.add_argument("bundle")
     for option in ("--identity-name", "--publisher", "--version", "--min-build-file"):
         parser.add_argument(option, required=True)
+    parser.add_argument("--expect-stage")
     args = parser.parse_args()
 
-    errors, min_build = [], None
+    errors, min_build, stage = [], None, {}
     if not args.identity_name or not args.publisher:
         errors.append("the expected identity name or publisher is empty")
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+\.0", args.version):
@@ -316,9 +433,16 @@ def main():
         min_build = read_min_build(args.min_build_file)
     except Invalid as e:
         errors.append(str(e))
+    if args.expect_stage is None:
+        print("note: the contents were not compared with a stage (--expect-stage)", file=sys.stderr)
+    else:
+        try:
+            stage = {arch: read_stage(args.expect_stage, arch) for arch in ARCHES}
+        except Invalid as e:
+            errors.append(str(e))
     expected = {"Name": args.identity_name, "Publisher": args.publisher, "Version": args.version}
     try:
-        check_bundle(args.bundle, expected, min_build, errors)
+        check_bundle(args.bundle, expected, min_build, stage, errors)
     except Invalid as e:
         errors.append(str(e))
     if errors:

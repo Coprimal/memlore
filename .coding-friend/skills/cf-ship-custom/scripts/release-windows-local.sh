@@ -281,11 +281,12 @@ check_origin() {
 $push"
 }
 
-# The feed is committed on `main`, never on a detached HEAD or inside a rebase.
+# A real run works on `main` (the append commits the feed there), never on a
+# detached HEAD or inside a rebase.
 check_on_main() {
   local branch name path
   branch="$(git -C "$ROOT" symbolic-ref --quiet --short HEAD || echo "a detached HEAD")"
-  [ "$branch" = main ] || die "$ROOT is on $branch: a real run commits the feed on main (git checkout main)"
+  [ "$branch" = main ] || die "$ROOT is on $branch: a real run needs main (git checkout main)"
   for name in rebase-merge rebase-apply; do
     path="$(git -C "$ROOT" rev-parse --path-format=absolute --git-path "$name")" || die "git rev-parse failed in $ROOT"
     [ ! -e "$path" ] || die "a rebase is in progress in $ROOT: finish or abort it first"
@@ -312,8 +313,9 @@ check_clean_tree() {
 $changed"
 }
 
-# The checkout can take the feed commit. Run before the long build, right before
-# the first upload, and right before the commit.
+# The checkout is the published main, so it can take the feed commit. Run before
+# the long build (--store too), right before the first upload, and right before the
+# commit.
 check_checkout() {
   check_origin
   check_on_main
@@ -894,12 +896,13 @@ store_identity() {
   identity=("${values[@]:0:3}")
 }
 
-# Exclusive and local: main() calls it before the arming check and returns, so
-# none of the guards, uploads, commits or pushes of the append can run.
+# Exclusive: main() calls it before the arming check and returns, so none of the
+# uploads, commits or pushes of the append can run. Of its guards, a real run takes
+# only guard_tag, which reads origin and never the release.
 run_store() {
   # Name, publisher and publisher display name.
   local identity=("MemloreDevStore" "CN=Memlore Dev Store" "Memlore Dev Store")
-  local min_file="$MSIX_DIR/min-windows-build.txt" bundle
+  local min_file="$MSIX_DIR/min-windows-build.txt" bundle head valid=1
   require_tools git jq pnpm python3 caffeinate ditto
   if [ "$dry_run" = 1 ]; then
     resolve_dry_run_ref
@@ -911,18 +914,20 @@ run_store() {
     [[ "$version" != 0.* ]] ||
       die "the Microsoft Store refuses a package version that starts with 0, so $version.0 cannot be submitted: the owner decides the Store version first (plan README, \"STOP 3\"); nothing was built"
     require_tools gh
-    store_identity
     sha="$(git -C "$ROOT" rev-parse -q --verify "refs/tags/$tag^{commit}")" || die "tag $tag does not exist locally"
     [ "$(version_at "$sha")" = "$version" ] || die "tauri.conf.json at $sha does not have version $version"
     git -C "$ROOT" cat-file -e "$sha:scripts/windows/msix/AppxManifest.xml.in" 2>/dev/null ||
       die "$tag does not contain the Store support (no scripts/windows/msix/AppxManifest.xml.in): Phases 12 and 13 of the Windows plan must be in it; nothing was built"
-    check_origin
-    check_tag_on_origin
-    # The manifest template and vm.sh are the ones of this checkout.
-    check_clean_tree
   fi
   [ -f "$min_file" ] || die "no minimum Windows build file at $min_file; nothing was built"
   [ -n "${MEMLORE_WIN_VM:-}" ] || die "MEMLORE_WIN_VM is not set: makeappx runs in the Windows VM; nothing was built"
+  if [ "$dry_run" = 0 ]; then
+    # The manifest template, its assets, the minimum build, the validator and vm.sh
+    # come from this checkout: it must be the published main, with the tag on it.
+    guard_tag
+    head="$(git -C "$ROOT" rev-parse HEAD)"
+    store_identity
+  fi
   set_work_dir
   # Before the two long builds. `disk` only reads: the VM check, then its free space.
   bash "$ROOT/scripts/windows/vm.sh" disk || die "the Windows VM cannot be used now (see above); nothing was built"
@@ -937,6 +942,10 @@ run_store() {
   build_installers
 
   step "Store: pack"
+  if [ "$dry_run" = 0 ]; then
+    check_clean_tree
+    [ "$(git -C "$ROOT" rev-parse HEAD)" = "$head" ] || die "HEAD of $ROOT moved during the build: run --store again"
+  fi
   MEMLORE_WIN_OUT="$dir/build" caffeinate -i bash "$ROOT/scripts/windows/vm.sh" msix \
     --arm64 "$dir/build/build-release-arm64/memlore.exe" --x64 "$dir/build/build-release-x64/memlore.exe" \
     --version "$version.0" --identity-name "${identity[0]}" --publisher "${identity[1]}" \
@@ -945,11 +954,16 @@ run_store() {
   mv "$dir/build/msix/$(basename "$bundle")" "$bundle" || die "vm.sh left no $(basename "$bundle")"
 
   step "Store: validate"
-  if ! python3 -I -B "$MSIX_DIR/validate-bundle.py" "$bundle" --identity-name "${identity[0]}" \
-    --publisher "${identity[1]}" --version "$version.0" --min-build-file "$min_file"; then
-    mv "$bundle" "$bundle.refused"
+  # The packages were made in the VM: they must hold what this Mac staged.
+  python3 -I -B "$MSIX_DIR/validate-bundle.py" "$bundle" --identity-name "${identity[0]}" \
+    --publisher "${identity[1]}" --version "$version.0" --min-build-file "$min_file" \
+    --expect-stage "$dir/build/msix/stage" || valid=0
+  if [ "$valid" = 0 ]; then
+    mv "$bundle" "$bundle.refused" || die "the Store bundle is not valid and could not be renamed: do not use $bundle"
+    rm -rf "$dir/build/msix"
     die "the Store bundle is not valid; it is kept as $bundle.refused"
   fi
+  rm -rf "$dir/build/msix"
   if [ "$dry_run" = 0 ]; then
     # Partner Center's upload format: a zip that holds the bundle.
     ditto -c -k --norsrc --noextattr "$bundle" "${bundle%.msixbundle}.msixupload" || die "could not write the .msixupload"
