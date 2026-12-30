@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { dmgUrl, isValidVersion, versionFromFeed, versionFromLatestJson } from './releases'
+import { dmgUrl, isValidVersion, versionFromFeed, windowsExeUrl } from './releases'
 
 describe('dmgUrl', () => {
   it('composes the published .dmg asset URL', () => {
@@ -12,6 +12,19 @@ describe('dmgUrl', () => {
     expect(dmgUrl('0.2.0-rc.1')).toBe(
       'https://github.com/Coprimal/memlore/releases/download/v0.2.0-rc.1/Memlore_0.2.0-rc.1_universal.dmg',
     )
+  })
+})
+
+// The same names as FEED_KEYS.windows in scripts/update-feed.ts.
+describe('windowsExeUrl', () => {
+  it.each(['x64', 'arm64'] as const)('composes the published %s setup.exe URL', (arch) => {
+    expect(windowsExeUrl('1.2.3', arch)).toBe(
+      `https://github.com/Coprimal/memlore/releases/download/v1.2.3/Memlore_1.2.3_${arch}-setup.exe`,
+    )
+  })
+
+  it('refuses a hostile version', () => {
+    expect(windowsExeUrl('1.0.0/../../evil?x=', 'x64')).toBeNull()
   })
 })
 
@@ -35,17 +48,15 @@ describe('isValidVersion', () => {
   })
 })
 
-describe('versionFromLatestJson', () => {
+describe('versionFromFeed', () => {
   it('returns the version when it is well-formed', () => {
-    expect(versionFromLatestJson({ version: '0.1.0' })).toBe('0.1.0')
+    expect(versionFromFeed({ version: '0.1.0' })).toBe('0.1.0')
   })
 
   it.each([[{}], [{ version: 'nope' }], [null], ['string']])('returns null for %j', (json) => {
-    expect(versionFromLatestJson(json)).toBeNull()
+    expect(versionFromFeed(json)).toBeNull()
   })
-})
 
-describe('versionFromFeed', () => {
   it('never lets a malformed feed version reach a URL', () => {
     const hostile = { version: '1.0.0/../../evil?x=' }
     expect(versionFromFeed(hostile)).toBeNull()

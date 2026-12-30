@@ -2,22 +2,25 @@
 
 This is a **version bump + changelog + tag** operation for Memlore. Run these steps BEFORE the standard cf-ship workflow.
 
-**Args**: `--mac|--web|--all [patch|minor|major]`
+**Args**: `--mac|--web|--all [patch|minor|major]`, or `--windows vX.Y.Z`
 
 ### Step B0: Choose the platform
 
 Memlore ships **two platforms**, each with its own version, tags and pipeline:
 
-| Flag    | Platform                          | Version file                | Tag              | Built and published on this Mac by                                       |
-| ------- | --------------------------------- | --------------------------- | ---------------- | ------------------------------------------------------------------------ |
-| `--mac` | desktop app (macOS)               | `src-tauri/tauri.conf.json` | `v<version>`     | `release-mac-local.sh`: signed + notarized `.dmg`, GitHub Release        |
-| `--web` | web companion (`web.memlore.app`) | `web/version.json`          | `web-v<version>` | `deploy-web-local.sh`: Cloudflare Pages production (+ Worker if changed) |
+| Flag               | Platform                                                   | Version file                   | Tag                   | Built and published on this Mac by                                                      |
+| ------------------ | ---------------------------------------------------------- | ------------------------------ | --------------------- | --------------------------------------------------------------------------------------- |
+| `--mac`            | desktop app (macOS)                                        | `src-tauri/tauri.conf.json`    | `v<version>`          | `release-mac-local.sh`: signed + notarized `.dmg`, GitHub Release                       |
+| `--web`            | web companion (`web.memlore.app`)                          | `web/version.json`             | `web-v<version>`      | `deploy-web-local.sh`: Cloudflare Pages production (+ Worker if changed)                |
+| `--windows vX.Y.Z` | Windows installers appended to a published desktop release | none: the version is the tag's | the existing `vX.Y.Z` | `release-windows-local.sh`: 2 `setup.exe` + 2 `.sig`, then the Windows feed (Step B8.2) |
 
 Every release is built and published on this Mac. Pushing a tag triggers **no** workflow, and this skill never dispatches one. `.github/workflows/release.yml` and `deploy-web.yml` are still in the repo but are not part of `/cf-ship`.
 
 - **No platform flag → ASK.** If the user ran `/cf-ship` without `--mac`, `--web` or `--all`, ask them which one (offer `--mac`, `--web`, `--all`) before running anything. Never guess. This is the only question this skill asks.
 - **`--mac` or `--web` → that platform only.** Steps B1–B9 run for it alone. Never bump, tag, changelog or deploy the other platform.
 - **`--all` → every platform that has changes.** Run Step B1 for `--mac` and for `--web` (each its own `bump-info.sh` call). A platform whose report says `HAS APP CHANGES: no` (or whose state is a stop condition) is skipped and reported; the others go through B2–B9 **independently**: their own level, version, changelog sections, commit and tag. A level given with `--all` applies to every shipped platform.
+- **`--windows vX.Y.Z` → append Windows to the already-published `vX.Y.Z`, nothing else.** It is also the command that resumes a failed append. It takes no level and combines with no other flag. Skip B1 to B8: no bump, changelog, commit of your own, or tag. Run Step B8.2, then B9, and skip the standard cf-ship workflow.
+- **`--mac` and `--all` do NOT append Windows yet.** That starts with Windows plan Task 11.4, after the first Windows release (Step B8.2, "From Task 11.4 on").
 - **`--cloud` no longer exists** (removed 2026-12-05: GitHub Actions builds were too slow). If the user passes it, say it was removed and stop before Step B1. Never dispatch a GitHub Actions workflow, not even when the local path fails.
 
 Everything below says "the platform" — for `--all`, do it once per shipped platform.
@@ -271,6 +274,7 @@ Only for a mac release, and only after Step B7's macOS publish passed. Run each 
 - Every OS append runs locally on this Mac. Linux: `release-linux.sh`, which builds in the OrbStack machines `memlore-arm64` / `memlore-amd64` through `scripts/linux/linux.sh`. Windows: per the Windows plan.
 - An OS append never has a GitHub Actions variant, and this skill never dispatches a workflow. `/cf-ship` has no `--cloud` since 2026-12-05; never reintroduce it for an OS append.
 - The append uploads that OS's bundles into the published `v<version>` with `gh release upload` (never `--clobber` on a live asset, never a per-OS tag), then commits and pushes to `main` `website/updates/<os>-latest.json` written and validated by `scripts/update-feed.ts` (the website deploy only rebuilds on a push, so an unpushed feed never reaches users).
+- Windows: `release-windows-local.sh`, in its own Step B8.2. Until Windows plan Task 11.4 it runs only for `--windows vX.Y.Z`.
 - Step B8 still verifies only the macOS assets (`.dmg`, `.app.tar.gz`, its `.sig`, `latest.json`); an appended OS's bundles on the same release are not a B8 failure.
 - A failure here never touches macOS: its `latest.json` keeps exactly the `darwin-*` keys and is never rewritten. Report the failed OS; it stays on its previous feed.
 
@@ -328,6 +332,31 @@ codesign -d --entitlements - "<mounted>/Memlore.app" | grep -c keychain-access-g
 
 Then the Homebrew cask (mac): `gh api repos/Coprimal/homebrew-tap/contents/Casks/memlore.rb --jq .content | base64 -D | grep -qF 'version "<version>"'` succeeds. If it fails and the cask-only recovery did not already rerun it, run `GH_REPO=Coprimal/memlore scripts/publish-cask.sh <version>` once and check again. A cask that still fails does not fail B8 (the release is out): report it in B9 as `Homebrew: not updated: <reason>`.
 
+### Step B8.2: Windows append (`--windows vX.Y.Z`)
+
+Only for `--windows`. macOS `vX.Y.Z` must already be published and verified (Step B8). The script commits the feed, so `HEAD` must be `main` at `origin/main` with a clean tree: run `git checkout main` first when a build left `HEAD` on a tag. Never run it in parallel with another OS append.
+
+```bash
+bash .coding-friend/skills/cf-ship-custom/scripts/release-windows-local.sh vX.Y.Z            # first run
+bash .coding-friend/skills/cf-ship-custom/scripts/release-windows-local.sh vX.Y.Z --resume   # the installers are already signed
+```
+
+- **Not armed yet:** until the first Windows release the script stops with `not armed: STOP 1 not approved`, before the tag check, any GitHub call and any build. That is the owner's gate (Windows plan Task 11.1). Report it; never write the approval line yourself.
+- It cross-builds x64 and arm64 from the tag on this Mac (`scripts/windows/vm.sh build-release --ref`), signs there (the minisign key never leaves it), uploads 2 `setup.exe` and 2 `.sig`, downloads them back and compares, adds the SmartScreen note to the release body, then commits and pushes `website/updates/windows-latest.json` and waits until the live feed serves it. Run it in the background and wait for it to exit.
+- It is local only, no cloud variant. It refuses `MEMLORE_UPDATE_ENDPOINT_TEST` and any extra `--config`.
+- **A failure** never touches macOS: `latest.json` is only read. Report the script's message and its work dir (`/Volumes/Thi2TB/cargo-target/memlore-release/windows/vX.Y.Z/`), fix the cause, then run `/cf-ship --windows vX.Y.Z` again. Start without `--resume`; when the script answers "already built and signed", add `--resume`: it never builds or signs, and uploads only what is missing. When it prints a `git push` command, run exactly that one, never a plain `git push`. Details: `.github/release-setup.md`, "Windows append".
+
+Then check what was published:
+
+```bash
+gh release view vX.Y.Z --json assets --jq '.assets[].name' | grep -c -- '-setup\.exe'    # 4: 2 setup.exe + 2 .sig
+curl -fsSL https://memlore.app/updates/windows/latest.json | jq -r .version             # X.Y.Z
+gh release download vX.Y.Z -p latest.json -O - | jq '.platforms | keys'                 # still exactly the 6 darwin-* keys
+gh release view --json tagName --jq .tagName                                            # still the desktop v* tag
+```
+
+**From Task 11.4 on (not active now).** `--mac` and `--all` run this step by themselves once every platform of the run has published, B8 has passed and the skill is back on `git checkout main`. It does not block them: a Windows failure leaves the macOS release shipped, and B9 prints `/cf-ship --windows vX.Y.Z` as the way to resume. `--no-windows` opts out. Until Task 11.4 changes this step, `--no-windows` does nothing.
+
 ### Step B8.5: Sweep this Mac's stale builds (mac)
 
 Only when mac shipped (`--mac`, or `--all` with mac among the shipped platforms), once, after B8 passed for every shipped platform. The script refuses unless `v<version>` is published and GitHub's latest release; it never looks at a `web-v*` release. It deletes leftover `$TMPDIR/memlore-release.*` work folders (from dry runs or failed runs; a successful publish already deletes its own) and runs `cargo sweep --time 7` on the SSD target dir (Cargo builds unused for 7 days), printing "skipped" when the SSD is not mounted. The bundles in the target dir, `web/dist` and the installed app stay. Report the before → after it printed.
@@ -348,6 +377,7 @@ Released:
   web  Memlore Web <version> → tag web-v<version> pushed → deploy-web-local.sh → web.memlore.app
        Worker: redeployed         (or: unchanged, not deployed)
        Release: https://github.com/Coprimal/memlore/releases/tag/web-v<version>   (or: skipped, with the reason)
+  windows  setup.exe (x64, arm64) appended to vX.Y.Z, feed live   (or: failed: <message>, work dir <path>, resume with /cf-ship --windows vX.Y.Z; `--windows` only)
   This Mac  Cargo target dir <before> → <after> (cargo sweep --time 7)   (or: SSD not mounted, skipped; mac only)
 ```
 

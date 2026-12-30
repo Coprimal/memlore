@@ -734,7 +734,10 @@ if [ -n "$ref" ]; then
   echo "==> git archive $ref ($commit) into $REF_BASE/src"
   rm -rf "$REF_BASE/src"
   mkdir -p "$REF_BASE/src" "$REF_BASE/target"
-  git -C "$root" archive --format=tar "$commit" | tar -x -C "$REF_BASE/src"
+  # -m: files get the time of now, not the commit's. The target dir is shared by
+  # every --ref build, and cargo keeps a workspace crate of another commit when
+  # the sources are older than its last build.
+  git -C "$root" archive --format=tar "$commit" | tar -x -m -C "$REF_BASE/src"
   mkdir -p "$REF_BASE/src/.cargo"
   printf '[build]\ntarget-dir = "%s"\n' "$REF_BASE/target" >"$REF_BASE/src/.cargo/config.toml"
   src_root="$REF_BASE/src"

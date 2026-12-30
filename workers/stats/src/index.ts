@@ -1,4 +1,12 @@
-import { FALLBACK_URL, LATEST_JSON_URL, REPO, dmgUrl, versionFromLatestJson } from './releases'
+import {
+  FALLBACK_URL,
+  LATEST_JSON_URL,
+  REPO,
+  dmgUrl,
+  feedUrl,
+  versionFromFeed,
+  windowsExeUrl,
+} from './releases'
 import { renderStats } from './stats'
 
 export interface Env {
@@ -27,10 +35,10 @@ function redirect(location: string): Response {
   })
 }
 
-/** Resolves the current version, or null so the caller can fall back. */
-async function resolveVersion(): Promise<string | null> {
+/** Resolves the current version of an update feed, or null so the caller can fall back. */
+async function resolveVersion(feed: string): Promise<string | null> {
   try {
-    const res = await fetch(LATEST_JSON_URL, {
+    const res = await fetch(feed, {
       cf: { cacheEverything: true, cacheTtl: 300 },
       // A hung CDN connection is the one "GitHub down" mode that neither the
       // try/catch nor the !res.ok check covers: without this, /mac blocks here
@@ -39,7 +47,7 @@ async function resolveVersion(): Promise<string | null> {
       signal: AbortSignal.timeout(2000),
     })
     if (!res.ok) return null
-    return versionFromLatestJson(await res.json())
+    return versionFromFeed(await res.json())
   } catch {
     return null
   }
@@ -53,7 +61,7 @@ async function resolveVersion(): Promise<string | null> {
  *
  * `async` + a try/catch around the whole body, not a trailing `.catch()`: a
  * synchronous throw (a missing D1 binding makes `env.DB.prepare` throw while
- * `ctx.waitUntil(...)`'s argument is being evaluated) would escape `handleMac`
+ * `ctx.waitUntil(...)`'s argument is being evaluated) would escape the handler
  * and turn the redirect into a 500.
  */
 export async function logDownload(
@@ -96,22 +104,30 @@ export function authorized(request: Request, url: URL, env: Env): boolean {
   return crypto.subtle.timingSafeEqual(a, b)
 }
 
-async function handleMac(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-  const version = await resolveVersion()
+async function handleDownload(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  feed: string,
+  assetUrl: (version: string) => string | null,
+  platform: string,
+): Promise<Response> {
+  const version = await resolveVersion(feed)
+  const location = (version && assetUrl(version)) || FALLBACK_URL
   // A HEAD request is a link checker, a preflight or a bot — not someone
   // downloading the app. It gets the same redirect (HTTP requires HEAD wherever
   // GET is supported) but is deliberately not counted, so probes cannot inflate
   // the numbers this Worker exists to report.
   if (request.method === 'HEAD') {
-    return redirect(version ? dmgUrl(version) : FALLBACK_URL)
+    return redirect(location)
   }
   // Country only, straight off Cloudflare's edge metadata. Nothing else on
   // `request.cf` is read, and the IP is never touched.
   const cfCountry: unknown = request.cf?.country
   const country = typeof cfCountry === 'string' ? cfCountry : 'XX'
   // waitUntil: the insert must never delay the redirect.
-  ctx.waitUntil(logDownload(env, version ?? 'unknown', country))
-  return redirect(version ? dmgUrl(version) : FALLBACK_URL)
+  ctx.waitUntil(logDownload(env, version ?? 'unknown', country, platform))
+  return redirect(location)
 }
 
 interface GhAsset {
@@ -124,6 +140,22 @@ interface GhRelease {
   assets?: unknown
 }
 
+function handleWindows(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  arch: 'x64' | 'arm64',
+): Promise<Response> {
+  return handleDownload(
+    request,
+    env,
+    ctx,
+    feedUrl('windows'),
+    (version) => windowsExeUrl(version, arch),
+    'windows',
+  )
+}
+
 export default {
   async fetch(request, env, ctx) {
     if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -133,9 +165,13 @@ export default {
     const url = new URL(request.url)
     switch (url.pathname) {
       case '/mac':
-        return handleMac(request, env, ctx)
+        return handleDownload(request, env, ctx, LATEST_JSON_URL, dmgUrl, 'mac')
       case '/':
         return redirect('https://memlore.app')
+      case '/windows':
+        return handleWindows(request, env, ctx, 'x64')
+      case '/windows/arm64':
+        return handleWindows(request, env, ctx, 'arm64')
       case '/stats':
         // 404, not 401: a wrong key must not confirm the path exists.
         return authorized(request, url, env) ? renderStats(env.DB) : text('Not found', 404)

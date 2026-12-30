@@ -182,3 +182,67 @@ describe('default export — HEAD is answered but not counted', () => {
     expect(res.status).toBe(405)
   })
 })
+
+describe('Windows download routes', () => {
+  const RELEASE = 'https://github.com/Coprimal/memlore/releases/download/v1.2.3'
+  const ROUTES = [
+    ['/windows', 'Memlore_1.2.3_x64-setup.exe'],
+    ['/windows/arm64', 'Memlore_1.2.3_arm64-setup.exe'],
+  ]
+
+  async function get(path: string, feed: () => Promise<Response>, method = 'GET') {
+    const fetched: string[] = []
+    const bound: unknown[][] = []
+    const waited: Promise<unknown>[] = []
+    vi.stubGlobal('fetch', (url: string) => {
+      fetched.push(url)
+      return feed()
+    })
+    const db = {
+      prepare: () => ({
+        bind: (...args: unknown[]) => {
+          bound.push(args)
+          return { run: async () => ({}) }
+        },
+      }),
+    }
+    const res = await worker.fetch(
+      new Request(`https://dl.memlore.app${path}`, { method }),
+      { DB: db as unknown as D1Database },
+      { waitUntil: (p: Promise<unknown>) => waited.push(p) } as unknown as ExecutionContext,
+    )
+    await Promise.all(waited)
+    return { res, fetched, platforms: bound.map((args) => args.at(-1)) }
+  }
+
+  const feedOf = (version: string) => () =>
+    Promise.resolve(new Response(JSON.stringify({ version })))
+
+  it.each(ROUTES)('%s redirects to %s and counts windows', async (path, asset) => {
+    const { res, fetched, platforms } = await get(path, feedOf('1.2.3'))
+    expect(res.status).toBe(302)
+    expect(res.headers.get('location')).toBe(`${RELEASE}/${asset}`)
+    expect(fetched).toEqual(['https://memlore.app/updates/windows/latest.json'])
+    expect(platforms).toEqual(['windows'])
+
+    const head = await get(path, feedOf('1.2.3'), 'HEAD')
+    expect(head.res.headers.get('location')).toBe(`${RELEASE}/${asset}`)
+    expect(head.platforms).toEqual([])
+  })
+
+  it.each<[string, () => Promise<Response>]>([
+    ['an unreachable feed', () => Promise.reject(new Error('offline'))],
+    ['a missing feed', () => Promise.resolve(new Response('Not found', { status: 404 }))],
+    ['a feed that is not JSON', () => Promise.resolve(new Response('<html>'))],
+    ['a hostile feed version', feedOf('1.0.0/../../evil?x=')],
+  ])('falls back to the releases page on %s', async (_name, feed) => {
+    for (const [path] of ROUTES) {
+      const { res, platforms } = await get(path, feed)
+      expect(res.status).toBe(302)
+      expect(res.headers.get('location')).toBe(
+        'https://github.com/Coprimal/memlore/releases/latest',
+      )
+      expect(platforms).toEqual(['windows'])
+    }
+  })
+})

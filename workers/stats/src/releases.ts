@@ -24,10 +24,6 @@ export function dmgUrl(version: string): string {
   return `${RELEASES_URL}/download/v${version}/Memlore_${version}_universal.dmg`
 }
 
-export function versionFromLatestJson(json: unknown): string | null {
-  return versionFromFeed(json)
-}
-
 /** The desktop OSes whose update feed is served from memlore.app, not GitHub. */
 export type FeedOs = 'linux' | 'windows'
 
@@ -44,4 +40,13 @@ export function feedUrl(os: FeedOs): string {
 export function versionFromFeed(json: unknown): string | null {
   const version = (json as { version?: unknown } | null)?.version
   return isValidVersion(version) ? version : null
+}
+
+/**
+ * The download URL of a Windows installer, or null when `version` is not safe to
+ * put in a URL. The names equal `FEED_KEYS.windows` in `scripts/update-feed.ts`.
+ */
+export function windowsExeUrl(version: unknown, arch: 'x64' | 'arm64'): string | null {
+  if (!isValidVersion(version)) return null
+  return `${RELEASES_URL}/download/v${version}/Memlore_${version}_${arch}-setup.exe`
 }
