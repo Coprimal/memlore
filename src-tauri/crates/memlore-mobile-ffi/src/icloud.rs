@@ -49,13 +49,26 @@ pub enum FolderPrepareFfi {
     Unreadable,
 }
 
+/// What [`FolderAccess::prepare_file`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FileReadyFfi {
+    /// The whole file is at `dest_path`.
+    Ready,
+    /// The file does not exist in the folder.
+    Missing,
+    /// Anything else: the deadline passed, a `forget`, no open scope, an
+    /// I/O error. It may work later.
+    NotReady,
+}
+
 /// The picked iCloud Drive folder, implemented in Swift. Called on an FFI
 /// caller's thread or a blocking runtime thread, never under the DB lock;
 /// an implementation must not call back into the engine. Infallible: a
 /// Swift failure is `Gone`, except a folder iCloud could not list
 /// (`Unreadable`). `forget` wins: `prepare`, `prepare_connect`
 /// and `forget` are serialized, and a `prepare` that finishes after a
-/// `forget` keeps no bookmark and no open scope.
+/// `forget` keeps no bookmark and no open scope. `prepare_file` is not
+/// serialized with them; a `forget` cancels it.
 ///
 /// A pick only stages a folder (in memory, never the live bookmark nor
 /// the open scope). `prepare_connect` promotes a staged pick; only
@@ -75,6 +88,17 @@ pub trait FolderAccess: Send + Sync {
     fn prepare_connect(&self) -> FolderPrepareFfi;
     /// Drop the bookmark and close its scope.
     fn forget(&self);
+    /// Copy the file at the absolute `path` in the folder to `dest_path`
+    /// (local, its directory must exist), downloading it first when iCloud
+    /// has not. `Ready` only when the whole file is at `dest_path`; `Missing`
+    /// when it does not exist in the folder; `NotReady` for everything else.
+    /// A file already at `dest_path` is removed first, and nothing is there
+    /// unless the answer is `Ready`. Blocks, but returns by `timeout_ms`.
+    /// Needs the scope a `prepare` opened, and never waits for a running
+    /// `prepare` (Swift reads outside `ICloudFolder.queue`). The engine never
+    /// reads `path` itself: a plain read of a file iOS evicted can block for
+    /// good.
+    fn prepare_file(&self, path: String, dest_path: String, timeout_ms: u32) -> FileReadyFfi;
 }
 
 #[uniffi::export]
@@ -290,10 +314,11 @@ pub(crate) fn folder_name(root: &Path) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use std::collections::VecDeque;
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{mpsc, Arc, Mutex};
 
     use memlore_engine::db;
 
@@ -304,27 +329,36 @@ mod tests {
     use crate::{MemloreEngine, MemloreError};
 
     /// A [`FolderAccess`] that answers what the test set and counts calls.
-    struct FolderStub {
+    pub(crate) struct FolderStub {
         prepares: AtomicUsize,
         prepare_connects: AtomicUsize,
         forgets: AtomicUsize,
         next: Mutex<FolderPrepareFfi>,
         /// A staged pick: `prepare_connect` promotes it into `next`.
         connect_next: Mutex<Option<FolderPrepareFfi>>,
+        prepare_files: AtomicUsize,
+        /// The answers of the next `prepare_file` calls, in order; without
+        /// one (or with `Ready`) the file is copied.
+        file_answers: Mutex<VecDeque<FileReadyFfi>>,
+        /// Set by [`Self::hold_next_copy`].
+        copy_hold: Mutex<Option<mpsc::Receiver<()>>>,
     }
 
     impl FolderStub {
-        fn new() -> Arc<Self> {
+        pub(crate) fn new() -> Arc<Self> {
             Arc::new(Self {
                 prepares: AtomicUsize::new(0),
                 prepare_connects: AtomicUsize::new(0),
                 forgets: AtomicUsize::new(0),
                 next: Mutex::new(FolderPrepareFfi::Gone),
                 connect_next: Mutex::new(None),
+                prepare_files: AtomicUsize::new(0),
+                file_answers: Mutex::default(),
+                copy_hold: Mutex::default(),
             })
         }
 
-        fn answer(&self, answer: FolderPrepareFfi) {
+        pub(crate) fn answer(&self, answer: FolderPrepareFfi) {
             *self.next.lock().unwrap() = answer;
         }
 
@@ -336,12 +370,29 @@ mod tests {
             self.forgets.load(Ordering::SeqCst)
         }
 
-        fn prepares(&self) -> usize {
+        pub(crate) fn prepares(&self) -> usize {
             self.prepares.load(Ordering::SeqCst)
         }
 
         fn prepare_connects(&self) -> usize {
             self.prepare_connects.load(Ordering::SeqCst)
+        }
+
+        /// Stage the answers of the next `prepare_file` calls.
+        pub(crate) fn answer_files(&self, answers: &[FileReadyFfi]) {
+            self.file_answers.lock().unwrap().extend(answers);
+        }
+
+        pub(crate) fn prepare_files(&self) -> usize {
+            self.prepare_files.load(Ordering::SeqCst)
+        }
+
+        /// The next copy of a `prepare_file` waits until the sender is used
+        /// or dropped, as a slow iCloud download would.
+        pub(crate) fn hold_next_copy(&self) -> mpsc::Sender<()> {
+            let (release, held) = mpsc::channel();
+            *self.copy_hold.lock().unwrap() = Some(held);
+            release
         }
     }
 
@@ -364,9 +415,29 @@ mod tests {
         fn forget(&self) {
             self.forgets.fetch_add(1, Ordering::SeqCst);
         }
+
+        fn prepare_file(&self, path: String, dest_path: String, _timeout_ms: u32) -> FileReadyFfi {
+            self.prepare_files.fetch_add(1, Ordering::SeqCst);
+            let _ = std::fs::remove_file(&dest_path);
+            match self.file_answers.lock().unwrap().pop_front() {
+                Some(FileReadyFfi::Ready) | None => {}
+                Some(staged) => return staged,
+            }
+            let hold = self.copy_hold.lock().unwrap().take();
+            if let Some(held) = hold {
+                let _ = held.recv();
+            }
+            if !Path::new(&path).exists() {
+                return FileReadyFfi::Missing;
+            }
+            match std::fs::copy(path, dest_path) {
+                Ok(_) => FileReadyFfi::Ready,
+                Err(_) => FileReadyFfi::NotReady,
+            }
+        }
     }
 
-    fn ready(path: &Path) -> FolderPrepareFfi {
+    pub(crate) fn ready(path: &Path) -> FolderPrepareFfi {
         FolderPrepareFfi::Ready {
             root_path: path.to_string_lossy().into_owned(),
         }
@@ -374,7 +445,7 @@ mod tests {
 
     /// A created (unlocked) phone vault in `dir` with a [`FolderStub`]
     /// registered after the setup, so the registration forgets nothing.
-    fn phone_at(dir: &Path) -> (Arc<MemloreEngine>, Arc<FolderStub>) {
+    pub(crate) fn phone_at(dir: &Path) -> (Arc<MemloreEngine>, Arc<FolderStub>) {
         let phone = engine_at(dir, Arc::default());
         phone.create_vault("password12".to_string()).unwrap();
         let access = FolderStub::new();

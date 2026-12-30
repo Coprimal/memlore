@@ -15,6 +15,9 @@ import Link from '@tiptap/extension-link'
 import { Mathematics } from '@tiptap/extension-mathematics'
 import { createLowlight, common } from 'lowlight'
 
+// With its extension: scripts/gen-mobile-editor-fixture.ts runs this file in plain Node.
+import { mediaNodeView, type MediaHost } from './mediaNodeView.ts'
+
 /**
  * The mobile editor's content schema. It must stay IDENTICAL to the desktop
  * one (`buildSharedExtensions` in src/components/editor/sharedExtensions.ts
@@ -29,7 +32,8 @@ import { createLowlight, common } from 'lowlight'
  *
  * Only the schema is mirrored here, in the desktop order (the first node of a
  * group is its default type). Desktop NodeViews, commands and plugin-only
- * extensions (MathInputRules, Find, SlashMenu, …) add no schema.
+ * extensions (MathInputRules, Find, SlashMenu, …) add no schema. The mobile
+ * media node views (mediaNodeView.ts) add none either.
  */
 
 const lowlight = createLowlight(common)
@@ -224,8 +228,12 @@ const Mention = Node.create({
   },
 })
 
-/** Same order and options as desktop `buildSharedExtensions({ mathExtensions })`. */
-export function buildMobileExtensions(): Extensions {
+/**
+ * Same order and options as desktop `buildSharedExtensions({ mathExtensions })`.
+ * `media` only decides how media nodes are drawn; without it they are placeholders.
+ */
+export function buildMobileExtensions(media: MediaHost = {}): Extensions {
+  const addNodeView = () => mediaNodeView(media)
   return [
     StarterKit.configure({
       undoRedo: false,
@@ -246,9 +254,9 @@ export function buildMobileExtensions(): Extensions {
     TableCell,
     TableHeader,
     CodeBlockLowlight.configure({ lowlight }),
-    MediaImage,
-    MediaVideo,
-    MediaAudio,
+    MediaImage.extend({ addNodeView }),
+    MediaVideo.extend({ addNodeView }),
+    MediaAudio.extend({ addNodeView }),
     // Unconditional, as on desktop: a schema without `mention` (or math)
     // strips those nodes from the Yjs document for good.
     Mention,

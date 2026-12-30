@@ -877,6 +877,7 @@ pub fn run() {
             // Export (E1/E2)
             commands::export::export_data,
             commands::export::reveal_last_export,
+            commands::export::list_markdown_export_entries,
             commands::export::write_markdown_zip,
             // Import (E3)
             commands::import::import_data,
@@ -1078,6 +1079,14 @@ pub fn run() {
             // uninstall cleanup".
             if let tauri::RunEvent::ExitRequested { .. } = event {
                 on_exit_requested(app);
+            }
+            // `Exit`, not `ExitRequested`: the Dock's Quit on macOS emits only `Exit`.
+            if let tauri::RunEvent::Exit = event {
+                if let Some(queue) =
+                    app.try_state::<std::sync::Arc<commands::compression::CompressionQueue>>()
+                {
+                    queue.stop();
+                }
             }
             // `Exit`, not `ExitRequested`: the Dock's Quit on macOS emits only `Exit`.
             if let tauri::RunEvent::Exit = event {

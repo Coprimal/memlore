@@ -27,6 +27,12 @@ export type StartupMode = 'first_launch' | 'password_locked' | 'boot_file_corrup
  * ERR_CANCELLED: the user closed the folder picker; nothing changed.
  * ERR_NOT_ICLOUD_FOLDER: the picked folder is not in iCloud Drive (another
  * Files location); the previous folder is kept.
+ * ERR_MEDIA_TOO_LARGE: the file is over the media size limit.
+ * ERR_MEDIA_UNAVAILABLE: the media cannot be fetched now (offline, not in the
+ * cloud, or the app went to the background and the fetch or the attach was
+ * aborted); try again later.
+ * ERR_MEDIA_NOT_PREVIEWABLE: `openMedia` refuses a file type the phone does
+ * not preview; open it on a computer.
  */
 export type MemloreErrorCode =
   | 'ERR_LOCKED'
@@ -44,7 +50,10 @@ export type MemloreErrorCode =
   | 'ERR_FOLDER_UNAVAILABLE'
   | 'ERR_NOT_SYNC_FOLDER'
   | 'ERR_CANCELLED'
-  | 'ERR_NOT_ICLOUD_FOLDER';
+  | 'ERR_NOT_ICLOUD_FOLDER'
+  | 'ERR_MEDIA_TOO_LARGE'
+  | 'ERR_MEDIA_UNAVAILABLE'
+  | 'ERR_MEDIA_NOT_PREVIEWABLE';
 
 /** The device's biometric hardware. */
 export type BiometricKind = 'faceID' | 'touchID' | 'none';
@@ -119,6 +128,20 @@ export interface Tag {
 export interface EntryDetail extends EntryRow {
   contentText: string | null;
   tags: Tag[];
+  /** In the document's order; only this entry's own media. */
+  inlineMedia: InlineMedia[];
+}
+
+/** One of an entry's inline media, where its text shows it. */
+export interface InlineMedia {
+  mediaId: string;
+  /** The editor's node. */
+  node: 'image' | 'video' | 'audio';
+  /** How many lines of `contentText` come before it. */
+  line: number;
+  /** Pixels (a video's are its poster's); null when not known. */
+  width: number | null;
+  height: number | null;
 }
 
 export interface Journal {
@@ -169,6 +192,41 @@ export interface Version {
   /** Unix seconds. */
   createdAt: number;
   previewText: string;
+}
+
+/** One media item of an entry. */
+export interface EntryMedia {
+  id: string;
+  /** As another device wrote it: display only, never a path. */
+  fileName: string;
+  /** MIME type. */
+  fileType: string;
+  insertionMode: 'inline' | 'attached';
+  width: number | null;
+  height: number | null;
+  durationSeconds: number | null;
+  /** Bytes. */
+  fileSize: number | null;
+  /** The full file is on this device. */
+  hasLocalFile: boolean;
+}
+
+/** What a media item shows in the editor and the attachment strip. */
+export interface MediaPreview {
+  /** A `data:image/jpeg` URL (a video's is its poster); null with source `none`. */
+  dataUrl: string | null;
+  /** Made from the full file, from the thumbnail, or there is no picture. */
+  source: 'file' | 'thumbnail' | 'none';
+  kind: 'image' | 'video' | 'audio' | 'file';
+  /** Pixels of the picture; null with source `none`. */
+  width: number | null;
+  height: number | null;
+}
+
+/** The media item that pictures an entry in the list. */
+export interface EntryThumb {
+  entryId: string;
+  mediaId: string;
 }
 
 export interface Template {
@@ -398,6 +456,11 @@ declare class MemloreCoreModule extends NativeModule<MemloreCoreEvents> {
    */
   journalEntryCount(id: string): Promise<number>;
   /**
+   * How many entries `listEntries` lists for the journal now (its `total`),
+   * refused like it.
+   */
+  listedEntryCount(journalId: string): Promise<number>;
+  /**
    * Deletes the journal and every entry in it, locked ones included
    * (irreversible). Rejects with ERR_LAST_JOURNAL for the last listed one,
    * ERR_SECOND_LOCK_REQUIRED for a locked journal listed redacted.
@@ -446,6 +509,68 @@ declare class MemloreCoreModule extends NativeModule<MemloreCoreEvents> {
    * like the desktop; resolves with its id, or null when the text is blank.
    */
   snapshotEntryVersion(entryId: string): Promise<string | null>;
+  /**
+   * The entry's media, inline and attached, in the desktop's order.
+   * ERR_NOT_FOUND for an entry the list does not show,
+   * ERR_SECOND_LOCK_REQUIRED for a locked one listed redacted.
+   */
+  listEntryMedia(entryId: string): Promise<EntryMedia[]>;
+  /**
+   * The first photo or video of each entry (at most 50 ids, else ERR_FORMAT).
+   * An entry without one, or one the list does not show readably, is left out.
+   */
+  entryThumbs(entryIds: string[]): Promise<EntryThumb[]>;
+  /**
+   * A small picture of a photo or a video for a list row, only from the files
+   * on this device: source `none` when there is none, and after a lock or a
+   * re-lock meanwhile. Never downloads. Refused like `listEntryMedia`.
+   */
+  localThumbnail(mediaId: string): Promise<MediaPreview>;
+  /**
+   * One media item's picture, fetched from the cloud when it is not on this
+   * device (can take over a minute). Refused like `listEntryMedia`, but never
+   * with ERR_MEDIA_UNAVAILABLE: a fetch that failed or was aborted, and a lock
+   * or re-lock meanwhile, resolve with source `none` and null width and height
+   * (`EntryMedia` has the size).
+   * Audio never fetches a cloud thumbnail; an SVG is kind `file`, source `none`.
+   */
+  mediaPreview(mediaId: string): Promise<MediaPreview>;
+  /**
+   * Fetches the full file when it is not on this device and resolves once the
+   * viewer is up. Refused like `listEntryMedia`, with ERR_MEDIA_UNAVAILABLE
+   * when the fetch fails or the app is not active once the file is here, and
+   * with ERR_MEDIA_NOT_PREVIEWABLE, before any fetch, for a file type the
+   * phone does not preview.
+   */
+  openMedia(mediaId: string): Promise<void>;
+  /**
+   * Opens the photo picker (photos and videos, at most `limit`, never more than
+   * 10) and attaches what the user picked to the entry, inline and one item
+   * after the other; resolves with what was added once the last one is done
+   * (originals can come from iCloud, videos are converted). [] when the user
+   * cancelled, a lock or a trip to the background closed the picker, or one is
+   * already open. A failed item is left out; with nothing added it rejects with
+   * the first item's error: ERR_MEDIA_TOO_LARGE, ERR_FORMAT (not a readable
+   * photo or video), ERR_MEDIA_UNAVAILABLE (the original cannot be fetched, or
+   * the app went to the background meanwhile), ERR_LOCKED, or refused like
+   * `listEntryMedia`. The entry's document is not changed: insert the nodes and
+   * save it at once, since the next lock deletes media it does not show.
+   */
+  pickMedia(entryId: string, limit: number): Promise<EntryMedia[]>;
+  /**
+   * Takes one photo with the camera and attaches it like `pickMedia`; null when
+   * the user cancelled or the camera was closed. ERR_IO unless
+   * `isCameraAvailable()`.
+   */
+  captureMedia(entryId: string): Promise<EntryMedia | null>;
+  /** Whether this device has a camera; not whether the app may use it. */
+  isCameraAvailable(): Promise<boolean>;
+  /**
+   * Deletes those of `mediaIds` attached since the last unlock that the entry's
+   * STORED document does not show (save it first); any other id is skipped.
+   * Resolves with how many were deleted; refused like `listEntryMedia`.
+   */
+  removeUnreferencedMedia(entryId: string, mediaIds: string[]): Promise<number>;
   /** Predefined templates first, then user templates. */
   listTemplates(): Promise<Template[]>;
   /** Creates an empty user template; '' is ERR_FORMAT. */

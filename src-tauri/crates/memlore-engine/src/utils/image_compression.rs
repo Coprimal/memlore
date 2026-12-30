@@ -45,7 +45,7 @@ impl CompressionMode {
     }
 
     /// Effective (max_edge, jpeg_quality) the encoder should target.
-    fn params(&self) -> Option<(u32, u8)> {
+    pub fn params(&self) -> Option<(u32, u8)> {
         match self {
             Self::Off => None,
             Self::Standard => Some((2400, 85)),

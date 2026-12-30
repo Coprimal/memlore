@@ -194,4 +194,26 @@ describe('boot IIFE lockstep', () => {
     expect(invalid.className).toContain('rad-high')
     expect(invalid.className).not.toContain('rad-medium')
   })
+
+  it.each(
+    desktopIife.flatMap(({ label, script }) =>
+      [
+        { stored: undefined, expected: 'ds-signature dark rad-high' },
+        { stored: 'HIGH', expected: 'ds-signature dark rad-high' },
+        { stored: 'low', expected: 'ds-signature dark rad-high' },
+        { stored: 'medium', expected: 'ds-signature dark rad-high sig-rad-medium' },
+        { stored: 'high', expected: 'ds-signature dark rad-high sig-rad-high' },
+      ].map((c) => ({ label, script, ...c })),
+    ),
+  )('$label signatureCornerRadius $stored', ({ script, stored, expected }) => {
+    // `cornerRadius: 'high'` is what every release persisted; it must not
+    // round Signature.
+    const stamp = runBootIife(script, {
+      designSystem: 'signature',
+      theme: 'dark',
+      cornerRadius: 'high',
+      signatureCornerRadius: stored,
+    })
+    expect(stamp.className).toBe(expected)
+  })
 })

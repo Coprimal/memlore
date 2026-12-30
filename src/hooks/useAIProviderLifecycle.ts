@@ -15,7 +15,7 @@ import { getAiSettings } from '../lib/tauri'
  *   migration would set its idempotence flag in the placeholder,
  *   which gets discarded on unlock, and the real DB never got cleaned.
  * - Hydrate the provider registry. Same reasoning — that's done on
- *   the backend by `crypto::initialize_encryption`.
+ *   the backend by `crypto::finish_unlock`, on every unlock path.
  *
  * The log is emitted at `debug` level (not `info`) so users exporting
  * support logs don't ship their corporate AI-gateway hostname unless

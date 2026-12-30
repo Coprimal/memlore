@@ -3,9 +3,11 @@ import { persist } from 'zustand/middleware'
 import {
   coerceCornerRadius,
   coerceDesignSystem,
+  coerceSignatureCornerRadius,
   coerceSurfaceStyle,
   DEFAULT_CORNER_RADIUS,
   DEFAULT_DESIGN_SYSTEM,
+  DEFAULT_SIGNATURE_CORNER_RADIUS,
   DEFAULT_SURFACE_STYLE,
   type CornerRadius,
   type DesignSystem,
@@ -170,6 +172,11 @@ interface UiState {
    * unlock. Deliberately not a backend setting and not synced.
    */
   cornerRadius: CornerRadius
+  /**
+   * Signature's corner-radius level, separate from the Clean one above
+   * (whose stored default is `high`). Same persistence rules.
+   */
+  signatureCornerRadius: CornerRadius
   searchOverlayOpen: boolean
   commandPaletteOpen: boolean
   newJournalModalOpen: boolean
@@ -316,6 +323,7 @@ interface UiState {
   setSurfaceStyle: (s: SurfaceStyle) => void
   /** Persist-only; DOM class application lives in the design-system hook. */
   setCornerRadius: (r: CornerRadius) => void
+  setSignatureCornerRadius: (signatureCornerRadius: CornerRadius) => void
   setNewJournalModalOpen: (open: boolean) => void
   setTemplatePickerOpen: (open: boolean) => void
   setEmbeddingExplainerOpen: (open: boolean) => void
@@ -375,6 +383,7 @@ export const useUiStore = create<UiState>()(
       designSystem: DEFAULT_DESIGN_SYSTEM,
       surfaceStyle: DEFAULT_SURFACE_STYLE,
       cornerRadius: DEFAULT_CORNER_RADIUS,
+      signatureCornerRadius: DEFAULT_SIGNATURE_CORNER_RADIUS,
       searchOverlayOpen: false,
       commandPaletteOpen: false,
       newJournalModalOpen: false,
@@ -412,6 +421,9 @@ export const useUiStore = create<UiState>()(
       setSurfaceStyle: (surfaceStyle: SurfaceStyle) => set({ surfaceStyle }),
 
       setCornerRadius: (cornerRadius) => set({ cornerRadius: coerceCornerRadius(cornerRadius) }),
+
+      setSignatureCornerRadius: (signatureCornerRadius) =>
+        set({ signatureCornerRadius: coerceSignatureCornerRadius(signatureCornerRadius) }),
 
       toggleTheme: () =>
         set((state) => ({
@@ -538,6 +550,7 @@ export const useUiStore = create<UiState>()(
         designSystem: state.designSystem,
         surfaceStyle: state.surfaceStyle,
         cornerRadius: state.cornerRadius,
+        signatureCornerRadius: state.signatureCornerRadius,
         reducedMotion: state.reducedMotion,
         disableGradientPrimary: state.disableGradientPrimary,
         logoFollowsCursor: state.logoFollowsCursor,
@@ -571,6 +584,7 @@ export const useUiStore = create<UiState>()(
           state.surfaceStyle = coerceSurfaceStyle(state.surfaceStyle)
         }
         state.cornerRadius = coerceCornerRadius(state.cornerRadius)
+        state.signatureCornerRadius = coerceSignatureCornerRadius(state.signatureCornerRadius)
         state.designSystem = coerceDesignSystem(state.designSystem)
         const validFontScale: UiFontScale[] = [1, 1.05, 1.1]
         if (!validFontScale.includes(state.uiFontScale)) {

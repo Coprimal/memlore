@@ -21,7 +21,8 @@
         var ds = 'signature',
           theme = 'dark',
           surface = 'deep',
-          radius = 'high'
+          radius = 'high',
+          sigRadius = 'low'
         try {
           var p = JSON.parse(localStorage.getItem('memlore-ui') || '{}').state || {}
           if (p.designSystem === 'clean') ds = 'clean'
@@ -32,6 +33,12 @@
           if (p.theme === 'light' || p.theme === 'dark') theme = p.theme
           if (p.cornerRadius === 'medium' || p.cornerRadius === 'high' || p.cornerRadius === 'low')
             radius = p.cornerRadius
+          if (
+            p.signatureCornerRadius === 'medium' ||
+            p.signatureCornerRadius === 'high' ||
+            p.signatureCornerRadius === 'low'
+          )
+            sigRadius = p.signatureCornerRadius
         } catch (e) {}
         var light = theme === 'light'
         if (ds === 'signature' && surface === 'lumen') light = false
@@ -42,6 +49,8 @@
         }
         if (radius === 'medium') cls += ' rad-medium'
         else if (radius === 'high') cls += ' rad-high'
+        if (sigRadius === 'medium') cls += ' sig-rad-medium'
+        else if (sigRadius === 'high') cls += ' sig-rad-high'
         var r = document.documentElement
         r.className = cls
         r.style.backgroundColor = light

@@ -26,7 +26,7 @@
 
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -72,6 +72,9 @@ const SYNC_CANCEL_WAIT: Duration = Duration::from_secs(2);
 pub(crate) struct MobileCredentialStore {
     tokens: Arc<dyn DriveTokenStore>,
     client_id: Mutex<Option<String>>,
+    /// Bumped by every change: a Drive provider built before one is not
+    /// reused (`media.rs`).
+    version: AtomicU64,
 }
 
 impl MobileCredentialStore {
@@ -79,11 +82,21 @@ impl MobileCredentialStore {
         Self {
             tokens,
             client_id: Mutex::new(None),
+            version: AtomicU64::new(0),
         }
+    }
+
+    pub(crate) fn version(&self) -> u64 {
+        self.version.load(Ordering::SeqCst)
+    }
+
+    fn changed(&self) {
+        self.version.fetch_add(1, Ordering::SeqCst);
     }
 
     pub(crate) fn set_client_id(&self, client_id: String) {
         *self.client_id.lock().unwrap_or_else(|p| p.into_inner()) = Some(client_id);
+        self.changed();
     }
 
     /// The configured OAuth client id, `None` before `configure_drive`.
@@ -119,10 +132,12 @@ impl CloudCredentialStore for MobileCredentialStore {
     }
 
     fn store_refresh_token(&self, _conn: &rusqlite::Connection, token: &str) -> Result<(), String> {
+        self.changed();
         self.tokens.store(token)
     }
 
     fn clear_refresh_token(&self, _conn: &rusqlite::Connection) -> Result<(), String> {
+        self.changed();
         self.tokens.remove()
     }
 }
@@ -581,7 +596,8 @@ impl MemloreEngine {
     /// `SYNC_CANCEL_WAIT` (the same path `lock()` uses). Keys, settings and
     /// the Drive token are untouched. Called when the app goes to the
     /// background without locking yet (ADR §13); the next foreground tick
-    /// starts a fresh cycle.
+    /// starts a fresh cycle. Running media fetches are aborted too: they
+    /// return `MediaUnavailable`.
     pub fn sync_cancel(&self) {
         drop(self.cancel_sync_and_wait());
     }
@@ -616,9 +632,14 @@ impl MemloreEngine {
         MobileSyncHooks::new(
             self.connect_hooks(),
             &self.sync_report,
-            self.db_path.with_file_name("media"),
+            self.media_dir(),
             Some(&self.indexer),
         )
+    }
+
+    /// Where this vault's media files live, next to the DB.
+    pub(crate) fn media_dir(&self) -> PathBuf {
+        self.db_path.with_file_name("media")
     }
 
     /// Spawn the sync task for `trigger`; `false` when another sync holds
@@ -709,10 +730,17 @@ impl MemloreEngine {
     /// arrive while the task is still winding down: the abort only lands at
     /// its next await.
     ///
-    /// Returns the held (now empty) `sync_task` slot: no sync can start
-    /// until the caller drops it (`lock()` keeps it to the key clear).
+    /// Running media fetches are aborted too (they return `Locked` after a
+    /// lock, else `MediaUnavailable`), without waiting for iCloud or the
+    /// network: `media.rs` cleans up after a late one. One that is decrypting
+    /// holds the slot, so this waits for that local work first.
+    ///
+    /// Returns the held (now empty) `sync_task` slot: no sync and no media
+    /// fetch can start until the caller drops it (`lock()` keeps it to the
+    /// key clear).
     pub(crate) fn cancel_sync_and_wait(&self) -> MutexGuard<'_, Option<JoinHandle<()>>> {
         let mut slot = self.sync_task.lock().unwrap_or_else(|p| p.into_inner());
+        self.abort_media_fetches();
         let Some(handle) = slot.take() else {
             return slot;
         };
@@ -939,6 +967,193 @@ mod tests {
             recorder.entries_changed.load(Ordering::SeqCst) > 0,
             "the observer was not told a pulled edit changed the entries"
         );
+    }
+
+    /// Golden gate for media bytes, phone -> desktop: a photo and a video
+    /// with its poster, attached through the FFI, reach a desktop over the
+    /// same cloud. The desktop decrypts the same originals and thumbnails
+    /// and holds the same row fields.
+    #[test]
+    fn golden_phone_media_reaches_a_desktop_with_its_bytes_and_thumbnail() {
+        use crate::media::tests::{png, save_body_with_media};
+        let _serial = serial();
+        let cloud = tempfile::TempDir::new().unwrap();
+        let phone_dir = tempfile::TempDir::new().unwrap();
+        let phone = engine_at(phone_dir.path(), Arc::default());
+        let phrase = phone.create_vault("password12".to_string()).unwrap();
+        let entry = phone.create_entry("Media".to_string(), None).unwrap();
+        connect_folder(&phone, cloud.path(), "golden-media-phone").unwrap();
+        let status = sync_and_wait(&phone);
+        assert_eq!(status.phase, SyncPhaseFfi::Synced, "{status:?}");
+        assert_eq!(status.pending_count, 0, "{status:?}");
+        let source = |name: &str, bytes: &[u8]| {
+            let path = phone_dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let (video_bytes, poster_bytes) = (b"video bytes".as_slice(), b"poster bytes".as_slice());
+        let photo = phone
+            .attach_media_file(
+                entry.clone(),
+                source("source.png", &png()),
+                "png".to_string(),
+                None,
+                None,
+            )
+            .unwrap();
+        let video = phone
+            .attach_media_file(
+                entry.clone(),
+                source("source.mp4", video_bytes),
+                "mp4".to_string(),
+                Some(source("poster.jpg", poster_bytes)),
+                Some(12.5),
+            )
+            .unwrap();
+        assert_eq!((photo.width, photo.height), (Some(6), Some(4)));
+        assert_eq!(video.duration_seconds, Some(12.5));
+        assert_eq!(
+            db::count_pending_entries(&phone.state.lock().unwrap()).unwrap(),
+            1,
+            "the attach did not mark the entry pending"
+        );
+        save_body_with_media(
+            &phone,
+            &entry,
+            &[(&photo.id, "image"), (&video.id, "video")],
+        );
+        let status = sync_and_wait(&phone);
+        assert_eq!(status.phase, SyncPhaseFfi::Synced, "{status:?}");
+
+        let desktop = DesktopRole::join(cloud.path(), &phrase, "password34");
+        let summary = desktop.sync();
+        assert!(summary.errors.is_empty(), "{:?}", summary.errors);
+        let photo_thumb = phone.media_preview(photo.id.clone()).unwrap();
+        let photo_thumb = std::fs::read(photo_thumb.thumbnail_path.unwrap()).unwrap();
+        for (sent, original, thumbnail) in [
+            (&photo, png(), photo_thumb),
+            (&video, video_bytes.to_vec(), poster_bytes.to_vec()),
+        ] {
+            let row = db::get_media(&desktop.state.lock().unwrap(), &sent.id)
+                .unwrap()
+                .expect("the media row did not reach the desktop");
+            assert_eq!(row.entry_id, entry);
+            assert_eq!(
+                (
+                    &row.file_type,
+                    row.width,
+                    row.height,
+                    row.duration_seconds,
+                    &row.insertion_mode
+                ),
+                (
+                    &sent.file_type,
+                    sent.width,
+                    sent.height,
+                    sent.duration_seconds,
+                    &sent.insertion_mode
+                )
+            );
+            assert_eq!(desktop.fetch_media(&row), (original, thumbnail));
+        }
+    }
+
+    /// Golden gate for media bytes, desktop -> phone, the way a phone gets
+    /// them in production: the phone is connected to the same folder as
+    /// kind `icloud`, so the source path is the one the FFI computes (and
+    /// `FolderAccess` copies), checked against where the desktop's fenced
+    /// provider wrote. A photo and a video with its poster arrive with the
+    /// desktop's bytes, thumbnails and row fields, in the phone's first
+    /// session (no unlock has made the media folder yet).
+    #[test]
+    fn golden_desktop_media_reaches_a_phone_with_its_bytes_and_thumbnail() {
+        use crate::icloud::tests::{ready, FolderStub};
+        use crate::media::tests::png;
+        use memlore_engine::ops::entries::save_entry_content_impl;
+        use memlore_engine::yjs_doc::build_entry_yjs;
+        let _serial = serial();
+        let cloud = tempfile::TempDir::new().unwrap();
+        let desktop = DesktopRole::first_launch();
+        let phrase = desktop.create_vault("password12");
+        desktop.connect(cloud.path(), "golden-media-desktop");
+        let entry = desktop.write_entry("Media", "desktop body");
+        let photo = desktop.attach(&entry, &png(), "png", None);
+        let video = desktop.attach(&entry, b"video bytes", "mp4", Some((b"poster bytes", 12.5)));
+        assert_eq!((photo.width, photo.height), (Some(6), Some(4)));
+        let nodes = [(photo.id.as_str(), "image"), (video.id.as_str(), "video")];
+        let (yjs, text, preview) = build_entry_yjs(&["desktop body"], &nodes);
+        save_entry_content_impl(
+            &desktop.state.lock().unwrap(),
+            &entry,
+            &yjs,
+            &text,
+            &preview,
+        )
+        .unwrap();
+        let summary = desktop.sync();
+        assert!(summary.errors.is_empty(), "{:?}", summary.errors);
+
+        let phone_dir = tempfile::TempDir::new().unwrap();
+        let phone = engine_at(phone_dir.path(), Arc::default());
+        let access = FolderStub::new();
+        phone.set_folder_access(access.clone());
+        access.answer(ready(cloud.path()));
+        let ConnectOutcomeFfi::NeedsOnboarding { session_id } = phone.icloud_connect().unwrap()
+        else {
+            panic!("the phone was not offered the onboarding");
+        };
+        phone
+            .onboard_complete(session_id, phrase, "password34".to_string())
+            .unwrap();
+        let status = sync_and_wait(&phone);
+        assert_eq!(status.phase, SyncPhaseFfi::Synced, "{status:?}");
+
+        for (sent, original) in [(&photo, png()), (&video, b"video bytes".to_vec())] {
+            let row = db::get_media(&phone.state.lock().unwrap(), &sent.id)
+                .unwrap()
+                .expect("the media row did not reach the phone");
+            assert_eq!(row.entry_id, entry);
+            assert_eq!(row.storage_path, "", "the pull fetched the bytes");
+            assert_eq!(
+                (
+                    &row.file_type,
+                    row.width,
+                    row.height,
+                    row.duration_seconds,
+                    &row.insertion_mode
+                ),
+                (
+                    &sent.file_type,
+                    sent.width,
+                    sent.height,
+                    sent.duration_seconds,
+                    &sent.insertion_mode
+                )
+            );
+            let thumbnail = Arc::clone(&phone)
+                .fetch_media_thumbnail(sent.id.clone())
+                .unwrap()
+                .expect("no cloud thumbnail");
+            assert_eq!(
+                std::fs::read(&thumbnail).unwrap(),
+                std::fs::read(sent.thumbnail_path.as_ref().unwrap()).unwrap()
+            );
+            let file = Arc::clone(&phone)
+                .fetch_media_file(sent.id.clone())
+                .unwrap();
+            assert_eq!(std::fs::read(&file.path).unwrap(), original);
+            assert_eq!(
+                (&file.file_name, &file.file_type),
+                (&sent.file_name, &sent.file_type)
+            );
+            let preview = phone.media_preview(sent.id.clone()).unwrap();
+            assert_eq!(
+                (preview.file_path, preview.thumbnail_path),
+                (Some(file.path), Some(thumbnail)),
+                "the fetched paths were not stored"
+            );
+        }
+        assert_eq!(access.prepare_files(), 4, "not read through FolderAccess");
     }
 
     /// STOP 2 step 5: a desktop that set its second lock (password, show
@@ -1170,11 +1385,13 @@ pub(crate) mod test_support {
 
     use memlore_engine::db;
     use memlore_engine::ops::entries::{create_entry_impl, save_entry_content_impl};
+    use memlore_engine::ops::media::{save_media_to_media_dir, validate_cloud_path};
     use memlore_engine::sync::cloud_config::configured_cloud_provider;
     use memlore_engine::sync::connect::{complete_cloud_connect, GdriveConnectOutcome};
     use memlore_engine::sync::cycle::run_sync_cycle;
     use memlore_engine::sync::gdrive_provider::GDriveSession;
     use memlore_engine::sync::guard::{is_sync_in_progress, SyncInProgressGuard};
+    use memlore_engine::sync::media_sync::{fetch_media, fetch_media_thumbnail};
     use memlore_engine::sync::pending_session::PendingCloudSession;
     use memlore_engine::sync::recovery::{
         acquire_or_resume_cloud_cleanup_lease, release_recovery_lease,
@@ -1458,6 +1675,32 @@ pub(crate) mod test_support {
                 .unwrap();
         }
 
+        /// Attach `bytes` to entry `id` as the desktop does: the engine's
+        /// save, a video's poster and duration, and the entry marked
+        /// pending. The stored row.
+        pub(crate) fn attach(
+            &self,
+            id: &str,
+            bytes: &[u8],
+            extension: &str,
+            video: Option<(&[u8], f64)>,
+        ) -> db::Media {
+            let conn = self.state.lock().unwrap();
+            let media_dir = self.db_path.with_file_name("media");
+            let media = save_media_to_media_dir(&conn, &media_dir, id, bytes, extension, "inline")
+                .unwrap()
+                .media_id;
+            if let Some((poster, seconds)) = video {
+                let path = media_dir.join(format!("{media}.thumb.jpg"));
+                std::fs::write(&path, poster).unwrap();
+                db::update_media_thumbnail_path(&conn, &media, Some(&path.to_string_lossy()))
+                    .unwrap();
+                db::update_media_duration(&conn, &media, seconds).unwrap();
+            }
+            db::mark_entry_media_attached(&conn, id).unwrap();
+            db::get_media(&conn, &media).unwrap().unwrap()
+        }
+
         /// One sync cycle, holding the single-sync guard.
         pub(crate) fn sync(&self) -> SyncSummary {
             let _guard = SyncInProgressGuard::try_acquire().expect("a sync holds the guard");
@@ -1468,6 +1711,29 @@ pub(crate) mod test_support {
                 &self.hooks(),
             ))
             .unwrap()
+        }
+
+        /// The decrypted original and thumbnail of a pulled media row, as the
+        /// desktop's `resolve_media` and `resolve_media_thumbnail` fetch them.
+        pub(crate) fn fetch_media(&self, media: &db::Media) -> (Vec<u8>, Vec<u8>) {
+            let provider =
+                configured_cloud_provider(&self.state.lock().unwrap(), self.credentials.as_ref())
+                    .unwrap()
+                    .expect("no cloud provider");
+            let keys = self.key_state.snapshot_for_engine().unwrap();
+            let cloud_path = media.cloud_path.as_deref().expect("no cloud copy");
+            let device = validate_cloud_path(cloud_path, &media.id).unwrap();
+            let cache = tempfile::TempDir::new().unwrap();
+            let (full, thumb) = (cache.path().join("full"), cache.path().join("thumb"));
+            rt().block_on(async {
+                fetch_media(&provider, &keys, &media.id, device, &full)
+                    .await
+                    .unwrap();
+                fetch_media_thumbnail(&provider, &keys, &media.id, device, &thumb)
+                    .await
+                    .unwrap();
+            });
+            (std::fs::read(full).unwrap(), std::fs::read(thumb).unwrap())
         }
 
         /// Rotate the vault keys and publish the new keyring, keeping the

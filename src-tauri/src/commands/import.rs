@@ -1676,10 +1676,12 @@ fn import_text_folder(
         };
 
         let filename = path.file_stem().and_then(|s| s.to_str()).unwrap_or("entry");
-        let entry_date = front
+        let stated_date = front
             .as_ref()
             .and_then(|f| f.date)
-            .or_else(|| parse_date_from_filename(filename))
+            .or_else(|| parse_date_from_filename(filename));
+        let entry_date = stated_date
+            .map(|d| d.to_unix(&chrono::Local))
             .or_else(|| file_mtime_seconds(path))
             .unwrap_or_else(|| now_unix());
         let tags: Vec<String> = front.as_ref().map(|f| f.tags.clone()).unwrap_or_default();
@@ -1735,7 +1737,19 @@ fn import_text_folder(
 
         let key_dedup = (entry_date, content_hash(Some(&content)));
         if mode == ImportMode::MergeNewer {
-            if let Some((existing_id, existing_updated_at, is_deleted)) = dedup.get(&key_dedup) {
+            // A note without body text has the key of every other text-less
+            // entry of that day (a photo-only one too), so it matches nothing:
+            // adding a twin on a re-import is better than emptying an entry.
+            let existing = if content.trim().is_empty() {
+                None
+            } else {
+                // Builds up to v0.3.0 stored a date-only file at UTC midnight.
+                dedup.get(&key_dedup).or_else(|| {
+                    let utc_midnight = stated_date?.to_unix_utc();
+                    dedup.get(&(utc_midnight, key_dedup.1.clone()))
+                })
+            };
+            if let Some((existing_id, existing_updated_at, is_deleted)) = existing {
                 if skip_merge_duplicate(
                     *existing_updated_at,
                     imported_entry.updated_at,
@@ -1860,11 +1874,13 @@ fn import_dayone_zip(
             .creation_date
             .as_deref()
             .and_then(parse_iso_date)
+            .map(ImportedDate::to_unix_utc)
             .unwrap_or(now);
         let updated_at = entry
             .modified_date
             .as_deref()
             .and_then(parse_iso_date)
+            .map(ImportedDate::to_unix_utc)
             .unwrap_or(entry_date);
         // Photo ids are needed before the body is built: `![](dayone-moment://ID)`
         // becomes an inline media node pointing at the row copied further down.
@@ -2363,8 +2379,41 @@ fn import_journey_zip(
 #[derive(Debug, Default)]
 struct Frontmatter {
     title: Option<String>,
-    date: Option<i64>,
+    date: Option<ImportedDate>,
     tags: Vec<String>,
+}
+
+/// A date read from a text file. A value without a time names a calendar day,
+/// not an instant, so the time zone is applied by the caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImportedDate {
+    /// Date and time, Unix seconds.
+    Instant(i64),
+    /// Date only, held as that day's midnight in UTC.
+    Day { utc_midnight: i64 },
+}
+
+impl ImportedDate {
+    /// A date-only value becomes noon of that day in `tz`, as in the Apple
+    /// Journal importer and wherever the app turns a day into an `entry_date`.
+    fn to_unix<Tz: chrono::TimeZone>(self, tz: &Tz) -> i64 {
+        let Self::Day { utc_midnight } = self else {
+            return self.to_unix_utc();
+        };
+        let noon_utc = utc_midnight + 12 * 3600;
+        chrono::DateTime::from_timestamp(noon_utc, 0)
+            .and_then(|noon| tz.from_local_datetime(&noon.naive_utc()).earliest())
+            // The zone skipped that noon (Samoa, 2011-12-30).
+            .map_or(noon_utc, |local| local.timestamp())
+    }
+
+    /// For formats whose dates are UTC (Day One).
+    fn to_unix_utc(self) -> i64 {
+        match self {
+            Self::Instant(ts) => ts,
+            Self::Day { utc_midnight } => utc_midnight,
+        }
+    }
 }
 
 /// Parse a leading `---\n<body>\n---\n` YAML frontmatter block. The parser
@@ -2426,13 +2475,13 @@ fn parse_tag_list(s: &str) -> Vec<String> {
         .collect()
 }
 
-/// Accepts `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SSZ`. Returns Unix seconds UTC.
+/// Accepts `YYYY-MM-DD` (a calendar day) or `YYYY-MM-DDTHH:MM:SSZ` (an instant).
 ///
 /// Takes a `&str` from attacker-controlled YAML frontmatter, so the parser
 /// bails on any non-ASCII input before byte-indexing — a raw `s[0..4]` on a
 /// multi-byte codepoint at one of the fixed offsets would panic with
 /// "byte index N is not a char boundary" and abort the whole import.
-fn parse_iso_date(s: &str) -> Option<i64> {
+fn parse_iso_date(s: &str) -> Option<ImportedDate> {
     let s = s.trim();
     if s.len() < 10 || !s.is_ascii() {
         return None;
@@ -2448,25 +2497,22 @@ fn parse_iso_date(s: &str) -> Option<i64> {
     let d: u32 = s[8..10].parse().ok()?;
 
     // Optional `THH:MM:SS`.
-    let (hh, mm, ss) = if s.len() >= 19 && s.as_bytes().get(10) == Some(&b'T') {
-        (
-            s[11..13].parse::<u32>().ok()?,
-            s[14..16].parse::<u32>().ok()?,
-            s[17..19].parse::<u32>().ok()?,
-        )
+    if s.len() >= 19 && s.as_bytes().get(10) == Some(&b'T') {
+        let hh = s[11..13].parse::<u32>().ok()?;
+        let mm = s[14..16].parse::<u32>().ok()?;
+        let ss = s[17..19].parse::<u32>().ok()?;
+        ymd_hms_to_unix_utc(y, m, d, hh, mm, ss).map(ImportedDate::Instant)
     } else {
-        (0, 0, 0)
-    };
-
-    ymd_hms_to_unix_utc(y, m, d, hh, mm, ss)
+        ymd_hms_to_unix_utc(y, m, d, 0, 0, 0).map(|utc_midnight| ImportedDate::Day { utc_midnight })
+    }
 }
 
-fn parse_date_from_filename(name: &str) -> Option<i64> {
+fn parse_date_from_filename(name: &str) -> Option<ImportedDate> {
     // Match a leading YYYY-MM-DD anywhere in the name.
     if name.len() < 10 {
         return None;
     }
-    let head = &name[..10];
+    let head = name.get(..10)?;
     parse_iso_date(head)
 }
 
@@ -5352,26 +5398,183 @@ mod tests {
         let (fm, body) = split_frontmatter(src);
         let fm = fm.expect("frontmatter parsed");
         assert_eq!(fm.title.as_deref(), Some("My Day"));
-        assert_eq!(fm.date, Some(1_704_153_600)); // 2024-01-02T00:00:00Z
+        assert_eq!(
+            fm.date,
+            Some(ImportedDate::Day {
+                utc_midnight: 1_704_153_600
+            })
+        );
         assert_eq!(fm.tags, vec!["work".to_string(), "coffee".to_string()]);
         assert_eq!(body.trim(), "Hello body");
     }
 
     #[test]
-    fn parse_iso_date_accepts_date_only() {
-        // 1970-01-01 → 0
-        assert_eq!(parse_iso_date("1970-01-01"), Some(0));
-        // 2024-01-15T11:50:45Z → 1_705_319_445
-        assert_eq!(parse_iso_date("2024-01-15T11:50:45Z"), Some(1_705_319_445),);
+    fn parse_iso_date_tells_a_day_from_an_instant() {
+        assert_eq!(
+            parse_iso_date("1970-01-01"),
+            Some(ImportedDate::Day { utc_midnight: 0 })
+        );
+        assert_eq!(
+            parse_iso_date("2024-01-15T11:50:45Z"),
+            Some(ImportedDate::Instant(1_705_319_445))
+        );
+    }
+
+    /// Regression: a date without a time was read as UTC midnight, so west of
+    /// UTC the entry showed on the day before.
+    #[test]
+    fn date_only_import_lands_on_that_local_day() {
+        const HOUR: i32 = 3600;
+        for offset_hours in [-11, -6, 0, 7, 14] {
+            let tz = chrono::FixedOffset::east_opt(offset_hours * HOUR).unwrap();
+            for date in [
+                parse_iso_date("2026-12-01"),
+                parse_date_from_filename("2026-12-01-round"),
+            ] {
+                let ts = date.unwrap().to_unix(&tz);
+                let local = chrono::DateTime::from_timestamp(ts, 0)
+                    .unwrap()
+                    .with_timezone(&tz);
+                assert_eq!(
+                    local.format("%Y-%m-%d %H:%M:%S").to_string(),
+                    "2026-12-01 12:00:00",
+                    "UTC{offset_hours:+}"
+                );
+            }
+            // What the Markdown export writes is an exact instant in any zone.
+            assert_eq!(
+                parse_iso_date("2026-12-01T09:30:00Z").unwrap().to_unix(&tz),
+                1_796_117_400,
+                "UTC{offset_hours:+}"
+            );
+        }
+    }
+
+    /// A zone that skipped the whole day (Samoa, 2011-12-30) has no local
+    /// noon to pick; the import must still get a date.
+    #[test]
+    fn date_only_import_survives_a_day_missing_from_the_zone() {
+        #[derive(Clone)]
+        struct NoLocalTime;
+        impl chrono::TimeZone for NoLocalTime {
+            type Offset = chrono::FixedOffset;
+            fn from_offset(_: &Self::Offset) -> Self {
+                Self
+            }
+            fn offset_from_local_date(
+                &self,
+                _: &chrono::NaiveDate,
+            ) -> chrono::MappedLocalTime<Self::Offset> {
+                chrono::MappedLocalTime::None
+            }
+            fn offset_from_local_datetime(
+                &self,
+                _: &chrono::NaiveDateTime,
+            ) -> chrono::MappedLocalTime<Self::Offset> {
+                chrono::MappedLocalTime::None
+            }
+            fn offset_from_utc_date(&self, _: &chrono::NaiveDate) -> Self::Offset {
+                chrono::FixedOffset::east_opt(0).unwrap()
+            }
+            fn offset_from_utc_datetime(&self, _: &chrono::NaiveDateTime) -> Self::Offset {
+                chrono::FixedOffset::east_opt(0).unwrap()
+            }
+        }
+        // Noon UTC of 2011-12-30.
+        assert_eq!(
+            parse_iso_date("2011-12-30").unwrap().to_unix(&NoLocalTime),
+            1_325_246_400
+        );
+    }
+
+    /// Builds before the local-day fix stored date-only files at UTC midnight.
+    /// Importing the same folder again must match those entries, not add a
+    /// second copy of each.
+    #[test]
+    fn reimport_matches_date_only_entries_from_before_the_local_day_fix() {
+        const UTC_MIDNIGHT: i64 = 1_796_083_200; // 2026-12-01
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("2026-12-01-round.md"), "Body").unwrap();
+        let state = make_state();
+        let ks = make_key_state();
+        let import = || {
+            import_data_inner(
+                None,
+                &state,
+                &ks,
+                tmp.path().to_string_lossy().to_string(),
+                ImportFormat::MarkdownFolder,
+                ImportMode::MergeNewer,
+                None,
+            )
+            .unwrap()
+        };
+
+        assert_eq!(import().imported, 1);
+        {
+            let conn = state.lock().unwrap();
+            let stored = db::list_all_entries(&conn).unwrap()[0].entry_date;
+            let local_noon = parse_iso_date("2026-12-01")
+                .unwrap()
+                .to_unix(&chrono::Local);
+            assert_eq!(stored, local_noon, "a date-only file is local noon");
+            conn.execute("UPDATE entries SET entry_date = ?1", [UTC_MIDNIGHT])
+                .unwrap();
+        }
+
+        let second = import();
+        assert_eq!((second.imported, second.skipped_duplicates), (0, 1));
+        let conn = state.lock().unwrap();
+        assert_eq!(db::list_all_entries(&conn).unwrap().len(), 1);
+    }
+
+    /// A note without body text has the same duplicate key as every other
+    /// text-less entry of that day (a photo-only Apple Journal entry sits at the
+    /// same local noon). It must be added, never merged into that entry.
+    #[test]
+    fn a_note_without_body_text_never_replaces_another_entry_of_that_day() {
+        let state = make_state();
+        let ks = make_key_state();
+        let local_noon = parse_iso_date("2026-12-01")
+            .unwrap()
+            .to_unix(&chrono::Local);
+        seed_entry(&state, &ks, "Photos", "", local_noon);
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("2026-12-01.md"), "# Meeting").unwrap();
+
+        let summary = import_data_inner(
+            None,
+            &state,
+            &ks,
+            tmp.path().to_string_lossy().to_string(),
+            ImportFormat::MarkdownFolder,
+            ImportMode::MergeNewer,
+            None,
+        )
+        .unwrap();
+
+        assert_eq!((summary.imported, summary.skipped_duplicates), (1, 0));
+        let conn = state.lock().unwrap();
+        let mut titles: Vec<_> = db::list_all_entries(&conn)
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| e.title)
+            .collect();
+        titles.sort();
+        assert_eq!(titles, ["Meeting", "Photos"]);
     }
 
     #[test]
     fn parse_date_from_filename_extracts_leading_date() {
         assert_eq!(
             parse_date_from_filename("2024-05-15-title.md"),
-            Some(1_715_731_200) // 2024-05-15T00:00:00Z
+            Some(ImportedDate::Day {
+                utc_midnight: 1_715_731_200
+            })
         );
         assert_eq!(parse_date_from_filename("no-date.md"), None);
+        // Byte 10 is inside the "đ": slicing there used to panic.
+        assert_eq!(parse_date_from_filename("Hôm nay đi chơi"), None);
     }
 
     /// Regression guard — non-ASCII input to `parse_iso_date` used to panic

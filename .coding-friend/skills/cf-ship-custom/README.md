@@ -223,7 +223,10 @@ embedded. `Contents/embedded.provisionprofile` must exist inside the shipped
 
 - **Renew the provisioning profile.** It expires in 2044, and
   `release-mac-local.sh` refuses to build under 30 days
-  remaining. Nothing to do for years.
+  remaining. The profile must also list the certificate that signs the app:
+  after a new Developer ID certificate, create a new profile (the script
+  refuses to build otherwise; v0.2.2 to v0.3.0 shipped without this check and
+  started only on the build Mac).
 - **Rotate the updater signing key.** It _cannot_ be rotated — the public half
   is compiled into every shipped build. Never re-run `tauri signer generate`.
   See `.github/release-setup.md`.

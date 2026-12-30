@@ -203,6 +203,20 @@ describe('exportMarkdown — image', () => {
   })
 })
 
+// ── math ─────────────────────────────────────────────────────────────────────
+
+describe('exportMarkdown — math', () => {
+  // Regression (2026-12-30): formulas became `<!-- unsupported: inlineMath -->`
+  // and the LaTeX was lost from the exported file.
+  it('keeps the LaTeX of inline and block formulas', () => {
+    const inline: JSONContent = { type: 'inlineMath', attrs: { latex: 'E=mc^2' } }
+    const block: JSONContent = { type: 'blockMath', attrs: { latex: '\\int_0^1 x\\,dx' } }
+    expect(exportMarkdown(doc(p(text('So '), inline, text(' holds.')), block))).toBe(
+      'So $E=mc^2$ holds.\n\n$$\n\\int_0^1 x\\,dx\n$$\n\n',
+    )
+  })
+})
+
 // ── mention ───────────────────────────────────────────────────────────────────
 
 describe('exportMarkdown — mention', () => {

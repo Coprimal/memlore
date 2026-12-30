@@ -4,8 +4,10 @@ import { prosemirrorJSONToYDoc, yDocToProsemirrorJSON } from '@tiptap/y-tiptap'
 import { afterEach, describe, expect, it } from 'vitest'
 import * as Y from 'yjs'
 
-import { restoreVersionCommand, setContentCommand } from './editorCommands'
+import desktopSchema from './__fixtures__/desktop-schema.json'
+import { insertMediaCommand, restoreVersionCommand, setContentCommand } from './editorCommands'
 import { buildMobileExtensions } from './extensions'
+import { schemaDifferences, snapshotSchema } from './schemaSnapshot'
 
 // The guards that keep `setContent` (a template) and `restoreVersion` from
 // wiping an entry: each refused argument must change neither the Y.Doc nor
@@ -120,5 +122,132 @@ describe('editor commands', () => {
       expect(updates.length).toBeGreaterThan(0)
       expect(yDocToProsemirrorJSON(doc, 'default')).toEqual(expected)
     }
+  })
+
+  // Frozen format: what the engine writes for a media node (`push_media_node`
+  // in yjs_doc.rs) is an empty `src` and the id. A URL here would sync to every
+  // device. The entry ends with such a node, which each insert must keep.
+  it('insert_media_writes_desktop_shaped_nodes_with_no_url', async () => {
+    const doc = prosemirrorJSONToYDoc(schema, ENTRY, 'default')
+    const existing = new Y.XmlElement('image')
+    existing.setAttribute('src', '')
+    existing.setAttribute('data-media-id', 'existing')
+    const fragment = doc.getXmlFragment('default')
+    fragment.push([existing])
+    const element = document.createElement('div')
+    document.body.appendChild(element)
+    const editor = new Editor({
+      element,
+      extensions: [
+        ...buildMobileExtensions(),
+        Collaboration.configure({ document: doc, field: 'default' }),
+      ],
+    })
+    editors.push(editor)
+    await settle()
+    const updates: Uint8Array[] = []
+    doc.on('update', (update: Uint8Array) => updates.push(update))
+    const insert = (items: unknown) => insertMediaCommand(editor, JSON.stringify(items))
+
+    // Nothing usable: no write at all.
+    const refused = [{ mediaId: '', kind: 'image' }, { mediaId: 7, kind: 'image' }, null]
+    expect(insert([])).toBe(0)
+    expect(insert([...refused, { mediaId: 'pdf', kind: 'file' }])).toBe(0)
+    expect(insertMediaCommand(editor, 'not json')).toBe(0)
+    expect(updates).toHaveLength(0)
+
+    // No focus: at the end, after the media that is already there.
+    expect(editor.isFocused).toBe(false)
+    const photo = { mediaId: 'photo', kind: 'image' }
+    const clip = { mediaId: 'clip', kind: 'video' }
+    const memo = { mediaId: 'memo', kind: 'audio' }
+    expect(insert([photo, ...refused, clip, memo])).toBe(3)
+
+    // Focus, with the first inserted node selected: after it, not over it.
+    editor.view.focus()
+    expect(editor.isFocused).toBe(true)
+    let photoAt = -1
+    editor.state.doc.descendants((node, pos) => {
+      if (node.attrs['data-media-id'] === 'photo') photoAt = pos
+    })
+    editor.commands.setNodeSelection(photoAt)
+    expect(insert([{ mediaId: 'second', kind: 'image' }])).toBe(1)
+    await settle()
+
+    const media = fragment
+      .toArray()
+      .filter((node) => node instanceof Y.XmlElement)
+      .filter((node) => ['image', 'video', 'audio'].includes(node.nodeName))
+    expect(media.map((node) => [node.nodeName, node.getAttribute('data-media-id')])).toEqual([
+      ['image', 'existing'],
+      ['image', 'photo'],
+      ['image', 'second'],
+      ['video', 'clip'],
+      ['audio', 'memo'],
+    ])
+    for (const node of media) {
+      const { src, 'data-media-id': _id, ...rest } = node.getAttributes()
+      expect(src).toBe('')
+      // y-prosemirror also writes a default that is not null (`data-align`).
+      const defaults = schema.nodes[node.nodeName].spec.attrs ?? {}
+      for (const [name, value] of Object.entries(rest)) expect(value).toBe(defaults[name].default)
+    }
+    // The text before the media is untouched.
+    expect(yDocToProsemirrorJSON(doc, 'default').content.slice(0, 2)).toEqual(ENTRY.content)
+
+    const encoded = new TextDecoder('latin1').decode(Y.encodeStateAsUpdate(doc))
+    for (const written of [encoded, JSON.stringify(editor.getJSON())]) {
+      expect(written).toContain('data-media-id')
+      expect(written).not.toMatch(/(data|file|blob|https?):/)
+    }
+    expect(schemaDifferences(desktopSchema.schema, snapshotSchema(editor.schema))).toEqual([])
+  })
+
+  // A key press replaces the selection: a photo the insert left selected would
+  // go with the next character, and then its row and its file.
+  it.each([
+    { caret: 'at the end of a text paragraph', emptyLast: false, focused: true },
+    { caret: 'in an empty paragraph', emptyLast: true, focused: true },
+    { caret: 'nowhere (no focus)', emptyLast: false, focused: false },
+  ])('typing_after_insert_media_keeps_the_media, caret $caret', async ({ emptyLast, focused }) => {
+    const content = [...(ENTRY.content ?? []), ...(emptyLast ? [{ type: 'paragraph' }] : [])]
+    const doc = prosemirrorJSONToYDoc(schema, { type: 'doc', content }, 'default')
+    const element = document.createElement('div')
+    document.body.appendChild(element)
+    const editor = new Editor({
+      element,
+      extensions: [
+        ...buildMobileExtensions(),
+        Collaboration.configure({ document: doc, field: 'default' }),
+      ],
+    })
+    editors.push(editor)
+    await settle()
+    if (focused) {
+      editor.view.focus()
+      // Inside the last block of ENTRY, or inside the empty one after it.
+      const sizes = editor.state.doc.children.slice(0, content.length).map((node) => node.nodeSize)
+      editor.commands.setTextSelection(sizes.reduce((sum, size) => sum + size, 0) - 1)
+      expect(editor.state.selection.$from.parent.childCount).toBe(emptyLast ? 0 : 1)
+    }
+    expect(editor.isFocused).toBe(focused)
+
+    const items = [
+      { mediaId: 'photo', kind: 'image' },
+      { mediaId: 'clip', kind: 'video' },
+    ]
+    expect(insertMediaCommand(editor, JSON.stringify(items))).toBe(2)
+    editor.view.dispatch(editor.state.tr.insertText('x'))
+    await settle()
+
+    const blocks: JSONContent[] = yDocToProsemirrorJSON(doc, 'default').content
+    const written = blocks.map((node) => node.attrs?.['data-media-id'] ?? node.content?.[0].text)
+    expect(written.filter((block) => block !== undefined)).toEqual([
+      'My entry',
+      'Written before the command.',
+      'photo',
+      'clip',
+      'x',
+    ])
   })
 })

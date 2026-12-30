@@ -1,6 +1,4 @@
-import { Text } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
-
+import { NoticeBox } from '@/src/components/ui/NoticeBox';
 import type { VaultError } from '@/src/hooks/useVault';
 import { t } from '@/src/i18n';
 
@@ -14,16 +12,5 @@ export function errorMessage(error: VaultError | null): string | null {
 
 export function ErrorText({ message }: { message: string | null }) {
   if (!message) return null;
-  return (
-    <Text testID="vault-error" style={styles.error}>
-      {message}
-    </Text>
-  );
+  return <NoticeBox testID="vault-error" tone="danger" text={message} />;
 }
-
-const styles = StyleSheet.create((theme) => ({
-  error: {
-    fontSize: 15,
-    color: theme.colors.dangerText,
-  },
-}));

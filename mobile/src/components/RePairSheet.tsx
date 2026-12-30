@@ -1,24 +1,19 @@
 import { useEffect, useState } from 'react';
-import {
-  ActivityIndicator,
-  KeyboardAvoidingView,
-  Modal,
-  Pressable,
-  ScrollView,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { Text } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 
-import { ErrorText } from '@/src/components/ErrorText';
+import { ActionButton } from '@/src/components/ActionButton';
+import { FormError } from '@/src/components/FormScreen';
+import { PasswordInput } from '@/src/components/PasswordInput';
 import {
   normalizePhrase,
   PHRASE_WORD_COUNT,
   phraseWordCount,
   RecoveryPhraseInput,
 } from '@/src/components/RecoveryPhraseInput';
-import { noteActivity } from '@/src/hooks/useLockSession';
+import { FormCard } from '@/src/components/ui/FormCard';
+import { Sheet } from '@/src/components/ui/Sheet';
+import { useDelayed } from '@/src/hooks/useDelayed';
 import { useSync } from '@/src/hooks/useSync';
 import { errorCode } from '@/src/hooks/useVault';
 import { t } from '@/src/i18n';
@@ -26,9 +21,6 @@ import { t } from '@/src/i18n';
 // Mirrors MIN_PASSWORD_LEN in memlore-engine (vault/mod.rs), which still
 // validates it (ERR_FORMAT).
 const MIN_PASSWORD_LEN = 8;
-
-/** How long a call may run before its spinner shows (fast calls never flash it). */
-const SPINNER_DELAY_MS = 150;
 
 /**
  * Re-pairs this phone with the cloud vault through the recovery phrase: after
@@ -50,7 +42,7 @@ export function RePairSheet(props: { visible: boolean; onClose: () => void }) {
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const spinner = useDelayed(busy, SPINNER_DELAY_MS);
+  const spinner = useDelayed(busy);
 
   // One place that forgets the values: whenever the sheet is not shown.
   useEffect(() => {
@@ -109,165 +101,65 @@ export function RePairSheet(props: { visible: boolean; onClose: () => void }) {
   }
 
   return (
-    <Modal
+    <Sheet
+      testID="re-pair-sheet"
       visible={visible}
-      animationType="slide"
-      presentationStyle="pageSheet"
-      onRequestClose={close}
+      title={t('force_re_pair.title')}
+      left={{
+        label: t('common:confirm_dialog.cancel'),
+        onPress: close,
+        testID: 're-pair-cancel',
+        disabled: busy,
+      }}
+      spinner={spinner}
+      onClose={close}
+      locked
+      tall
     >
-      <View testID="re-pair-sheet" style={styles.sheet} onTouchStartCapture={noteActivity}>
-        <View style={styles.header}>
-          <Pressable
-            testID="re-pair-cancel"
-            accessibilityRole="button"
-            hitSlop={8}
-            disabled={busy}
-            onPress={close}
-          >
-            <Text style={styles.cancel}>{t('common:confirm_dialog.cancel')}</Text>
-          </Pressable>
-          <Text style={styles.title} numberOfLines={1}>
-            {t('force_re_pair.title')}
-          </Text>
-          {spinner ? <ActivityIndicator /> : null}
-          <Pressable
-            testID="re-pair-submit"
-            accessibilityRole="button"
-            accessibilityState={{ disabled: busy }}
-            hitSlop={8}
-            disabled={busy}
-            onPress={() => void submit()}
-            style={busy ? styles.busy : undefined}
-          >
-            <Text style={styles.submit}>{t('mobile.sync.re_pair_submit')}</Text>
-          </Pressable>
-        </View>
-        <KeyboardAvoidingView behavior="padding" style={styles.body}>
-          <ScrollView contentContainerStyle={styles.form} keyboardShouldPersistTaps="handled">
-            <Text style={styles.description}>{t('mobile.sync.re_pair_body')}</Text>
-            <RecoveryPhraseInput
-              testID="re-pair-phrase-input"
-              value={phrase}
-              onChangeText={setPhrase}
-              autoFocus
-            />
-            <Text style={styles.label}>{t('force_re_pair.new_password_label')}</Text>
-            <PasswordInput
-              testID="re-pair-password"
-              placeholder={t('force_re_pair.new_password_placeholder')}
-              value={password}
-              onChangeText={setPassword}
-            />
-            <PasswordInput
-              testID="re-pair-password-confirm"
-              placeholder={t('force_re_pair.confirm_password_placeholder')}
-              value={confirm}
-              onChangeText={setConfirm}
-              onSubmitEditing={() => void submit()}
-            />
-            <ErrorText message={error} />
-          </ScrollView>
-        </KeyboardAvoidingView>
-      </View>
-    </Modal>
+      <Text style={styles.description}>{t('mobile.sync.re_pair_body')}</Text>
+      <FormCard>
+        <RecoveryPhraseInput
+          testID="re-pair-phrase-input"
+          value={phrase}
+          onChangeText={setPhrase}
+          autoFocus
+        />
+        <Text style={styles.label}>{t('force_re_pair.new_password_label')}</Text>
+        <PasswordInput
+          testID="re-pair-password"
+          placeholder={t('settings:security.password.new_placeholder', { count: MIN_PASSWORD_LEN })}
+          value={password}
+          onChangeText={setPassword}
+        />
+        <PasswordInput
+          testID="re-pair-password-confirm"
+          placeholder={t('force_re_pair.confirm_password_placeholder')}
+          value={confirm}
+          onChangeText={setConfirm}
+          onSubmitEditing={() => void submit()}
+        />
+        <ActionButton
+          testID="re-pair-submit"
+          size="lg"
+          label={t('mobile.sync.re_pair_submit')}
+          disabled={busy}
+          onPress={() => void submit()}
+        />
+        <FormError message={error} />
+      </FormCard>
+    </Sheet>
   );
-}
-
-function PasswordInput(props: {
-  testID: string;
-  placeholder: string;
-  value: string;
-  onChangeText: (text: string) => void;
-  onSubmitEditing?: () => void;
-}) {
-  const { theme } = useUnistyles();
-  return (
-    <TextInput
-      {...props}
-      accessibilityLabel={props.placeholder}
-      style={styles.input}
-      placeholderTextColor={theme.colors.fgMuted}
-      secureTextEntry
-      autoCapitalize="none"
-      autoCorrect={false}
-      // No iCloud Keychain prompts: the vault password never goes to the OS.
-      autoComplete="off"
-      textContentType="none"
-    />
-  );
-}
-
-/** `on`, but only once it has stayed true for `ms`. */
-function useDelayed(on: boolean, ms: number): boolean {
-  const [shown, setShown] = useState(false);
-  useEffect(() => {
-    if (!on) {
-      setShown(false);
-      return;
-    }
-    const timer = setTimeout(() => setShown(true), ms);
-    return () => clearTimeout(timer);
-  }, [on, ms]);
-  return on && shown;
 }
 
 const styles = StyleSheet.create((theme) => ({
-  sheet: {
-    flex: 1,
-    backgroundColor: theme.colors.panel1,
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space(3),
-    paddingVertical: theme.space(4),
-    paddingHorizontal: theme.space(4),
-  },
-  title: {
-    flex: 1,
-    textAlign: 'center',
-    fontSize: 17,
-    fontWeight: '600',
-    color: theme.colors.fg,
-  },
-  cancel: {
-    fontSize: 17,
-    color: theme.colors.accentText,
-  },
-  submit: {
-    fontSize: 17,
-    fontWeight: '600',
-    color: theme.colors.accentText,
-  },
-  busy: {
-    opacity: 0.5,
-  },
-  body: {
-    flex: 1,
-  },
-  form: {
-    gap: theme.space(3),
-    paddingHorizontal: theme.space(4),
-    paddingBottom: theme.space(6),
-  },
   description: {
-    fontSize: 15,
+    ...theme.type.label,
     color: theme.colors.fgSecondary,
   },
+  // As `RecoveryPhraseInput`'s own label, and as close to its field.
   label: {
-    fontSize: 15,
-    fontWeight: '600',
+    ...theme.type.label,
+    marginBottom: -theme.space(1.5),
     color: theme.colors.fg,
-    marginTop: theme.space(2),
-  },
-  input: {
-    fontSize: 17,
-    color: theme.colors.fg,
-    paddingVertical: theme.space(3),
-    paddingHorizontal: theme.space(4),
-    borderWidth: 1,
-    borderRadius: theme.radii.xl,
-    borderColor: theme.colors.borderDefault,
-    backgroundColor: theme.colors.elevated,
   },
 }));

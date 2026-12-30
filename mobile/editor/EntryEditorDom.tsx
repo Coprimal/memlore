@@ -4,13 +4,29 @@ import { Editor, getSchema, type JSONContent } from '@tiptap/core'
 import Collaboration from '@tiptap/extension-collaboration'
 import { yDocToProsemirrorJSON } from '@tiptap/y-tiptap'
 import { useDOMImperativeHandle, type DOMProps } from 'expo/dom'
-import { useEffect, useRef, useState, type Ref } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type Ref } from 'react'
 import * as Y from 'yjs'
 
+import type { MediaPreview } from '../modules/memlore-core'
 import desktopSchema from './__fixtures__/desktop-schema.json'
 import { installContentPolicy, safeExternalUrl, setLinkHandler } from './contentPolicy'
-import { fromBase64, restoreVersionCommand, setContentCommand } from './editorCommands'
+import {
+  fromBase64,
+  insertMediaCommand,
+  restoreVersionCommand,
+  setContentCommand,
+} from './editorCommands'
+import { EDITOR_CSS } from './editorCss'
+import { fontFaceCss, fontsLoaded } from './editorFonts'
 import { buildMobileExtensions } from './extensions'
+import {
+  installMediaTaps,
+  MEDIA_CSS,
+  resetMedia,
+  type MediaHost,
+  type MediaLabels,
+  type MediaSize,
+} from './mediaNodeView'
 import { schemaDifferences, snapshotSchema } from './schemaSnapshot'
 
 /** Desktop `AUTO_SAVE_DEBOUNCE_MS` (EditorPanel.tsx). */
@@ -24,13 +40,6 @@ const ACTIVITY_THROTTLE_MS = 10_000
 
 // Before the editor mounts and renders any media node (see contentPolicy.ts).
 installContentPolicy()
-
-/**
- * The WebView has no CSS reset: without this, the body's 8 px margin and the
- * first paragraph's top margin put the first line below the native
- * placeholder's (padding 12, then 17 px / 1.5 text).
- */
-const EDITOR_CSS = 'body { margin: 0 } .ProseMirror > :first-child { margin-top: 0 }'
 
 /** What the native toolbar shows as active. */
 export type Format =
@@ -60,14 +69,16 @@ export type EditorCommand =
   | 'blur'
   | 'setContent'
   | 'restoreVersion'
+  | 'insertMedia'
 
 /**
  * Native calls `flush()`; the DOM side answers with `onFlushed` once the save
  * is done. `exec` runs a toolbar command (a no-op unless editable); `arg` is
  * the URL for `setLink`, where '' removes the link, a JSON
- * `SetContentPayload` (templateBody.ts) for `setContent`, and a version's Yjs
- * state (base64) for `restoreVersion`, which answers with `onRestored`.
- * Invalid arguments do nothing.
+ * `SetContentPayload` (templateBody.ts) for `setContent`, a version's Yjs
+ * state (base64) for `restoreVersion`, which answers with `onRestored`, and a
+ * JSON array of `InsertMediaItem` (editorCommands.ts) for `insertMedia`: a
+ * `flush()` right after it saves the new nodes. Invalid arguments do nothing.
  */
 export type EntryEditorHandle = {
   flush: () => void
@@ -84,6 +95,46 @@ type BridgeHandle = {
   exec(cmd?: unknown, arg?: unknown): void
 }
 
+/** Theme tokens for the media nodes: CSS colours, and the corner radius in px. */
+export type MediaTheme = {
+  /** The box behind a picture, the placeholder and the audio pill. */
+  surface: string
+  /** The text on `surface`. */
+  text: string
+  /** The play badge's disc and its icon. */
+  badge: string
+  badgeIcon: string
+  radius: number
+}
+
+/** Theme tokens for the entry's text (editorCss.ts): font families, CSS colours, a radius in px. */
+export type EditorTheme = {
+  fontFamily: string
+  headingFontFamily: string
+  /** The page loads the family's files itself; if not, both are CSS names of what is there. */
+  fontEmbedded: boolean
+  text: string
+  /** List markers, done tasks and the edge of an unticked checkbox. */
+  muted: string
+  /** Behind the text. */
+  page: string
+  link: string
+  selection: string
+  /** The caret and a ticked checkbox. */
+  accent: string
+  /** The tick on `accent`. */
+  tick: string
+  highlight: string
+  quoteBar: string
+  quoteText: string
+  /** Behind inline code, code blocks and table headers, and in an unticked checkbox. */
+  code: string
+  /** Horizontal rules, and the borders of code blocks and tables. */
+  rule: string
+  /** Of code blocks. */
+  radius: number
+}
+
 interface Props {
   /** The entry's Yjs full state (base64); '' for an entry with no body yet. */
   initialStateB64: string
@@ -96,7 +147,7 @@ interface Props {
   /** Called after each `flush()`: any pending save has completed (or failed). */
   onFlushed: () => Promise<void>
   /**
-   * Once, when the document is in the DOM: native can drop its placeholder.
+   * Once, when the document is in the DOM and its font loaded: native can drop its placeholder.
    * `editable` is false when the entry opened read-only (asked for, or the
    * unsafe fallback), so native can lock its own fields too.
    */
@@ -117,6 +168,27 @@ interface Props {
    * idle re-lock (the save runs only after a pause).
    */
   onActivity?: () => Promise<void>
+  /**
+   * A media node's picture, asked for when the node comes near the screen. The
+   * answer is only drawn, never written to the document. Without it, media
+   * nodes stay placeholders.
+   */
+  loadMedia?: (mediaId: string) => Promise<MediaPreview>
+  /** A tap on a media node. Native shows a failure; a rejection is ignored here. */
+  openMedia?: (mediaId: string) => Promise<void>
+  /** Read once, when the editor mounts; English when absent. */
+  mediaLabels?: MediaLabels
+  /** The stored sizes by media id: each box has its shape before its picture comes. */
+  mediaSizes?: Record<string, MediaSize>
+  /** Without it, media nodes use shades of the text colour and square corners. */
+  mediaTheme?: MediaTheme
+  /** Applied live: an appearance switch restyles the open entry. */
+  editorTheme: EditorTheme
+  /**
+   * Any change drops the pictures at once and asks `loadMedia` again: what
+   * native may show has changed (a reveal or a re-lock).
+   */
+  mediaEpoch?: number
   readOnly: boolean
   ref?: Ref<EntryEditorHandle>
   dom?: DOMProps
@@ -124,9 +196,14 @@ interface Props {
 
 type Mode = 'editable' | 'read-only' | 'unsafe'
 
+/** Keeps the caret's line above the 16 px fade over the attachment strip. */
+const CARET_MARGIN = 20
+
 /** The whole WebView is the writing surface: a tap anywhere below the text focuses it. */
 const EDITOR_PROPS = {
-  attributes: { style: 'min-height: 80vh; outline: none; font-size: 17px; line-height: 1.5' },
+  attributes: { style: 'min-height: 80vh; outline: none' },
+  scrollThreshold: { top: 0, right: 0, bottom: CARET_MARGIN, left: 0 },
+  scrollMargin: { top: 5, right: 5, bottom: CARET_MARGIN, left: 5 },
 }
 
 /**
@@ -145,6 +222,13 @@ export default function EntryEditorDom({
   onLinkPress,
   onRestored,
   onActivity,
+  loadMedia,
+  openMedia,
+  mediaLabels,
+  mediaSizes,
+  mediaTheme,
+  editorTheme,
+  mediaEpoch,
   readOnly,
   ref,
 }: Props) {
@@ -163,6 +247,8 @@ export default function EntryEditorDom({
   onRestoredRef.current = onRestored
   const onActivityRef = useRef(onActivity)
   onActivityRef.current = onActivity
+  const mediaSizesRef = useRef(mediaSizes)
+  mediaSizesRef.current = mediaSizes
   /** Saves now what the debounce would save later; a no-op when read-only. */
   const flushRef = useRef<() => Promise<void>>(() => Promise.resolve())
   /** Runs a toolbar command; a no-op until the editable editor exists. */
@@ -191,15 +277,38 @@ export default function EntryEditorDom({
     return () => setLinkHandler(null)
   }, [])
 
+  // The same for media nodes.
+  useEffect(() => installMediaTaps(), [])
+
+  // Not on mount: the nodes load by themselves then.
+  const shownEpoch = useRef(mediaEpoch)
+  useLayoutEffect(() => {
+    if (shownEpoch.current === mediaEpoch) return
+    shownEpoch.current = mediaEpoch
+    resetMedia()
+  }, [mediaEpoch])
+
   // Mounted once per entry: the screen keys this component by entry id.
   useEffect(() => {
     const element = mountRef.current
     if (!element) return
+    // Starts now, so it runs while the editor is built.
+    const fonts = editorTheme.fontEmbedded
+      ? fontsLoaded(editorTheme.fontFamily)
+      : Promise.resolve()
     // Tiptap emits `create` from a timer after it builds the view, and y-tiptap
     // renders the document synchronously while the view is built: so this runs
     // once, with the text in the DOM (never if the editor is destroyed first).
     // Not `requestAnimationFrame`: WebKit stalls it ~10 s in an empty entry.
-    const onCreate = (editable: boolean) => () => void onReadyRef.current(editable)
+    const onCreate = (editable: boolean) => () =>
+      void fonts.then(() => onReadyRef.current(editable))
+    // No refs: a native action is a proxy that finds the current prop by name.
+    const media: MediaHost = {
+      loadMedia,
+      openMedia,
+      labels: mediaLabels,
+      sizeOf: (mediaId) => mediaSizesRef.current?.[mediaId],
+    }
     const doc = new Y.Doc()
     let safe = schemaDifferences(desktopSchemaSnapshot(), mobileSchemaSnapshot()).length === 0
     try {
@@ -214,7 +323,7 @@ export default function EntryEditorDom({
         element,
         editable: false,
         editorProps: EDITOR_PROPS,
-        extensions: buildMobileExtensions(),
+        extensions: buildMobileExtensions(media),
         content: readOnlyContent(doc),
         onCreate: onCreate(false),
       })
@@ -230,7 +339,7 @@ export default function EntryEditorDom({
       editable: !readOnly,
       editorProps: EDITOR_PROPS,
       extensions: [
-        ...buildMobileExtensions(),
+        ...buildMobileExtensions(media),
         Collaboration.configure({ document: doc, field: 'default' }),
       ],
       onCreate: onCreate(!readOnly),
@@ -292,9 +401,18 @@ export default function EntryEditorDom({
     const onHidden = () => {
       if (document.visibilityState === 'hidden') save()
     }
+    // The keyboard shortens the page, and WebKit brings the caret back only to
+    // its very edge, under the fade. Not `commands.scrollIntoView()`: no
+    // transaction while a key may be on its way in.
+    const onResize = () => {
+      if (!editor.isFocused) return
+      const caret = editor.view.coordsAtPos(editor.state.selection.head)
+      window.scrollBy(0, Math.max(0, caret.bottom + CARET_MARGIN - window.innerHeight))
+    }
     doc.on('update', onDocUpdate)
     document.addEventListener('visibilitychange', onHidden)
     window.addEventListener('pagehide', save)
+    window.addEventListener('resize', onResize)
 
     // Trailing throttle; an unchanged state does not cross the bridge again.
     let formatTimer: ReturnType<typeof setTimeout> | null = null
@@ -331,6 +449,7 @@ export default function EntryEditorDom({
       doc.off('update', onDocUpdate)
       document.removeEventListener('visibilitychange', onHidden)
       window.removeEventListener('pagehide', save)
+      window.removeEventListener('resize', onResize)
       if (formatTimer) clearTimeout(formatTimer)
       execRef.current = () => {}
       flushRef.current = () => Promise.resolve()
@@ -346,14 +465,16 @@ export default function EntryEditorDom({
     // to its content: an empty entry's editor was 0 px wide, so a tap could
     // never land on it. `flex: 1` makes the writing surface the full width.
     <div
-      style={{
-        flex: 1,
-        minWidth: 0,
-        fontFamily: '-apple-system, system-ui, sans-serif',
-        padding: 12,
-      }}
+      className="memlore-editor"
+      style={{ ...editorVariables(editorTheme), ...(mediaTheme && mediaVariables(mediaTheme)) }}
     >
-      <style>{EDITOR_CSS}</style>
+      <style>
+        {/* Below a short text too, where an opaque WebView shows the system's grey in dark. */}
+        {`body { background-color: ${editorTheme.page} }` +
+          (editorTheme.fontEmbedded ? fontFaceCss(editorTheme.fontFamily) : '') +
+          EDITOR_CSS +
+          MEDIA_CSS}
+      </style>
       {mode === 'unsafe' ? (
         <p data-testid="editor-read-only-fallback">
           This entry opens read-only on mobile.
@@ -362,6 +483,42 @@ export default function EntryEditorDom({
       <div ref={mountRef} data-mode={mode ?? 'loading'} />
     </div>
   )
+}
+
+/** The variables `EDITOR_CSS` paints with. */
+function editorVariables(theme: EditorTheme): CSSProperties {
+  // In quotes, a CSS name such as `-apple-system` would be a family of that name.
+  const family = (name: string) => (theme.fontEmbedded ? JSON.stringify(name) : name)
+  const variables: Record<`--editor-${string}`, string> = {
+    '--editor-font': family(theme.fontFamily),
+    '--editor-heading-font': family(theme.headingFontFamily),
+    '--editor-text': theme.text,
+    '--editor-muted': theme.muted,
+    '--editor-page': theme.page,
+    '--editor-link': theme.link,
+    '--editor-selection': theme.selection,
+    '--editor-accent': theme.accent,
+    '--editor-tick': theme.tick,
+    '--editor-highlight': theme.highlight,
+    '--editor-quote-bar': theme.quoteBar,
+    '--editor-quote-text': theme.quoteText,
+    '--editor-code': theme.code,
+    '--editor-rule': theme.rule,
+    '--editor-radius': `${theme.radius}px`,
+  }
+  return variables
+}
+
+/** The variables `MEDIA_CSS` paints with. */
+function mediaVariables(theme: MediaTheme): CSSProperties {
+  const variables: Record<`--media-${string}`, string> = {
+    '--media-surface': theme.surface,
+    '--media-text': theme.text,
+    '--media-badge': theme.badge,
+    '--media-badge-icon': theme.badgeIcon,
+    '--media-radius': `${theme.radius}px`,
+  }
+  return variables
 }
 
 function formatState(editor: Editor): FormatState {
@@ -416,6 +573,7 @@ const COMMANDS: Record<EditorCommand, (editor: Editor, arg: string) => void> = {
   blur: (editor) => editor.view.dom.blur(),
   setContent: setContentCommand,
   restoreVersion: restoreVersionCommand,
+  insertMedia: insertMediaCommand,
 }
 
 /** Native may send anything across the bridge; unknown commands do nothing. */

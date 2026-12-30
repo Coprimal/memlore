@@ -1,20 +1,26 @@
-import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Linking, Pressable, Text, View } from 'react-native';
+import type { SFSymbol } from 'expo-symbols';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Alert, Linking, Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { DriveStatus, SyncBlocked, SyncProgressEvent } from '@/modules/memlore-core';
 import { ActionButton } from '@/src/components/ActionButton';
 import { ErrorText } from '@/src/components/ErrorText';
 import { RePairSheet } from '@/src/components/RePairSheet';
+import { Card } from '@/src/components/ui/Card';
+import { CardSection } from '@/src/components/ui/CardSection';
+import { ListRow } from '@/src/components/ui/ListRow';
+import { NoticeBox } from '@/src/components/ui/NoticeBox';
+import { SectionHeader } from '@/src/components/ui/SectionHeader';
+import { useDelayed } from '@/src/hooks/useDelayed';
 import { isDriveNotConfigured, isSyncBusy, useSync } from '@/src/hooks/useSync';
+import { useTheme } from '@/src/hooks/useTheme';
 import { errorCode } from '@/src/hooks/useVault';
 import { type TKey, t } from '@/src/i18n';
+import { success } from '@/src/lib/haptics';
 
 /** Where a Google account removes an app's access (decision 3: never revoked from here). */
 const GOOGLE_PERMISSIONS_URL = 'https://myaccount.google.com/permissions';
-
-/** How long an action may run before its spinner shows (fast calls never flash it). */
-const SPINNER_DELAY_MS = 150;
 
 /** How often "Last sync: 5 minutes ago" is recomputed. */
 const CLOCK_TICK_MS = 30_000;
@@ -26,6 +32,12 @@ export type SyncProvider = 'gdrive' | 'icloud';
 export function providerName(provider: SyncProvider): string {
   return provider === 'icloud' ? 'iCloud Drive' : 'Google Drive';
 }
+
+/** No brand marks here: SF Symbols has none, so Google Drive gets a plain drive. */
+export const PROVIDER_SYMBOL: Record<SyncProvider, SFSymbol> = {
+  gdrive: 'externaldrive',
+  icloud: 'icloud',
+};
 
 /** The connected provider; anything but iCloud is Google Drive on this phone. */
 function connectedProvider(drive: DriveStatus): SyncProvider {
@@ -72,7 +84,8 @@ export function SyncPanel() {
   const [action, setAction] = useState<Action | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [rePairOpen, setRePairOpen] = useState(false);
-  const spinner = useDelayed(action !== null && action !== 'sync', SPINNER_DELAY_MS);
+  const { theme } = useTheme();
+  const spinner = useDelayed(action !== null && action !== 'sync');
   const now = useNow(CLOCK_TICK_MS);
   const running = sync.status?.running ?? false;
 
@@ -97,6 +110,16 @@ export function SyncPanel() {
     if (wasRunning.current && !running) void readDrive();
     wasRunning.current = running;
   }, [running]);
+
+  // "Sync now" was tapped: the status it started from, until that sync ends.
+  const syncedFrom = useRef<typeof sync.status | undefined>(undefined);
+  useEffect(() => {
+    const { status } = sync;
+    if (syncedFrom.current === undefined || status === syncedFrom.current) return;
+    if (status === null || status.running) return;
+    syncedFrom.current = undefined;
+    if (status.phase !== 'error' && status.blocked === null) success();
+  }, [sync.status]);
 
   async function connect(provider: SyncProvider) {
     if (action !== null) return;
@@ -127,7 +150,9 @@ export function SyncPanel() {
   function confirmDisconnect(provider: SyncProvider) {
     Alert.alert(
       t('settings:gdrive.disconnect_modal.title', { provider: providerName(provider) }),
-      provider === 'icloud' ? t('mobile.sync.icloud_disconnect_body') : t('mobile.sync.disconnect_body'),
+      provider === 'icloud'
+        ? t('mobile.sync.icloud_disconnect_body')
+        : t('mobile.sync.disconnect_body'),
       [
         { text: t('common:confirm_dialog.cancel'), style: 'cancel' },
         {
@@ -157,9 +182,12 @@ export function SyncPanel() {
     if (action !== null || running) return;
     setAction('sync');
     setError(null);
+    // Before the call: a sync with nothing to do may report its end before `syncNow` resolves.
+    syncedFrom.current = sync.status;
     try {
-      await sync.syncNow();
+      if (!(await sync.syncNow())) syncedFrom.current = undefined;
     } catch (e) {
+      syncedFrom.current = undefined;
       if (errorCode(e) !== 'ERR_LOCKED') setError(t('mobile.error'));
     } finally {
       setAction(null);
@@ -183,25 +211,27 @@ export function SyncPanel() {
   }
 
   const header = (
-    <>
-      <View style={styles.titleRow}>
-        <Text style={styles.sectionTitle}>{t('settings:categories.sync.label')}</Text>
-        {spinner ? <ActivityIndicator /> : null}
-      </View>
-      <Text style={styles.body}>{t('settings:cloud.hint')}</Text>
-    </>
+    <SectionHeader
+      title={t('settings:categories.sync.label')}
+      symbol="arrow.triangle.2.circlepath"
+      right={spinner ? <ActivityIndicator size="small" color={theme.colors.fgMuted} /> : null}
+    />
   );
 
   if (drive === null) {
     return (
-      <View testID="sync-panel" style={styles.section}>
+      <View testID="sync-panel">
         {header}
-        {loadFailed ? (
-          <ErrorText message={t('settings:gdrive.errors.load_status')} />
-        ) : (
-          // The cheap stand-in until the Drive state is read (same card shape as a row).
-          <View style={styles.placeholder} />
-        )}
+        <Card>
+          <CardSection first body={t('settings:cloud.hint')}>
+            {loadFailed ? (
+              <ErrorText message={t('settings:gdrive.errors.load_status')} />
+            ) : (
+              // The cheap stand-in until the Drive state is read.
+              <View style={styles.placeholder} />
+            )}
+          </CardSection>
+        </Card>
       </View>
     );
   }
@@ -216,116 +246,149 @@ export function SyncPanel() {
   const provider = connectedProvider(drive);
 
   return (
-    <View testID="sync-panel" style={styles.section}>
+    <View testID="sync-panel">
       {header}
-      {showConnect ? (
-        <>
-          <ActionButton
-            testID="sync-connect"
-            label={
-              action === 'connect'
-                ? t('settings:gdrive.connecting')
-                : t('settings:cloud.connect_with', { provider: providerName('gdrive') })
-            }
-            disabled={action !== null}
-            onPress={() => void connect('gdrive')}
-          />
-          <ActionButton
-            testID="sync-connect-icloud"
-            label={
-              action === 'connect_icloud'
-                ? t('settings:gdrive.connecting')
-                : t('settings:cloud.connect_with', { provider: providerName('icloud') })
-            }
-            disabled={action !== null}
-            onPress={() => void connect('icloud')}
-          />
-        </>
-      ) : null}
-      {blocked !== null ? (
-        <BlockedNotice
-          blocked={blocked}
-          busy={action !== null}
-          onRePair={() => setRePairOpen(true)}
-          onReconnect={() => void connect('gdrive')}
-          // Picking the same vault again reconnects and clears the notice.
-          onChooseFolder={() => void connect('icloud')}
-        />
-      ) : null}
-      {drive.connected ? (
-        <>
-          <View testID="sync-account" style={styles.row}>
-            <Text style={styles.rowLabel}>
-              {provider === 'icloud'
-                ? t('settings:cloud.folder_path_label')
-                : t('settings:gdrive.signed_in_as')}
-            </Text>
-            <Text style={styles.rowValue} numberOfLines={1}>
-              {provider === 'icloud'
-                ? drive.folderName === null
-                  ? providerName('icloud')
-                  : `${providerName('icloud')} › ${drive.folderName}`
-                : (drive.email ?? providerName('gdrive'))}
-            </Text>
-          </View>
-          <View testID="sync-status" style={styles.card}>
-            <Text style={styles.statusLine}>
-              {`${t('settings:gdrive.last_sync')} ${lastSyncLabel(lastSyncMs, now)}`}
-            </Text>
-            {pendingCount > 0 || !failed ? (
-              <Text style={styles.statusLine}>
-                {pendingCount > 0
-                  ? t('nav:sync.pending', { count: pendingCount })
-                  : t('nav:sync.up_to_date')}
-              </Text>
-            ) : null}
-            {running ? (
-              <Text style={styles.statusLine}>{progressLabel(sync.progress)}</Text>
-            ) : failed ? (
+      <View style={styles.stack}>
+        <Card>
+          <CardSection first body={t('settings:cloud.hint')}>
+            {showConnect ? (
               <>
-                <Text style={styles.errorLine}>{t('nav:sync.error')}</Text>
-                {/* The backend's reason, as the desktop status tooltip shows it. */}
-                {sync.status?.error ? (
-                  <Text testID="sync-error-reason" style={styles.errorReason} numberOfLines={3}>
-                    {sync.status.error}
-                  </Text>
-                ) : null}
+                <ActionButton
+                  testID="sync-connect"
+                  symbol={PROVIDER_SYMBOL.gdrive}
+                  label={
+                    action === 'connect'
+                      ? t('settings:gdrive.connecting')
+                      : t('settings:cloud.connect_with', { provider: providerName('gdrive') })
+                  }
+                  disabled={action !== null}
+                  onPress={() => void connect('gdrive')}
+                />
+                <ActionButton
+                  testID="sync-connect-icloud"
+                  variant="secondary"
+                  symbol={PROVIDER_SYMBOL.icloud}
+                  label={
+                    action === 'connect_icloud'
+                      ? t('settings:gdrive.connecting')
+                      : t('settings:cloud.connect_with', { provider: providerName('icloud') })
+                  }
+                  disabled={action !== null}
+                  onPress={() => void connect('icloud')}
+                />
               </>
             ) : null}
-          </View>
-          <ActionButton
-            testID="sync-now"
-            label={running ? t('nav:sync.syncing') : t('nav:sync.sync_now')}
-            disabled={running || action !== null}
-            onPress={() => void syncNow()}
-          />
-          <Pressable
-            testID="sync-disconnect"
-            accessibilityRole="button"
-            disabled={action !== null}
-            onPress={() => confirmDisconnect(provider)}
-            style={styles.dangerButton}
-          >
-            <Text style={styles.dangerLabel}>
-              {action === 'disconnect'
-                ? t('settings:gdrive.disconnecting')
-                : t('settings:gdrive.disconnect')}
-            </Text>
-          </Pressable>
-          {/* Google only: an iCloud folder has no app access to remove. */}
-          {provider === 'gdrive' ? (
-            <Pressable
-              testID="sync-remove-access"
-              accessibilityRole="button"
-              onPress={confirmRemoveAccess}
-              style={styles.linkButton}
-            >
-              <Text style={styles.linkLabel}>{t('mobile.sync.remove_access')}</Text>
-            </Pressable>
+          </CardSection>
+          {blocked !== null ? (
+            <BlockedNotice
+              blocked={blocked}
+              busy={action !== null}
+              onRePair={() => setRePairOpen(true)}
+              onReconnect={() => void connect('gdrive')}
+              // Picking the same vault again reconnects and clears the notice.
+              onChooseFolder={() => void connect('icloud')}
+            />
           ) : null}
-        </>
-      ) : null}
-      <ErrorText message={error} />
+          {drive.connected ? (
+            <>
+              <ListRow
+                testID="sync-account"
+                stacked
+                symbol={PROVIDER_SYMBOL[provider]}
+                label={
+                  provider === 'icloud'
+                    ? t('settings:cloud.folder_path_label')
+                    : t('settings:gdrive.signed_in_as')
+                }
+                value={
+                  provider === 'icloud'
+                    ? drive.folderName === null
+                      ? providerName('icloud')
+                      : `${providerName('icloud')} › ${drive.folderName}`
+                    : (drive.email ?? providerName('gdrive'))
+                }
+              />
+              <CardSection afterRow>
+                <View testID="sync-status" style={styles.stack}>
+                  <View style={styles.status}>
+                    <View style={styles.dotBox}>
+                      {/* Beside the words below, never instead of them. */}
+                      <View
+                        style={[
+                          styles.dot,
+                          failed
+                            ? styles.dotError
+                            : blocked !== null || pendingCount > 0
+                              ? styles.dotWarning
+                              : styles.dotOk,
+                        ]}
+                      />
+                    </View>
+                    <View style={styles.statusText}>
+                      {failed ? <Text style={styles.errorLine}>{t('nav:sync.error')}</Text> : null}
+                      {pendingCount > 0 || !failed ? (
+                        <Text style={styles.statusLine}>
+                          {pendingCount > 0
+                            ? t('nav:sync.pending', { count: pendingCount })
+                            : t('nav:sync.up_to_date')}
+                        </Text>
+                      ) : null}
+                      {running ? (
+                        <Text style={styles.detailLine}>{progressLabel(sync.progress)}</Text>
+                      ) : null}
+                      <Text style={styles.detailLine}>
+                        {`${t('settings:gdrive.last_sync')} ${lastSyncLabel(lastSyncMs, now)}`}
+                      </Text>
+                    </View>
+                  </View>
+                  {/* The backend's reason, as the desktop status tooltip shows it. */}
+                  {failed && sync.status?.error ? (
+                    <NoticeBox
+                      testID="sync-error-reason"
+                      tone="danger"
+                      text={sync.status.error}
+                      numberOfLines={3}
+                    />
+                  ) : null}
+                </View>
+                <ActionButton
+                  testID="sync-now"
+                  // A notice brings the primary button: this one would not get past it.
+                  variant={blocked === null ? 'primary' : 'secondary'}
+                  label={running ? t('nav:sync.syncing') : t('nav:sync.sync_now')}
+                  disabled={running || action !== null}
+                  onPress={() => void syncNow()}
+                />
+              </CardSection>
+              <CardSection>
+                <ActionButton
+                  testID="sync-disconnect"
+                  variant="caution"
+                  symbol="xmark.circle"
+                  label={
+                    action === 'disconnect'
+                      ? t('settings:gdrive.disconnecting')
+                      : t('settings:gdrive.disconnect')
+                  }
+                  disabled={action !== null}
+                  onPress={() => confirmDisconnect(provider)}
+                />
+                {/* Google only: an iCloud folder has no app access to remove. */}
+                {provider === 'gdrive' ? (
+                  <ActionButton
+                    testID="sync-remove-access"
+                    variant="caution"
+                    symbol="person.crop.circle.badge.xmark"
+                    label={t('mobile.sync.remove_access')}
+                    onPress={confirmRemoveAccess}
+                  />
+                ) : null}
+              </CardSection>
+            </>
+          ) : null}
+        </Card>
+        <ErrorText message={error} />
+      </View>
       <RePairSheet visible={rePairOpen} onClose={closeRePair} />
     </View>
   );
@@ -342,51 +405,56 @@ function BlockedNotice(props: {
   switch (blocked.kind) {
     case 'needs_re_pair':
       return (
-        <View testID="sync-blocked" style={styles.notice}>
-          <Text style={styles.warning}>
-            {blocked.reason === 'inconclusive'
+        <Notice
+          text={
+            blocked.reason === 'inconclusive'
               ? t('nav:sync.force_re_pair_inconclusive')
-              : t('nav:sync.force_re_pair_rotated')}
-          </Text>
+              : t('nav:sync.force_re_pair_rotated')
+          }
+        >
           <ActionButton
             testID="sync-re-pair"
             label={t('force_re_pair.submit')}
             disabled={props.busy}
             onPress={props.onRePair}
           />
-        </View>
+        </Notice>
       );
     case 'fenced':
-      return (
-        <View testID="sync-blocked" style={styles.notice}>
-          <Text style={styles.warning}>{t('mobile.sync.fenced')}</Text>
-        </View>
-      );
+      return <Notice text={t('mobile.sync.fenced')} />;
     case 'needs_reconnect':
       return (
-        <View testID="sync-blocked" style={styles.notice}>
-          <Text style={styles.warning}>{t('settings:gdrive.token_revoked.body')}</Text>
+        <Notice text={t('settings:gdrive.token_revoked.body')}>
           <ActionButton
             testID="sync-reconnect"
             label={t('settings:gdrive.token_revoked.cta')}
             disabled={props.busy}
             onPress={props.onReconnect}
           />
-        </View>
+        </Notice>
       );
     case 'needs_folder':
       return (
-        <View testID="sync-blocked" style={styles.notice}>
-          <Text style={styles.warning}>{t('mobile.sync.icloud_folder_gone')}</Text>
+        <Notice text={t('mobile.sync.icloud_folder_gone')}>
           <ActionButton
             testID="sync-choose-folder"
             label={t('mobile.sync.icloud_choose_folder')}
             disabled={props.busy}
             onPress={props.onChooseFolder}
           />
-        </View>
+        </Notice>
       );
   }
+}
+
+/** Why sync is stopped, in a warning box, then the button that gets it going again. */
+function Notice(props: { text: string; children?: ReactNode }) {
+  return (
+    <CardSection testID="sync-blocked">
+      <NoticeBox tone="warning" text={props.text} />
+      {props.children}
+    </CardSection>
+  );
 }
 
 /** "just now", "5 minutes ago", …; "Never" before the first sync. */
@@ -421,116 +489,53 @@ function useNow(ms: number): number {
   return now;
 }
 
-/** `on`, but only once it has stayed true for `ms`. */
-function useDelayed(on: boolean, ms: number): boolean {
-  const [shown, setShown] = useState(false);
-  useEffect(() => {
-    if (!on) {
-      setShown(false);
-      return;
-    }
-    const timer = setTimeout(() => setShown(true), ms);
-    return () => clearTimeout(timer);
-  }, [on, ms]);
-  return on && shown;
-}
-
 const styles = StyleSheet.create((theme) => ({
-  section: {
+  // The card, then an error; also the state and its reason.
+  stack: {
     gap: theme.space(3),
   },
-  titleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space(2),
-    marginTop: theme.space(3),
-  },
-  sectionTitle: {
-    fontSize: 17,
-    fontWeight: '600',
-    color: theme.colors.fg,
-  },
-  body: {
-    fontSize: 15,
-    color: theme.colors.fgSecondary,
-  },
-  warning: {
-    fontSize: 15,
-    color: theme.colors.warningText,
-  },
-  notice: {
-    gap: theme.space(3),
-  },
-  // The cheap stand-in until the Drive state is read (same card shape as a row).
   placeholder: {
     height: theme.space(14),
-    borderWidth: 1,
-    borderRadius: theme.radii.xl,
-    borderColor: theme.colors.borderDefault,
-    backgroundColor: theme.colors.elevated,
   },
-  // The Security panel's row shape (SecurityPanel.tsx).
-  row: {
+  status: {
     flexDirection: 'row',
-    alignItems: 'center',
     gap: theme.space(3),
-    paddingVertical: theme.space(3),
-    paddingHorizontal: theme.space(4),
-    borderWidth: 1,
-    borderRadius: theme.radii.xl,
-    borderColor: theme.colors.borderDefault,
-    backgroundColor: theme.colors.elevated,
   },
-  rowLabel: {
-    fontSize: 15,
-    color: theme.colors.fgSecondary,
+  // As wide as `ListRow`'s disc and as tall as the first line: the texts line up.
+  dotBox: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: theme.disc.md,
+    height: theme.type.body.lineHeight,
   },
-  rowValue: {
+  dot: {
+    width: theme.space(2.5),
+    height: theme.space(2.5),
+    borderRadius: theme.space(1.25),
+  },
+  dotOk: {
+    backgroundColor: theme.colors.success,
+  },
+  dotWarning: {
+    backgroundColor: theme.colors.warning,
+  },
+  dotError: {
+    backgroundColor: theme.colors.danger,
+  },
+  statusText: {
     flex: 1,
-    textAlign: 'right',
-    fontSize: 17,
-    color: theme.colors.fg,
-  },
-  card: {
-    gap: theme.space(1),
-    paddingVertical: theme.space(3),
-    paddingHorizontal: theme.space(4),
-    borderWidth: 1,
-    borderRadius: theme.radii.xl,
-    borderColor: theme.colors.borderDefault,
-    backgroundColor: theme.colors.elevated,
+    top: theme.textDrop.md,
   },
   statusLine: {
-    fontSize: 15,
+    ...theme.type.body,
     color: theme.colors.fg,
   },
   errorLine: {
-    fontSize: 15,
+    ...theme.type.body,
     color: theme.colors.dangerText,
   },
-  errorReason: {
-    fontSize: 13,
+  detailLine: {
+    ...theme.type.label,
     color: theme.colors.fgSecondary,
-  },
-  dangerButton: {
-    alignItems: 'center',
-    paddingVertical: theme.space(3),
-    borderWidth: 1,
-    borderRadius: theme.radii.button,
-    borderColor: theme.colors.dangerBorder,
-    backgroundColor: theme.colors.dangerBg,
-  },
-  dangerLabel: {
-    fontSize: 17,
-    fontWeight: '600',
-    color: theme.colors.dangerText,
-  },
-  linkButton: {
-    alignItems: 'center',
-    paddingVertical: theme.space(2),
-  },
-  linkLabel: {
-    fontSize: 15,
-    color: theme.colors.dangerText,
   },
 }));
