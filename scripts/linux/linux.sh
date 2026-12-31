@@ -691,7 +691,7 @@ do_test() {
   # Green means: cargo exit 0, zero warnings, no failed run and at least one
   # passed test. Cargo's own line about a killed build is not a warning.
   if [ "$rc" -eq 0 ] &&
-    ! awk '/^warning/ && !/^warning: build failed, waiting/ { f = 1 } END { exit !f }' "$log" &&
+    LC_ALL=C awk '/^warning/ && !/^warning: build failed, waiting/ { f = 1 } END { exit f }' "$log" &&
     ! grep -q 'test result: FAILED' "$log" &&
     grep -qE 'test result: ok\. [1-9][0-9]* passed' "$log"; then
     vm_finish
