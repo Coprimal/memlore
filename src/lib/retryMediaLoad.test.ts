@@ -52,14 +52,18 @@ describe('retryMediaLoad', () => {
     expect(onGiveUp).not.toHaveBeenCalled()
   })
 
-  it('keeps a source that is only slow after the last retry', () => {
+  it('gives up when the last load gets stuck without an error', () => {
     const { video, load } = fakeVideo()
     const onGiveUp = vi.fn()
     retryMediaLoad(video, onGiveUp)
 
-    vi.advanceTimersByTime(120_000)
+    vi.advanceTimersByTime(19_999)
     expect(load).toHaveBeenCalledTimes(3)
     expect(onGiveUp).not.toHaveBeenCalled()
+
+    vi.advanceTimersByTime(100_000)
+    expect(load).toHaveBeenCalledTimes(3)
+    expect(onGiveUp).toHaveBeenCalledTimes(1)
   })
 
   it('plays again when the user had pressed play', () => {

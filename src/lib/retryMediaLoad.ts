@@ -19,9 +19,9 @@ export function reloadInPlace(media: HTMLMediaElement) {
  *
  * WebKitGTK now and then cannot load a blob that is fine (about one MP4 of 5 MB
  * in seven): the element reports "source not supported", or stays without
- * metadata for good. Loading again helps. `onGiveUp` runs on an error that the
- * retries did not cure, and on one after the metadata had loaded. Returns the
- * clean-up.
+ * metadata for good. Loading again helps. `onGiveUp` runs when the last retry
+ * fails or gets stuck too, and on an error after the metadata had loaded.
+ * Returns the clean-up.
  */
 export function retryMediaLoad(media: HTMLMediaElement, onGiveUp?: () => void): () => void {
   let reloads = 0
@@ -35,10 +35,11 @@ export function retryMediaLoad(media: HTMLMediaElement, onGiveUp?: () => void): 
   // Runs at every start of a load, also one that the owner of the element asked for.
   const watch = () => {
     clearTimeout(timer)
-    if (reloads === MAX_RELOADS) return
     timer = setTimeout(
       () => {
-        if (!hasMetadata()) reload()
+        if (hasMetadata()) return
+        if (reloads < MAX_RELOADS) reload()
+        else onGiveUp?.()
       },
       STUCK_AFTER_MS * (reloads + 1),
     )

@@ -555,6 +555,16 @@ export function MediaAttachment({
           <VideoOff className={cn('shrink-0', isCompact ? 'size-6' : 'size-8')} />
           {!isCompact && <span className="text-fg text-sm font-medium">{message}</span>}
           {!previewOnly && <UnplayableVideoHint />}
+          {!previewOnly && !isCompact && (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="mt-1"
+              onClick={() => setUnplayableSrc(null)}
+            >
+              {t('media_attachment.video_try_again')}
+            </Button>
+          )}
         </div>
       )
     }
