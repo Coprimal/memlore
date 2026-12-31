@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { cn } from '../../lib/cn'
 import { DEFAULT_ACCENT_HEX } from '../../lib/accentPresets'
 import { osTraits } from '../../lib/platform'
-import { reloadInPlace, retryMediaLoad } from '../../lib/retryMediaLoad'
+import { freeOnceRemoved, playOnceLoaded, reloadInPlace } from '../../lib/linuxMediaLoad'
 import { useUiStore } from '../../stores/uiStore'
 
 const SPEEDS = [0.5, 1, 1.5, 2] as const
@@ -120,11 +120,11 @@ export function AudioPlayer({ src, alt, variant = 'inline', className }: AudioPl
     }
   }, [])
 
-  // A failed load shows the error above until the retry starts to load.
   useEffect(() => {
-    if (osTraits.os !== 'linux' || !audioRef.current) return
-    return retryMediaLoad(audioRef.current)
-  }, [src])
+    const audio = audioRef.current
+    if (osTraits.os !== 'linux' || !audio) return
+    return () => freeOnceRemoved(audio)
+  }, [])
 
   // Tear the audio graph down on unmount. The carousel can churn through many
   // players as the user navigates; browsers cap concurrent AudioContexts.
@@ -198,11 +198,15 @@ export function AudioPlayer({ src, alt, variant = 'inline', className }: AudioPl
     if (audio.paused) {
       ensureGraph()
       if (ctxRef.current?.state === 'suspended') await ctxRef.current.resume()
-      await audio.play().catch(() => setErrored(true))
+      const isLinux = osTraits.os === 'linux'
+      if (isLinux && errored) reloadInPlace(audio)
+      // The first press makes Linux load the source again, see `ensureGraph`.
+      const played = isLinux ? playOnceLoaded(audio) : audio.play()
+      await played.catch(() => setErrored(true))
     } else {
       audio.pause()
     }
-  }, [ensureGraph])
+  }, [ensureGraph, errored])
 
   const handleSeek = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const audio = audioRef.current

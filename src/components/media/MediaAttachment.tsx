@@ -9,7 +9,7 @@ import { useOpenMediaExternally } from '../../hooks/useOpenMediaExternally'
 import { cn } from '../../lib/cn'
 import { formatBytes } from '../../lib/numbers'
 import { osTraits } from '../../lib/platform'
-import { retryMediaLoad } from '../../lib/retryMediaLoad'
+import { watchVideoLoad } from '../../lib/linuxMediaLoad'
 import {
   clearEnsureFailureFor,
   ensureMediaCached,
@@ -130,13 +130,6 @@ const GENERATED_NAME = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.\w+$/i
 const SPINNER_AFTER_MS = 150
 
 /**
- * WebKitGTK never loads some MP4 files with `preload="metadata"` (the element
- * stays at `readyState` 0 and play does nothing); they load with "auto". The
- * source is a local blob, so "auto" downloads nothing more.
- */
-const VIDEO_PRELOAD = osTraits.os === 'linux' ? 'auto' : 'metadata'
-
-/**
  * What the loading skeleton holds. Linux adds a spinner when loading takes a
  * while: decoding a HEIC photo can last seconds.
  */
@@ -219,7 +212,7 @@ function UnplayableVideoHint() {
  * - **Cloud-only** — shows a "Tap to download" placeholder; click downloads.
  * - **Error** — shows an error placeholder with `role="alert"`.
  * - **No HEIC preview** (Linux) — a card in the shape of the photo, with its name.
- * - **Unplayable video** (Linux) — a card that says so once the retries failed;
+ * - **Unplayable video** (Linux) — a card that says so and can try again;
  *   WebKitGTK shows a black box.
  */
 export function MediaAttachment({
@@ -254,13 +247,28 @@ export function MediaAttachment({
   /** The loading skeleton. */
   const boxRef = useRef<HTMLDivElement>(null)
 
-  const watchVideoLoad = useCallback(
+  const videoRef = useCallback(
     (video: HTMLVideoElement | null) => {
       if (!video || osTraits.os !== 'linux') return
-      return retryMediaLoad(video, () => setUnplayableSrc(fullSrc))
+      // A tapped download shows the full file also where the thumbnail is asked for.
+      const blob = [useThumbnail, false]
+        .map((thumbnail) => peekCachedMedia(mediaId, thumbnail))
+        .find((entry) => entry?.blobUrl === fullSrc)?.blob
+      return watchVideoLoad(video, blob, () => setUnplayableSrc(fullSrc))
     },
-    [fullSrc],
+    [mediaId, useThumbnail, fullSrc],
   )
+
+  const retryVideo = async () => {
+    try {
+      // The cache may have dropped the blob since.
+      const entry = await resolveCachedMedia(mediaId, useThumbnail)
+      if (entry) setFullSrc(entry.blobUrl)
+      setUnplayableSrc(null)
+    } catch (err) {
+      setError(err instanceof Error ? err : new Error(String(err)))
+    }
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -560,7 +568,7 @@ export function MediaAttachment({
               variant="secondary"
               size="sm"
               className="mt-1"
-              onClick={() => setUnplayableSrc(null)}
+              onClick={() => void retryVideo()}
             >
               {t('media_attachment.video_try_again')}
             </Button>
@@ -570,8 +578,8 @@ export function MediaAttachment({
     }
     if (isVideo) {
       // Video: <video> mounts at full opacity with a `bg-panel-2` fill,
-      // and the first frame paints on top once the preload (`VIDEO_PRELOAD`)
-      // is ready. `style={skeletonStyle}` reserves the aspect-correct box
+      // and the first frame paints on top once `preload="metadata"` is
+      // ready. `style={skeletonStyle}` reserves the aspect-correct box
       // up front (only when dims are known). No opacity transition: it
       // would zero the bg-color too and re-introduce the blank-gap bug
       // we are fixing — instead the placeholder is visible during
@@ -604,7 +612,7 @@ export function MediaAttachment({
         //      mediaCache.ts). Render `<img>` so the JPEG actually decodes.
         //   2. No thumbnail available → `fullSrc` points to the full video
         //      bytes blob (MIME `video/mp4`). Render `<video>` and let the
-        //      browser fetch frame 0 (`VIDEO_PRELOAD`).
+        //      browser fetch frame 0 via `preload="metadata"`.
         const hasJpegPoster = useThumbnail && !!status.thumbnailPath
         if (hasJpegPoster) {
           return (
@@ -618,11 +626,11 @@ export function MediaAttachment({
         }
         return (
           <video
-            ref={watchVideoLoad}
+            ref={videoRef}
             src={fullSrc}
             muted
             playsInline
-            preload={VIDEO_PRELOAD}
+            preload="metadata"
             aria-label={alt || 'Video preview'}
             style={skeletonStyle}
             className={cn('pointer-events-none', sharedVideoClass)}
@@ -632,11 +640,17 @@ export function MediaAttachment({
       return (
         <div className="relative inline-block max-w-full">
           <video
-            ref={watchVideoLoad}
+            ref={videoRef}
             src={fullSrc}
             controls
-            autoPlay={videoAutoPlay}
-            preload={VIDEO_PRELOAD}
+            autoPlay={videoAutoPlay && osTraits.os !== 'linux'}
+            // Not the attribute on Linux: see `linuxMediaLoad.ts`.
+            onLoadedMetadata={
+              videoAutoPlay && osTraits.os === 'linux'
+                ? (e) => void e.currentTarget.play().catch(() => {})
+                : undefined
+            }
+            preload="metadata"
             aria-label={alt || undefined}
             style={skeletonStyle}
             className={sharedVideoClass}

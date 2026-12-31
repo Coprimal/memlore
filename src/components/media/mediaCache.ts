@@ -45,6 +45,8 @@ import { isWeb, osTraits } from '../../lib/platform'
 export interface CachedMedia {
   /** The blob URL ready to assign to `<img src>` / `<video src>`. */
   blobUrl: string
+  /** What `blobUrl` points to. */
+  blob: Blob
   /** Status row at the moment the blob was created. */
   status: MediaStatus
   /** Whether the blob was read from the thumbnail file or the full image. */
@@ -289,7 +291,7 @@ export function resolveCachedMedia(
         finalStatus = { ...status, width: dims.width, height: dims.height }
       }
     }
-    const entry: CachedMedia = { blobUrl, status: finalStatus, useThumbnail }
+    const entry: CachedMedia = { blobUrl, blob, status: finalStatus, useThumbnail }
     evictIfFull()
     cache.set(key, entry)
     return entry
