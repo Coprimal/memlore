@@ -43,7 +43,7 @@ import {
   ENTRY_MEDIA_DELETED_EVENT,
   type EntryMediaDeletedDetail,
 } from '../../lib/inlineMediaDeletionTracker'
-import { insertMediaNodes } from '../../lib/insertMediaNodes'
+import { inlineMediaNodeType, insertMediaNodes } from '../../lib/insertMediaNodes'
 import { bumpSaveGeneration, isLatestSaveGenerationForEntry } from '../../lib/saveGeneration'
 import type { RestoreEntryVersionDetail } from '../../lib/versionEvents'
 import { setPendingRestore, getPendingRestore } from '../../lib/pendingRestore'
@@ -1362,7 +1362,9 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
       .then((inlineMedia) => {
         if (cancelled || inlineMedia.length === 0) return
         const docMediaIds = extractMediaIdsFromYDoc(doc)
-        const orphans = inlineMedia.filter((r) => !docMediaIds.has(r.id))
+        const orphans = inlineMedia.filter(
+          (r) => inlineMediaNodeType(r.file_type) !== null && !docMediaIds.has(r.id),
+        )
         if (!cancelled) setOrphanedMedia(orphans)
       })
       .catch(() => {})
@@ -1379,11 +1381,7 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
     insertMediaNodes(
       editor,
       orphanedMedia.map((row) => ({
-        type: row.file_type.startsWith('video/')
-          ? 'video'
-          : row.file_type.startsWith('audio/')
-            ? 'audio'
-            : 'image',
+        type: inlineMediaNodeType(row.file_type) ?? 'image',
         src: convertFileSrc(row.storage_path),
         mediaId: row.id,
       })),
