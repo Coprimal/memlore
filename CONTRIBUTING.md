@@ -4,7 +4,7 @@ Thanks for helping. Memlore is a local-first, privacy-first journal: no telemetr
 
 ## Setup
 
-Prerequisites: Rust 1.88+, Node.js 20+, pnpm 9+, and [Tauri's native deps](https://tauri.app/start/prerequisites/).
+Prerequisites: Rust 1.89+, Node.js 20+, pnpm 9+, and [Tauri's native deps](https://tauri.app/start/prerequisites/).
 
 ```bash
 git clone https://github.com/Coprimal/memlore.git

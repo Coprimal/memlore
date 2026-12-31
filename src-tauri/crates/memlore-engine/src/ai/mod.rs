@@ -32,3 +32,5 @@ pub mod provider_registry;
 pub mod providers;
 pub mod reflection_lenses;
 pub mod runtime;
+#[cfg(feature = "speech")]
+pub mod speech;

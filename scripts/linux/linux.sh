@@ -23,7 +23,7 @@
 # success and exits non-zero otherwise. pnpm/node never run inside a VM:
 # node_modules belongs to the Mac. The repo-root dotenv file never enters a VM
 # (an empty placeholder stands in for it). Only check, test, test-keyring,
-# test-media and bundle forward environment variables: the compile-time secret
+# test-media, test-speech and bundle forward environment variables: the compile-time secret
 # names in SECRET_NAMES that are set here, by name through `vmpal exec --env
 # NAME` (never a value in argv or output). Every cargo build/check/clippy/test
 # call passes --locked and --manifest-path src-tauri/Cargo.toml (or runs from
@@ -104,6 +104,8 @@ usage:
   bash scripts/linux/linux.sh <aarch64|x86_64> test [filter]    # cargo test --locked --workspace
   bash scripts/linux/linux.sh aarch64 test-keyring             # the ignored Secret Service tests, each session on a throwaway gnome-keyring
   bash scripts/linux/linux.sh <aarch64|x86_64> test-media      # the video_backend and heic_preview tests with real codecs; a missing codec fails
+  bash scripts/linux/linux.sh <aarch64|x86_64> test-speech <mac dir>
+      (the ignored speech-to-text test; the folder holds silero_vad.onnx, tinypar.tpar, <pack>.tzf, one <language>.wav and its <language>.txt)
   bash scripts/linux/linux.sh <aarch64|x86_64> bundle --mode dev|rc [--out <mac dir>]
   bash scripts/linux/linux.sh <aarch64|x86_64> bundle --mode update-test [--app-version <x.y.z>] [--out <mac dir>]
       (MEMLORE_WRITE_APPDIR_ALLOWLIST=1 with --mode dev rewrites scripts/linux/appdir-usrlib-<arch>.txt)
@@ -132,6 +134,7 @@ filter=""
 mode=""
 out=""
 app_version=""
+speech_dir=""
 case "$sub" in
   setup | check | sweep) [ $# -eq 0 ] || usage ;;
   test-keyring)
@@ -139,6 +142,11 @@ case "$sub" in
     [ "$arch" = aarch64 ] || die "test-keyring runs in the arm64 build VM only"
     ;;
   test-media) [ $# -eq 0 ] || usage ;;
+  test-speech)
+    [ $# -eq 1 ] && [ -n "$1" ] || usage
+    # Relative to the caller's directory, before the cd to the checkout below.
+    case "$1" in /*) speech_dir="$1" ;; *) speech_dir="$PWD/$1" ;; esac
+    ;;
   test)
     [ $# -le 1 ] || usage
     filter="${1:-}"
@@ -790,6 +798,58 @@ do_test_media() {
   say "LINUX OK test-media $arch"
 }
 
+# --- test-speech -------------------------------------------------------------
+# The ignored real-model test of ai::speech: file and live recognition of one
+# recording. The models are not in the repository; they come from a Mac folder
+# and leave the VM with the run.
+do_test_speech() {
+  local tarball="$M/incoming/speech.tar" rc=0 f lang
+  local -a files=() wavs=()
+  for f in "$speech_dir"/*.wav; do [ ! -f "$f" ] || wavs+=("${f##*/}"); done
+  [ "${#wavs[@]}" -eq 1 ] || die "test-speech needs exactly one .wav in \"$speech_dir\", found ${#wavs[@]}"
+  lang="${wavs[0]%.wav}"
+  for f in "$speech_dir"/*.tzf; do [ ! -f "$f" ] || files+=("${f##*/}"); done
+  [ "${#files[@]}" -ge 1 ] || die "test-speech needs a .tzf pack in \"$speech_dir\""
+  files+=(silero_vad.onnx tinypar.tpar "$lang.wav" "$lang.txt")
+  for f in "${files[@]}"; do [ -f "$speech_dir/$f" ] || die "no $f in \"$speech_dir\""; done
+
+  start_log test-speech
+  vm_preflight
+  require_setup
+  sync_src
+  forward_secrets
+  # -h: the folder may hold links to the models.
+  COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -h -cf "$tarball" -C "$speech_dir" -- "${files[@]}" ||
+    die "tar of the speech files failed"
+  "${VMPAL[@]}" cp "$tarball" "$vm:$VM_BASE/incoming/speech.tar" >/dev/null || rc=$?
+  rm -f "$tarball"
+  [ "$rc" -eq 0 ] || die "copying the speech files into $role_name failed"
+  # shellcheck disable=SC2016 # expanded inside the VM
+  as_root 'chown "$2:$2" "$1"' "$VM_BASE/incoming/speech.tar" "$VM_USER" ||
+    die "handing the speech files to $VM_USER in $role_name failed"
+  say "==> cargo test --locked --workspace recognizes_supplied_recording ($lang)"
+  # shellcheck disable=SC2016 # expanded inside the VM
+  run_logged in_machine '
+    # Gone at the end of the run, also when it fails.
+    trap '\''rm -rf "$B/speech" "$B/incoming/speech.tar"'\'' EXIT
+    rm -rf "$B/speech"
+    mkdir "$B/speech"
+    tar --no-same-owner -xf "$B/incoming/speech.tar" -C "$B/speech"
+    rm -f "$B/incoming/speech.tar"
+    # No ordinary test may reach a keyring of the build account.
+    export DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/memlore-test-bus
+    export MEMLORE_SPEECH_MODELS_DIR="$B/speech" MEMLORE_SPEECH_WAV="$B/speech/$1.wav"
+    cargo test --locked --workspace --manifest-path src-tauri/Cargo.toml \
+      recognizes_supplied_recording -- --ignored
+  ' "$lang" || rc=$?
+  [ "$rc" -eq 0 ] || die "test-speech failed in $role_name (exit $rc); full log: \"$log\""
+  # A filter that matches nothing also exits 0.
+  grep -q 'recognizes_supplied_recording \.\.\. ok' "$log" ||
+    die "test-speech did not run the test; full log: \"$log\""
+  vm_finish
+  say "LINUX OK test-speech $arch"
+}
+
 # --- sweep -------------------------------------------------------------------
 do_sweep() {
   local size
@@ -1413,6 +1473,7 @@ case "$sub" in
   test) do_test ;;
   test-keyring) do_test_keyring ;;
   test-media) do_test_media ;;
+  test-speech) do_test_speech ;;
   sweep) do_sweep ;;
   bundle) do_bundle ;;
 esac

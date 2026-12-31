@@ -21,4 +21,4 @@ Only `Cargo.toml` differs from upstream, each edit marked `Memlore:`:
 
 1. Copy the same paths from the new commit and redo the `Cargo.toml` edits.
 2. Check that `git hash-object` of every copied file except `Cargo.toml` equals its hash in upstream's `git ls-tree -r <commit>`.
-3. Run the ignored real-model test `ai::speech::recognizer::tests::recognizes_supplied_recording` in `memlore-engine` on macOS, and `scripts/linux/linux.sh <arch> test-speech` on Linux.
+3. Run the ignored real-model test `ai::speech::recognizer::tests::recognizes_supplied_recording` in `memlore-engine` on macOS, and `scripts/linux/linux.sh <arch> test-speech <mac dir>` on Linux.

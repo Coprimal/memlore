@@ -6,12 +6,16 @@ authors = []
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/Coprimal/memlore"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.89"
 publish = false
 
 [workspace]
-members = [".", "crates/memlore-core", "crates/memlore-engine", "crates/memlore-wasm", "crates/memlore-mobile-ffi"]
+# The root package is always a member. Do not list ".": it covers every path here
+# and would cancel `exclude`.
+members = ["crates/memlore-core", "crates/memlore-engine", "crates/memlore-wasm", "crates/memlore-mobile-ffi"]
 default-members = [".", "crates/memlore-core", "crates/memlore-engine"]
+# Third-party copy; a path dependency inside this folder would become a member.
+exclude = ["vendor/tinyasr"]
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -245,6 +249,12 @@ incremental = false
 [profile.dev.package."*"]
 debug = "line-tables-only"
 incremental = false
+
+# tinyasr subtracts a column offset before it adds it back (`o0` in
+# kernels.rs, `Quant::block`): right in a release build, where the sum wraps, a
+# panic with overflow checks. Only the i8mm kernel, the default on Linux arm64.
+[profile.dev.package.tinyasr]
+overflow-checks = false
 
 # Vendored swift-rs 1.0.8 with one fix: `swift build --arch` follows the target,
 # not the host, so the x86_64 half of a universal build links under Xcode 27.
