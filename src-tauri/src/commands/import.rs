@@ -1209,8 +1209,16 @@ impl<'a> ImportedFiles<'a> {
     /// used instead of a second copy: a repeated "replace all" with the same
     /// archive finds the files of the last one. A full restore looks for the
     /// vault's own files before it gets here (`copy_restored_media_from_zip`).
+    ///
+    /// On Windows a name from another OS can be one Windows forbids
+    /// (`<id>.pdf?`): the file gets the name a downloaded one would get.
     fn store(&mut self, name: &str, src: &mut impl std::io::Read) -> std::io::Result<PathBuf> {
-        let wanted = self.media_root.join(name);
+        let name = if cfg!(windows) {
+            crate::ops::media::windows_cache_filename(name)
+        } else {
+            name.to_owned()
+        };
+        let wanted = self.media_root.join(&name);
         let fresh = self
             .media_root
             .join(format!("{}-{name}", uuid::Uuid::new_v4()));
@@ -6402,6 +6410,20 @@ mod tests {
         assert!(files.store("photo.jpg", &mut src).is_err());
 
         assert_eq!(file_names(root.path()), Vec::<String>::new());
+    }
+
+    /// An archive from macOS or Linux can hold such a name.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_name_windows_forbids_is_stored_under_a_clean_one() {
+        let root = tempfile::tempdir().unwrap();
+        let state = make_state();
+        let mut files = ImportedFiles::new(root.path(), &state.lock().unwrap()).unwrap();
+
+        let path = files.store("m1.pdf?", &mut &b"bytes"[..]).unwrap();
+
+        assert_eq!(path, root.path().join("m1.pdf_"));
+        assert_eq!(fs::read(path).unwrap(), b"bytes");
     }
 
     // ─── Day One importer tests ───────────────────────────────────────────────
