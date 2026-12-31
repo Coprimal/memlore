@@ -675,35 +675,30 @@ do_test() {
     export DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/memlore-test-bus
     filter="$1"
     set -- test --locked --workspace --manifest-path src-tauri/Cargo.toml
-    # Build first, and once more when that fails: with 8 GB and one compiler
-    # per core the kernel sometimes kills rustc on the big test crates
-    # (signal 9). What was built stays, so the second build needs less memory.
-    # The failed build is shown indented, or its "warning: build failed" line
-    # would fail the zero-warnings rule below; a build that works is shown as
-    # it is, warnings included.
-    err="$(mktemp)"
-    if cargo "$@" --no-run 2>"$err"; then
-      cat "$err" >&2
-      rm -f "$err"
-    else
-      echo "==> the test build failed; its output, then one more build:"
-      sed "s/^/  | /" "$err"
-      rm -f "$err"
-      cargo "$@" --no-run || exit 101
+    # Build first: with 8 GB and one compiler per core the kernel sometimes
+    # kills rustc on the big test crates (signal 9). Only then build once more,
+    # with fewer jobs; what was built stays. Any other failure ends the run.
+    out="$(mktemp)"
+    trap '\''rm -f "$out"'\'' EXIT
+    if ! cargo "$@" --no-run 2>&1 | tee "$out"; then
+      grep -qE "signal:? 9" "$out" || exit 101
+      echo "==> a compiler was killed (signal 9); one more build with 2 jobs"
+      cargo "$@" --no-run --jobs 2 || exit 101
     fi
     [ -z "$filter" ] || set -- "$@" "$filter"
     cargo "$@"
   ' "$filter" || rc=$?
-  # Green means: cargo exit 0, zero warnings, no failed and at least one passed run.
+  # Green means: cargo exit 0, zero warnings, no failed run and at least one
+  # passed test. Cargo's own line about a killed build is not a warning.
   if [ "$rc" -eq 0 ] &&
-    ! grep -q '^warning' "$log" &&
+    ! awk '/^warning/ && !/^warning: build failed, waiting/ { f = 1 } END { exit !f }' "$log" &&
     ! grep -q 'test result: FAILED' "$log" &&
-    grep -q 'test result: ok\.' "$log"; then
+    grep -qE 'test result: ok\. [1-9][0-9]* passed' "$log"; then
     vm_finish
     say "LINUX OK test $arch"
     return 0
   fi
-  die "test is not green in $role_name (cargo exit $rc; a ^warning line, a FAILED result or no passed result fails it); full log: \"$log\""
+  die "test is not green in $role_name (cargo exit $rc; a ^warning line, a FAILED result or no passed test fails it); full log: \"$log\""
 }
 
 # --- test-keyring ------------------------------------------------------------
