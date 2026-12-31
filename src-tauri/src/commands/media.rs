@@ -24,7 +24,7 @@ pub(crate) use crate::ops::media::{
     delete_media_inner, is_safe_cache_filename, mime_from_ext, remove_media_files_best_effort,
     resolve_compression_mode, resolve_video_compression_mode, sanitize_attachment_filename,
     save_attached_file_to_media_dir, save_media_to_media_dir, update_media_insertion_mode_impl,
-    validate_cloud_path, validate_insertion_mode,
+    validate_cloud_path, validate_insertion_mode, windows_cache_filename,
 };
 
 /// Result of a multi-clip video pick. `saved` is every clip that was written;
@@ -1059,7 +1059,11 @@ pub(crate) async fn resolve_media_inner(
         provider_opt.ok_or_else(|| "Sync not configured — cannot download media".to_string())?;
 
     std::fs::create_dir_all(media_dir).map_err(|e| e.to_string())?;
-    let cache_path = media_dir.join(&media.file_name);
+    let cache_path = if cfg!(windows) {
+        media_dir.join(windows_cache_filename(&media.file_name))
+    } else {
+        media_dir.join(&media.file_name)
+    };
 
     let path = crate::sync::media_sync::fetch_media(
         provider.as_ref(),
@@ -2530,6 +2534,27 @@ mod tests {
     #[test]
     fn is_safe_cache_filename_rejects_empty() {
         assert!(!is_safe_cache_filename(""));
+    }
+
+    #[test]
+    fn windows_cache_filename_never_names_a_drive_stream_or_device() {
+        for (name, expected) in [
+            ("photo.jpg", "photo.jpg"),
+            ("Ảnh Tết (1).heic", "Ảnh Tết (1).heic"),
+            ("C:x.heic", "C_x.heic"),
+            ("a.exe:b.heic", "a.exe_b.heic"),
+            ("photo.jpg::$DATA", "photo.jpg__$DATA"),
+            ("a<b>c\"d|e?f*g.png", "a_b_c_d_e_f_g.png"),
+            ("line\nbreak.png", "line_break.png"),
+            ("report.pdf. .", "report.pdf"),
+            (" ", "_"),
+            ("NUL", "_NUL"),
+            ("con.heic", "_con.heic"),
+            ("COM1 .txt", "_COM1 .txt"),
+            ("nul. ", "_nul"),
+        ] {
+            assert_eq!(windows_cache_filename(name), expected, "{name:?}");
+        }
     }
 
     #[test]
