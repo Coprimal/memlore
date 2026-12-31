@@ -1,5 +1,5 @@
 import { Extension } from '@tiptap/core'
-import { NodeSelection, Plugin, Selection } from '@tiptap/pm/state'
+import { NodeSelection, Plugin, Selection, TextSelection } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 import { focusInPlace } from '../../../lib/overlayFocus'
 
@@ -22,7 +22,8 @@ const isVideoPress = (event: MouseEvent) =>
  *
  * A press on a video may never become a click on it (its slider released elsewhere).
  * The editor's own selection then has to leave the other clip as well: that clip no
- * longer looks selected, and the next insert would replace it.
+ * longer looks selected, and the next insert would replace it. The caret goes to the
+ * end of the next text: at its start, Backspace would delete the clip before it.
  */
 export function dropNodeSelectionOnClick(view: EditorView, event: MouseEvent): void {
   const { selection } = view.state
@@ -33,7 +34,24 @@ export function dropNodeSelectionOnClick(view: EditorView, event: MouseEvent): v
   const { tr, doc } = view.state
   const $end = doc.resolve(selection.to)
   const text = Selection.findFrom($end, 1, true) ?? Selection.findFrom($end, -1, true)
-  if (text) view.dispatch(tr.setSelection(text))
+  if (text) view.dispatch(tr.setSelection(TextSelection.create(doc, text.$head.end())))
+}
+
+/**
+ * The controls keep the focus after a drag of a slider, and keys then pass by
+ * ProseMirror: at the start of a line, WebKit's own Backspace deleted every photo and
+ * video above it at once. The button can be released anywhere, or never here: a native
+ * menu takes the release, and that of a later click must not take the focus.
+ */
+function giveFocusBackOnRelease(view: EditorView): void {
+  const doc = view.dom.ownerDocument
+  const onEnd = (event: MouseEvent) => {
+    doc.removeEventListener('mouseup', onEnd)
+    doc.removeEventListener('mousedown', onEnd, true)
+    if (event.type === 'mouseup' && !view.isDestroyed) focusInPlace(view)
+  }
+  doc.addEventListener('mouseup', onEnd)
+  doc.addEventListener('mousedown', onEnd, true)
 }
 
 /**
@@ -68,7 +86,9 @@ export const NodeSelectionClick = Extension.create({
             mousedown: (view, event) => {
               press = event
               dropNodeSelectionOnClick(view, event)
-              return isVideoPress(event)
+              if (!isVideoPress(event)) return false
+              giveFocusBackOnRelease(view)
+              return true
             },
             click: (view, event) => {
               selectVideoOnClick(view, event, press)
