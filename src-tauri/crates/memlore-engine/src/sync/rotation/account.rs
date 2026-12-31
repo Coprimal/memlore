@@ -18,7 +18,7 @@ use crate::vault::validate_password_length;
 use crate::AppState;
 use crate::EncryptionKeyState;
 
-use super::rotate::rotate_keys;
+use super::rotate::{rotate_keys, rotate_keys_for_phrase_reset};
 use super::{publish_keyring, rotation_preflight, RecoverySource};
 
 /// What the rotation flows return when the current password does not verify.
@@ -152,6 +152,10 @@ pub async fn revoke_device_inner<P: KeyringV2Io>(
 /// Divergent security heads stay in each caller (validate-existing phrase vs
 /// mint-new phrase + vault-identity proof). Keeping one tail forces any future
 /// guard added here onto both flows.
+///
+/// `keep_words_until_confirmed` is true only for a reset whose caller reveals
+/// the words afterwards: the job is then marked so the stashed words outlive
+/// `done` until the user confirms them.
 async fn finish_master_rotation<P: KeyringV2Io>(
     provider: &P,
     state: &AppState,
@@ -159,24 +163,37 @@ async fn finish_master_rotation<P: KeyringV2Io>(
     boot_path: Option<&Path>,
     current_password: &str,
     recovery_mnemonic: &str,
+    keep_words_until_confirmed: bool,
 ) -> Result<(), String> {
     // Lazy rotate: generate new content key + new master, skip cloud re-encryption.
     // The recovery mnemonic is stashed atomically inside rotate_keys — the stash
     // guarantees publish_keyring(Stashed) can always find it.
-    let (rotation_id, ctx, new_content_epoch) = rotate_keys(
-        provider,
-        state,
-        key_state,
-        current_password,
-        None,                    // not revoking a specific device
-        Some(recovery_mnemonic), // stash atomically — wedge-proof
-        boot_path,
-    )
-    .await?;
+    let (rotation_id, ctx, new_content_epoch) = if keep_words_until_confirmed {
+        rotate_keys_for_phrase_reset(
+            provider,
+            state,
+            key_state,
+            current_password,
+            recovery_mnemonic,
+            boot_path,
+        )
+        .await?
+    } else {
+        rotate_keys(
+            provider,
+            state,
+            key_state,
+            current_password,
+            None,                    // not revoking a specific device
+            Some(recovery_mnemonic), // stash atomically — wedge-proof
+            boot_path,
+        )
+        .await?
+    };
 
     // Publish new keyring using the stashed mnemonic.
-    // The recovery stash is cleared atomically inside finalize_publish_local when
-    // the job transitions to `done` — no separate clear is needed here.
+    // finalize_publish_local settles the stash with the `done` transition:
+    // cleared, or kept until confirmed for a marked phrase reset.
     publish_keyring(
         provider,
         state,
@@ -258,6 +275,7 @@ pub async fn rotate_master_key_inner<P: KeyringV2Io>(
         boot_path,
         current_password,
         recovery_mnemonic,
+        false, // the phrase is unchanged
     )
     .await
 }
@@ -285,14 +303,19 @@ pub async fn rotate_master_key_inner<P: KeyringV2Io>(
 ///    substance — the whole point of Flow G is to replace a phrase the user
 ///    no longer trusts, so requiring that phrase would defeat the flow.
 ///
-/// The new mnemonic is stashed atomically inside `rotate_keys` (same
+/// The new mnemonic is stashed atomically with the job row (same
 /// `ROTATION_NEW_RECOVERY_MNEMONIC_STASH` wedge-proof path: job-row-exists
-/// ⇒ stash-exists) and surfaced to the UI via the EXISTING
-/// `get_pending_rotation_recovery` / `confirm_rotation_recovery_saved` gate —
-/// no new reveal command, no new persistence, no weakening of the "mnemonic
-/// is never stored long-term" invariant. Crash-resume is identical to
-/// `rotate_master_key`'s: `resume_rotation` drives an interrupted job
-/// forward the same way regardless of which command created the stash.
+/// ⇒ stash-exists). Crash-resume is identical to `rotate_master_key`'s:
+/// `resume_rotation` drives an interrupted job forward the same way.
+///
+/// `keep_words_until_confirmed` says who shows the words:
+/// - `true` (desktop): the user sees them only after the reset. The job is
+///   marked as a phrase reset (`rotate_keys_for_phrase_reset`), so the stash
+///   outlives `done` and `pending_rotation_recovery` returns the words until
+///   `confirm_rotation_recovery_saved`, also when `resume_rotation` finishes
+///   an interrupted reset or the app quits before the user saved them.
+/// - `false` (phone): the user saw the words and confirmed them before this
+///   call, so nothing reveals them later and the stash goes with `done`.
 ///
 /// Per design doc §5 Flow G, operation (a) — "new phrase, same master" — is
 /// deliberately NOT offered (Drive revision history can retain a prior
@@ -304,7 +327,7 @@ pub async fn rotate_master_key_inner<P: KeyringV2Io>(
 ///
 /// The Tauri-free body of the desktop `reset_recovery_phrase` command. The
 /// caller mints `new_mnemonic` with `generate_recovery_mnemonic` and owns
-/// showing it to the user: the stash is gone once this returns `Ok`.
+/// showing it to the user.
 pub async fn reset_recovery_phrase_inner<P: KeyringV2Io>(
     provider: &P,
     state: &AppState,
@@ -312,6 +335,7 @@ pub async fn reset_recovery_phrase_inner<P: KeyringV2Io>(
     boot_path: Option<&Path>,
     current_password: &Zeroizing<String>,
     new_mnemonic: &Zeroizing<String>,
+    keep_words_until_confirmed: bool,
 ) -> Result<(), String> {
     rotation_preflight(provider, state).await?;
 
@@ -363,6 +387,7 @@ pub async fn reset_recovery_phrase_inner<P: KeyringV2Io>(
         boot_path,
         current_password,
         new_mnemonic,
+        keep_words_until_confirmed,
     )
     .await
 }
@@ -502,6 +527,7 @@ mod tests {
                             path,
                             password,
                             &new_phrase,
+                            true,
                         )
                         .await
                     }
@@ -528,5 +554,33 @@ mod tests {
             }
         }
         assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    /// The desktop shows a reset's new words only afterwards, so they must
+    /// outlive the job until confirmed. The phone showed them before the
+    /// call: there none may stay in the vault.
+    #[tokio::test]
+    async fn a_reset_keeps_its_new_words_only_for_a_caller_that_reveals_them() {
+        for keep_words_until_confirmed in [true, false] {
+            let vault = Vault::new().await;
+            let new_phrase = generate_recovery_mnemonic().unwrap();
+
+            reset_recovery_phrase_inner(
+                &vault.provider,
+                &vault.state,
+                &vault.key_state,
+                None,
+                &vault.password,
+                &new_phrase,
+                keep_words_until_confirmed,
+            )
+            .await
+            .unwrap();
+
+            let conn = vault.state.lock().unwrap();
+            let kept = keep_words_until_confirmed.then(|| new_phrase.to_string());
+            assert_eq!(db::pending_rotation_recovery(&conn).unwrap(), kept);
+            assert_eq!(db::get_rotation_recovery_stash(&conn).unwrap(), kept);
+        }
     }
 }

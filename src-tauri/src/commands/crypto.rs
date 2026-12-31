@@ -1455,6 +1455,10 @@ pub async fn rotate_master_key<R: tauri::Runtime>(
 /// `memlore_engine::sync::rotation::account::reset_recovery_phrase_inner`; this
 /// command takes the sync guard, checks the password, mints the phrase, builds
 /// the provider and refreshes the biometric Keychain item afterwards.
+///
+/// The command returns the words, and the job is marked as a phrase reset, so
+/// the stash keeps them past `done` until the user confirms, surfaced through
+/// `get_pending_rotation_recovery` / `confirm_rotation_recovery_saved`.
 #[tauri::command]
 pub async fn reset_recovery_phrase<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -1486,6 +1490,7 @@ pub async fn reset_recovery_phrase<R: tauri::Runtime>(
         rotation_boot_path(&app).as_deref(),
         &current_password,
         &new_mnemonic,
+        true, // new words: the stash is kept until the user confirms them
     )
     .await?;
 
@@ -1493,18 +1498,13 @@ pub async fn reset_recovery_phrase<R: tauri::Runtime>(
     // entry still holds master_old — the next Touch ID would fail.
     refresh_biometric_keychain_after_rotation(&app, &state, &key_state);
 
-    // RETURN THE PHRASE. This is not a convenience — it is the only surviving
-    // copy by the time this line runs.
-    //
-    // `finalize_publish_local` clears the rotation stash in the *same
-    // transaction* that sets the job to `DONE`, and `recovery_reveal_ready`
-    // requires `DONE` — so `get_pending_rotation_recovery` has a zero-width
-    // window and can never return this phrase. That clearing is correct for
-    // `rotate_master_key`, where the stash holds the user's *unchanged* phrase
-    // and revealing it would pop a false "your phrase changed" modal. Flow G
-    // is the opposite case: it replaces the phrase, so failing to hand it back
-    // here leaves the vault wrapped under words nobody has ever seen —
-    // permanently unrecoverable while still appearing to work locally.
+    // Return the phrase so the UI can show it at once. It is not the only
+    // copy: the job is marked as a phrase reset, so `finalize_publish_local`
+    // keeps the stash past `DONE` and `get_pending_rotation_recovery` returns
+    // the words until `confirm_rotation_recovery_saved`. That covers a crash
+    // or quit before the user saved them, and a reset that was interrupted
+    // and finished by `resume_rotation` (which never passes through here).
+    // Without it the vault would be wrapped under words nobody has ever seen.
     Ok(new_mnemonic.to_string())
 }
 
@@ -1513,7 +1513,9 @@ pub async fn reset_recovery_phrase<R: tauri::Runtime>(
 ///
 /// Positive gate (fail-safe): returns `Some(phrase)` ONLY when ALL conditions
 /// hold simultaneously:
-///   1. A stashed phrase is present.
+///   1. A stashed phrase is present. Behind a `done` job that is only the case
+///      for a phrase reset (Flow G) the user has not confirmed yet; a routine
+///      rotation's stash is cleared with the `done` transition.
 ///   2. The latest rotation job exists AND is in state `done`.
 ///   3. That job is a ROTATE (not a REVOKE) — `revoked_device_id IS NULL`.
 ///
@@ -1528,11 +1530,7 @@ pub async fn reset_recovery_phrase<R: tauri::Runtime>(
 #[tauri::command]
 pub fn get_pending_rotation_recovery(state: State<'_, AppState>) -> Result<Option<String>, String> {
     let conn = state.lock()?;
-    let job = db::find_latest_rotation_job(&conn).map_err(|e| e.to_string())?;
-    if !db::recovery_reveal_ready(job.as_ref()) {
-        return Ok(None);
-    }
-    db::get_rotation_recovery_stash(&conn).map_err(|e| e.to_string())
+    db::pending_rotation_recovery(&conn).map_err(|e| e.to_string())
 }
 
 /// Clear the stashed new recovery mnemonic after the user confirms they saved it.
@@ -1547,20 +1545,14 @@ pub fn get_pending_rotation_recovery(state: State<'_, AppState>) -> Result<Optio
 /// Gating confirm is what makes "confirm unreachable when unsafe" robust: even
 /// if the UI calls this command spuriously (e.g. from a stale component), it
 /// cannot clear a phrase that belongs to an in-progress job.  The positive
-/// gate is the real guard; `discard_orphaned_rotation_job_if_any` also clears
-/// the stash on abort as a best-effort hygiene step.
+/// gate is the real guard.
 ///
 /// Idempotent when the gate holds: safe to call even if the stash is already
 /// absent.
 #[tauri::command]
 pub fn confirm_rotation_recovery_saved(state: State<'_, AppState>) -> Result<(), String> {
     let conn = state.lock()?;
-    let job = db::find_latest_rotation_job(&conn).map_err(|e| e.to_string())?;
-    if !db::recovery_reveal_ready(job.as_ref()) {
-        // Gate does not hold — treat as a no-op; do NOT clear the stash.
-        return Ok(());
-    }
-    db::clear_rotation_recovery_stash(&conn).map_err(|e| e.to_string())
+    db::confirm_rotation_recovery_saved(&conn).map_err(|e| e.to_string())
 }
 
 /// Resume an interrupted rotation after a crash or app restart.

@@ -350,6 +350,7 @@ mod tests {
                         boot_path,
                         &password,
                         &phrase,
+                        false,
                     )
                     .await
                     .unwrap()

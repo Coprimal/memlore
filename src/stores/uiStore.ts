@@ -241,7 +241,7 @@ interface UiState {
 
   /**
    * Whether the pending reveal is a **reset** (Flow G — new master + NEW
-   * phrase, old words dead, this is the only copy) vs a plain **rotate** (phrase
+   * phrase, old words dead, not saved by the user yet) vs a plain **rotate** (phrase
    * unchanged). Drives the reveal modal's copy: showing the rotate-only "phrase
    * unchanged" text on a reset is a data-loss trap. Defaults to rotate.
    */

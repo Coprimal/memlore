@@ -472,6 +472,7 @@ impl MemloreEngine {
                 Some(&engine.boot_path()),
                 &password,
                 &phrase,
+                false, // the words were shown and confirmed before this call
             )
             .await
             .map_err(account_err)?;

@@ -19,17 +19,17 @@ use crate::ai::on_device::download::DownloadState;
 use crate::ai::speech::catalog::catalog;
 use crate::ai::speech::recognizer::{contain_panics, Recognizer};
 use crate::ai::speech::SpeechError;
-use crate::ai::speech_assets::SpeechAssetManager;
+use crate::ai::speech_assets::{PackLease, SpeechAssetManager};
 use crate::commands::media::require_media_unlocked;
 use crate::{db, AppState, EncryptionKeyState};
 
-type Code = &'static str;
+pub(super) type Code = &'static str;
 
-const LOCKED: Code = "speech_locked";
+pub(super) const LOCKED: Code = "speech_locked";
 const MEDIA_NOT_FOUND: Code = "speech_media_not_found";
 const MEDIA_NOT_LOCAL: Code = "speech_media_not_local";
 const JOB_EXISTS: Code = "speech_job_exists";
-const BUSY: Code = "speech_busy";
+pub(super) const BUSY: Code = "speech_busy";
 const CLIENT: Code = "speech_download_client";
 const STORAGE: Code = "speech_storage";
 
@@ -269,6 +269,17 @@ fn memo_file(
     Ok(media.storage_path.into())
 }
 
+/// The files of an installed pack that has the language.
+pub(super) fn acquire_pack(
+    manager: &SpeechAssetManager,
+    language: &str,
+) -> Result<PackLease, Code> {
+    let pack = catalog()
+        .pack_for(language, |pack| manager.is_ready(&pack.id))
+        .ok_or(SpeechError::Language.code())?;
+    manager.acquire(&pack.id)
+}
+
 /// Turns a stored voice memo into paragraphs of plain text.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -288,10 +299,7 @@ pub async fn transcribe_media<R: Runtime>(
         let conn = state.lock().map_err(|_| SpeechError::AudioRead.code())?;
         memo_file(&conn, &key_state, &media_id)?
     };
-    let pack = catalog()
-        .pack_for(&language, |pack| manager.is_ready(&pack.id))
-        .ok_or(SpeechError::Language.code())?;
-    let lease = manager.acquire(&pack.id)?;
+    let lease = acquire_pack(&manager, &language)?;
 
     let cancel = Arc::clone(&slot.cancel);
     let (done, result) = tokio::sync::oneshot::channel();

@@ -372,9 +372,10 @@ async fn write_content_list_cloud<P: KeyringV2Io>(
 ///   cloud already shows the new epoch + fingerprint and the job only needs its
 ///   local state caught up).
 ///
-/// Ordering is crash-safe: settings tx (atomic) → devices → clear stash → DONE
-/// last so a crash before DONE leaves the job resumable and `finalize_publish_local`
-/// is safe to call again.
+/// Ordering is crash-safe: settings tx (atomic) → devices → clear master
+/// stashes → DONE last (with the mnemonic stash cleared, or kept for a phrase
+/// reset, in that transaction) so a crash before DONE leaves the job resumable
+/// and `finalize_publish_local` is safe to call again.
 pub fn finalize_publish_local(
     app_state: &AppState,
     rotation_id: i64,
@@ -433,28 +434,34 @@ pub fn finalize_publish_local(
         let _ = db::delete_setting(&conn, db::ROTATION_MASTER_NEW_WRAPPED_LOCAL);
     }
 
-    // 8. Transition to done AND clear the recovery mnemonic stash atomically.
+    // 8. Transition to done AND settle the recovery mnemonic stash atomically.
     //
-    //    The stash is cleared HERE — in the same transaction as the DONE state
-    //    transition — so the invariant holds crash-safe:
+    //    Rotate-master-key (phrase unchanged): the stash holds the phrase the
+    //    user typed, there is nothing new to reveal, so it is cleared HERE, in
+    //    the same transaction as the DONE transition:
     //      DONE ⇒ stash absent
-    //    A crash before this transaction leaves the job active (resumable) with
-    //    the stash intact, which is correct.  A crash after this transaction
-    //    means the job is DONE and the stash is gone, which is also correct.
+    //    Otherwise the `recovery_reveal_ready` gate (state == done,
+    //    revoked_device_id IS NULL) would expose it and pop a false "your
+    //    recovery phrase has changed" modal.
     //
-    //    For the rotate-master-key path (reuse-current phrase), the stash holds
-    //    the user's existing phrase — there is nothing new to reveal, so clearing
-    //    it here prevents the phrase-reveal modal from showing on the next
-    //    `get_pending_rotation_recovery` call.  The `recovery_reveal_ready` gate
-    //    (state == done, revoked_device_id IS NULL) would otherwise expose the
-    //    stash, triggering a false "your recovery phrase has changed" modal.
+    //    Phrase reset (Flow G, marked by `rotate_keys_for_phrase_reset`): the
+    //    stash holds words the user may never have seen, e.g. when this run is
+    //    a resume after a crash. It stays until `confirm_rotation_recovery_saved`:
+    //      DONE ∧ reset ⇒ stash present until confirmed
+    //
+    //    A crash before this transaction leaves the job active (resumable) with
+    //    the stash intact in both cases.
     {
         let conn = app_state.lock()?;
         let tx = conn
             .unchecked_transaction()
             .map_err(|e| format!("finalize_publish_local: begin done tx: {e}"))?;
+        let keep_new_phrase =
+            db::rotation_recovery_reveal_pending(&tx, rotation_id).map_err(|e| e.to_string())?;
         db::update_rotation_job_state(&tx, rotation_id, state::DONE).map_err(|e| e.to_string())?;
-        db::clear_rotation_recovery_stash(&tx).map_err(|e| e.to_string())?;
+        if !keep_new_phrase {
+            db::clear_rotation_recovery_stash(&tx).map_err(|e| e.to_string())?;
+        }
         tx.commit()
             .map_err(|e| format!("finalize_publish_local: done tx commit: {e}"))?;
     }
@@ -1316,19 +1323,20 @@ mod tests {
     /// it is cleared atomically with the DONE transition in `finalize_publish_local`
     /// step 8.  The master-key wraps (ROTATION_MASTER_OLD/NEW_WRAPPED_LOCAL) are
     /// cleared at step 7.  Both must be gone after publish completes.
-    /// Pins the reason `reset_recovery_phrase` must return its mnemonic.
+    /// Pins the reveal gate a routine rotation relies on.
     ///
+    /// For `rotate_master_key` (the stash holds the user's *unchanged* phrase)
     /// `finalize_publish_local` sets the job to DONE and clears the stash in
     /// ONE transaction, while `recovery_reveal_ready` requires DONE. The
-    /// reveal window is therefore zero-width: there is no observable moment at
-    /// which `get_pending_rotation_recovery` can return the stashed phrase.
+    /// reveal window is therefore zero-width: `get_pending_rotation_recovery`
+    /// never returns that phrase, and no false "your phrase changed" modal
+    /// shows.
     ///
-    /// That is fine for `rotate_master_key` (the stash holds the user's
-    /// *unchanged* phrase). It is fatal for Flow G, which mints a NEW phrase —
-    /// if the command does not hand it back to the caller directly, the vault
-    /// ends up wrapped under words nobody has ever seen. This test fails if
-    /// anyone ever "fixes" the reveal path in a way that makes it look
-    /// reachable, which would hide the real requirement.
+    /// Flow G mints a NEW phrase and is the exception: its job is marked
+    /// (`ROTATION_RECOVERY_REVEAL_JOB_ID`), the stash outlives DONE until the
+    /// user confirms, and the same gate then returns the words. See
+    /// `interrupted_phrase_reset_finished_by_resume_still_reveals_the_new_phrase`
+    /// in `rotate.rs`.
     #[test]
     fn done_and_stash_cleared_are_atomic_so_the_reveal_window_is_zero_width() {
         use crate::sync::rotation::state as rstate;
@@ -1362,9 +1370,8 @@ mod tests {
             );
         }
 
-        // Since the clear happens in the same tx as the DONE write, no caller
-        // can ever observe DONE *and* a populated stash. Flow G must therefore
-        // return the mnemonic from the command itself.
+        // For a routine rotation the clear happens in the same tx as the DONE
+        // write, so no caller can observe DONE *and* a populated stash.
     }
 
     #[tokio::test]

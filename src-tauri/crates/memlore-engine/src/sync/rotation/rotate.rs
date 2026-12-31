@@ -72,6 +72,63 @@ pub async fn rotate_keys<P>(
 where
     P: KeyringV2Io,
 {
+    rotate_keys_impl(
+        provider,
+        app_state,
+        key_state,
+        current_password,
+        revoked_device_id,
+        recovery_mnemonic_to_stash,
+        boot_path,
+        false,
+    )
+    .await
+}
+
+/// [`rotate_keys`] for a recovery-phrase reset (Flow G): `new_mnemonic` is a
+/// phrase the user has never seen.
+///
+/// The job is marked (`db::ROTATION_RECOVERY_REVEAL_JOB_ID`) in the transaction
+/// that inserts it, so `finalize_publish_local` keeps the stashed words past
+/// `done` until the user confirms them, whichever run finishes the job.
+pub async fn rotate_keys_for_phrase_reset<P>(
+    provider: &P,
+    app_state: &AppState,
+    key_state: &EncryptionKeyState,
+    current_password: &str,
+    new_mnemonic: &str,
+    boot_path: Option<&std::path::Path>,
+) -> Result<(i64, RotationContext, u32), String>
+where
+    P: KeyringV2Io,
+{
+    rotate_keys_impl(
+        provider,
+        app_state,
+        key_state,
+        current_password,
+        None,
+        Some(new_mnemonic),
+        boot_path,
+        true,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn rotate_keys_impl<P>(
+    provider: &P,
+    app_state: &AppState,
+    key_state: &EncryptionKeyState,
+    current_password: &str,
+    revoked_device_id: Option<&str>,
+    recovery_mnemonic_to_stash: Option<&str>,
+    boot_path: Option<&std::path::Path>,
+    stashed_phrase_is_new: bool,
+) -> Result<(i64, RotationContext, u32), String>
+where
+    P: KeyringV2Io,
+{
     // ── Step 1: read the current content-key list ────────────────────────────
 
     let master_key_old: Zeroizing<[u8; 32]> = key_state
@@ -206,6 +263,21 @@ where
         // call and on crash-resume. Revoke passes None here (it uses Supplied).
         if let Some(mnemonic) = recovery_mnemonic_to_stash {
             db::set_rotation_recovery_stash(&tx, mnemonic).map_err(|e| e.to_string())?;
+        }
+
+        // Written both ways so the marker always describes this job: set for a
+        // phrase reset (new words, kept past `done` until confirmed), deleted
+        // for a rotate or revoke (a stale marker must not keep their stash).
+        if stashed_phrase_is_new {
+            db::set_setting(
+                &tx,
+                db::ROTATION_RECOVERY_REVEAL_JOB_ID,
+                &job_id.to_string(),
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
+            db::delete_setting(&tx, db::ROTATION_RECOVERY_REVEAL_JOB_ID)
+                .map_err(|e| e.to_string())?;
         }
 
         tx.commit()
@@ -1165,5 +1237,356 @@ pub(crate) mod tests {
             stash.is_none(),
             "recovery stash must NOT be set when rotate_keys is called with None"
         );
+    }
+
+    // ── Flow G: a phrase reset that is interrupted and finished by a resume ──
+
+    const RESET_PASSWORD: &str = "password";
+
+    /// A one-device vault whose cloud keyring is at master epoch 1, ready for
+    /// `rotate_keys` followed by `publish_keyring`.
+    async fn vault_ready_to_rotate(
+        master: &[u8; 32],
+    ) -> (AppState, EncryptionKeyState, InMemoryKeyringProvider) {
+        use crate::sync::keyring_v2::io::write_device_slot;
+        use crate::sync::keyring_v2::types::DeviceSlotV2;
+
+        let device_id = "a1b2c3d4-e5f6-7890-abcd-ef1234567890";
+        let conn = setup_db();
+        db::set_setting(&conn, db::DEVICE_ID_KEY, device_id).unwrap();
+        db::set_setting(
+            &conn,
+            db::CLOUD_MASTER_FINGERPRINT,
+            &hex::encode(key_fingerprint(master)),
+        )
+        .unwrap();
+        db::upsert_device(
+            &conn,
+            &db::DeviceRow {
+                device_id: device_id.to_string(),
+                name: "Test".to_string(),
+                created_at: 0,
+                last_seen_at: 0,
+                is_current: true,
+                is_revoked: false,
+            },
+        )
+        .unwrap();
+        write_content_list_to_db(&conn, master, 1, &generate_content_key());
+        db::set_setting(&conn, db::CONTENT_KEY_EPOCH, "1").unwrap();
+
+        let provider = InMemoryKeyringProvider::new();
+        write_cloud_meta(&provider, master, 1, 1).await;
+        crate::sync::recovery::bootstrap_sync_control(&provider, 0)
+            .await
+            .unwrap();
+        write_device_slot(
+            &provider,
+            &DeviceSlotV2 {
+                version: KEYRING_V2_VERSION,
+                device_id: device_id.to_string(),
+                name: "Test".to_string(),
+                created_at: 0,
+                last_seen_at: 0,
+            },
+        )
+        .await
+        .unwrap();
+
+        (make_app_state(conn), make_key_state(master), provider)
+    }
+
+    /// How `resume_rotation` finishes a job that reached `publish_keyring`.
+    #[derive(Clone, Copy, Debug)]
+    enum ResumeLeg {
+        /// Nothing was published before the crash: the resume rebuilds the
+        /// masters from the stash and runs `publish_keyring(Stashed)`.
+        Publish,
+        /// The crash came after the `_meta.json` write: the resume only
+        /// finalizes locally (`resume_finalize_if_published`).
+        AlreadyPublished,
+    }
+
+    /// Finish the active job the way `resume_rotation` does after a restart:
+    /// nothing from the interrupted run is kept in memory.
+    async fn finish_by_resume(
+        leg: ResumeLeg,
+        app_state: &AppState,
+        key_state: &EncryptionKeyState,
+        provider: &InMemoryKeyringProvider,
+        phrase: &str,
+    ) {
+        use crate::sync::keyring_v2::io::write_recovery;
+        use crate::sync::keyring_v2::types::RecoverySlotV2;
+        use crate::sync::rotation::publish::{publish_keyring, resume_finalize_if_published};
+        use crate::sync::rotation::{reconstruct_keys_from_stash, RecoverySource};
+        use crate::utils::encryption::encrypt_data;
+        use crate::utils::recovery::{derive_recovery_key, validate_recovery_mnemonic};
+
+        let (job, new_content_epoch) = {
+            let conn = app_state.lock().unwrap();
+            let job = db::find_active_rotation_job(&conn).unwrap().unwrap();
+            let epoch: u32 = db::get_setting(&conn, db::CONTENT_KEY_EPOCH)
+                .unwrap()
+                .unwrap()
+                .parse()
+                .unwrap();
+            (job, epoch)
+        };
+        assert_eq!(job.state, state::PUBLISH_KEYRING);
+        let (master_key_old, master_key_new) =
+            reconstruct_keys_from_stash(app_state, RESET_PASSWORD).unwrap();
+
+        match leg {
+            ResumeLeg::Publish => {
+                let ctx = RotationContext {
+                    master_key_old,
+                    master_key_new,
+                };
+                publish_keyring(
+                    provider,
+                    app_state,
+                    job.id,
+                    &ctx,
+                    RecoverySource::Stashed,
+                    None,
+                    new_content_epoch,
+                )
+                .await
+                .unwrap();
+            }
+            ResumeLeg::AlreadyPublished => {
+                // The interrupted run's cloud writes: `_recovery.json` under
+                // the job's phrase, then `_meta.json` at the new epoch.
+                let parsed = validate_recovery_mnemonic(phrase).unwrap();
+                let blob =
+                    encrypt_data(&derive_recovery_key(&parsed), &master_key_new[..]).unwrap();
+                write_recovery(
+                    provider,
+                    &RecoverySlotV2 {
+                        version: KEYRING_V2_VERSION,
+                        wrapped_master: hex::encode(&blob),
+                        created_at: 0,
+                    },
+                )
+                .await
+                .unwrap();
+                write_cloud_meta(
+                    provider,
+                    &master_key_new,
+                    job.new_epoch as u64,
+                    new_content_epoch,
+                )
+                .await;
+                assert!(
+                    resume_finalize_if_published(provider, app_state, key_state, None, &job)
+                        .await
+                        .unwrap(),
+                    "the job must be seen as already published"
+                );
+            }
+        }
+    }
+
+    /// Regression (Flow G): `reset_recovery_phrase` wraps the vault under 24
+    /// NEW words. When the app dies after the job row exists and the user
+    /// finishes through "Resume interrupted key rotation", nothing has shown
+    /// those words yet, so they must still be there to reveal once the job is
+    /// done, on both resume legs, until the user confirms them.
+    #[tokio::test]
+    async fn interrupted_phrase_reset_finished_by_resume_still_reveals_the_new_phrase() {
+        use crate::utils::recovery::generate_recovery_mnemonic;
+
+        for leg in [ResumeLeg::Publish, ResumeLeg::AlreadyPublished] {
+            let master = [7u8; 32];
+            let (app_state, key_state, provider) = vault_ready_to_rotate(&master).await;
+            let new_phrase = generate_recovery_mnemonic().unwrap();
+
+            rotate_keys_for_phrase_reset(
+                &provider,
+                &app_state,
+                &key_state,
+                RESET_PASSWORD,
+                &new_phrase,
+                None,
+            )
+            .await
+            .unwrap();
+            // The app dies here: the caller that held the new words is gone.
+            {
+                let conn = app_state.lock().unwrap();
+                assert_eq!(
+                    db::pending_rotation_recovery(&conn).unwrap(),
+                    None,
+                    "{leg:?}: not revealed before the cloud publish is confirmed"
+                );
+            }
+
+            finish_by_resume(leg, &app_state, &key_state, &provider, &new_phrase).await;
+
+            let conn = app_state.lock().unwrap();
+            assert_eq!(
+                db::pending_rotation_recovery(&conn).unwrap().as_deref(),
+                Some(new_phrase.as_str()),
+                "{leg:?}: the vault is now wrapped under words nobody has seen"
+            );
+
+            db::confirm_rotation_recovery_saved(&conn).unwrap();
+            assert_eq!(db::pending_rotation_recovery(&conn).unwrap(), None);
+            assert_eq!(
+                db::get_rotation_recovery_stash(&conn).unwrap(),
+                None,
+                "{leg:?}: the words must leave the database once confirmed"
+            );
+        }
+    }
+
+    /// The other side of the reset fix: a routine rotation stashes the phrase
+    /// the user typed, which is not new. It must not be revealed ("your phrase
+    /// changed") nor stay in the database, even on a device where an earlier
+    /// reset left its marker behind.
+    #[tokio::test]
+    async fn routine_rotation_after_a_phrase_reset_reveals_nothing() {
+        use crate::utils::recovery::generate_recovery_mnemonic;
+
+        let master = [7u8; 32];
+        let (app_state, key_state, provider) = vault_ready_to_rotate(&master).await;
+        let phrase = generate_recovery_mnemonic().unwrap();
+
+        let (reset_job, ..) = rotate_keys_for_phrase_reset(
+            &provider,
+            &app_state,
+            &key_state,
+            RESET_PASSWORD,
+            &phrase,
+            None,
+        )
+        .await
+        .unwrap();
+        finish_by_resume(
+            ResumeLeg::Publish,
+            &app_state,
+            &key_state,
+            &provider,
+            &phrase,
+        )
+        .await;
+        {
+            // The reset was never confirmed and its marker is still there.
+            let conn = app_state.lock().unwrap();
+            assert!(db::rotation_recovery_reveal_pending(&conn, reset_job).unwrap());
+        }
+
+        rotate_keys(
+            &provider,
+            &app_state,
+            &key_state,
+            RESET_PASSWORD,
+            None,
+            Some(&phrase),
+            None,
+        )
+        .await
+        .unwrap();
+        finish_by_resume(
+            ResumeLeg::Publish,
+            &app_state,
+            &key_state,
+            &provider,
+            &phrase,
+        )
+        .await;
+
+        let conn = app_state.lock().unwrap();
+        assert_eq!(db::pending_rotation_recovery(&conn).unwrap(), None);
+        assert_eq!(db::get_rotation_recovery_stash(&conn).unwrap(), None);
+    }
+
+    /// Words of an unconfirmed reset must not be shown as "your new phrase"
+    /// once the vault has moved on: another device rotated or reset, and this
+    /// one followed it with a re-pair (the user typed the current phrase).
+    #[tokio::test]
+    async fn unconfirmed_reset_phrase_is_dropped_once_the_vault_follows_another_master() {
+        use crate::utils::recovery::generate_recovery_mnemonic;
+
+        let master = [7u8; 32];
+        let (app_state, key_state, provider) = vault_ready_to_rotate(&master).await;
+        let phrase = generate_recovery_mnemonic().unwrap();
+        rotate_keys_for_phrase_reset(
+            &provider,
+            &app_state,
+            &key_state,
+            RESET_PASSWORD,
+            &phrase,
+            None,
+        )
+        .await
+        .unwrap();
+        finish_by_resume(
+            ResumeLeg::Publish,
+            &app_state,
+            &key_state,
+            &provider,
+            &phrase,
+        )
+        .await;
+
+        let conn = app_state.lock().unwrap();
+        // What a re-pair writes after another device changed the master.
+        let other_master = hex::encode(key_fingerprint(&[9u8; 32]));
+        db::set_setting(&conn, db::CLOUD_MASTER_FINGERPRINT, &other_master).unwrap();
+
+        assert_eq!(db::pending_rotation_recovery(&conn).unwrap(), None);
+        assert_eq!(db::get_rotation_recovery_stash(&conn).unwrap(), None);
+    }
+
+    /// A revoke never reveals a phrase: its phrase is the one the caller
+    /// typed. Words left by an unconfirmed reset go when the revoke is done.
+    #[tokio::test]
+    async fn done_revoke_never_reveals_a_leftover_reset_stash() {
+        use crate::sync::rotation::publish::finalize_publish_local;
+        use crate::utils::recovery::generate_recovery_mnemonic;
+
+        let master = [7u8; 32];
+        let (app_state, key_state, provider) = vault_ready_to_rotate(&master).await;
+        let phrase = generate_recovery_mnemonic().unwrap();
+
+        // An unconfirmed reset: done, stash and marker kept.
+        rotate_keys_for_phrase_reset(
+            &provider,
+            &app_state,
+            &key_state,
+            RESET_PASSWORD,
+            &phrase,
+            None,
+        )
+        .await
+        .unwrap();
+        finish_by_resume(
+            ResumeLeg::Publish,
+            &app_state,
+            &key_state,
+            &provider,
+            &phrase,
+        )
+        .await;
+
+        let revoked = "b2c3d4e5-f6a7-8901-bcde-f12345678901";
+        let (revoke_job, ..) = rotate_keys(
+            &provider,
+            &app_state,
+            &key_state,
+            RESET_PASSWORD,
+            Some(revoked),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        finalize_publish_local(&app_state, revoke_job, "new-fp", 3, "aa", Some(revoked)).unwrap();
+
+        let conn = app_state.lock().unwrap();
+        assert_eq!(db::pending_rotation_recovery(&conn).unwrap(), None);
+        assert_eq!(db::get_rotation_recovery_stash(&conn).unwrap(), None);
     }
 }

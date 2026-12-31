@@ -1421,10 +1421,10 @@ export const rotateMasterKey = (currentPassword: string, recoveryMnemonic: strin
 
 /**
  * Reset the recovery phrase (Flow G): mint a NEW master key AND a NEW 24-word
- * phrase together, forward-only. Returns the new mnemonic — this is the ONLY
- * surviving copy, because the backend clears the rotation stash in the same
- * transaction that finalises the reset, so `getPendingRotationRecovery` can
- * never hand it back. The caller MUST surface the returned words immediately.
+ * phrase together, forward-only. Returns the new mnemonic: the caller MUST
+ * surface the returned words immediately. The backend also keeps them until
+ * `confirmRotationRecoverySaved`, so `getPendingRotationRecovery` hands them
+ * back after a quit, a crash or a resumed reset.
  */
 export const resetRecoveryPhrase = (currentPassword: string): Promise<string> =>
   invoke('reset_recovery_phrase', { currentPassword })
@@ -2731,6 +2731,31 @@ export const transcribeMedia = (
 /** The pending `transcribeMedia` then rejects with `speech_cancelled`. */
 export const cancelTranscription = (jobId: string): Promise<void> =>
   invoke('cancel_transcription', { jobId })
+
+/** Event of a running dictation. `partial` replaces the partial before it, `commit`
+ *  is final and replaces the open partial, `noSound` tells that the microphone
+ *  delivers digital silence, or sound again. Nothing follows `done` or `error`. */
+export const SPEECH_DICTATION_EVENT = 'speech:dictation'
+export type SpeechDictationEvent = { sessionId: string } & (
+  | { kind: 'partial' | 'commit'; text: string }
+  | { kind: 'noSound'; active: boolean }
+  | { kind: 'done'; reason: 'stopped' | 'silence' | 'no_sound' }
+  | { kind: 'error'; code: string }
+)
+
+/** Resolves once the microphone is open and the models are loaded. The caller makes
+ *  `sessionId` and listens to `SPEECH_DICTATION_EVENT` before. Rejects with a
+ *  `speech_*` or `microphone_*` code. */
+export const startDictation = (sessionId: string, language: string): Promise<void> =>
+  invoke('start_dictation', { sessionId, language })
+
+/** The text that is still open follows as events, then `done`. */
+export const stopDictation = (sessionId: string): Promise<void> =>
+  invoke('stop_dictation', { sessionId })
+
+/** No event of the session follows once this resolves. */
+export const cancelDictation = (sessionId: string): Promise<void> =>
+  invoke('cancel_dictation', { sessionId })
 
 // ─── AI feature toggles + privacy receipt (Phase 6 v2 R3) ───────────────────
 

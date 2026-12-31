@@ -27436,6 +27436,26 @@ pub fn clear_rotation_recovery_stash(conn: &Connection) -> Result<()> {
     delete_setting(conn, ROTATION_NEW_RECOVERY_MNEMONIC_STASH)
 }
 
+/// Id of the rotation job whose stashed mnemonic is a NEW phrase that the user
+/// has not confirmed yet (a recovery-phrase reset, Flow G).
+///
+/// `rotate_keys_for_phrase_reset` writes it in the transaction that inserts the
+/// job row and the stash; every other `rotate_keys` deletes it there. While it
+/// names the job, `finalize_publish_local` keeps the stash past `done`, so the
+/// words can still be shown after a crash or a resumed job. A routine rotation
+/// stashes the user's unchanged phrase and has no marker: its stash goes when
+/// the job is done.
+pub const ROTATION_RECOVERY_REVEAL_JOB_ID: &str = "rotation_recovery_reveal_job_id";
+
+/// Whether `rotation_id` is a phrase reset whose new words are still to be
+/// confirmed. See [`ROTATION_RECOVERY_REVEAL_JOB_ID`].
+pub fn rotation_recovery_reveal_pending(conn: &Connection, rotation_id: i64) -> Result<bool> {
+    Ok(
+        get_setting(conn, ROTATION_RECOVERY_REVEAL_JOB_ID)?.as_deref()
+            == Some(rotation_id.to_string().as_str()),
+    )
+}
+
 // ─── Keyring V2 — row structs ────────────────────────────────────────────────
 
 /// A row from the `devices` table.
@@ -27786,6 +27806,52 @@ pub fn recovery_reveal_ready(job: Option<&RotationJobRow>) -> bool {
         Some(j) => j.state == rstate::DONE && j.revoked_device_id.is_none(),
         None => false,
     }
+}
+
+/// The new recovery phrase the user still has to save, or `None`.
+///
+/// Positive gate: `Some` only when the latest rotation job passes
+/// [`recovery_reveal_ready`] (done, not a revoke) and a stash is present. Only
+/// a phrase reset leaves a stash behind a done job
+/// ([`ROTATION_RECOVERY_REVEAL_JOB_ID`]), so a routine rotation and a revoke
+/// answer `None`.
+///
+/// The words are dropped, not shown, once this device follows another master
+/// than the job's (`CLOUD_MASTER_FINGERPRINT`). A join or re-pair moves it
+/// there after another device rotated or reset: the user typed the vault's
+/// current phrase to follow, and these words may be dead. A new vault (setup,
+/// conversion) has its own phrase. A missing fingerprint proves nothing and
+/// keeps them.
+pub fn pending_rotation_recovery(conn: &Connection) -> Result<Option<String>> {
+    let job = match find_latest_rotation_job(conn)? {
+        Some(job) if recovery_reveal_ready(Some(&job)) => job,
+        _ => return Ok(None),
+    };
+    let vault_fingerprint = get_setting(conn, CLOUD_MASTER_FINGERPRINT)?;
+    if vault_fingerprint.is_some_and(|fp| fp != job.new_fingerprint) {
+        clear_rotation_recovery_stash_and_marker(conn)?;
+        return Ok(None);
+    }
+    get_rotation_recovery_stash(conn)
+}
+
+fn clear_rotation_recovery_stash_and_marker(conn: &Connection) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    clear_rotation_recovery_stash(&tx)?;
+    delete_setting(&tx, ROTATION_RECOVERY_REVEAL_JOB_ID)?;
+    tx.commit()
+}
+
+/// Drop the stashed phrase once the user confirms it is saved.
+///
+/// Same gate as [`pending_rotation_recovery`]: when it does not hold (a job is
+/// still being resumed and needs the stash) this is a no-op.
+pub fn confirm_rotation_recovery_saved(conn: &Connection) -> Result<()> {
+    let job = find_latest_rotation_job(conn)?;
+    if !recovery_reveal_ready(job.as_ref()) {
+        return Ok(());
+    }
+    clear_rotation_recovery_stash_and_marker(conn)
 }
 
 // ─── Keyring V2 — rotation_job_items CRUD ───────────────────────────────────

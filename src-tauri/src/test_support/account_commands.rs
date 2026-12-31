@@ -444,10 +444,17 @@ impl Vault {
         for stash in [
             db::ROTATION_MASTER_OLD_WRAPPED_LOCAL,
             db::ROTATION_MASTER_NEW_WRAPPED_LOCAL,
-            db::ROTATION_NEW_RECOVERY_MNEMONIC_STASH,
         ] {
             assert!(self.setting(stash).is_none(), "{rotation:?} kept {stash}");
         }
+        // A reset's new words stay until the user confirms them. No other
+        // rotation keeps a phrase.
+        let kept = matches!(rotation, Rotation::Reset).then(|| phrase.to_string());
+        assert_eq!(
+            self.setting(db::ROTATION_NEW_RECOVERY_MNEMONIC_STASH),
+            kept,
+            "{rotation:?}"
+        );
 
         let meta = self.meta().await;
         assert_eq!(meta.epoch, before.meta.epoch + 1);
@@ -778,7 +785,7 @@ async fn refused_rotations_leave_no_job_and_change_nothing() {
 /// app restarts, and the user finishes the rotation.
 #[tokio::test]
 async fn a_rotation_whose_publish_failed_can_be_resumed() {
-    for rotation in [Rotation::Rotate, Rotation::Revoke] {
+    for rotation in [Rotation::Rotate, Rotation::Revoke, Rotation::Reset] {
         let vault = Vault::create().await;
         let before = vault.before_rotation().await;
         vault.block_cloud_file(CONTENT_PATH);
@@ -815,7 +822,17 @@ async fn a_rotation_whose_publish_failed_can_be_resumed() {
         };
         assert_eq!(vault.resume(phrase).await, Ok(true), "{rotation:?}");
 
-        vault.assert_rotated(rotation, &before, &vault.phrase).await;
+        // A reset that failed never returned its new words: after the resume
+        // they are the only way into the vault, so they must be shown.
+        let phrase_now = match rotation {
+            Rotation::Reset => {
+                crate::commands::crypto::get_pending_rotation_recovery(vault.app.state())
+                    .unwrap()
+                    .expect("the new words of a resumed reset")
+            }
+            Rotation::Rotate | Rotation::Revoke => vault.phrase.to_string(),
+        };
+        vault.assert_rotated(rotation, &before, &phrase_now).await;
         assert_eq!(vault.resume(phrase).await, Ok(false), "nothing left");
     }
 }

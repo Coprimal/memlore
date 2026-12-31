@@ -440,6 +440,35 @@
     "discard_confirm": "Bỏ",
     "level_aria": "Mức thu âm"
   },
+  "transcribe": {
+    "button": "Chuyển thành văn bản",
+    "unsupported": "Chỉ chuyển được bản ghi WAV thành văn bản, như các bản ghi âm bạn thu trong Memlore.",
+    "title": "Chuyển ghi âm thành văn bản",
+    "hint": "Việc nhận dạng giọng nói chạy ngay trên máy tính này và có thể sai. Hãy kiểm tra lại văn bản trước khi chèn.",
+    "language": "Ngôn ngữ nói: {{language}}",
+    "change_language": "Đổi ngôn ngữ",
+    "fetching": "Đang tải bản ghi âm về…",
+    "progress": "Đang chuyển thành văn bản… {{percent}}%",
+    "text": "Văn bản nhận dạng được",
+    "no_speech": "Không nhận ra lời nói nào trong bản ghi này. Hãy kiểm tra xem đã chọn đúng ngôn ngữ nói chưa.",
+    "retry": "Thử lại",
+    "insert": "Chèn",
+    "inserted": "Đã thêm văn bản vào cuối bài viết",
+    "discard_title": "Bỏ các thay đổi?",
+    "discard_description": "Phần văn bản bạn đã sửa sẽ bị mất.",
+    "discard_confirm": "Bỏ",
+    "error": {
+      "not_found": "Bản ghi âm này không còn trong bài viết.",
+      "fetch": "Không tải được bản ghi âm. Hãy kiểm tra kết nối mạng và đồng bộ rồi thử lại.",
+      "read": "Không đọc được bản ghi âm. Có thể tệp đã bị hỏng.",
+      "too_long": "Bản ghi âm này dài hơn giới hạn 4 giờ.",
+      "model": "Không mở được gói ngôn ngữ. Hãy thử lại. Nếu vẫn lỗi, hãy xóa gói này trong Cài đặt rồi tải lại.",
+      "pack": "Máy tính này chưa có gói cho ngôn ngữ này. Hãy chọn lại ngôn ngữ để tải về.",
+      "busy": "Một lượt chuyển giọng nói thành văn bản khác vẫn đang chạy. Hãy thử lại khi lượt đó kết thúc.",
+      "stopped": "Quá trình chuyển thành văn bản đã bị dừng.",
+      "unknown": "Đã xảy ra lỗi. Hãy thử lại."
+    }
+  },
   "template_form": {
     "create_title": "Mẫu mới",
     "edit_title": "Sửa mẫu",
