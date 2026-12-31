@@ -1,5 +1,10 @@
 import type { TiptapEditorHTMLElement } from '@tiptap/core'
 
+/** WebKitGTK names Shift+Tab "Unidentified": GTK sends it as another key symbol. */
+export function isTabKey(e: Pick<KeyboardEvent, 'key' | 'code' | 'keyCode'>): boolean {
+  return e.key === 'Tab' || (e.key === 'Unidentified' && (e.code === 'Tab' || e.keyCode === 9))
+}
+
 const EDITOR = '[contenteditable="true"]'
 
 /** How many open dialogs hold an editor. */

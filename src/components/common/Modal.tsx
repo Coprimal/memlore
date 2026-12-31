@@ -10,7 +10,7 @@ import React, {
 import { createPortal } from 'react-dom'
 import { cn } from '../../lib/cn'
 import { playExitGhost } from '../../lib/exitGhost'
-import { holdEditorsBehind } from '../../lib/modalKeys'
+import { holdEditorsBehind, isTabKey } from '../../lib/modalKeys'
 import { useOverlayHostBox, type OverlayHostBox } from '../../lib/overlayHost'
 
 // ─── Focusable element selector ───────────────────────────────────────────────
@@ -192,7 +192,7 @@ function ModalRoot({
         return
       }
 
-      if (e.key === 'Tab') {
+      if (isTabKey(e)) {
         const dialog = dialogRef.current
         if (!dialog) return
 
@@ -210,6 +210,21 @@ function ModalRoot({
 
         const first = focusableElements[0]
         const last = focusableElements[focusableElements.length - 1]
+
+        // After a click on a button WebKit focuses nothing, and Tab goes on from
+        // there: bring the focus back only if that lands on the page behind.
+        if (document.activeElement === document.body) {
+          const target = e.shiftKey ? last : first
+          setTimeout(() => {
+            const scrims = document.querySelectorAll('[data-modal-scrim]')
+            const isTopmost = scrims[scrims.length - 1] === scrimRef.current
+            const page = document.getElementById('root')
+            if (isTopmost && page?.contains(document.activeElement)) {
+              target.focus({ preventScroll: true })
+            }
+          })
+          return
+        }
 
         if (e.shiftKey) {
           if (document.activeElement === first) {

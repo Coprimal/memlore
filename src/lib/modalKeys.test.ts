@@ -1,5 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { holdEditorsBehind } from './modalKeys'
+import { holdEditorsBehind, isTabKey } from './modalKeys'
+
+describe('isTabKey', () => {
+  it.each([
+    { name: 'Tab', key: 'Tab', code: 'Tab', keyCode: 9, expected: true },
+    // Shift+Tab on Linux; missing it let the focus leave the dialog.
+    { name: 'WebKitGTK Shift+Tab', key: 'Unidentified', code: 'Tab', keyCode: 0, expected: true },
+    { name: 'Tab by key code', key: 'Unidentified', code: '', keyCode: 9, expected: true },
+    { name: 'another unknown key', key: 'Unidentified', code: 'F20', keyCode: 0, expected: false },
+    {
+      name: 'a Tab key remapped to Escape',
+      key: 'Escape',
+      code: 'Tab',
+      keyCode: 27,
+      expected: false,
+    },
+  ])('$name: $expected', ({ key, code, keyCode, expected }) => {
+    expect(isTabKey({ key, code, keyCode })).toBe(expected)
+  })
+})
 
 // Letters typed in a dialog went into the entry behind it (WebKit).
 describe('holdEditorsBehind', () => {
