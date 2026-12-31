@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 import { cn } from '../../lib/cn'
 import { SlideOverPanelContext } from './useSlideOverPanel'
-import { focusableIn } from '../../lib/overlayFocus'
+import { closeOnEscape, focusableIn } from '../../lib/overlayFocus'
 import { useOverlayFocus } from '../../hooks/useOverlayFocus'
 import { useOverlayHostBox } from '../../lib/overlayHost'
 
@@ -58,9 +58,7 @@ export function SlideOverPanel({
 
   useEffect(() => {
     if (!open) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCloseRef.current()
-    }
+    const onKeyDown = (e: KeyboardEvent) => closeOnEscape(e, onCloseRef.current)
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [open])

@@ -8,6 +8,7 @@ import { cn } from '../../lib/cn'
 import { getIntlLocale } from '../../lib/dates'
 import { useUiStore } from '../../stores/uiStore'
 import { useOverlayFocus } from '../../hooks/useOverlayFocus'
+import { closeOnEscape } from '../../lib/overlayFocus'
 
 /** One slide. `entry` is only present when the carousel is cross-entry (the
  *  Media Library); the editor's attachment strip omits it, which also hides
@@ -114,8 +115,8 @@ export function MediaGalleryCarousel({
   // Keyboard navigation.
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') requestClose()
-      else if (e.key === 'ArrowLeft') goToPrev()
+      closeOnEscape(e, requestClose)
+      if (e.key === 'ArrowLeft') goToPrev()
       else if (e.key === 'ArrowRight') goToNext()
     }
     document.addEventListener('keydown', handler)

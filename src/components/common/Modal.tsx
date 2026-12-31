@@ -10,7 +10,7 @@ import React, {
 import { createPortal } from 'react-dom'
 import { cn } from '../../lib/cn'
 import { playExitGhost } from '../../lib/exitGhost'
-import { focusableIn } from '../../lib/overlayFocus'
+import { closeOnEscape, focusableIn } from '../../lib/overlayFocus'
 import { useOverlayFocus } from '../../hooks/useOverlayFocus'
 import { useOverlayHostBox, type OverlayHostBox } from '../../lib/overlayHost'
 
@@ -174,7 +174,7 @@ function ModalRoot({
 
   const handleKeyDown = useCallback(
     (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !disableEsc) onClose()
+      if (!disableEsc) closeOnEscape(e, onClose)
     },
     [disableEsc, onClose],
   )

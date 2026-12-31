@@ -59,6 +59,7 @@ import { MentionSuggestion } from './extensions/MentionSuggestion'
 import { EmojiShortcodes } from './extensions/EmojiShortcodes'
 import { EditorDropIndicator } from './extensions/EditorDropIndicator'
 import { NodeSelectionClick } from './extensions/NodeSelectionClick'
+import { ControlCharGuard } from './extensions/ControlCharGuard'
 
 import { useCapabilities } from '../../hooks/useCapabilities'
 import { useEditorMathEnabled } from '../../hooks/useEditorMathEnabled'
@@ -632,6 +633,7 @@ export function Editor({
         ...buildSharedExtensions({ mathExtensions }),
         EditorDropIndicator,
         NodeSelectionClick,
+        ControlCharGuard,
         Collaboration.configure({ document: doc, field: 'default' }),
         Placeholder.configure({ placeholder: t('placeholder') }),
         Find,

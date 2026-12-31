@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { holdPageBehind, isTabKey, rememberPlaces, trapTab } from './overlayFocus'
+import { closeOnEscape, holdPageBehind, isTabKey, rememberPlaces, trapTab } from './overlayFocus'
 
 describe('isTabKey', () => {
   it.each([
@@ -23,6 +23,7 @@ describe('isTabKey', () => {
 const get = (id: string) => document.getElementById(id)!
 
 beforeEach(() => {
+  vi.useFakeTimers()
   document.body.innerHTML = `
     <div id="entry" contenteditable="true">
       <div contenteditable="false"><p id="nested" contenteditable="true"></p></div>
@@ -36,6 +37,8 @@ beforeEach(() => {
     <div id="upper" tabindex="-1"><input id="field" /></div>`
 })
 afterEach(() => {
+  vi.runAllTimers()
+  vi.useRealTimers()
   document.body.innerHTML = ''
   vi.restoreAllMocks()
 })
@@ -49,6 +52,11 @@ describe('holdPageBehind', () => {
     const places = rememberPlaces()
     if (field) get(field).focus()
     return holdPageBehind(get(id), places)
+  }
+  /** The focus goes back once the event that closed the overlay is over. */
+  const close = (...releases: (() => void)[]) => {
+    releases.forEach((release) => release())
+    vi.runAllTimers()
   }
   const giveEntryAnEditor = () => {
     const focus = vi.fn(() => get('entry').focus())
@@ -67,16 +75,16 @@ describe('holdPageBehind', () => {
     const releaseUpper = holdPageBehind(get('upper'), [])
     expect(inert()).toEqual(['entry', 'comment'])
     const [first, second] = upperFirst ? [releaseUpper, releaseLower] : [releaseLower, releaseUpper]
-    first()
+    close(first)
     expect(inert()).toEqual(between)
-    second()
+    close(second)
     expect(inert()).toEqual([])
   })
 
   it('gives the focus back to the entry although a field of the overlay had autoFocus', () => {
     const focus = giveEntryAnEditor()
     get('entry').focus()
-    openOverlay('upper', 'field')()
+    close(openOverlay('upper', 'field'))
     expect(focus).toHaveBeenCalledOnce()
     expect(document.activeElement).toBe(get('entry'))
   })
@@ -94,8 +102,46 @@ describe('holdPageBehind', () => {
       // jsdom moves the caret with the focus; browsers leave it in the entry.
       document.getSelection()!.collapse(get('nested'), 0)
     }
-    openOverlay('upper', 'field')()
+    close(openOverlay('upper', 'field'))
     expect(document.activeElement).toBe(get(back))
+  })
+
+  // The photo selected in the entry was replaced by the Escape that closed a search:
+  // WebKit follows the keydown with a keypress on what has the focus by then.
+  it.each([
+    { key: 'Escape', consumed: true },
+    { key: 'Enter', consumed: false },
+  ])('never lets the $key that closes the overlay reach the entry', ({ key, consumed }) => {
+    const focus = giveEntryAnEditor()
+    get('entry').focus()
+    const release = openOverlay('upper', 'field')
+    const e = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+    const onKeyDown = (e: KeyboardEvent) =>
+      e.key === 'Enter' ? release() : closeOnEscape(e, release)
+    document.addEventListener('keydown', onKeyDown)
+    get('field').dispatchEvent(e)
+    document.removeEventListener('keydown', onKeyDown)
+    expect(e.defaultPrevented).toBe(consumed)
+    expect(focus).not.toHaveBeenCalled()
+    expect(inert()).toContain('entry')
+    vi.runAllTimers()
+    expect(document.activeElement).toBe(get('entry'))
+    expect(inert()).toEqual([])
+  })
+
+  // A template picked in a dialog: the editor takes the focus in the next frame.
+  it.each([
+    { by: 'the mouse', key: 'a', isOver: true },
+    { by: 'Enter on its button', key: 'Enter', isOver: false },
+  ])('frees the entry at once after a click by $by', ({ key, isOver }) => {
+    get('title').focus()
+    const release = openOverlay('upper', 'field')
+    get('field').dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+    if (isOver) vi.runAllTimers()
+    get('field').click()
+    release()
+    expect(inert()).toEqual([])
+    expect(document.activeElement).toBe(get('title'))
   })
 
   it('gives the focus back when an overlay opened from another one outlives it', () => {
@@ -103,9 +149,9 @@ describe('holdPageBehind', () => {
     const releaseLower = openOverlay('lower', 'first')
     const releaseUpper = openOverlay('upper', 'field')
     get('lower').remove()
-    releaseLower()
+    close(releaseLower)
     expect(document.activeElement).toBe(get('field'))
-    releaseUpper()
+    close(releaseUpper)
     expect(document.activeElement).toBe(get('title'))
   })
 
@@ -116,9 +162,9 @@ describe('holdPageBehind', () => {
     const releaseUpper = openOverlay('upper', 'field')
     get('first').remove()
     get('upper').remove()
-    releaseUpper()
+    close(releaseUpper)
     expect(document.activeElement).not.toBe(get('title'))
-    releaseLower()
+    close(releaseLower)
     expect(document.activeElement).toBe(get('title'))
   })
 
@@ -133,7 +179,7 @@ describe('holdPageBehind', () => {
       get('lower').remove()
       get('upper').remove()
       if (upperFirst) releases.reverse()
-      releases.forEach((release) => release())
+      close(...releases)
       expect(document.activeElement).toBe(get('entry'))
     },
   )
@@ -144,7 +190,7 @@ describe('holdPageBehind', () => {
     const release = openOverlay('upper', 'field')
     get('opener').focus()
     vi.spyOn(get('opener'), 'matches').mockReturnValue(false)
-    release()
+    close(release)
     expect(document.activeElement).toBe(get('entry'))
   })
 
@@ -152,7 +198,7 @@ describe('holdPageBehind', () => {
     get('opener').focus()
     const release = openOverlay('upper', 'field')
     get('title').focus()
-    release()
+    close(release)
     expect(document.activeElement).toBe(get('title'))
   })
 })

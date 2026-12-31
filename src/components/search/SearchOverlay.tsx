@@ -35,6 +35,7 @@ import { highlightQuery } from '../../lib/search'
 import { SearchFilterRow } from './SearchFilterRow'
 import { defaultSearchUiFilters, hasAnyFilter, type SearchUiFilters } from './searchUiFilters'
 import { useOverlayFocus } from '../../hooks/useOverlayFocus'
+import { closeOnEscape } from '../../lib/overlayFocus'
 import { useOverlayHostBox } from '../../lib/overlayHost'
 import { playExitGhost, suppressExitGhosts } from '../../lib/exitGhost'
 
@@ -120,9 +121,7 @@ function SearchOverlayContent({
   // does not steal Escape from other surfaces.
   useEffect(() => {
     if (!visible) return
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSearchOverlayOpen(false)
-    }
+    const handler = (e: KeyboardEvent) => closeOnEscape(e, () => setSearchOverlayOpen(false))
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
   }, [visible, setSearchOverlayOpen])
