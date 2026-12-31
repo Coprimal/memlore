@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowDown, Cloud, ImageIcon, ImageOff, Loader2, Music } from 'lucide-react'
+import { ArrowDown, Cloud, ImageIcon, ImageOff, Loader2, Music, VideoOff } from 'lucide-react'
 import { getMediaStatus, resolveMedia, type MediaStatus } from '../../lib/tauri'
 import { AudioPlayer } from './AudioPlayer'
 import { Button } from '../common/Button'
@@ -202,6 +202,7 @@ function OpenInViewer({ mediaId }: { mediaId: string }) {
  * - **Cloud-only** — shows a "Tap to download" placeholder; click downloads.
  * - **Error** — shows an error placeholder with `role="alert"`.
  * - **No HEIC preview** (Linux) — a card in the shape of the photo, with its name.
+ * - **Unplayable video** (Linux) — a card that says so; WebKitGTK shows a black box.
  */
 export function MediaAttachment({
   mediaId,
@@ -229,6 +230,8 @@ export function MediaAttachment({
   const [fullSrc, setFullSrc] = useState<string | null>(initial.current.fullSrc)
   const [error, setError] = useState<Error | null>(null)
   const [downloading, setDownloading] = useState(false)
+  /** Linux: the video that the system has no decoder for, or could not decode. */
+  const [unplayableSrc, setUnplayableSrc] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -468,7 +471,34 @@ export function MediaAttachment({
     if (isAudio) {
       return <AudioPlayer src={fullSrc} alt={alt || undefined} className={className} />
     }
+    if (isVideo && unplayableSrc === fullSrc) {
+      const message = t('media_attachment.video_unplayable')
+      const isCompact = placeholderVariant === 'compact'
+      return (
+        <div
+          role={previewOnly ? 'img' : 'group'}
+          aria-label={message}
+          // Without a ratio, the full view would make the card as narrow as its text.
+          style={{ aspectRatio: placeholderVariant === 'fill' ? '4 / 3' : undefined }}
+          className={cn(
+            'flex max-w-full flex-col items-center justify-center gap-1 rounded-xl',
+            'border-border-default bg-panel-2 text-fg-secondary border text-center',
+            placeholderVariant === 'fill' ? 'h-full min-h-50 w-full min-w-50' : 'w-148',
+            placeholderVariant === 'inline' && 'min-h-40',
+            !isCompact && 'p-3',
+            className,
+          )}
+        >
+          <VideoOff className={cn('shrink-0', isCompact ? 'size-6' : 'size-8')} />
+          {!isCompact && <span className="text-fg text-sm font-medium">{message}</span>}
+          {!previewOnly && (
+            <span className="text-xs">{t('media_attachment.video_unplayable_hint')}</span>
+          )}
+        </div>
+      )
+    }
     if (isVideo) {
+      const onVideoError = osTraits.os === 'linux' ? () => setUnplayableSrc(fullSrc) : undefined
       // Video: <video> mounts at full opacity with a `bg-panel-2` fill,
       // and the first frame paints on top once the preload (`VIDEO_PRELOAD`)
       // is ready. `style={skeletonStyle}` reserves the aspect-correct box
@@ -522,6 +552,7 @@ export function MediaAttachment({
             muted
             playsInline
             preload={VIDEO_PRELOAD}
+            onError={onVideoError}
             aria-label={alt || 'Video preview'}
             style={skeletonStyle}
             className={cn('pointer-events-none', sharedVideoClass)}
@@ -535,6 +566,7 @@ export function MediaAttachment({
             controls
             autoPlay={videoAutoPlay}
             preload={VIDEO_PRELOAD}
+            onError={onVideoError}
             aria-label={alt || undefined}
             style={skeletonStyle}
             className={sharedVideoClass}
