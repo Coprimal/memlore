@@ -1014,6 +1014,20 @@ export const savePastedImage = async (
   return result
 }
 
+/** Linux only: saves the pictures on the clipboard, which WebKitGTK keeps from
+ * the page. `failed` counts the ones that could not be read or kept. */
+export const saveClipboardPictures = async (
+  entryId: string,
+  insertionMode: MediaInsertionMode,
+): Promise<{ saved: PickImageResult[]; failed: number }> => {
+  const result = await invoke<{ saved: PickImageResult[]; failed: number }>(
+    'save_clipboard_pictures',
+    { entryId, insertionMode },
+  )
+  if (result.saved.length > 0) emitMediaChanged()
+  return result
+}
+
 export interface MediaStatus {
   mediaId: string
   /** Only the desktop app sends it. */

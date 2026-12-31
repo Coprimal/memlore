@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import {
   getEntry,
+  saveClipboardPictures,
   savePastedImage,
   updateEntryDate,
   markEntryDateUserEdited,
@@ -34,7 +35,8 @@ import { BODY_OVERLAY_HOST_ID } from '../../lib/overlayHost'
 import { FileViewerModal } from '../media/FileViewerModal'
 import { downloadAttachment } from '../../lib/attachmentDownload'
 import { toast } from '../../lib/toast'
-import { isWeb } from '../../lib/platform'
+import { isLinux, isWeb } from '../../lib/platform'
+import { dropsPicture, pictureSource } from '../../lib/pastedPicture'
 import {
   createInlineMediaDeletionTracker,
   mediaRemovalOf,
@@ -58,6 +60,7 @@ import { SlashMenuExtension } from './extensions/SlashMenu'
 import { MentionSuggestion } from './extensions/MentionSuggestion'
 import { EmojiShortcodes } from './extensions/EmojiShortcodes'
 import { EditorDropIndicator } from './extensions/EditorDropIndicator'
+import { PastedMediaGuard } from './extensions/PastedMediaGuard'
 import { NodeSelectionClick } from './extensions/NodeSelectionClick'
 
 import { useCapabilities } from '../../hooks/useCapabilities'
@@ -603,6 +606,11 @@ export function Editor({
     if (images.length > 0) onCoverMaybeChanged?.()
   }
 
+  const notifyPasteRef = useRef((_kind: 'failed' | 'lost' | 'linked') => {})
+  notifyPasteRef.current = (kind) => toast(t(`paste.${kind}`), { duration: 6000 })
+  // The types of the paste events that wait for what WebKitGTK pastes itself.
+  const nativePastesRef = useRef(new WeakMap<ClipboardEvent, readonly string[]>())
+
   // Same stability trick as the other refs above: the paste handler (created
   // once inside useEditor) always calls the latest version.
   const handlePasteModeSelectRef = useRef(handlePasteModeSelect)
@@ -632,6 +640,7 @@ export function Editor({
         ...buildSharedExtensions({ mathExtensions }),
         EditorDropIndicator,
         NodeSelectionClick,
+        PastedMediaGuard.configure({ onFound: (kind) => notifyPasteRef.current(kind) }),
         Collaboration.configure({ document: doc, field: 'default' }),
         Placeholder.configure({ placeholder: t('placeholder') }),
         Find,
@@ -661,15 +670,34 @@ export function Editor({
       ],
       editable,
       editorProps: {
-        handlePaste(view, event) {
+        handlePaste(view, event, slice) {
           const currentEntryId = entryIdRef.current
           if (!currentEntryId) return false
-          const items = event.clipboardData?.items
-          if (!items) return false
+          const data = event.clipboardData
+          const html = data?.getData('text/html') ?? ''
 
           // Collect ALL image items to support burst-paste (multiple images).
-          const imageItems = Array.from(items).filter((i) => i.type.startsWith('image/'))
-          if (imageItems.length === 0) return false
+          const imageItems = Array.from(data?.items ?? []).filter((i) =>
+            i.type.startsWith('image/'),
+          )
+          const capturedTypes = nativePastesRef.current.get(event)
+          const source = pictureSource({
+            isLinux: isLinux(),
+            pictureItems: imageItems.length,
+            types: capturedTypes ?? data?.types ?? [],
+            text: data?.getData('text/plain') || data?.getData('text/uri-list') || '',
+            html,
+            captured: capturedTypes !== undefined,
+            slice,
+          })
+          if (source === 'native') {
+            nativePastesRef.current.set(event, [...(data?.types ?? [])])
+            return false
+          }
+          if (source === 'default') {
+            if (dropsPicture(html)) notifyPasteRef.current('lost')
+            return false
+          }
 
           // Capture caret position synchronously before any async work.
           const coords = view.coordsAtPos(view.state.selection.anchor)
@@ -687,11 +715,11 @@ export function Editor({
           // for multi-MB bursts we could switch to a Channel<Uint8Array> or an
           // fs-plugin temp-file path when the payload grows large enough to
           // matter. Measured thresholds live in docs/plans/phase-3.
-          void (async () => {
+          const saveItems = async () => {
             const results = await Promise.allSettled(
               imageItems.map(async (item) => {
                 const blob = item.getAsFile()
-                if (!blob) throw new Error('Could not read clipboard image')
+                if (!blob?.size) throw new Error('Could not read clipboard image')
                 const buf = new Uint8Array(await blob.arrayBuffer())
                 return savePastedImage(
                   currentEntryId,
@@ -712,30 +740,47 @@ export function Editor({
             const failed = results.filter(
               (r): r is PromiseRejectedResult => r.status === 'rejected',
             )
-            if (failed.length > 0) {
-              // Parse IMAGE_TOO_LARGE out of the rejection reasons so the
-              // failure isn't silently swallowed. Paste errors are less
-              // user-critical than picker errors (the user can re-pick from
-              // disk), so we log a clear console message rather than opening
-              // a modal — matching the existing paste-rejection pattern.
-              for (const r of failed) {
-                const reason: unknown = r.reason
-                const raw =
-                  typeof reason === 'string'
-                    ? reason
-                    : reason instanceof Error
-                      ? reason.message
-                      : String(reason)
-                if (raw.startsWith('IMAGE_TOO_LARGE:')) {
-                  // eslint-disable-next-line no-console
-                  console.warn('[Editor] pasted image rejected as too large:', raw)
-                } else {
-                  // eslint-disable-next-line no-console
-                  console.error('[Editor] paste image failed to save:', raw)
-                }
+            // The user gets one short message; the reason goes to the console.
+            for (const r of failed) {
+              const reason: unknown = r.reason
+              const raw =
+                typeof reason === 'string'
+                  ? reason
+                  : reason instanceof Error
+                    ? reason.message
+                    : String(reason)
+              if (raw.startsWith('IMAGE_TOO_LARGE:')) {
+                // eslint-disable-next-line no-console
+                console.warn('[Editor] pasted image rejected as too large:', raw)
+              } else {
+                // eslint-disable-next-line no-console
+                console.error('[Editor] paste image failed to save:', raw)
               }
             }
+            return { saved, failed: failed.length }
+          }
 
+          const saveFromClipboard = async () => {
+            try {
+              return await saveClipboardPictures(currentEntryId, 'inline')
+            } catch (err) {
+              console.error('[Editor] the clipboard picture was not saved:', err)
+              return { saved: [], failed: 1 }
+            }
+          }
+
+          void (async () => {
+            const { saved, failed } = await (source === 'items' ? saveItems() : saveFromClipboard())
+            if (failed > 0) notifyPasteRef.current('failed')
+            // Another entry is open now: the picture stays with the one it was
+            // pasted into, whose banner offers "Recover".
+            if (entryIdRef.current !== currentEntryId) return
+            if (saved.length === 0 && failed === 0 && slice.size > 0 && !view.isDestroyed) {
+              // No picture after all, e.g. copied files of another kind.
+              view.dispatch(
+                view.state.tr.replaceSelection(slice).scrollIntoView().setMeta('paste', true),
+              )
+            }
             if (saved.length === 0) return
 
             // Trigger EXIF date + location suggestion checks now that media

@@ -287,7 +287,7 @@ pub(crate) async fn save_picked_photos_inner(
 /// the extensions `mime_from_ext` maps to `image/*`. No SVG: a photo library
 /// never holds one.
 #[cfg(not(target_os = "macos"))]
-const LIBRARY_PHOTO_EXTENSIONS: &[&str] =
+pub(crate) const LIBRARY_PHOTO_EXTENSIONS: &[&str] =
     &["jpg", "jpeg", "heic", "heif", "png", "gif", "webp", "bmp"];
 
 /// Video extensions offered by the Pictures-folder picker off macOS: the
@@ -300,7 +300,7 @@ const LIBRARY_VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov", "webm", "m4v"];
 /// Not an upload cap: like PHPicker, a photo over the configured photo limit
 /// is still read so `save_media_to_media_dir` can compress it to fit.
 #[cfg(not(target_os = "macos"))]
-const MAX_LIBRARY_PHOTO_READ_BYTES: u64 = 256 * 1024 * 1024;
+pub(crate) const MAX_LIBRARY_PHOTO_READ_BYTES: u64 = 256 * 1024 * 1024;
 
 /// The non-macOS stand-in for PHPicker: an rfd multi-select opened in the
 /// Pictures folder (home as fallback). Returns `(filename, path)` pairs, empty
@@ -340,7 +340,7 @@ async fn pick_from_pictures_folder(
 /// The size is checked from metadata before any byte is read, and the read
 /// stops one byte past `cap`, so a file that grew since is caught too.
 #[cfg(not(target_os = "macos"))]
-fn read_picked_file(path: &Path, cap: u64) -> Result<Option<Vec<u8>>, String> {
+pub(crate) fn read_picked_file(path: &Path, cap: u64) -> Result<Option<Vec<u8>>, String> {
     if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > cap {
         return Ok(None);
     }
@@ -974,7 +974,7 @@ pub async fn pick_files_to_attach(
 
 /// The extension a pasted image is stored under; the media type follows from it.
 /// HEIC goes by its content: under `.png` only macOS could show it.
-fn pasted_image_ext(mime: &str, bytes: &[u8]) -> &'static str {
+pub(crate) fn pasted_image_ext(mime: &str, bytes: &[u8]) -> &'static str {
     // An AVIF can start like a HEIC.
     if mime != "image/avif" && bytes.get(..12).is_some_and(has_heif_header) {
         return "heic";

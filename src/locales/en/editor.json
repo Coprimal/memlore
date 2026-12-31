@@ -111,6 +111,11 @@
     "insert": "Insert",
     "cancel": "Cancel"
   },
+  "paste": {
+    "failed": "This picture can’t be pasted. It is too large, or its format isn’t supported.",
+    "lost": "A picture in the pasted content was left out, because only its address was copied. Copy the picture on its own, or add it with the + menu.",
+    "linked": "This picture stays on the web: it needs a connection to show, and it is not kept in your journal."
+  },
   "image_mode": {
     "inline": "Inline",
     "inline_desc": "Insert at cursor position in the text.",

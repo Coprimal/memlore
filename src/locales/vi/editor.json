@@ -111,6 +111,11 @@
     "insert": "Chèn",
     "cancel": "Hủy"
   },
+  "paste": {
+    "failed": "Không dán được ảnh này. Ảnh quá lớn hoặc định dạng không được hỗ trợ.",
+    "lost": "Một ảnh trong nội dung vừa dán đã bị bỏ qua, vì chỉ có địa chỉ của ảnh được sao chép. Hãy sao chép riêng ảnh đó, hoặc thêm ảnh bằng menu +.",
+    "linked": "Ảnh này vẫn nằm trên web: cần có mạng để hiển thị và không được lưu trong nhật ký của bạn."
+  },
   "image_mode": {
     "inline": "Nội tuyến",
     "inline_desc": "Chèn tại vị trí con trỏ trong văn bản.",
