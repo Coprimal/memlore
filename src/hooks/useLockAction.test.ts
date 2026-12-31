@@ -12,16 +12,6 @@ vi.mock('../lib/tauri', async () => {
   return { ...actual, lockEncryption: vi.fn() }
 })
 
-const dictation = vi.hoisted(() => ({ active: false, notify: () => {} }))
-vi.mock('../lib/dictation', () => ({
-  finishActiveDictation: () => false,
-  isDictationActive: () => dictation.active,
-  subscribeDictation: (subscriber: () => void) => {
-    dictation.notify = subscriber
-    return () => {}
-  },
-}))
-
 const lockEncryptionMock = vi.mocked(tauri.lockEncryption)
 
 function seedSettings(partial: Partial<ReturnType<typeof useSettingsStore.getState>>) {
@@ -88,31 +78,10 @@ describe('useLockAction.lockBlockedReason', () => {
     expect(result.current.lockBlockedReason).toBe('no-password')
   })
 
-  it('is "saving" when active tab is dirty', () => {
+  // It used to refuse here, and the app stayed open although the user had locked it.
+  it('is null while the active tab has unsaved text', () => {
     seedSettings({ encryptionMode: 'password' })
     seedTabs([makeTab({ id: 'tab-1', dirty: true })], 'tab-1')
-    const { result } = renderHook(() => useLockAction())
-    expect(result.current.lockBlockedReason).toBe('saving')
-  })
-
-  it('is null while dictating, and "saving" again once the dictation ends', () => {
-    seedSettings({ encryptionMode: 'password' })
-    seedTabs([makeTab({ id: 'tab-1', dirty: true })], 'tab-1')
-    dictation.active = true
-    const { result } = renderHook(() => useLockAction())
-    expect(result.current.lockBlockedReason).toBeNull()
-
-    dictation.active = false
-    act(() => dictation.notify())
-    expect(result.current.lockBlockedReason).toBe('saving')
-  })
-
-  it('ignores dirty state of non-active tabs', () => {
-    seedSettings({ encryptionMode: 'password' })
-    seedTabs(
-      [makeTab({ id: 'tab-1', dirty: false }), makeTab({ id: 'tab-2', dirty: true })],
-      'tab-1',
-    )
     const { result } = renderHook(() => useLockAction())
     expect(result.current.lockBlockedReason).toBeNull()
   })

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 import { cn } from '../../lib/cn'
 import { SlideOverPanelContext } from './useSlideOverPanel'
+import { isTabKey } from '../../lib/modalKeys'
 import { useOverlayHostBox } from '../../lib/overlayHost'
 
 interface Props {
@@ -72,7 +73,7 @@ export function SlideOverPanel({
         onCloseRef.current()
         return
       }
-      if (e.key !== 'Tab') return
+      if (!isTabKey(e)) return
       const focusable = getFocusable()
       if (focusable.length === 0) return
       const first = focusable[0]

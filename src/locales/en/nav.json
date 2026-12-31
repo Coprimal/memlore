@@ -24,7 +24,6 @@
     "lock_app": "Lock app",
     "lock_app_with_shortcut": "Lock app ({{shortcut}})",
     "lock_app_disabled": "Set a password in Settings to enable app lock",
-    "lock_app_saving": "Saving… app will lock once changes are saved",
     "unlock_second_lock": "Unlock second lock",
     "lock_second_lock": "Lock second lock",
     "unlock_second_lock_description": "Enter the second-lock password to reveal locked entries and journals for this session.",

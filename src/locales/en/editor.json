@@ -74,7 +74,7 @@
     "voice_memo": "Voice memo",
     "attach_files_error_title": "Couldn’t attach files",
     "attach_files_error_ok": "OK",
-    "attach_files_error_media": "“{{filename}}” is a photo, video or audio file and can’t be attached here. Add photos and videos with Insert image or Insert video in the + menu, and record audio with Voice memo.",
+    "attach_files_error_media": "“{{filename}}” is a photo, a video or a WAV recording and can’t be attached here. Add photos and videos with Insert image or Insert video in the + menu, and record audio with Voice memo.",
     "attach_files_error_media_web": "“{{filename}}” is a photo or video — use the image or video picker instead.",
     "attach_files_error_too_large": "“{{filename}}” is too large (max {{maxSizeMb}} MB).",
     "attach_files_error_batch": "You picked {{count}} files. Please attach at most {{max}} at a time.",

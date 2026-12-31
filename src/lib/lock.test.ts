@@ -5,7 +5,7 @@ import { useChatComposerDraftStore } from '../stores/chatComposerDraftStore'
 import { useSettingsStore } from '../stores/settingsStore'
 import { useSyncStore } from '../stores/syncStore'
 import { makeDefaultTab, useTabStore, type Tab } from '../stores/tabStore'
-import { finishActiveDictation, isDictationActive } from './dictation'
+import { finishActiveDictation } from './dictation'
 import { registerEditorFlush } from './editorFlush'
 import * as tauri from './tauri'
 
@@ -14,7 +14,6 @@ vi.mock('./tauri', () => ({
 }))
 vi.mock('./dictation', () => ({
   finishActiveDictation: vi.fn(() => false),
-  isDictationActive: vi.fn(() => false),
 }))
 
 function seedSettings(partial: Partial<ReturnType<typeof useSettingsStore.getState>>) {
@@ -54,10 +53,11 @@ describe('canLock', () => {
     expect(canLock()).toBe(true)
   })
 
-  it('returns false when encryptionMode is password but active tab is dirty', () => {
+  // A refused lock leaves the journal open for whoever comes next: `lockApp` saves first.
+  it('returns true while the active tab has unsaved text', () => {
     seedSettings({ encryptionMode: 'password' })
     useTabStore.setState({ tabs: [makeTab({ id: 'tab-1', dirty: true })], activeTabId: 'tab-1' })
-    expect(canLock()).toBe(false)
+    expect(canLock()).toBe(true)
   })
 })
 
@@ -70,20 +70,6 @@ describe('lockBlockedReason', () => {
   it('returns null when encryptionMode is password and tab is not dirty', () => {
     seedSettings({ encryptionMode: 'password' })
     useTabStore.setState({ tabs: [makeTab({ id: 'tab-1', dirty: false })], activeTabId: 'tab-1' })
-    expect(lockBlockedReason()).toBeNull()
-  })
-
-  it('returns "saving" when encryptionMode is password but active tab is dirty', () => {
-    seedSettings({ encryptionMode: 'password' })
-    useTabStore.setState({ tabs: [makeTab({ id: 'tab-1', dirty: true })], activeTabId: 'tab-1' })
-    expect(lockBlockedReason()).toBe('saving')
-  })
-
-  // Every dictated phrase makes the tab dirty, and lockApp stores it.
-  it('returns null while dictating, although the active tab is dirty', () => {
-    seedSettings({ encryptionMode: 'password' })
-    useTabStore.setState({ tabs: [makeTab({ id: 'tab-1', dirty: true })], activeTabId: 'tab-1' })
-    vi.mocked(isDictationActive).mockReturnValueOnce(true)
     expect(lockBlockedReason()).toBeNull()
   })
 })
@@ -149,7 +135,38 @@ describe('lockApp', () => {
     expect(useSyncStore.getState().notices).toEqual([])
   })
 
-  describe('while dictating', () => {
+  it('locks although the backend never answers', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      seedSettings({ encryptionMode: 'password' })
+      vi.mocked(tauri.lockEncryption).mockReturnValueOnce(new Promise(() => {}))
+      const locked = lockApp()
+      await vi.advanceTimersByTimeAsync(2000)
+      await locked
+      expect(useSettingsStore.getState().isLocked).toBe(true)
+    } finally {
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('locks once when it is asked again while the save still runs', async () => {
+    vi.mocked(tauri.lockEncryption).mockClear()
+    let stored = () => {}
+    const unregister = registerEditorFlush(() => new Promise((resolve) => (stored = resolve)))
+    try {
+      const first = lockApp()
+      const second = lockApp()
+      stored()
+      await Promise.all([first, second])
+      expect(tauri.lockEncryption).toHaveBeenCalledOnce()
+    } finally {
+      unregister()
+    }
+  })
+
+  describe('with unsaved text', () => {
     async function lockWith(flush: () => Promise<void>) {
       const steps: string[] = []
       vi.mocked(tauri.lockEncryption).mockImplementationOnce(async () => {
@@ -175,8 +192,11 @@ describe('lockApp', () => {
     beforeEach(() => {
       vi.useFakeTimers()
       vi.spyOn(console, 'warn').mockImplementation(() => {})
-      vi.mocked(isDictationActive).mockReturnValueOnce(true)
-      vi.mocked(finishActiveDictation).mockReturnValueOnce(true)
+      seedSettings({ encryptionMode: 'password' })
+      useTabStore.setState({
+        tabs: [makeTab({ id: 'tab-1', dirty: true })],
+        activeTabId: 'tab-1',
+      })
     })
 
     afterEach(() => {
@@ -184,7 +204,7 @@ describe('lockApp', () => {
       vi.restoreAllMocks()
     })
 
-    it('stores the last phrase before the key is cleared', async () => {
+    it('stores the text before the key is cleared', async () => {
       const { steps } = await lockWith(() => new Promise((resolve) => setTimeout(resolve, 500)))
 
       expect(finishActiveDictation).toHaveBeenLastCalledWith('app_lock')
