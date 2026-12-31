@@ -383,7 +383,9 @@ async fn accept_loop(listener: UnixListener, handler: McpTools, cancel: Cancella
 
 /// Windows accept loop. The next instance is created before the connected
 /// one is handed off, so the name always has an instance of ours and is
-/// never free for a squatter while the server runs.
+/// never free for a squatter while the server runs. When Windows cannot create
+/// it, the connected client waits: giving up would leave a server that reports
+/// `Running` and answers nobody.
 #[cfg(windows)]
 async fn accept_pipe_loop(
     mut server: tokio::net::windows::named_pipe::NamedPipeServer,
@@ -397,11 +399,17 @@ async fn accept_pipe_loop(
             _ = cancel.cancelled() => break,
             connected = server.connect() => connected,
         };
-        let next = match super::pipe_windows::create_instance(&name, false) {
-            Ok(next) => next,
-            Err(e) => {
-                log::warn!("mcp: cannot create the next pipe instance: {e}");
-                break;
+        let next = loop {
+            match super::pipe_windows::create_instance(&name, false) {
+                Ok(next) => break next,
+                Err(e) => log::warn!("mcp: cannot create the next pipe instance: {e}"),
+            }
+            tokio::select! {
+                _ = cancel.cancelled() => {
+                    connections.abort_all();
+                    return;
+                }
+                _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
             }
         };
         let current = std::mem::replace(&mut server, next);

@@ -97,9 +97,22 @@ pub fn spawn_maybe_start_mcp_on_unlock<R: tauri::Runtime>(app: &tauri::AppHandle
     if !enabled {
         return;
     }
+    let app = app.clone();
     tauri::async_runtime::spawn(async move {
         if let Err(e) = start_mcp_if_enabled(true, &manager).await {
             log::warn!("mcp: ensure_running on unlock failed: {e}");
+            return;
+        }
+        // The user can turn the server off before the start above got its turn:
+        // that stop found nothing to stop. An unreadable setting counts as off.
+        let still_enabled = app
+            .state::<crate::AppState>()
+            .with_conn(|conn| Ok(mcp_server_enabled(conn)))
+            .unwrap_or(false);
+        if !still_enabled {
+            if let Err(e) = manager.stop().await {
+                log::warn!("mcp: stop after a late toggle failed: {e}");
+            }
         }
     });
 }
