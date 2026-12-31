@@ -261,6 +261,25 @@ struct ImportedMedia {
     size_bytes: Option<i64>,
     #[serde(default)]
     sha256: Option<String>,
+    // Absent from archives of v0.3.0 and older.
+    #[serde(default)]
+    insertion_mode: Option<String>,
+    #[serde(default)]
+    sort_order: Option<i64>,
+    #[serde(default)]
+    width: Option<i64>,
+    #[serde(default)]
+    height: Option<i64>,
+    #[serde(default)]
+    duration_seconds: Option<f64>,
+}
+
+impl ImportedMedia {
+    fn valid_insertion_mode(&self) -> Option<&str> {
+        self.insertion_mode
+            .as_deref()
+            .filter(|mode| matches!(*mode, "inline" | "attached"))
+    }
 }
 
 // ─── Day One 2023+ format structs ─────────────────────────────────────────────
@@ -741,8 +760,17 @@ fn import_memlore_zip(
         // Copy media blobs out of the archive. Blobs are plaintext inside
         // the export zip, so we do not re-encrypt — the app's media
         // pipeline stores plaintext media on disk already.
+        let mode_missing = |m: &ImportedMedia| m.valid_insertion_mode().is_none();
+        let inline_ids = if imported_entry.media.iter().any(mode_missing) {
+            inline_media_ids(imported_entry)
+        } else {
+            None
+        };
         for m in &imported_entry.media {
-            if let Err(e) = copy_media_from_zip(&mut archive, &mut files, &tx, &chosen_id, m) {
+            let is_inline = inline_ids.as_ref().is_none_or(|ids| ids.contains(&m.id));
+            if let Err(e) =
+                copy_media_from_zip(&mut archive, &mut files, &tx, &chosen_id, m, is_inline)
+            {
                 errors.push(format!(
                     "media {} for entry {}: {e}",
                     m.id, imported_entry.id
@@ -1339,12 +1367,30 @@ fn write_entry_row(
     Ok(())
 }
 
+/// The media the entry's document shows; every other one is an attachment, also in
+/// an archive that does not say so. `None` when the document cannot be read.
+fn inline_media_ids(e: &ImportedEntry) -> Option<std::collections::BTreeSet<String>> {
+    match e.yjs_doc_b64.as_deref() {
+        None => Some(Default::default()),
+        Some(doc) => crate::yjs_doc::extract_inline_media_ids(&B64.decode(doc).ok()?),
+    }
+}
+
+/// The length of a voice memo, for an archive that does not carry it.
+fn wav_duration_seconds(path: &Path) -> Option<f64> {
+    let reader = hound::WavReader::open(path).ok()?;
+    Some(f64::from(reader.duration()) / f64::from(reader.spec().sample_rate))
+}
+
+/// `is_inline`: whether the entry's document shows `m`, used when the archive does
+/// not say how it is attached.
 fn copy_media_from_zip(
     archive: &mut ZipArchive<std::fs::File>,
     files: &mut ImportedFiles,
     conn: &rusqlite::Connection,
     entry_id: &str,
     m: &ImportedMedia,
+    is_inline: bool,
 ) -> Result<(), String> {
     // Determine the zip path used by export: `media/<id>.<ext>`.
     let ext = Path::new(&m.file_name)
@@ -1401,18 +1447,35 @@ fn copy_media_from_zip(
         return db::update_media_storage_path(conn, &m.id, &dest.to_string_lossy())
             .map_err(|e| format!("update media row: {e}"));
     }
-    db::insert_imported_media(
+    let guessed_mode = if is_inline { "inline" } else { "attached" };
+    let insertion_mode = m.valid_insertion_mode().unwrap_or(guessed_mode);
+    let usable = |seconds: &f64| seconds.is_finite() && *seconds > 0.0;
+    let duration_seconds = m.duration_seconds.filter(usable).or_else(|| {
+        let is_memo = m.mime_type == "audio/wav";
+        is_memo.then(|| wav_duration_seconds(&dest))?.filter(usable)
+    });
+    db::insert_apple_imported_media(
         conn,
-        &m.id,
-        entry_id,
-        &m.file_name,
-        &m.mime_type,
-        &dest.to_string_lossy(),
-        m.size_bytes,
-        "inline",
+        db::AppleImportedMediaParams {
+            id: &m.id,
+            entry_id,
+            file_name: &m.file_name,
+            file_type: &m.mime_type,
+            storage_path: &dest.to_string_lossy(),
+            thumbnail_path: None,
+            file_size: m.size_bytes,
+            sort_order: m.sort_order.unwrap_or(0),
+            insertion_mode,
+            width: m.width,
+            height: m.height,
+            duration_seconds,
+            // TODO(later): not in the archive, see docs/LATER.md.
+            exif_date: None,
+            exif_latitude: None,
+            exif_longitude: None,
+        },
     )
-    .map_err(|e| format!("insert media row: {e}"))?;
-    Ok(())
+    .map_err(|e| format!("insert media row: {e}"))
 }
 
 /// Whether the OS deleted the only copy of this attachment: an earlier import
@@ -5916,6 +5979,204 @@ mod tests {
             zw.write_all(bytes).unwrap();
         }
         zw.finish().unwrap();
+    }
+
+    /// A document that shows one picture.
+    fn yjs_with_media(media_id: &str) -> Vec<u8> {
+        use yrs::{ReadTxn, StateVector, Transact, WriteTxn, Xml, XmlElementPrelim, XmlFragment};
+        let doc = yrs::Doc::new();
+        let mut txn = doc.transact_mut();
+        let fragment = txn.get_or_insert_xml_fragment("default");
+        let image = fragment.push_back(&mut txn, XmlElementPrelim::empty("image"));
+        image.insert_attribute(&mut txn, "data-media-id", media_id);
+        txn.encode_state_as_update_v1(&StateVector::default())
+    }
+
+    /// Two seconds of silence.
+    fn wav_bytes() -> Vec<u8> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 8_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::new(&mut bytes, spec).unwrap();
+        (0..16_000).for_each(|_| writer.write_sample(0i16).unwrap());
+        writer.finalize().unwrap();
+        bytes.into_inner()
+    }
+
+    // A backup import turned every attached file into an inline one ("not visible in
+    // the editor") and lost the length of voice memos.
+    #[test]
+    fn memlore_zip_merge_keeps_how_media_is_attached() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = make_state();
+        seed_entry(
+            &state,
+            &make_key_state(),
+            "host",
+            "host body",
+            1_700_000_000,
+        );
+        let rows = |state: &AppState| -> Vec<_> {
+            let conn = state.lock().unwrap();
+            let entry_id = db::list_all_entries(&conn).unwrap()[0].id.clone();
+            let media = db::get_media_for_entry(&conn, &entry_id).unwrap();
+            let row = |m: db::Media| {
+                let size = (m.width, m.height);
+                (
+                    m.id,
+                    m.insertion_mode,
+                    m.sort_order,
+                    size,
+                    m.duration_seconds,
+                )
+            };
+            media.into_iter().map(row).collect()
+        };
+        {
+            let conn = state.lock().unwrap();
+            let entry_id = db::list_all_entries(&conn).unwrap()[0].id.clone();
+            // The entry has no document, so "inline" and 83.5 cannot be a guess.
+            for (index, (mode, ext)) in
+                [("attached", "wav"), ("inline", "png"), ("attached", "wav")]
+                    .into_iter()
+                    .enumerate()
+            {
+                let path = dir.path().join(format!("m{index}.{ext}"));
+                fs::write(&path, wav_bytes()).unwrap();
+                db::insert_apple_imported_media(
+                    &conn,
+                    db::AppleImportedMediaParams {
+                        id: &format!("m{index}"),
+                        entry_id: &entry_id,
+                        file_name: &format!("m{index}.{ext}"),
+                        file_type: if ext == "wav" {
+                            "audio/wav"
+                        } else {
+                            "image/png"
+                        },
+                        storage_path: &path.to_string_lossy(),
+                        thumbnail_path: None,
+                        file_size: Some(1),
+                        sort_order: 5 - index as i64,
+                        insertion_mode: mode,
+                        width: (ext == "png").then_some(40),
+                        height: (ext == "png").then_some(30),
+                        // Not the length of the file: it must come from the archive.
+                        duration_seconds: (ext == "wav").then_some(83.5),
+                        exif_date: None,
+                        exif_latitude: None,
+                        exif_longitude: None,
+                    },
+                )
+                .unwrap();
+            }
+        }
+        let zip = dir.path().join("backup.zip");
+        export_zip(&state, &zip, ExportScope::All);
+
+        let fresh = make_state();
+        let root = tempfile::tempdir().unwrap();
+        let summary = import_zip(&fresh, root.path(), &zip, ImportMode::MergeNewer);
+        assert!(summary.errors.is_empty(), "{:?}", summary.errors);
+        assert_eq!(rows(&fresh), rows(&state));
+        assert_eq!(rows(&fresh).len(), 3);
+    }
+
+    // Archives of v0.1.0 to v0.3.0 do not say how a file is attached.
+    #[test]
+    fn memlore_zip_of_an_old_version_infers_how_media_is_attached() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = dir.path().join("old.zip");
+        let wav = wav_bytes();
+        let sha256 = hex::encode(Sha256::digest(&wav));
+        let entry = |id: &str, yjs: Option<Vec<u8>>, media: &[(&str, &str, &str)]| {
+            let media: Vec<_> = media
+                .iter()
+                .map(|(id, file_name, mime_type)| {
+                    serde_json::json!({
+                        "id": id, "file_name": file_name, "mime_type": mime_type,
+                        "size_bytes": wav.len(), "sha256": sha256,
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "id": id, "journal_id": "old-journal", "entry_date": 1_700_000_500,
+                "title": null, "content_text": id, "yjs_doc_b64": yjs.map(|doc| B64.encode(doc)),
+                "preview_text": null, "emotion": null, "location_label": null,
+                "location_address": null, "weather_summary": null, "weather_icon": null,
+                "latitude": null, "longitude": null, "is_favorite": false,
+                "created_at": 1_700_000_500, "updated_at": 1_700_000_500, "tags": [],
+                "media": media,
+            })
+            .to_string()
+        };
+        let entries = [
+            entry(
+                "entry-doc",
+                Some(yjs_with_media("shown")),
+                &[
+                    ("shown", "a.png", "image/png"),
+                    ("memo", "b.wav", "audio/wav"),
+                    ("file", "c.pdf", "application/pdf"),
+                ],
+            ),
+            entry(
+                "entry-no-doc",
+                None,
+                &[("alone", "d.pdf", "application/pdf")],
+            ),
+            entry(
+                "entry-bad-doc",
+                Some(b"not a document".to_vec()),
+                &[("unknown", "e.pdf", "application/pdf")],
+            ),
+        ]
+        .join("\n");
+        let journals = r##"[{"id":"old-journal","name":"Old","color":"#4F46E5","created_at":1,"updated_at":1,"sort_order":0,"is_deleted":false}]"##;
+        let manifest = r#"{"schema_version":2,"exported_at":"","app_version":"0.3.0","entry_count":3,"journal_count":1,"tag_count":0,"media_count":5}"#;
+        {
+            use std::io::Write as _;
+            let mut zw = zip::ZipWriter::new(fs::File::create(&zip).unwrap());
+            for (name, bytes) in [
+                ("journals.json", journals.as_bytes()),
+                ("tags.json", b"[]"),
+                ("entries.jsonl", entries.as_bytes()),
+                ("media/shown.png", &wav),
+                ("media/memo.wav", &wav),
+                ("media/file.pdf", &wav),
+                ("media/alone.pdf", &wav),
+                ("media/unknown.pdf", &wav),
+                ("manifest.json", manifest.as_bytes()),
+            ] {
+                zw.start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                zw.write_all(bytes).unwrap();
+            }
+            zw.finish().unwrap();
+        }
+
+        let state = make_state();
+        let summary = import_zip(&state, dir.path(), &zip, ImportMode::MergeNewer);
+        assert!(summary.errors.is_empty(), "{:?}", summary.errors);
+        assert_eq!(summary.imported, 3);
+        let conn = state.lock().unwrap();
+        for (id, mode, duration) in [
+            ("shown", "inline", None),
+            ("memo", "attached", Some(2.0)),
+            ("file", "attached", None),
+            ("alone", "attached", None),
+            // Nothing to infer from: as before.
+            ("unknown", "inline", None),
+        ] {
+            let row = db::get_media(&conn, id).unwrap().unwrap();
+            assert_eq!(row.insertion_mode, mode, "{id}");
+            assert_eq!(row.duration_seconds, duration, "{id}");
+            assert!(Path::new(&row.storage_path).exists(), "{id}");
+        }
     }
 
     fn import_zip(state: &AppState, root: &Path, zip: &Path, mode: ImportMode) -> ImportSummary {

@@ -45,6 +45,29 @@ const isPage = (el: Element | null) => !el || el === document.body
 const isClickedButton = (el: Element | null) =>
   el?.tagName === 'BUTTON' && !el.matches(':focus-visible')
 
+/**
+ * The text field that had the focus at the last mouse press, until the next key.
+ * That press takes the focus away before the clicked button opens an overlay, and the
+ * page's caret does not tell: it is not in the entry then.
+ */
+let fieldBeforePress: HTMLElement | null = null
+/** From a keydown until the keypress that WebKit sends in the same task is over. */
+let isKeyRunning = false
+if (typeof document !== 'undefined') {
+  const track = (e: Event) => {
+    const active = document.activeElement
+    const isField = e.type === 'mousedown' && active?.matches('input, textarea')
+    fieldBeforePress = isField ? (active as HTMLElement) : null
+    if (e.type !== 'keydown') return
+    isKeyRunning = true
+    setTimeout(() => (isKeyRunning = false))
+  }
+  document.addEventListener('mousedown', track, true)
+  document.addEventListener('keydown', track, true)
+  // Enter on a button clicks it from the keypress, which is then over.
+  document.addEventListener('click', () => (isKeyRunning = false), true)
+}
+
 /** The open overlays with the places their focus goes back to, the topmost one last. */
 const open: { overlay: Element; places: HTMLElement[] }[] = []
 /** How many open overlays hold an editor. */
@@ -54,7 +77,7 @@ const holds = new WeakMap<Element, number>()
  * Where the user is, as the places to give the focus back to, best first. Call it
  * while rendering the overlay: `autoFocus` moves the focus before any effect runs.
  *
- * The editor with the page's caret goes before a clicked button.
+ * The text field or the editor the user came from goes before a clicked button.
  */
 export function rememberPlaces(): HTMLElement[] {
   const focused = document.activeElement as HTMLElement | null
@@ -63,10 +86,22 @@ export function rememberPlaces(): HTMLElement[] {
   caret = caret?.closest(EDITOR)
   // The entry, not an editable part of one of its blocks.
   for (let el = caret; el; el = el.parentElement?.closest(EDITOR)) caret = el
-  const places = isPage(focused) ? [caret] : [focused, caret]
-  if (isClickedButton(focused)) places.reverse()
+  const isPressed = isPage(focused) || isClickedButton(focused)
+  const button = isPage(focused) ? null : focused
+  const places = isPressed ? [fieldBeforePress, caret, button] : [focused, caret]
   // An overlay opened from another one, which may be gone when this one closes.
   return [...places, ...(open.at(-1)?.places ?? [])].filter((el) => !!el) as HTMLElement[]
+}
+
+/**
+ * Runs `close` on Escape and consumes the key. Unconsumed, WebKit goes on from the
+ * keydown to a keypress on whatever has the focus by then, and the entry typed the
+ * Escape character over a selected photo or video.
+ */
+export function closeOnEscape(e: KeyboardEvent, close: () => void): void {
+  if (e.key !== 'Escape') return
+  e.preventDefault()
+  close()
 }
 
 /**
@@ -76,7 +111,10 @@ export function rememberPlaces(): HTMLElement[] {
  * the focus moved into the overlay.
  *
  * Returns the release, which gives the focus and the caret back to the first of
- * `places` that can take it.
+ * `places` that can take it, or else to the overlay underneath. When a key closed the
+ * overlay it waits until that key is over: its keypress (see `closeOnEscape`) must not
+ * reach the page behind. Otherwise at once: a dialog that inserts something focuses the
+ * entry in the next frame, which an inert entry would refuse.
  */
 export function holdPageBehind(overlay: Element, places: HTMLElement[]): () => void {
   const entry = { overlay, places }
@@ -88,7 +126,7 @@ export function holdPageBehind(overlay: Element, places: HTMLElement[]): () => v
     holds.set(el, (holds.get(el) ?? 0) + 1)
     el.setAttribute('inert', '')
   }
-  return () => {
+  const release = () => {
     open.splice(open.indexOf(entry), 1)
     for (const el of held) {
       const left = (holds.get(el) ?? 1) - 1
@@ -97,9 +135,9 @@ export function holdPageBehind(overlay: Element, places: HTMLElement[]): () => v
     }
     // Under a dialog still open, only that dialog can take it, not the page behind.
     const top = open.at(-1)?.overlay
-    const back = places.find(
-      (el) => el.isConnected && !el.closest('[inert]') && (!top || top.contains(el)),
-    )
+    const back =
+      places.find((el) => el.isConnected && !el.closest('[inert]') && (!top || top.contains(el))) ??
+      (top && focusableIn(top)[0])
     const active = document.activeElement
     // Never take the focus from something else that got it meanwhile, but do take it
     // from a button behind that closed the overlay.
@@ -110,6 +148,10 @@ export function holdPageBehind(overlay: Element, places: HTMLElement[]): () => v
     const { editor } = back as TiptapEditorHTMLElement
     if (editor) editor.view.focus()
     else back.focus({ preventScroll: true })
+  }
+  return () => {
+    if (isKeyRunning) setTimeout(release)
+    else release()
   }
 }
 

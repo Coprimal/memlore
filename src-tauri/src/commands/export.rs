@@ -165,6 +165,29 @@ pub struct ExportedMedia {
     pub mime_type: String,
     pub size_bytes: Option<i64>,
     pub sha256: Option<String>,
+    // Not in archives of v0.3.0 and older; those builds ignore them.
+    pub insertion_mode: Option<String>,
+    pub sort_order: Option<i64>,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub duration_seconds: Option<f64>,
+}
+
+impl ExportedMedia {
+    fn new(m: &db::Media, sha256: Option<String>) -> Self {
+        Self {
+            id: m.id.clone(),
+            file_name: m.file_name.clone(),
+            mime_type: m.file_type.clone(),
+            size_bytes: m.file_size,
+            sha256,
+            insertion_mode: Some(m.insertion_mode.clone()),
+            sort_order: Some(m.sort_order),
+            width: m.width,
+            height: m.height,
+            duration_seconds: m.duration_seconds,
+        }
+    }
 }
 
 // ─── Core export logic ────────────────────────────────────────────────────────
@@ -492,13 +515,7 @@ fn export_data_to_path(
                 if !is_safe_zip_component(&m.id) || !is_safe_zip_component(&ext) {
                     log::warn!("export: skipping media {} — unsafe id or extension", m.id);
                     media_skipped += 1;
-                    exported_media.push(ExportedMedia {
-                        id: m.id.clone(),
-                        file_name: m.file_name.clone(),
-                        mime_type: m.file_type.clone(),
-                        size_bytes: m.file_size,
-                        sha256: None,
-                    });
+                    exported_media.push(ExportedMedia::new(m, None));
                     continue;
                 }
 
@@ -520,13 +537,7 @@ fn export_data_to_path(
                             m.storage_path
                         );
                         media_skipped += 1;
-                        exported_media.push(ExportedMedia {
-                            id: m.id.clone(),
-                            file_name: m.file_name.clone(),
-                            mime_type: m.file_type.clone(),
-                            size_bytes: m.file_size,
-                            sha256: None,
-                        });
+                        exported_media.push(ExportedMedia::new(m, None));
                         continue;
                     }
                 };
@@ -535,13 +546,7 @@ fn export_data_to_path(
                 hasher.update(&file_bytes);
                 let sha256 = hex::encode(hasher.finalize());
 
-                exported_media.push(ExportedMedia {
-                    id: m.id.clone(),
-                    file_name: m.file_name.clone(),
-                    mime_type: m.file_type.clone(),
-                    size_bytes: m.file_size,
-                    sha256: Some(sha256),
-                });
+                exported_media.push(ExportedMedia::new(m, Some(sha256)));
 
                 // Store only the paths — bytes are re-read during the zip-copy
                 // pass to avoid holding all media in RAM simultaneously.

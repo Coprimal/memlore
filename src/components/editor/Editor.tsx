@@ -62,6 +62,7 @@ import { EmojiShortcodes } from './extensions/EmojiShortcodes'
 import { EditorDropIndicator } from './extensions/EditorDropIndicator'
 import { PastedMediaGuard } from './extensions/PastedMediaGuard'
 import { NodeSelectionClick } from './extensions/NodeSelectionClick'
+import { ControlCharGuard } from './extensions/ControlCharGuard'
 
 import { useCapabilities } from '../../hooks/useCapabilities'
 import { useEditorMathEnabled } from '../../hooks/useEditorMathEnabled'
@@ -641,6 +642,7 @@ export function Editor({
         EditorDropIndicator,
         NodeSelectionClick,
         PastedMediaGuard.configure({ onFound: (kind) => notifyPasteRef.current(kind) }),
+        ControlCharGuard,
         Collaboration.configure({ document: doc, field: 'default' }),
         Placeholder.configure({ placeholder: t('placeholder') }),
         Find,
