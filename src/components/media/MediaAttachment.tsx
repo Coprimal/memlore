@@ -128,6 +128,13 @@ const GENERATED_NAME = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.\w+$/i
 const SPINNER_AFTER_MS = 150
 
 /**
+ * WebKitGTK never loads some MP4 files with `preload="metadata"` (the element
+ * stays at `readyState` 0 and play does nothing); they load with "auto". The
+ * source is a local blob, so "auto" downloads nothing more.
+ */
+const VIDEO_PRELOAD = osTraits.os === 'linux' ? 'auto' : 'metadata'
+
+/**
  * What the loading skeleton holds. Linux adds a spinner when loading takes a
  * while: decoding a HEIC photo can last seconds.
  */
@@ -463,8 +470,8 @@ export function MediaAttachment({
     }
     if (isVideo) {
       // Video: <video> mounts at full opacity with a `bg-panel-2` fill,
-      // and the first frame paints on top once `preload="metadata"` is
-      // ready. `style={skeletonStyle}` reserves the aspect-correct box
+      // and the first frame paints on top once the preload (`VIDEO_PRELOAD`)
+      // is ready. `style={skeletonStyle}` reserves the aspect-correct box
       // up front (only when dims are known). No opacity transition: it
       // would zero the bg-color too and re-introduce the blank-gap bug
       // we are fixing — instead the placeholder is visible during
@@ -497,7 +504,7 @@ export function MediaAttachment({
         //      mediaCache.ts). Render `<img>` so the JPEG actually decodes.
         //   2. No thumbnail available → `fullSrc` points to the full video
         //      bytes blob (MIME `video/mp4`). Render `<video>` and let the
-        //      browser fetch frame 0 via `preload="metadata"`.
+        //      browser fetch frame 0 (`VIDEO_PRELOAD`).
         const hasJpegPoster = useThumbnail && !!status.thumbnailPath
         if (hasJpegPoster) {
           return (
@@ -514,7 +521,7 @@ export function MediaAttachment({
             src={fullSrc}
             muted
             playsInline
-            preload="metadata"
+            preload={VIDEO_PRELOAD}
             aria-label={alt || 'Video preview'}
             style={skeletonStyle}
             className={cn('pointer-events-none', sharedVideoClass)}
@@ -527,7 +534,7 @@ export function MediaAttachment({
             src={fullSrc}
             controls
             autoPlay={videoAutoPlay}
-            preload="metadata"
+            preload={VIDEO_PRELOAD}
             aria-label={alt || undefined}
             style={skeletonStyle}
             className={sharedVideoClass}
