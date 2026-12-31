@@ -10,6 +10,7 @@ import {
   emitEntryDocDetached,
   emitEntryDocSaved,
   ENTRY_DOC_DETACHED_EVENT,
+  ENTRY_MEDIA_DELETED_EVENT,
   ENTRY_DOC_SAVED_EVENT,
   mediaRemovalOf,
   type InlineMediaDeletionTracker,
@@ -70,6 +71,20 @@ describe('createInlineMediaDeletionTracker', () => {
     expect(deleteMedia).toHaveBeenCalledExactlyOnceWith('a')
     await Promise.resolve()
     expect(onDeleted).toHaveBeenCalledOnce()
+  })
+
+  it('names the entry a deleted media was in, though another entry is open by then', async () => {
+    const entryIds: string[] = []
+    const onEvent = (e: Event) => entryIds.push((e as CustomEvent).detail.entryId)
+    window.addEventListener(ENTRY_MEDIA_DELETED_EVENT, onEvent)
+    tracker.observe('e1', ids('a'))
+    tracker.observe('e1', ids())
+    detach('e1', ids())
+    tracker.resetBaseline()
+    tracker.observe('e2', ids('b'))
+    await Promise.resolve()
+    window.removeEventListener(ENTRY_MEDIA_DELETED_EVENT, onEvent)
+    expect(entryIds).toEqual(['e1'])
   })
 
   it('never deletes an id the final doc still shows', () => {

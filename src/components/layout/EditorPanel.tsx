@@ -40,6 +40,8 @@ import {
   detachMustAwaitSave,
   emitEntryDocDetached,
   emitEntryDocSaved,
+  ENTRY_MEDIA_DELETED_EVENT,
+  type EntryMediaDeletedDetail,
 } from '../../lib/inlineMediaDeletionTracker'
 import { inlineMediaNodeType, insertMediaNodes } from '../../lib/insertMediaNodes'
 import { bumpSaveGeneration, isLatestSaveGenerationForEntry } from '../../lib/saveGeneration'
@@ -1595,6 +1597,28 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
       // Best-effort refresh — failure just means the card stays stale
       // until the next entry-list reload.
     }
+  }, [activeVaultId])
+
+  // Removed media is deleted only once its entry is left, so the refresh above
+  // reads the entry that is open now: patch the card of the entry it was in.
+  useEffect(() => {
+    const onMediaDeleted = async (event: Event) => {
+      const { entryId: id } = (event as CustomEvent<EntryMediaDeletedDetail>).detail
+      if (id === entryIdRef.current) return
+      try {
+        const updated = await getEntry(id, activeVaultId)
+        if (!updated) return
+        useEntryStore.getState().updateEntry(updated)
+        emitEntryPatched(id, {
+          cover_media_id: updated.cover_media_id,
+          media_count: updated.media_count,
+        })
+      } catch {
+        // Best-effort, as above.
+      }
+    }
+    window.addEventListener(ENTRY_MEDIA_DELETED_EVENT, onMediaDeleted)
+    return () => window.removeEventListener(ENTRY_MEDIA_DELETED_EVENT, onMediaDeleted)
   }, [activeVaultId])
 
   // Phase 6 v2 R10 — place a generated image. Inline mode inserts a

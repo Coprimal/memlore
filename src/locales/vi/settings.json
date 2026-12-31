@@ -1048,6 +1048,7 @@
       "close": "Đóng",
       "done": "Hoàn tất",
       "errors": {
+        "needs_cloud": "Thao tác này cần kết nối đám mây. Hãy kết nối một nhà cung cấp đám mây trong Cài đặt, mục Đồng bộ, rồi thử lại. Chưa có gì thay đổi.",
         "generic": "Đã xảy ra lỗi. Vui lòng thử lại.",
         "sync_in_progress": "Đang có một phiên đồng bộ chạy. Đợi nó hoàn tất rồi thử lại."
       },

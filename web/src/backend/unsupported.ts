@@ -277,6 +277,8 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   // The Linux desktop app's HEIC previews.
   'open_media_externally',
   'read_display_media_bytes',
+  // The Linux desktop app's picture paste.
+  'save_clipboard_pictures',
   // TODO(later): see docs/LATER.md - Reminders and notifications
   'create_reminder',
   'delete_reminder',

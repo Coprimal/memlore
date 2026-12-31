@@ -65,6 +65,7 @@ const makeRow = (overrides: Partial<MediaRow> = {}): MediaRow => ({
 
 const hit = (id: string, useThumbnail = true): CachedMedia => ({
   blobUrl: `blob:${id}${useThumbnail ? '' : ':full'}`,
+  blob: new Blob(),
   status: makeStatus({ mediaId: id }),
   useThumbnail,
 })

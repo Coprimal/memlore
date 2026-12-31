@@ -471,6 +471,8 @@
   "on_device_llm": {
     "section_description": "Tải một lần, rồi trò chuyện hoàn toàn ngoại tuyến trên thiết bị này.",
     "binary_failed": "Tải trình on-device thất bại",
+    "binary_unsupported_host": "Hệ thống này quá cũ để chạy trình on-device. Cần phiên bản mới hơn, ví dụ Ubuntu 24.04.",
+    "binary_missing_libgomp1": "Trình on-device cần thư viện GNU OpenMP. Hãy cài nó (gói libgomp1 trên Ubuntu và Debian) rồi thử lại.",
     "start_failed_toast": "Không thể khởi động engine AI on-device ({{code}})",
     "recommended_badge": "Đề xuất",
     "ready_badge": "Sẵn sàng",

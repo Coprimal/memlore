@@ -63,6 +63,13 @@ export function mediaRemovalOf(tr: Transaction, eventType?: string): MediaRemova
   return content ? 'keep' : 'delete'
 }
 
+/** Sent after a removed media is deleted; by then another entry is usually open. */
+export const ENTRY_MEDIA_DELETED_EVENT = 'memlore:entry-media-deleted'
+
+export interface EntryMediaDeletedDetail {
+  entryId: string
+}
+
 export const ENTRY_DOC_SAVED_EVENT = 'memlore:entry-doc-saved'
 
 export interface EntryDocSavedDetail {
@@ -167,19 +174,24 @@ export function createInlineMediaDeletionTracker(
   // media ids that final doc shows.
   const awaitingSave = new Map<string, Set<string>>()
 
-  const attemptDelete = (id: string, attempt: number) => {
+  const attemptDelete = (id: string, entryId: string, attempt: number) => {
     if (lastIds.has(id)) return
     void opts
       .deleteMedia(id)
       .then(() => {
         opts.onDeleted?.()
+        eventTarget.dispatchEvent(
+          new CustomEvent<EntryMediaDeletedDetail>(ENTRY_MEDIA_DELETED_EVENT, {
+            detail: { entryId },
+          }),
+        )
       })
       .catch((err: unknown) => {
         const msg = typeof err === 'string' ? err : err instanceof Error ? err.message : String(err)
         if (/not found/i.test(msg)) return
         if (attempt < maxRetries) {
           console.warn(`[media] delete of removed inline media ${id} failed, retrying:`, err)
-          setTimeout(() => attemptDelete(id, attempt + 1), 50)
+          setTimeout(() => attemptDelete(id, entryId, attempt + 1), 50)
         } else {
           console.warn(`[media] gave up deleting removed inline media ${id}:`, err)
         }
@@ -194,7 +206,7 @@ export function createInlineMediaDeletionTracker(
     for (const [id, p] of [...pending]) {
       if (p.entryId !== entryId) continue
       pending.delete(id)
-      if (!finalIds.has(id)) attemptDelete(id, p.attempt)
+      if (!finalIds.has(id)) attemptDelete(id, entryId, p.attempt)
     }
   }
 

@@ -471,6 +471,8 @@
   "on_device_llm": {
     "section_description": "Download once, then chat fully offline on this device.",
     "binary_failed": "On-device engine download failed",
+    "binary_unsupported_host": "This system is too old for the on-device engine. It needs a newer one, for example Ubuntu 24.04.",
+    "binary_missing_libgomp1": "The on-device engine needs the GNU OpenMP library. Install it (package libgomp1 on Ubuntu and Debian), then try again.",
     "start_failed_toast": "On-device AI engine failed to start ({{code}})",
     "recommended_badge": "Recommended",
     "ready_badge": "Ready",

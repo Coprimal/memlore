@@ -287,7 +287,7 @@ pub(crate) async fn save_picked_photos_inner(
 /// the extensions `mime_from_ext` maps to `image/*`. No SVG: a photo library
 /// never holds one.
 #[cfg(not(target_os = "macos"))]
-const LIBRARY_PHOTO_EXTENSIONS: &[&str] =
+pub(crate) const LIBRARY_PHOTO_EXTENSIONS: &[&str] =
     &["jpg", "jpeg", "heic", "heif", "png", "gif", "webp", "bmp"];
 
 /// Video extensions offered by the Pictures-folder picker off macOS: the
@@ -300,7 +300,7 @@ const LIBRARY_VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov", "webm", "m4v"];
 /// Not an upload cap: like PHPicker, a photo over the configured photo limit
 /// is still read so `save_media_to_media_dir` can compress it to fit.
 #[cfg(not(target_os = "macos"))]
-const MAX_LIBRARY_PHOTO_READ_BYTES: u64 = 256 * 1024 * 1024;
+pub(crate) const MAX_LIBRARY_PHOTO_READ_BYTES: u64 = 256 * 1024 * 1024;
 
 /// The non-macOS stand-in for PHPicker: an rfd multi-select opened in the
 /// Pictures folder (home as fallback). Returns `(filename, path)` pairs, empty
@@ -340,7 +340,7 @@ async fn pick_from_pictures_folder(
 /// The size is checked from metadata before any byte is read, and the read
 /// stops one byte past `cap`, so a file that grew since is caught too.
 #[cfg(not(target_os = "macos"))]
-fn read_picked_file(path: &Path, cap: u64) -> Result<Option<Vec<u8>>, String> {
+pub(crate) fn read_picked_file(path: &Path, cap: u64) -> Result<Option<Vec<u8>>, String> {
     if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > cap {
         return Ok(None);
     }
@@ -972,6 +972,22 @@ pub async fn pick_files_to_attach(
     Ok(out)
 }
 
+/// The extension a pasted image is stored under; the media type follows from it.
+/// HEIC goes by its content: under `.png` only macOS could show it.
+pub(crate) fn pasted_image_ext(mime: &str, bytes: &[u8]) -> &'static str {
+    // An AVIF can start like a HEIC.
+    if mime != "image/avif" && bytes.get(..12).is_some_and(has_heif_header) {
+        return "heic";
+    }
+    match mime {
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/bmp" => "bmp",
+        _ => "png", // default — pasted data is usually PNG
+    }
+}
+
 /// Save an image supplied directly as bytes (e.g., from a clipboard paste),
 /// generate a thumbnail, and insert a media row. The frontend's paste handler
 /// routes through this so the media pipeline is identical to the file-picker
@@ -993,15 +1009,7 @@ pub async fn save_pasted_image(
         .map_err(|e| e.to_string())?
         .join("media");
 
-    let ext = match mime.as_str() {
-        "image/jpeg" => "jpg",
-        "image/png" => "png",
-        "image/gif" => "gif",
-        "image/webp" => "webp",
-        "image/bmp" => "bmp",
-        _ => "png", // default — pasted data is usually PNG
-    };
-
+    let ext = pasted_image_ext(&mime, &bytes);
     let mode = insertion_mode.as_deref().unwrap_or("inline");
     validate_insertion_mode(mode)?;
 
@@ -1338,19 +1346,45 @@ pub fn get_media_status(
 /// Read a locally-cached media file and return its raw bytes.
 /// Used by the frontend to construct a blob URL without going through the
 /// asset protocol (which requires scope allowlisting that varies by platform).
-#[tauri::command]
+///
+/// Raw bytes, not JSON: a `Vec<u8>` would reach the webview as an array of
+/// numbers, several times the size of the file. `(async)`: a video can be large,
+/// and a plain command would read it on the main thread.
+#[tauri::command(async)]
 pub fn read_media_bytes(
     state: State<'_, AppState>,
     key_state: State<'_, crate::EncryptionKeyState>,
     media_id: String,
+) -> Result<tauri::ipc::Response, String> {
+    media_bytes(&state, &key_state, &media_id).map(tauri::ipc::Response::new)
+}
+
+/// The bytes of [`read_media_bytes`]. The database is free again while the file
+/// is read.
+pub(crate) fn media_bytes(
+    state: &AppState,
+    key_state: &EncryptionKeyState,
+    media_id: &str,
 ) -> Result<Vec<u8>, String> {
+    let media = unlocked_media(state, key_state, media_id)?;
+    read_original(&media)
+}
+
+fn unlocked_media(
+    state: &AppState,
+    key_state: &EncryptionKeyState,
+    media_id: &str,
+) -> Result<Media, String> {
     let conn = state.lock().map_err(|e| e.to_string())?;
-    require_media_unlocked(&conn, &key_state)?;
-    let media = crate::db::get_media(&conn, &media_id)
+    require_media_unlocked(&conn, key_state)?;
+    crate::db::get_media(&conn, media_id)
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("Media not found: {media_id}"))?;
+        .ok_or_else(|| format!("Media not found: {media_id}"))
+}
+
+fn read_original(media: &Media) -> Result<Vec<u8>, String> {
     if media.storage_path.is_empty() || !Path::new(&media.storage_path).exists() {
-        return Err(format!("Media file not cached locally: {media_id}"));
+        return Err(format!("Media file not cached locally: {}", media.id));
     }
     std::fs::read(&media.storage_path).map_err(|e| e.to_string())
 }
@@ -1362,17 +1396,22 @@ pub fn read_media_bytes(
 ///
 /// Fallback is silent: if `thumbnail_path` is set but the file is gone,
 /// the command falls back to `storage_path` rather than erroring.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn read_media_thumbnail_bytes(
     state: State<'_, AppState>,
     key_state: State<'_, crate::EncryptionKeyState>,
     media_id: String,
+) -> Result<tauri::ipc::Response, String> {
+    media_thumbnail_bytes(&state, &key_state, &media_id).map(tauri::ipc::Response::new)
+}
+
+/// The bytes of [`read_media_thumbnail_bytes`].
+pub(crate) fn media_thumbnail_bytes(
+    state: &AppState,
+    key_state: &EncryptionKeyState,
+    media_id: &str,
 ) -> Result<Vec<u8>, String> {
-    let conn = state.lock().map_err(|e| e.to_string())?;
-    require_media_unlocked(&conn, &key_state)?;
-    let media = crate::db::get_media(&conn, &media_id)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("Media not found: {media_id}"))?;
+    let media = unlocked_media(state, key_state, media_id)?;
 
     // Try the thumbnail file first.
     if let Some(ref thumb_path) = media.thumbnail_path {
@@ -1385,10 +1424,7 @@ pub fn read_media_thumbnail_bytes(
     }
 
     // Fall back to the full media file.
-    if media.storage_path.is_empty() || !Path::new(&media.storage_path).exists() {
-        return Err(format!("Media file not cached locally: {media_id}"));
-    }
-    std::fs::read(&media.storage_path).map_err(|e| e.to_string())
+    read_original(&media)
 }
 
 /// The row of a HEIC photo that another program may open. The lock check comes
@@ -2200,6 +2236,18 @@ mod tests {
         .unwrap();
         let media = external_photo(&conn, key_state, &id)?;
         external_photo_path(&media.storage_path, media_dir)
+    }
+
+    #[test]
+    fn a_pasted_heic_is_not_stored_as_png() {
+        for mime in ["image/heic", "image/png", ""] {
+            assert_eq!(pasted_image_ext(mime, HEIC_HEAD), "heic", "{mime}");
+        }
+        assert_eq!(pasted_image_ext("image/jpeg", b"\xFF\xD8\xFF"), "jpg");
+        assert_eq!(
+            pasted_image_ext("image/png", b"\x89PNG\r\n\x1a\n0000"),
+            "png"
+        );
     }
 
     #[test]

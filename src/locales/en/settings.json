@@ -1051,6 +1051,7 @@
       "close": "Close",
       "done": "Done",
       "errors": {
+        "needs_cloud": "This needs a cloud connection. Connect a cloud provider in Settings, under Sync, then try again. Nothing was changed.",
         "generic": "Something went wrong. Please try again.",
         "sync_in_progress": "A sync is currently running. Wait for it to finish, then try again."
       },

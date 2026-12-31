@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { useAuth } from '../../../../hooks/useAuth'
+import { rotationErrorKey } from '../../../../lib/rotationErrorKey'
 import { useSecureWizardStore } from '../../../../stores/secureWizardStore'
 import { useUiStore } from '../../../../stores/uiStore'
 import { Callout } from '../../../common/Callout'
@@ -50,7 +51,7 @@ export function RoutineRotationStep({ render }: SecureWizardStepProps) {
     try {
       const result = await rotateMasterKey(password, phrase)
       if (!result.success) {
-        setStepStatus('error', ROTATION_ERROR_KEY)
+        setStepStatus('error', rotationErrorKey(result.error, ROTATION_ERROR_KEY))
         return
       }
 
