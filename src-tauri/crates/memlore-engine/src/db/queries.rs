@@ -517,7 +517,11 @@ pub fn delete_journal_in_tx(tx: &Connection, id: &str) -> Result<Vec<(String, Op
 /// onboarding step, more is the user's own change.
 ///
 /// Never one that was synced: its tombstone would also delete the entries
-/// another device wrote in it ([`cascade_journal_entries_delete`]).
+/// another device wrote in it ([`cascade_journal_entries_delete`]). Its own
+/// `synced_version` is not enough: that stays 0 when the upload arrived but its
+/// answer was lost, so a vault that has published its `metadata.json`, which
+/// lists pending journals too, also counts. A reconnect or a sync reset clears
+/// that row until the next push.
 pub fn untouched_starter_journal(conn: &Connection) -> Result<Option<String>> {
     conn.query_row(
         "SELECT j.id FROM journals j
@@ -531,6 +535,7 @@ pub fn untouched_starter_journal(conn: &Connection) -> Result<Option<String>> {
            AND j.vault_id IS NULL
            AND COALESCE(s.synced_version, 0) = 0
            AND s.last_synced_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM sync_push_state WHERE surface = 'metadata')
            AND COALESCE(s.local_version, 1) = CASE j.is_initial_placeholder WHEN 1 THEN 1 ELSE 2 END
            AND NOT EXISTS (SELECT 1 FROM entries e WHERE e.journal_id = j.id)
            AND NOT EXISTS (SELECT 1 FROM journal_auto_tags t WHERE t.journal_id = j.id)

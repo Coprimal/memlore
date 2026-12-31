@@ -5976,6 +5976,18 @@ mod tests {
     /// A Memlore ZIP with one entry and one attachment, as a hostile archive
     /// would carry it.
     fn write_crafted_zip(zip: &Path, id: &str, file_name: &str, sha256: Option<&str>, blob: &[u8]) {
+        write_crafted_zip_with_journals(zip, "[]", id, file_name, sha256, blob);
+    }
+
+    /// `journals` is the text of `journals.json`; the entry names none of them.
+    fn write_crafted_zip_with_journals(
+        zip: &Path,
+        journals: &str,
+        id: &str,
+        file_name: &str,
+        sha256: Option<&str>,
+        blob: &[u8],
+    ) {
         use std::io::Write as _;
         let entry = serde_json::json!({
             "id": "crafted-entry", "journal_id": "any", "entry_date": 1_700_000_500,
@@ -5990,7 +6002,7 @@ mod tests {
         let mut zw = zip::ZipWriter::new(fs::File::create(zip).unwrap());
         for (name, bytes) in [
             ("manifest.json", manifest as &[u8]),
-            ("journals.json", b"[]"),
+            ("journals.json", journals.as_bytes()),
             ("tags.json", b"[]"),
             ("entries.jsonl", entry.as_bytes()),
             (&format!("media/{id}.{ext}"), blob),
@@ -6572,7 +6584,7 @@ mod tests {
             };
             db::create_entry(conn, params).unwrap().id
         }
-        let uses: [(&str, Use); 11] = [
+        let uses: [(&str, Use); 12] = [
             ("entry", |conn, id| {
                 add_entry(conn, id);
             }),
@@ -6613,6 +6625,11 @@ mod tests {
                 db::mark_journal_synced(conn, id, 1).unwrap();
                 db::reset_all_journal_sync_state_to_pending(conn).unwrap();
             }),
+            // Other devices may know the journal although its own push never
+            // got an answer.
+            ("only the metadata was pushed", |conn, _| {
+                db::set_surface_push_hash(conn, "metadata", "hash").unwrap();
+            }),
         ];
         let dir = tempfile::tempdir().unwrap();
         // An archive without a full snapshot, so both modes keep the journals.
@@ -6630,6 +6647,31 @@ mod tests {
                 assert!(live.contains(&starter), "{case}, {mode:?}");
                 assert!(live.contains(&imported), "{case}, {mode:?}");
             }
+        }
+    }
+
+    /// The archive brings a journal, but its entry names one that is missing
+    /// there and lands in the starter: removing that would delete the entry.
+    #[test]
+    fn backup_import_keeps_a_starter_journal_that_received_an_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = dir.path().join("backup.zip");
+        // Sorted after the starter, which is therefore the fallback journal.
+        let journals = r##"[{"id":"other","name":"Other","color":"#4F46E5","created_at":1,"updated_at":1,"sort_order":1,"is_deleted":false}]"##;
+        write_crafted_zip_with_journals(&zip, journals, "media-1", "a.jpg", None, b"blob");
+        for mode in [ImportMode::MergeNewer, ImportMode::ReplaceAll] {
+            let state = make_state();
+            let starter = default_journal_id(&state);
+
+            import_zip(&state, dir.path(), &zip, mode);
+
+            let live = live_journal_ids(&state);
+            assert!(live.contains(&starter), "{mode:?}: {live:?}");
+            assert!(live.contains(&"other".to_string()), "{mode:?}: {live:?}");
+            let conn = state.lock().unwrap();
+            let entry = db::get_entry(&conn, "crafted-entry").unwrap().unwrap();
+            assert_eq!(entry.journal_id, starter, "{mode:?}");
+            assert!(!entry.is_deleted, "{mode:?}");
         }
     }
 
