@@ -345,10 +345,13 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   'download_google_font',
   'refresh_google_fonts_catalog',
   // TODO(later): see docs/LATER.md - speech-to-text
+  'cancel_dictation',
   'cancel_speech_pack_download',
   'cancel_transcription',
   'delete_speech_pack',
   'download_speech_pack',
+  'start_dictation',
+  'stop_dictation',
   'transcribe_media',
   // TODO(later): see docs/LATER.md - Audio recording
   'discard_audio_memo',

@@ -551,4 +551,27 @@ mod tests {
         assert_eq!(manager.state(PACK), waiting);
         assert_eq!(manager.begin(PACK).err(), Some(PACK_DOWNLOADING));
     }
+
+    #[test]
+    fn the_clean_up_at_start_removes_only_leftovers() {
+        let (tmp, manager) = manager();
+        let pack = manager.path(&catalog().pack(PACK).unwrap().asset);
+        let old = manager.root.join("old-revision");
+        let outside = tmp.path().join("other");
+        for dir in [&manager.dir(), &old, &outside] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join("model.tzf.part"), b"x").unwrap();
+        }
+        fs::write(&pack, b"x").unwrap();
+        fs::write(with_suffix(&pack, ".gz"), b"x").unwrap();
+        fs::write(with_suffix(&pack, ".tmp"), b"x").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, manager.root.join("link")).unwrap();
+
+        manager.clean_up_at_start();
+
+        assert_eq!(files(&manager), [pack]);
+        assert!(!old.exists());
+        assert!(outside.join("model.tzf.part").is_file());
+    }
 }

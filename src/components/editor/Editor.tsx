@@ -25,6 +25,7 @@ import { useEntryAttachments } from '../../hooks/useEntryAttachments'
 import { ImageModePopover } from './ImageModePopover'
 import { AttachmentStrip } from './AttachmentStrip'
 import { AudioPlaybackModal } from '../media/AudioPlaybackModal'
+import { TranscribeModal } from '../media/TranscribeModal'
 import { ConfirmDialog } from '../common/ConfirmDialog'
 import { MediaZoomContext } from './MediaZoomContext'
 import { MediaGalleryCarousel, type CarouselMediaItem } from '../media/MediaGalleryCarousel'
@@ -38,6 +39,7 @@ import {
   type InlineMediaDeletionTracker,
 } from '../../lib/inlineMediaDeletionTracker'
 import { insertMediaNodes } from '../../lib/insertMediaNodes'
+import { insertTranscript } from '../../lib/insertTranscript'
 import Collaboration from '@tiptap/extension-collaboration'
 import Placeholder from '@tiptap/extension-placeholder'
 import { buildSharedExtensions } from './sharedExtensions'
@@ -429,6 +431,12 @@ export function Editor({
   // ── Attachment strip remove confirmation ─────────────────────────────────
   const [confirmRemoveMediaId, setConfirmRemoveMediaId] = useState<string | null>(null)
   const [playingAudioId, setPlayingAudioId] = useState<string | null>(null)
+  // The memo being transcribed, with the entry and editor that its text is for.
+  const [transcribing, setTranscribing] = useState<{
+    mediaId: string
+    entryId: string
+    editor: TipTapEditor
+  } | null>(null)
   const [viewingFileId, setViewingFileId] = useState<string | null>(null)
 
   // ── Carousel / all-images state ───────────────────────────────────────────
@@ -763,6 +771,24 @@ export function Editor({
   useEffect(() => {
     if (editor && editor.isEditable !== editable) editor.setEditable(editable, false)
   }, [editor, editable])
+
+  // Never for a locked entry, even while it is revealed.
+  const canTranscribe =
+    caps.speechToText && editable && entry != null && entry.id === entryId && !entry.is_locked
+  const playingAudio = attachments.attachments.find((r) => r.id === playingAudioId)
+  // In the render and not in an effect: the dialog must not outlive a change of
+  // the entry or the editor by even one commit. Unmounting it cancels the job.
+  if (
+    transcribing &&
+    !(
+      canTranscribe &&
+      transcribing.entryId === entryId &&
+      transcribing.editor === editor &&
+      attachments.attachments.some((r) => r.id === transcribing.mediaId)
+    )
+  ) {
+    setTranscribing(null)
+  }
 
   const handleMathConfirm = useCallback(
     (latex: string) => {
@@ -1145,7 +1171,34 @@ export function Editor({
           <EntryLocationRow entry={entry} onLocationSelect={onLocationSelect ?? (() => {})} />
         )}
         {playingAudioId && (
-          <AudioPlaybackModal mediaId={playingAudioId} onClose={() => setPlayingAudioId(null)} />
+          <AudioPlaybackModal
+            mediaId={playingAudioId}
+            onClose={() => setPlayingAudioId(null)}
+            onTranscribe={
+              canTranscribe && editor && playingAudio
+                ? () => {
+                    setTranscribing({ mediaId: playingAudio.id, entryId: entry.id, editor })
+                    setPlayingAudioId(null)
+                  }
+                : undefined
+            }
+            transcribeDisabledReason={
+              playingAudio?.file_type === 'audio/wav' ? undefined : t('transcribe.unsupported')
+            }
+          />
+        )}
+        {transcribing && (
+          <TranscribeModal
+            key={transcribing.mediaId}
+            mediaId={transcribing.mediaId}
+            onInsert={(text) => {
+              setTranscribing(null)
+              if (transcribing.editor.isDestroyed || !transcribing.editor.isEditable) return
+              insertTranscript(transcribing.editor, text)
+              toast(t('transcribe.inserted'))
+            }}
+            onClose={() => setTranscribing(null)}
+          />
         )}
         {viewingFileId &&
           (() => {

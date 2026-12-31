@@ -2732,6 +2732,31 @@ export const transcribeMedia = (
 export const cancelTranscription = (jobId: string): Promise<void> =>
   invoke('cancel_transcription', { jobId })
 
+/** Event of a running dictation. `partial` replaces the partial before it, `commit`
+ *  is final and replaces the open partial, `noSound` tells that the microphone
+ *  delivers digital silence, or sound again. Nothing follows `done` or `error`. */
+export const SPEECH_DICTATION_EVENT = 'speech:dictation'
+export type SpeechDictationEvent = { sessionId: string } & (
+  | { kind: 'partial' | 'commit'; text: string }
+  | { kind: 'noSound'; active: boolean }
+  | { kind: 'done'; reason: 'stopped' | 'silence' | 'no_sound' }
+  | { kind: 'error'; code: string }
+)
+
+/** Resolves once the microphone is open and the models are loaded. The caller makes
+ *  `sessionId` and listens to `SPEECH_DICTATION_EVENT` before. Rejects with a
+ *  `speech_*` or `microphone_*` code. */
+export const startDictation = (sessionId: string, language: string): Promise<void> =>
+  invoke('start_dictation', { sessionId, language })
+
+/** The text that is still open follows as events, then `done`. */
+export const stopDictation = (sessionId: string): Promise<void> =>
+  invoke('stop_dictation', { sessionId })
+
+/** No event of the session follows once this resolves. */
+export const cancelDictation = (sessionId: string): Promise<void> =>
+  invoke('cancel_dictation', { sessionId })
+
 // ─── AI feature toggles + privacy receipt (Phase 6 v2 R3) ───────────────────
 
 /** Comprehensive AI settings snapshot for the Settings panel. */

@@ -9,6 +9,7 @@ pub mod basemap;
 pub mod cloud;
 pub mod compression;
 pub mod crypto;
+pub mod dictation;
 pub mod entries;
 pub mod export;
 pub mod fonts;
