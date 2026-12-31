@@ -64,6 +64,11 @@ APT_PACKAGES="build-essential pkg-config ca-certificates curl xz-utils procps xa
 # libheif). Every `setup` writes the libraries of their closure to
 # listings/test-only-libs.txt, which `bundle` keeps out of the AppImage.
 TEST_ONLY_PACKAGES="gnome-keyring dbus-x11 gstreamer1.0-plugins-ugly gstreamer1.0-libav libheif1"
+# The GTK 3 input modules of IBus and Fcitx 5, installed without their daemons.
+# The GTK plugin of linuxdeploy copies every input module of the build VM: without
+# these no input method (Vietnamese, Chinese, ...) works in the AppImage, which runs
+# as an X11 client. The .deb uses the modules of the system.
+INPUT_METHOD_PACKAGES="ibus-gtk3 fcitx5-frontend-gtk3"
 # The packages whose GStreamer plugins a bundle may ship: the ones APT_PACKAGES
 # installs or pulls in (core, base, good, bad, x, gl). The build VMs are shared,
 # so a plugin another project installed is skipped, never staged.
@@ -421,14 +426,15 @@ setup_steps() {
   echo "==> 3/9 apt packages"
   # shellcheck disable=SC2016 # expanded inside the VM
   as_root '
-    # $1 is the space-separated package list (word splitting intended).
-    if dpkg -s $1 >/dev/null 2>&1; then
+    # $1 and $2 are space-separated package lists (word splitting intended).
+    if dpkg -s $1 $2 >/dev/null 2>&1; then
       echo "apt packages already installed"
     else
       apt-get update -qq
       DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $1
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends $2
     fi
-  ' "$APT_PACKAGES"
+  ' "$APT_PACKAGES" "$INPUT_METHOD_PACKAGES"
 
   echo "==> 4/9 Rust $RUST_TOOLCHAIN"
   # shellcheck disable=SC2016 # expanded inside the VM
@@ -510,7 +516,7 @@ setup_steps() {
 
   echo "==> 9/9 test-only closure -> $VM_BASE/listings/test-only-libs.txt, copied to $M/listings"
   local p others=""
-  for p in $APT_PACKAGES libwebkit2gtk-4.1-0 libgtk-3-0; do
+  for p in $APT_PACKAGES $INPUT_METHOD_PACKAGES libwebkit2gtk-4.1-0 libgtk-3-0; do
     case " $TEST_ONLY_PACKAGES " in *" $p "*) ;; *) others="$others $p" ;; esac
   done
   # shellcheck disable=SC2016 # expanded inside the VM

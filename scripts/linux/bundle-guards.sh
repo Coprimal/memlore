@@ -271,7 +271,20 @@ extra="$(LC_ALL=C comm -23 <(LC_ALL=C sort "$listing") <(LC_ALL=C sort "$allowli
 $extra"
 say "usr/lib allow-list: $(wc -l <"$listing") files, all in $(basename "$allowlist")"
 
-# 11. --release: the openh264 crate only loads Cisco's library at run time: its
+# 11. Input methods: GTK finds the modules of IBus and Fcitx 5 in the AppImage. Its
+# cache names them, and it loads them by file name from usr/lib.
+im_cache="$A/usr/lib/gtk-3.0/3.0.0/immodules.cache"
+[ -f "$im_cache" ] || fail "the AppImage has no ${im_cache#"$A"/}"
+for f in im-ibus.so im-fcitx5.so; do
+  grep -qF "\"$f\"" "$im_cache" && [ -f "$A/usr/lib/$f" ] ||
+    fail "the AppImage has no input module $f, so typing with it is broken (run linux.sh $arch setup)"
+done
+for f in libibus-1.0.so.5 libFcitx5GClient.so.2; do
+  [ -f "$A/usr/lib/$f" ] || fail "the AppImage lacks $f, which an input module needs"
+done
+say "input methods: im-ibus.so and im-fcitx5.so, registered, with their libraries"
+
+# 12. --release: the openh264 crate only loads Cisco's library at run time: its
 # one feature is `libloading`. `source` would compile the codec into the binary.
 # Same rule as check_openh264_features in linux.sh. release-linux.sh reads the
 # last line.

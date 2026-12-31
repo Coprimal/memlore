@@ -302,6 +302,8 @@ usr/lib/gtk-3.0/3.0.0/immodules/im-am-et.so
 usr/lib/gtk-3.0/3.0.0/immodules/im-broadway.so
 usr/lib/gtk-3.0/3.0.0/immodules/im-cedilla.so
 usr/lib/gtk-3.0/3.0.0/immodules/im-cyrillic-translit.so
+usr/lib/gtk-3.0/3.0.0/immodules/im-fcitx5.so
+usr/lib/gtk-3.0/3.0.0/immodules/im-ibus.so
 usr/lib/gtk-3.0/3.0.0/immodules/im-inuktitut.so
 usr/lib/gtk-3.0/3.0.0/immodules/im-ipa.so
 usr/lib/gtk-3.0/3.0.0/immodules/im-multipress.so
@@ -320,6 +322,8 @@ usr/lib/im-am-et.so
 usr/lib/im-broadway.so
 usr/lib/im-cedilla.so
 usr/lib/im-cyrillic-translit.so
+usr/lib/im-fcitx5.so
+usr/lib/im-ibus.so
 usr/lib/im-inuktitut.so
 usr/lib/im-ipa.so
 usr/lib/im-multipress.so
@@ -331,6 +335,7 @@ usr/lib/im-wayland.so
 usr/lib/im-waylandgtk.so
 usr/lib/im-xim.so
 usr/lib/libFLAC.so.8
+usr/lib/libFcitx5GClient.so.2
 usr/lib/libHalf-2_5.so.25
 usr/lib/libIex-2_5.so.25
 usr/lib/libIlmImf-2_5.so.25
@@ -445,6 +450,7 @@ usr/lib/libgudev-1.0.so.0
 usr/lib/libharfbuzz-icu.so.0
 usr/lib/libhogweed.so.6
 usr/lib/libhyphen.so.0
+usr/lib/libibus-1.0.so.5
 usr/lib/libicudata.so.70
 usr/lib/libicui18n.so.70
 usr/lib/libicuuc.so.70
