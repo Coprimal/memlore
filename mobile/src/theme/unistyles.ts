@@ -362,7 +362,7 @@ const alpha = (color: string, opacity: number) =>
     .padStart(2, '0');
 
 /**
- * Clay, "plum dusk": pillowy cards on a warm plum page, a light along their top edge, and
+ * Clay, "lagoon": pillowy cards on a deep teal page, a light along their top edge, and
  * fills instead of outlines. A slab is two layers, the `lip` and the `face` over it that sinks
  * by `rise` when pressed; a coloured one is a pastel, under a dark label.
  */

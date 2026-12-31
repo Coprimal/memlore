@@ -21,7 +21,7 @@
 //
 // The colours of the four skins are mobile's own (PALETTES): the desktop's are warm
 // paper, greys and outlines, and the phone has four dark looks that separate by fill and
-// space (2026-12-30: "plum dusk", "graphite", "aurora", "pearl on graphite"). Radii and fonts
+// space (2026-12-31: "lagoon", "graphite", "aurora", "pearl on graphite"). Radii and fonts
 // still are the desktop's. Onyx is only the phone's: what is
 // not a colour of its palette (radii, fonts) is Signature's, and its type is in
 // mobile/src/theme/unistyles.ts.
@@ -105,14 +105,14 @@ const CLAY_HUES = {
   '--hue-peach': '#ffb085',
   '--hue-peach-end': '#ff94a8',
   '--hue-pink': '#ff94c2',
-  '--hue-pink-end': '#d99bff',
+  '--hue-pink-end': '#ff9aa6',
   '--hue-sky': '#7cc4ff',
-  '--hue-sky-end': '#9aa8ff',
+  '--hue-sky-end': '#86b4ff',
   '--hue-butter': '#ffd566',
   '--hue-butter-end': '#ffab73',
   // The symbol on a journal's own colour, which may be dark; every candy takes the dark one.
   '--disc-ink': '#ffffff',
-  '--disc-ink-dark': '#1b1338',
+  '--disc-ink-dark': '#06262a',
   '--color-viz-1': 'var(--hue-butter)',
   '--color-viz-2': 'var(--hue-lilac)',
   '--color-viz-3': 'var(--hue-peach)',
@@ -125,59 +125,59 @@ const CLAY_HUES = {
 }
 
 /**
- * Clay, "plum dusk": a warm plum page, pillowy cards on it, and slabs that go from lilac to pink
- * under a dark label. Set over the desktop's values before anything resolves, so the recipe and the
+ * Clay, "lagoon": a deep teal page, pillowy cards on it, and peach slabs with a lip under a
+ * dark label. No violet in what is primary (user, 2026-12-31); lilac stays one of the candies. Set over the desktop's values before anything resolves, so the recipe and the
  * WCAG pairs below see these. Every colour the app reads is here; a token that is
  * not keeps the desktop's Clay value and must not be drawn.
  */
 const CLAY_PALETTE = {
   ...CLAY_HUES,
-  '--color-app': '#29213f',
+  '--color-app': '#032d2f',
   // The top of a header, which goes down to the page.
-  '--page-top': '#0c0a12',
-  '--color-panel-1': '#29213f',
-  '--color-panel-2': '#302748',
-  '--color-panel-3': '#3f3559',
-  '--color-elevated': '#3f3559',
-  '--card-top': '#493862',
-  '--color-selected-tab': '#3f3559',
-  '--color-chrome': '#29213f',
-  '--color-surface-hi': '#504572',
-  '--color-surface-subtle': '#302748',
-  '--color-surface-row-hover': '#4d426d',
-  '--color-surface-control': '#524771',
-  '--color-surface-control-hover': '#594e79',
-  '--paper': '#302748',
+  '--page-top': '#050d0e',
+  '--color-panel-1': '#032d2f',
+  '--color-panel-2': '#063537',
+  '--color-panel-3': '#154446',
+  '--color-elevated': '#154446',
+  '--card-top': '#104b4e',
+  '--color-selected-tab': '#154446',
+  '--color-chrome': '#032d2f',
+  '--color-surface-hi': '#1d575a',
+  '--color-surface-subtle': '#063537',
+  '--color-surface-row-hover': '#1c5456',
+  '--color-surface-control': '#24585b',
+  '--color-surface-control-hover': '#2b6062',
+  '--paper': '#063537',
   // A bottom sheet, one step above the page (page on page would have no edge), and what dims
   // the screen behind it.
-  '--sheet': '#302748',
-  '--scrim': 'rgb(7 5 11 / 0.72)',
-  '--color-fg': '#f5f2ff',
-  '--color-fg-secondary': '#cbc5de',
-  '--color-fg-muted': '#b1abc7',
+  '--sheet': '#063537',
+  '--scrim': 'rgb(2 7 8 / 0.72)',
+  '--color-fg': '#eaf7f8',
+  '--color-fg-secondary': '#b5cfd0',
+  '--color-fg-muted': '#99b6b8',
   '--color-fg-inverse': 'var(--cta-ink)',
-  '--color-border-subtle': 'rgb(214 204 255 / 0.08)',
-  '--color-border-default': 'rgb(214 204 255 / 0.14)',
-  '--color-border-card': 'rgb(214 204 255 / 0.1)',
-  '--color-border-strong': 'rgb(214 204 255 / 0.3)',
+  '--color-border-subtle': 'rgb(169 224 227 / 0.08)',
+  '--color-border-default': 'rgb(169 224 227 / 0.14)',
+  '--color-border-card': 'rgb(169 224 227 / 0.1)',
+  '--color-border-strong': 'rgb(169 224 227 / 0.3)',
   // The accent: the primary slab, its sweep, its lip and its ink; then text, washes, focus.
   // `--cta-face` is the middle of the sweep, where one colour is needed.
-  '--cta-face': '#b4a2ff',
-  // One lilac at both ends: a sweep of it would be a violet gradient, which the phone does not use.
-  '--grad-accent-fill': 'linear-gradient(120deg, #b4a2ff, #b4a2ff)',
-  '--cta-lip': '#8570e0',
-  '--cta-ink': '#1b1338',
+  '--cta-face': '#ffb085',
+  // One peach at both ends: a clay slab is flat, its depth is the lip under it.
+  '--grad-accent-fill': 'linear-gradient(120deg, #ffb085, #ffb085)',
+  '--cta-lip': '#d17a48',
+  '--cta-ink': '#06262a',
   '--color-accent': 'var(--cta-face)',
   '--color-accent-fill': 'var(--cta-face)',
-  '--color-accent-hover': '#d6b8ff',
-  '--color-accent-text': '#d4cbff',
-  '--color-accent-soft': 'rgb(180 162 255 / 0.24)',
-  '--color-accent-wash': '#57458d',
-  '--wash-lip': '#392c60',
+  '--color-accent-hover': '#ffc9a6',
+  '--color-accent-text': '#ffd2b8',
+  '--color-accent-soft': 'rgb(255 176 133 / 0.24)',
+  '--color-accent-wash': '#714836',
+  '--wash-lip': '#4c2e21',
   // Stronger than the wash, which is close to the keys beside it.
-  '--toggled': '#614aa1',
-  '--color-focus-ring': '#b4a2ff',
-  '--color-editor-selection': 'rgb(180 162 255 / 0.36)',
+  '--toggled': '#804f38',
+  '--color-focus-ring': '#ffb085',
+  '--color-editor-selection': 'rgb(255 176 133 / 0.36)',
   '--color-editor-highlight': '#6b5310',
   '--danger-face': '#ff7a85',
   '--danger-end': '#ff85b5',
@@ -187,27 +187,27 @@ const CLAY_PALETTE = {
   '--color-success-text': '#8becc5',
   '--color-warning-text': '#ffdd85',
   // Fills on a card: a field, a track, a notice, the round buttons.
-  '--well': '#2b2443',
-  '--track': '#2b2443',
-  '--raised': '#504572',
-  '--raised-lip': '#362d4e',
-  // Violet with a warm cast: amber mixed into the card turns brown.
-  '--notice-warning': '#5b435c',
-  '--notice-danger': '#6e354a',
-  '--mood': '#57476a',
+  '--well': '#053033',
+  '--track': '#053033',
+  '--raised': '#1d575a',
+  '--raised-lip': '#0f3b3d',
+  // Amber and red mixed into the card.
+  '--notice-warning': '#5a4a26',
+  '--notice-danger': '#6a3340',
+  '--mood': '#2d585a',
   '--star': 'var(--hue-butter)',
-  '--knob': '#e6e0f7',
+  '--knob': '#d2e9eb',
   // On the pastel of a switch that is on.
-  '--knob-on': '#2a1f52',
-  '--toggle-track': '#595277',
-  '--toggle-lip': '#a5a0c2',
-  '--bar': '#3b3254',
-  '--tab-bar': '#463c63',
-  '--tab-ink': '#b9b3cf',
+  '--knob-on': '#06262a',
+  '--toggle-track': '#366063',
+  '--toggle-lip': '#89adaf',
+  '--bar': '#144042',
+  '--tab-bar': '#1a4c4f',
+  '--tab-ink': '#a1bec0',
   // The light along a top edge: of a coloured slab or a candy, and of a card.
   '--shine': 'rgb(255 255 255 / 0.45)',
   '--card-hi': 'rgb(255 255 255 / 0.07)',
-  '--press': 'rgb(27 19 56 / 0.3)',
+  '--press': 'rgb(0 34 37 / 0.3)',
 }
 
 const CLEAN_HUES = {
@@ -310,7 +310,7 @@ const SIGNATURE_HUES = {
   '--hue-rose': '#f4476f',
   '--hue-rose-end': '#c42d92',
   '--hue-pink': '#e04cb4',
-  '--hue-pink-end': '#9340e6',
+  '--hue-pink-end': '#c2368f',
   '--hue-blue': '#2f8bf5',
   '--hue-blue-end': '#3f58ee',
   '--disc-ink': '#ffffff',
@@ -354,14 +354,14 @@ const SIGNATURE_PALETTE = {
   '--card-hi': 'rgb(157 180 255 / 0.12)',
   '--cta-face': '#84aafc',
   '--grad-accent-fill': 'linear-gradient(120deg, #8fb6ff, #7ea3f9)',
-  '--cta-ink': '#120f33',
+  '--cta-ink': '#0d1533',
   '--color-accent': 'var(--cta-face)',
   '--color-accent-fill': 'var(--cta-face)',
   '--color-accent-text': '#b4c5ff',
-  '--color-accent-soft': 'rgb(110 120 255 / 0.26)',
-  '--color-accent-wash': '#404993',
-  '--color-focus-ring': '#7d8cff',
-  '--color-editor-selection': 'rgb(110 120 255 / 0.42)',
+  '--color-accent-soft': 'rgb(90 130 255 / 0.24)',
+  '--color-accent-wash': '#34508f',
+  '--color-focus-ring': '#84aafc',
+  '--color-editor-selection': 'rgb(110 150 255 / 0.42)',
   '--color-editor-highlight': '#6b5310',
   '--danger-face': '#d62a50',
   '--danger-end': '#b8248a',
@@ -379,15 +379,15 @@ const SIGNATURE_PALETTE = {
   '--star': '#ffc04d',
   '--knob': '#f2f4ff',
   // On the light sweep of a switch that is on.
-  '--knob-on': '#1f1852',
+  '--knob-on': '#101f4d',
   '--toggle-track': '#46507a',
   '--bar': 'rgb(42 52 97 / 0.96)',
   '--tab-bar': 'rgb(53 64 110 / 0.96)',
   '--tab-ink': '#adb6d5',
   '--press': 'rgb(0 0 0 / 0.25)',
-  '--glow': 'rgb(98 92 255 / 0.36)',
+  '--glow': 'rgb(70 120 255 / 0.36)',
   '--glow-danger': 'rgb(214 42 80 / 0.34)',
-  '--glow-card': 'rgb(88 96 255 / 0.12)',
+  '--glow-card': 'rgb(80 125 255 / 0.12)',
 }
 
 /** Bright symbols, for a dark tile; journals keep hues of their own, which fill. */

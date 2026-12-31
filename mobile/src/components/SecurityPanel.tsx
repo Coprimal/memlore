@@ -117,7 +117,7 @@ export function SecurityPanel({ vault }: { vault: Vault }) {
             testID="rotate-keys"
             symbol="key"
             // The hue of this card's other rows.
-            hue="violet"
+            hue="blue"
             label={t('settings:security.rotate.modal_title')}
             hint={t('mobile.account.rotate_row_hint')}
             disabled={connected !== true}
@@ -126,7 +126,7 @@ export function SecurityPanel({ vault }: { vault: Vault }) {
           <ListRow
             testID="reset-phrase"
             symbol="list.number"
-            hue="violet"
+            hue="blue"
             label={t('settings:security.reset.confirm')}
             hint={t('mobile.account.reset_row_hint')}
             disabled={connected !== true}
