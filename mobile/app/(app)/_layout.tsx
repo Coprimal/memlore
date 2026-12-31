@@ -1,11 +1,14 @@
 import { router, Stack } from 'expo-router';
+import { useEffect } from 'react';
 import Animated from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { IconButton } from '@/src/components/ui/IconButton';
 import { LockSessionProvider, noteActivity } from '@/src/hooks/useLockSession';
 import { useTheme } from '@/src/hooks/useTheme';
+import { useVault } from '@/src/hooks/useVault';
 import { t } from '@/src/i18n';
+import { offerBiometricAgain } from '@/src/lib/biometricOffer';
 import { UNLOCK_IN } from '@/src/theme/motion';
 
 // Deep links to a pushed route (entry, trash) still get the tabs below them.
@@ -24,6 +27,12 @@ function goBack() {
  */
 export default function AppLayout() {
   const { theme } = useTheme();
+  const vault = useVault();
+
+  // After a recovery, which mounts this tree with its sheet already gone. Only then: an offer
+  // that comes later is a password change's, and its sheet is still up (`SecurityPanel`).
+  useEffect(() => offerBiometricAgain(vault), []);
+
   // UIKit draws the title: it takes these three, not a line height.
   const { fontFamily, fontSize, fontWeight } = theme.type.section;
   const headerTitle = { fontFamily, fontSize, fontWeight, color: theme.colors.fg };

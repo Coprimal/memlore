@@ -1,4 +1,12 @@
-import { createContext, type ReactNode, useContext, useEffect, useRef, useState } from 'react';
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { AppState } from 'react-native';
 
 import MemloreCore, {
@@ -183,6 +191,10 @@ function useVaultState() {
   // One automatic Face ID/Touch ID prompt per lock event. Consumed when it
   // fires, so a cancel never brings it back; the button always prompts.
   const [autoPromptPending, setAutoPromptPending] = useState(false);
+  // Counts the locks shown: a call that waited sees one that came meanwhile.
+  const lockEpoch = useRef(0);
+  // A sheet is up on the lock screen: no Face ID/Touch ID prompt may come over it.
+  const [autoPromptHeld, setAutoPromptHeld] = useState(false);
   // Set synchronously, unlike `busy`: a second tap in the same frame (or
   // onSubmitEditing racing the button) must not start a second engine call.
   const inFlight = useRef(false);
@@ -219,7 +231,9 @@ function useVaultState() {
     // shield is off and the app is active.
     // The only onAutoLock subscription of the app.
     const autoLock = MemloreCore.addListener('onAutoLock', () => {
-      setAppActive(false);
+      // Usually sent while inactive. An engine-side lock found in the
+      // foreground sends it too, and no AppState change follows that one.
+      setAppActive(AppState.currentState === 'active');
       markLocked();
       setShieldHeld(true);
     });
@@ -286,6 +300,7 @@ function useVaultState() {
 
   /** Drops everything read from the vault and shows the lock screen. */
   function showLocked() {
+    lockEpoch.current += 1;
     clearRowCache();
     clearPendingRestore();
     setError(null);
@@ -514,14 +529,39 @@ function useVaultState() {
   /**
    * Forgot password: sets `newPassword` with the 24 words, from the lock or the
    * `boot_file_corrupt` screen. The vault is unlocked afterwards; Face ID goes off.
+   * `beforeUnlocked` runs after the native success and before the status changes, which
+   * swaps the route: a sheet closes in it. It must settle; `busy` stays on meanwhile.
    */
-  const recover = (phrase: string, newPassword: string) =>
+  const recover = (phrase: string, newPassword: string, beforeUnlocked?: () => Promise<void>) =>
     runForResult(async () => {
       const wasEnabled = biometric.enabled;
       await MemloreCore.recoverWithPhrase(phrase, newPassword);
-      enterUnlocked();
+      const epoch = lockEpoch.current;
+      if (beforeUnlocked) {
+        // The vault is open by now: a failure here must not keep the app on the lock screen.
+        await beforeUnlocked().catch(() => {});
+      }
+      // Before the status changes: the app's layout reads the offer when it mounts.
       await offerBiometricAgain(wasEnabled);
+      if (beforeUnlocked) {
+        // An auto-lock may have come during the wait: ERR_LOCKED then shows the lock screen.
+        await MemloreCore.autoLockSeconds().catch((e: unknown) => {
+          if (errorCode(e) === 'ERR_LOCKED') throw e;
+        });
+      }
+      // A lock shown since the recovery (its event can pass the answer above): stay locked.
+      if (lockEpoch.current !== epoch) return;
+      enterUnlocked();
     });
+
+  /**
+   * Held while the recovery sheet is up: a prompt that unlocked the vault would swap the
+   * route under an open sheet. Letting go drops a prompt that waited, so none follows a cancel.
+   */
+  const holdAutoPrompt = useCallback((held: boolean) => {
+    setAutoPromptHeld(held);
+    if (!held) setAutoPromptPending(false);
+  }, []);
 
   /** The user answered the offer to turn Face ID/Touch ID on again. */
   function dismissBiometricOffer() {
@@ -580,11 +620,20 @@ function useVaultState() {
   // off. Cleared before it fires, so a cancel does not prompt again.
   useEffect(() => {
     if (!autoPromptPending || status !== 'locked' || busy || biometricPrompting) return;
-    if (shieldHeld || !appActive) return;
+    if (shieldHeld || !appActive || autoPromptHeld) return;
     if (!biometric.available || !biometric.enabled) return;
     setAutoPromptPending(false);
     void unlockWithBiometric();
-  }, [autoPromptPending, status, busy, biometricPrompting, shieldHeld, appActive, biometric]);
+  }, [
+    autoPromptPending,
+    autoPromptHeld,
+    status,
+    busy,
+    biometricPrompting,
+    shieldHeld,
+    appActive,
+    biometric,
+  ]);
 
   return {
     status,
@@ -607,6 +656,7 @@ function useVaultState() {
     changePassword,
     recover,
     dismissBiometricOffer,
+    holdAutoPrompt,
     clearError,
     lock,
     enableBiometric,

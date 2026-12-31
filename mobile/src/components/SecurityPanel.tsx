@@ -18,6 +18,7 @@ import { useDelayed } from '@/src/hooks/useDelayed';
 import { useSync } from '@/src/hooks/useSync';
 import type { useVault } from '@/src/hooks/useVault';
 import { type AuthKey, t } from '@/src/i18n';
+import { offerBiometricAgain } from '@/src/lib/biometricOffer';
 
 type Vault = ReturnType<typeof useVault>;
 
@@ -29,16 +30,40 @@ const AUTO_LOCK_OPTIONS: readonly { seconds: AutoLockSeconds; spoken: AuthKey }[
   { seconds: 900, spoken: 'mobile.auto_lock_900' },
 ];
 
+// Mirrors MIN_PASSWORD_LEN in memlore-engine (vault/mod.rs), which still
+// validates it.
+const MIN_PASSWORD_LEN = 8;
+
 /** The product name, never translated. */
 export function biometricName(kind: BiometricKind): string {
   return kind === 'touchID' ? 'Touch ID' : 'Face ID';
 }
 
 /**
- * Face ID/Touch ID and the auto-lock interval. Rendered in the Settings tab,
+ * Face ID/Touch ID, the auto-lock interval and the password change. Rendered in the Settings tab,
  * behind the unlocked guard, so a lock unmounts it.
  */
 export function SecurityPanel({ vault }: { vault: Vault }) {
+  const [changing, setChanging] = useState(false);
+
+  /** Undefined closes the sheet; a string stays in it as the error. */
+  async function changePassword(next: string, current: string): Promise<string | undefined> {
+    const result = await vault.changePassword(current, next);
+    if (result.ok) return undefined;
+    // Not run (another call was) or the vault locked, which takes this panel away: the sheet
+    // must not close as it does after a change.
+    if (result.error === null) return t('mobile.error');
+    // The hook gave the haptic: a string, not `false`, so the sheet adds none.
+    if (result.error === 'wrong_password') return t('editor:second_lock_prompt.error_incorrect');
+    return errorMessage(result.error) ?? undefined;
+  }
+
+  function closeSheet() {
+    setChanging(false);
+    // The panel under the sheet shows the same error state.
+    vault.clearError();
+  }
+
   return (
     <View>
       <SectionHeader title={t('mobile.security')} symbol="lock.fill" />
@@ -65,9 +90,34 @@ export function SecurityPanel({ vault }: { vault: Vault }) {
               onSelect={(seconds) => void vault.setAutoLockSeconds(seconds)}
             />
           </CardSection>
+          <ListRow
+            testID="change-password"
+            symbol="lock"
+            label={t('settings:security.password.title')}
+            hint={t('settings:security.password.hint')}
+            onPress={() => setChanging(true)}
+          />
         </Card>
-        <ErrorText message={errorMessage(vault.error)} />
+        {/* While the sheet is open, it shows the error. */}
+        <ErrorText message={changing ? null : errorMessage(vault.error)} />
       </View>
+      <PasswordSheet
+        visible={changing}
+        title={t('settings:security.password.title')}
+        description={t('settings:security.password.sync_note')}
+        currentPlaceholder={t('settings:security.password.current_placeholder')}
+        placeholder={t('settings:security.password.new_placeholder', { count: MIN_PASSWORD_LEN })}
+        confirmPlaceholder={t('settings:security.password.confirm_placeholder')}
+        submitLabel={t('settings:security.password.update')}
+        minLength={MIN_PASSWORD_LEN}
+        tooShortMessage={t('settings:security.password.min_length', { count: MIN_PASSWORD_LEN })}
+        mismatchMessage={t('settings:security.password.mismatch')}
+        currentRequiredMessage={t('mobile.account.current_required')}
+        onSubmit={changePassword}
+        onClose={closeSheet}
+        // Once the sheet has gone: an alert raised over it would leave with it.
+        onDismissed={() => offerBiometricAgain(vault)}
+      />
     </View>
   );
 }

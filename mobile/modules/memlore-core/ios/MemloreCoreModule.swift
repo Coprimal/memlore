@@ -23,7 +23,8 @@ private let accountQueue = DispatchQueue(
   label: "app.memlore.mobile.account", qos: .userInitiated)
 
 /// How long an unlock waits for the account calls. A lock before it has ended
-/// them already, except one that iCloud blocks or that shows a Face ID prompt.
+/// the account tasks already; not one that iCloud blocks, a Face ID prompt, or
+/// a re-pair recheck (a lock does not end that one).
 private let accountCallsTimeout: DispatchTimeInterval = .seconds(10)
 
 private func mediaQueue(name: String, limit: Int) -> OperationQueue {
