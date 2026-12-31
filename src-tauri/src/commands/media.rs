@@ -1751,7 +1751,9 @@ fn check_windows_dest_extension(dest_path: &str, file_name: &str) -> Result<(), 
     }
     let dest_names = windows_names(dest_path);
     let dest_name = dest_names.last().map_or("", String::as_str);
-    let stored_name = file_name.trim_end_matches(['.', ' ']).to_lowercase();
+    // The save dialog offers this name too: Windows forbids some that other
+    // devices allow (`report.pdf?`).
+    let stored_name = windows_cache_filename(file_name).to_lowercase();
     if ext(dest_name) == ext(&stored_name) {
         Ok(())
     } else {
@@ -4410,6 +4412,7 @@ mod tests {
             ("report.pdf.", "report.pdf"),
             ("report.pdf ", "report.pdf"),
             ("a.exe.png", "0f3c.png"),
+            ("report.pdf_", "report.pdf?"),
         ] {
             assert_eq!(saved_as(dest, stored), Ok(()), "{dest} from {stored}");
         }
@@ -4428,6 +4431,7 @@ mod tests {
             ("png", "0f3c.png"),
             ("report.pdf", "LICENSE"),
             ("report.exe", "exe"),
+            ("report.exe", "report.exe?"),
         ] {
             let err = saved_as(dest, stored).expect_err(dest);
             assert!(err.starts_with("INVALID_DEST_PATH:"), "{dest}: {err}");

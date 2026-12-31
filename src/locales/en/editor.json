@@ -376,6 +376,7 @@
     "error": "Could not open this attachment.",
     "too_large_to_preview": "File too large to preview ({{sizeMb}} MB). Download instead.",
     "download_button": "Download",
+    "download_error": "The file could not be saved. Try again, or choose another folder and keep the suggested name.",
     "close_button": "Close",
     "unsupported": "This file type cannot be previewed."
   },

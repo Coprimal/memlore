@@ -1167,7 +1167,11 @@ export function Editor({
             viewerOpen={viewingFileId !== null}
             onDownloadFileRequest={(mediaId) => {
               const row = attachments.attachments.find((r) => r.id === mediaId)
-              if (row) void downloadAttachment(row)
+              if (row) {
+                void downloadAttachment(row).then((result) => {
+                  if (result === 'error') toast(t('file_viewer.download_error'))
+                })
+              }
             }}
           />
         )}

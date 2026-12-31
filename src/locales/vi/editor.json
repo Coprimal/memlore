@@ -376,6 +376,7 @@
     "error": "Không mở được tệp đính kèm này.",
     "too_large_to_preview": "Tệp quá lớn để xem trước ({{sizeMb}} MB). Hãy tải xuống.",
     "download_button": "Tải xuống",
+    "download_error": "Không lưu được tệp. Hãy thử lại, hoặc chọn thư mục khác và giữ tên tệp được gợi ý.",
     "close_button": "Đóng",
     "unsupported": "Loại tệp này không thể xem trước."
   },
