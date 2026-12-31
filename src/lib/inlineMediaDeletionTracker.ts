@@ -1,3 +1,7 @@
+import type { Transaction } from '@tiptap/pm/state'
+import { ReplaceAroundStep, ReplaceStep } from '@tiptap/pm/transform'
+import { ySyncPluginKey } from '@tiptap/y-tiptap'
+
 /**
  * Tracks inline media nodes that disappear from the editor doc (Backspace, cut,
  * delete, explicit remove) and deletes their backing media (DB row + disk file)
@@ -18,12 +22,46 @@
  *   banner offers Recover). Re-attaching the entry cancels that wait. So media
  *   is never deleted while the stored doc still shows its node.
  *   Attached media (footer strip, never in the doc) are never tracked.
+ * - A node that other content took the place of (a letter typed while a clip was
+ *   selected, a paste, a version restore) shows no intent to delete, see
+ *   `mediaRemovalOf`: its media stays, and the entry's orphan banner offers Recover.
  * - The cloud copy is not deleted here; the sync engine's own-cloud media prune
  *   sweeps a blob once its local row is gone.
  */
 
-// TODO(later): a cut to another entry, a version restore or an undone "Recover"
-// still loses media here — see docs/LATER.md
+// TODO(later): a cut to another entry or an undone "Recover" still loses media
+// here — see docs/LATER.md
+
+/** What to do with media that an update removed: `repeat` = as when it was removed before. */
+export type MediaRemoval = 'delete' | 'keep' | 'repeat'
+
+/**
+ * Only a pure deletion (Backspace, cut, a remove button) shows the intent to delete
+ * media, not a change that put content in its place.
+ *
+ * A change from another device or tab keeps it too: a wanted deletion arrives there
+ * as its own `delete_media`. Undo and redo are never told apart from the steps, as
+ * they replace the whole doc. `eventType` is the DOM event being handled: ProseMirror
+ * deletes the selection when an input method starts, before its text arrives.
+ */
+export function mediaRemovalOf(tr: Transaction, eventType?: string): MediaRemoval {
+  const sync = tr.getMeta(ySyncPluginKey) as { isUndoRedoOperation?: boolean } | undefined
+  if (sync) return sync.isUndoRedoOperation ? 'repeat' : 'keep'
+  if (eventType?.startsWith('composition')) return 'keep'
+  let content = false
+  for (const step of tr.steps) {
+    if (!(step instanceof ReplaceStep || step instanceof ReplaceAroundStep)) continue
+    const { content: added, openStart, openEnd } = step.slice
+    // A deletion can carry the empty blocks it joins, open at the slice's edge, but
+    // no text, atom or whole table (`isolating` cells).
+    added.descendants((node, pos) => {
+      const isOpen = pos < openStart || pos + node.nodeSize > added.size - openEnd
+      content ||= node.isInline || node.isAtom || (!isOpen && node.type.spec.isolating === true)
+      return !content
+    })
+  }
+  return content ? 'keep' : 'delete'
+}
 
 export const ENTRY_DOC_SAVED_EVENT = 'memlore:entry-doc-saved'
 
@@ -76,8 +114,11 @@ export function detachMustAwaitSave(
 }
 
 export interface InlineMediaDeletionTracker {
-  /** Call on every editor update with the media ids currently in the doc. */
-  observe(entryId: string, currentIds: Set<string>): void
+  /**
+   * Call on every editor update with the media ids currently in the doc.
+   * `removal`: what to do with the media this update removed; default `delete`.
+   */
+  observe(entryId: string, currentIds: Set<string>, removal?: MediaRemoval): void
   /**
    * Reset the baseline (call when a new editor/doc is attached) so the next
    * `observe` seeds from the loaded doc without treating its ids as removals.
@@ -120,6 +161,8 @@ export function createInlineMediaDeletionTracker(
   let lastIds = new Set<string>()
   // Observed-then-disappeared ids waiting for that entry to detach.
   const pending = new Map<string, { entryId: string; attempt: number }>()
+  // Ids whose last removal kept their media, for a redo of that removal.
+  const kept = new Set<string>()
   // Detached entries whose final doc still awaits its save: entryId -> the
   // media ids that final doc shows.
   const awaitingSave = new Map<string, Set<string>>()
@@ -181,13 +224,16 @@ export function createInlineMediaDeletionTracker(
   eventTarget.addEventListener(ENTRY_DOC_SAVED_EVENT, onSaved)
   eventTarget.addEventListener(ENTRY_DOC_DETACHED_EVENT, onDetached)
 
-  const observe: InlineMediaDeletionTracker['observe'] = (entryId, currentIds) => {
+  const observe: InlineMediaDeletionTracker['observe'] = (entryId, currentIds, removal) => {
     // Attached again: the next detach decides, not a save owed by the last one.
     awaitingSave.delete(entryId)
     lastIds = new Set(currentIds)
     for (const id of currentIds) cancelPending(id)
     for (const id of prevIds) {
       if (currentIds.has(id) || pending.has(id)) continue
+      if (removal === 'keep') kept.add(id)
+      else if (removal !== 'repeat') kept.delete(id)
+      if (kept.has(id)) continue
       pending.set(id, { entryId, attempt: 0 })
     }
     prevIds = new Set(currentIds)
