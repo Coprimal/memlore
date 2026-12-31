@@ -111,7 +111,7 @@ export function closeOnEscape(e: KeyboardEvent, close: () => void): void {
  * the focus moved into the overlay.
  *
  * Returns the release, which gives the focus and the caret back to the first of
- * `places` that can take it. When a key closed the
+ * `places` that can take it, or else to the overlay underneath. When a key closed the
  * overlay it waits until that key is over: its keypress (see `closeOnEscape`) must not
  * reach the page behind. Otherwise at once: a dialog that inserts something focuses the
  * entry in the next frame, which an inert entry would refuse.
@@ -135,9 +135,9 @@ export function holdPageBehind(overlay: Element, places: HTMLElement[]): () => v
     }
     // Under a dialog still open, only that dialog can take it, not the page behind.
     const top = open.at(-1)?.overlay
-    const back = places.find(
-      (el) => el.isConnected && !el.closest('[inert]') && (!top || top.contains(el)),
-    )
+    const back =
+      places.find((el) => el.isConnected && !el.closest('[inert]') && (!top || top.contains(el))) ??
+      (top && focusableIn(top)[0])
     const active = document.activeElement
     // Never take the focus from something else that got it meanwhile, but do take it
     // from a button behind that closed the overlay.

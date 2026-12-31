@@ -195,6 +195,18 @@ describe('holdPageBehind', () => {
     expect(document.activeElement).toBe(get('title'))
   })
 
+  it('goes to the first focus of the overlay underneath when the opener is gone', () => {
+    get('title').focus()
+    const releaseLower = openOverlay('lower', 'first')
+    get('middle').focus()
+    const releaseUpper = openOverlay('upper', 'field')
+    get('middle').remove()
+    get('upper').remove()
+    close(releaseUpper)
+    expect(document.activeElement).toBe(get('first'))
+    close(releaseLower)
+  })
+
   it.each([true, false])(
     'gives the focus back to the entry when two overlays close together (upper first: %s)',
     (upperFirst) => {
