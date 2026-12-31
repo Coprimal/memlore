@@ -1183,6 +1183,7 @@ pub fn run() {
                     dictations.cancel_all();
                 }
                 video_backend::stop_for_quit();
+                commands::export::stop_for_quit();
                 // `AppHandle::exit` ends the loop with the windows still open.
                 commands::linux_desktop::kill_web_process_for_quit(app);
             }
