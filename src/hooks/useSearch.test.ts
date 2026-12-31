@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { renderHook, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import { useSearch } from './useSearch'
 import type { SearchResult } from '../types/entry'
 
@@ -70,5 +70,18 @@ describe('useSearch', () => {
 
     rerender({ q: '' })
     expect(result.current.results).toEqual([])
+  })
+
+  it('searches again when entries changed (kept results after an import)', async () => {
+    vi.mocked(tauri.searchEntries).mockResolvedValue([])
+    const { result } = renderHook(() => useSearch('hello'))
+    await waitFor(() => expect(result.current.isLoading).toBe(false))
+
+    vi.mocked(tauri.searchEntries).mockResolvedValue([makeResult()])
+    act(() => {
+      window.dispatchEvent(new CustomEvent('memlore:entries-changed'))
+    })
+
+    await waitFor(() => expect(result.current.results).toHaveLength(1))
   })
 })

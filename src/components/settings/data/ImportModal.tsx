@@ -11,7 +11,7 @@ import {
   type ClassifiedWarning,
   type FidelityBucket,
 } from '../../../hooks/useAppleJournalImport'
-import { refreshJournalsAfterImport } from '../../../hooks/useJournals'
+import { refreshAfterImport } from '../../../hooks/useJournals'
 import {
   APPLE_JOURNAL_IMPORT_REPORT_FILENAME,
   importData,
@@ -236,7 +236,7 @@ export function ImportModal() {
         mode,
         needsJournal ? journalId : undefined,
       )
-      await refreshJournalsAfterImport()
+      await refreshAfterImport()
       setSummary(result)
       setPhase('success')
     } catch (err) {
