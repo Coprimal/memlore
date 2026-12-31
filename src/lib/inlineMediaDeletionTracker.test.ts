@@ -1,4 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { Editor } from '@tiptap/core'
+import Collaboration from '@tiptap/extension-collaboration'
+import { NodeSelection, TextSelection } from '@tiptap/pm/state'
+import * as Y from 'yjs'
+import { buildSharedExtensions } from '../components/editor/sharedExtensions'
 import {
   createInlineMediaDeletionTracker,
   detachMustAwaitSave,
@@ -6,7 +11,9 @@ import {
   emitEntryDocSaved,
   ENTRY_DOC_DETACHED_EVENT,
   ENTRY_DOC_SAVED_EVENT,
+  mediaRemovalOf,
   type InlineMediaDeletionTracker,
+  type MediaRemoval,
 } from './inlineMediaDeletionTracker'
 
 function ids(...v: string[]): Set<string> {
@@ -194,6 +201,22 @@ describe('createInlineMediaDeletionTracker', () => {
     vi.useRealTimers()
   })
 
+  it('keeps media whose removal showed no intent, until it is removed on purpose', () => {
+    tracker.observe('e1', ids('a', 'b'))
+    tracker.observe('e1', ids('b'), 'keep')
+    // Undone and redone: as the first time.
+    tracker.observe('e1', ids('a', 'b'), 'repeat')
+    tracker.observe('e1', ids('b'), 'repeat')
+    detach('e1', ids('b'))
+    expect(deleteMedia).not.toHaveBeenCalled()
+    tracker.observe('e1', ids('a', 'b'))
+    tracker.observe('e1', ids('b'), 'delete')
+    tracker.observe('e1', ids('a', 'b'), 'repeat')
+    tracker.observe('e1', ids('b'), 'repeat')
+    detach('e1', ids('b'))
+    expect(deleteMedia).toHaveBeenCalledExactlyOnceWith('a')
+  })
+
   it('cancels a re-inserted node during the retry window', async () => {
     vi.useFakeTimers()
     vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -231,4 +254,70 @@ describe('detachMustAwaitSave', () => {
       expect(detachMustAwaitSave(saveOwed, persisted, final)).toBe(expected)
     },
   )
+})
+
+// A letter typed while a clip was selected replaced it, and its file was then deleted.
+describe('mediaRemovalOf', () => {
+  // <p>Hello</p>(0-7) <video/>(7-8) <p>end</p>(8-13) <ul><li><p>item</p></li></ul>(13-23)
+  // <table><tr><td><p>cell</p></td></tr></table>(23-35)
+  const select = (e: Editor, from: number, to: number) =>
+    e.view.dispatch(e.state.tr.setSelection(TextSelection.create(e.state.doc, from, to)))
+  const type = (e: Editor) => e.view.dispatch(e.state.tr.insertText('z'))
+  const removals: [string, MediaRemoval, (e: Editor) => void, string?][] = [
+    ['a typed letter', 'keep', type],
+    ['a letter typed over text, clip and list', 'keep', (e) => (select(e, 3, 18), type(e))],
+    ['a paste', 'keep', (e) => e.commands.insertContent({ type: 'image', attrs: { src: 'x' } })],
+    ['a new table', 'keep', (e) => e.commands.insertTable()],
+    ['a new table over text and clip', 'keep', (e) => (select(e, 3, 11), e.commands.insertTable())],
+    ['a version restore', 'keep', (e) => e.commands.setContent('<p>old</p>', { emitUpdate: true })],
+    ['an input method starting', 'keep', (e) => e.commands.deleteSelection(), 'compositionstart'],
+    ['Backspace', 'delete', (e) => e.commands.deleteSelection(), 'keydown'],
+    [
+      'Backspace over text and clip',
+      'delete',
+      (e) => (select(e, 3, 11), e.commands.deleteSelection()),
+    ],
+    [
+      'Backspace over text, clip and list',
+      'delete',
+      (e) => (select(e, 3, 18), e.commands.deleteSelection()),
+    ],
+    [
+      'Backspace over text, clip and into a table cell',
+      'delete',
+      (e) => (select(e, 1, 29), e.commands.deleteSelection()),
+    ],
+    ['the remove button', 'delete', (e) => e.commands.deleteRange({ from: 7, to: 8 })],
+  ]
+  it.each(removals)('%s: %s', (_name, expected, remove, eventType) => {
+    const doc = new Y.Doc()
+    const editor = new Editor({
+      extensions: [
+        ...buildSharedExtensions(),
+        Collaboration.configure({ document: doc, field: 'default' }),
+      ],
+    })
+    editor.commands.setContent(
+      '<p>Hello</p><video src="x" data-media-id="v"></video><p>end</p><ul><li><p>item</p></li></ul>' +
+        '<table><tr><td><p>cell</p></td></tr></table>',
+    )
+    editor.view.dispatch(editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, 7)))
+    const results: MediaRemoval[] = []
+    editor.on('update', ({ transaction }) => {
+      if (transaction.docChanged) results.push(mediaRemovalOf(transaction, eventType))
+    })
+    remove(editor)
+    expect(editor.getHTML()).not.toContain('data-media-id')
+    expect(results).toEqual([expected])
+    editor.commands.undo()
+    editor.commands.redo()
+    expect(results.slice(1)).toEqual(['repeat', 'repeat'])
+
+    const other = new Y.Doc()
+    Y.applyUpdate(other, Y.encodeStateAsUpdate(doc))
+    other.getXmlFragment('default').delete(0, 1)
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(other))
+    expect(results[3]).toBe('keep')
+    editor.destroy()
+  })
 })

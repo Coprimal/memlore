@@ -3,7 +3,8 @@ import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 import { cn } from '../../lib/cn'
 import { SlideOverPanelContext } from './useSlideOverPanel'
-import { isTabKey } from '../../lib/modalKeys'
+import { closeOnEscape, focusableIn } from '../../lib/overlayFocus'
+import { useOverlayFocus } from '../../hooks/useOverlayFocus'
 import { useOverlayHostBox } from '../../lib/overlayHost'
 
 interface Props {
@@ -51,49 +52,22 @@ export function SlideOverPanel({
   children,
 }: Props) {
   const panelRef = useRef<HTMLElement>(null)
-  // Keep the latest onClose without re-running the focus effect on every render.
+  // Keep the latest onClose without re-running the effect on every render.
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
 
   useEffect(() => {
     if (!open) return
-    const panel = panelRef.current
-    if (!panel) return
-    const trigger = triggerRef?.current
-
-    const focusableSelector =
-      'a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'
-    const getFocusable = () => Array.from(panel.querySelectorAll<HTMLElement>(focusableSelector))
-
-    // Move focus into the panel on open
-    getFocusable()[0]?.focus({ preventScroll: true })
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onCloseRef.current()
-        return
-      }
-      if (!isTabKey(e)) return
-      const focusable = getFocusable()
-      if (focusable.length === 0) return
-      const first = focusable[0]
-      const last = focusable[focusable.length - 1]
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault()
-        last.focus({ preventScroll: true })
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault()
-        first.focus({ preventScroll: true })
-      }
-    }
+    const onKeyDown = (e: KeyboardEvent) => closeOnEscape(e, onCloseRef.current)
     document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [open])
 
-    return () => {
-      document.removeEventListener('keydown', onKeyDown)
-      // Restore focus to the trigger that opened the panel
-      trigger?.focus({ preventScroll: true })
-    }
-  }, [open, triggerRef])
+  useOverlayFocus(panelRef, {
+    open,
+    initialFocus: (panel) => focusableIn(panel)[0],
+    returnTo: triggerRef,
+  })
 
   // Pin a body-level fixed layer to the main-body card so titlebar / sidebar /
   // footer stay visible. Wrapper stays z-40 so in-panel Select/ComboBox
