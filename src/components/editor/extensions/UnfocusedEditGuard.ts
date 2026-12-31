@@ -60,6 +60,19 @@ export const UnfocusedEditGuard = Extension.create({
   name: 'unfocusedEditGuard',
 
   addProseMirrorPlugins() {
-    return [new Plugin({ props: { handleDOMEvents: { beforeinput: guardUnfocusedEdit } } })]
+    return [
+      new Plugin({
+        props: {
+          handleDOMEvents: {
+            beforeinput: guardUnfocusedEdit,
+            // ProseMirror pastes without the focus, but then never got the key for undo.
+            paste: (view) => {
+              focusInPlace(view)
+              return false
+            },
+          },
+        },
+      }),
+    ]
   },
 })

@@ -83,4 +83,17 @@ describe('UnfocusedEditGuard', () => {
     expect(editor.getText()).toContain(text)
     expect(view.posAtDOM(page.anchorNode!, page.anchorOffset)).toBe(view.state.selection.anchor)
   })
+
+  // Ctrl+Z after it did nothing: without the focus ProseMirror never got the key.
+  it('gives the entry the focus at a paste', () => {
+    setUp()
+    editor.commands.setTextSelection(IN_WORD)
+    const clipboardData = { getData: (type: string) => (type === 'text/plain' ? 'xy' : '') }
+    const paste = Object.assign(new Event('paste', { bubbles: true, cancelable: true }), {
+      clipboardData,
+    })
+    editor.view.dom.dispatchEvent(paste)
+    expect(editor.getText()).toContain('Woxyrld')
+    expect(document.activeElement).toBe(editor.view.dom)
+  })
 })
