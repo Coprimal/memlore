@@ -2,6 +2,8 @@ import { useEffect, useState, useCallback } from 'react'
 import { useJournalStore } from '../stores/journalStore'
 import { useInvisibleLockStore } from '../stores/invisibleLockStore'
 import { useUiStore, type EntryListViewKey } from '../stores/uiStore'
+import { emitStreakRefresh } from './useStreaks'
+import { emitMediaChanged } from '../lib/mediaEvents'
 import {
   listJournals,
   createJournal as tauriCreateJournal,
@@ -21,11 +23,12 @@ export function emitJournalsChanged() {
   window.dispatchEvent(new CustomEvent(JOURNALS_CHANGED_EVENT))
 }
 
-/** Refresh the journal list after an import. The archive may bring its own
- * journals, and the backend may then remove the empty one a new vault starts
- * with: whatever still points at a journal that is gone falls back, as after
- * `deleteJournal`. */
-export async function refreshJournalsAfterImport(): Promise<void> {
+/** Refresh everything an import changes: journals, entries, media, the streak.
+ * The entry lists are cached, so one opened before the import would keep its
+ * old result. The archive may bring its own journals, and the backend may then
+ * remove the empty one a new vault starts with: whatever still points at a
+ * journal that is gone falls back, as after `deleteJournal`. */
+export async function refreshAfterImport(): Promise<void> {
   try {
     const journals = await listJournals(useInvisibleLockStore.getState().activeVaultId)
     const isGone = (id: string | null) => id !== null && !journals.some((j) => j.id === id)
@@ -40,7 +43,11 @@ export async function refreshJournalsAfterImport(): Promise<void> {
     // The import itself went well; the event below makes the lists try again.
     console.warn('[journals] refresh after import failed:', err)
   }
+  await emitStreakRefresh()
   emitJournalsChanged()
+  // By literal, as in `deleteJournal` below.
+  window.dispatchEvent(new CustomEvent(ENTRIES_CHANGED_EVENT))
+  emitMediaChanged()
 }
 
 export function useJournals() {
