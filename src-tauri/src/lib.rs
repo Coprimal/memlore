@@ -1247,6 +1247,7 @@ fn shutdown_before_update(app: &tauri::AppHandle) {
     on_close_requested(app);
     on_exit_requested(app);
     cancel_speech(app);
+    commands::export::stop_for_quit();
 }
 
 #[cfg(test)]

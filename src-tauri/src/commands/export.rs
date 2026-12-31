@@ -272,6 +272,13 @@ pub fn stop_for_quit() {
     }
 }
 
+/// Allows exports again: the installer of an update did not start, so the app
+/// goes on after [`stop_for_quit`].
+#[cfg(windows)]
+pub fn allow_after_failed_quit() {
+    QUITTING.store(false, Ordering::SeqCst);
+}
+
 /// The export's output file. Refuses every write that starts once the app is
 /// locked.
 struct UnlockedFile<'a> {

@@ -361,6 +361,7 @@ pub fn restart_app<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
             // running without one. TODO(later): the background services stay
             // stopped until the user reopens the app, see docs/LATER.md.
             let result = update.install(bytes);
+            crate::commands::export::allow_after_failed_quit();
             for window in app.webview_windows().values() {
                 let _ = window.show();
             }
