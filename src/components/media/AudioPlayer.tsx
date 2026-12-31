@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { cn } from '../../lib/cn'
 import { DEFAULT_ACCENT_HEX } from '../../lib/accentPresets'
 import { osTraits } from '../../lib/platform'
-import { retryMediaLoad } from '../../lib/retryMediaLoad'
+import { reloadInPlace, retryMediaLoad } from '../../lib/retryMediaLoad'
 import { useUiStore } from '../../stores/uiStore'
 
 const SPEEDS = [0.5, 1, 1.5, 2] as const
@@ -33,21 +33,6 @@ function formatTime(seconds: number): string {
   const mm = Math.floor(total / 60)
   const ss = total % 60
   return `${mm}:${ss.toString().padStart(2, '0')}`
-}
-
-/**
- * Load the source of `audio` again, keeping its position and speed.
- *
- * WebKitGTK never starts an element that had already loaded when
- * `createMediaElementSource` took over its sound: play reports success and the
- * time stays at 0:00 until a later pause and play, or a seek. A source loaded
- * after that plays.
- */
-function reloadInPlace(audio: HTMLAudioElement) {
-  const { currentTime, playbackRate } = audio
-  audio.load()
-  audio.playbackRate = playbackRate
-  if (currentTime > 0) audio.currentTime = currentTime
 }
 
 /**
@@ -191,6 +176,10 @@ export function AudioPlayer({ src, alt, variant = 'inline', className }: AudioPl
       source.connect(analyser)
       analyser.connect(ctx.destination)
       analyserRef.current = analyser
+      // WebKitGTK never starts an element that had already loaded when
+      // `createMediaElementSource` took over its sound: play reports success and
+      // the time stays at 0:00 until a later pause and play, or a seek. A source
+      // loaded after that plays.
       if (osTraits.os === 'linux') reloadInPlace(audio)
     } catch {
       // Older engine or unexpected state: drop the bars but keep audio audible.

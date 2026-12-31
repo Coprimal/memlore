@@ -3,6 +3,18 @@ const MAX_RELOADS = 3
 const STUCK_AFTER_MS = 2000
 
 /**
+ * Loads the source of `media` again. `load()` alone pauses it, goes back to the
+ * start and drops the speed.
+ */
+export function reloadInPlace(media: HTMLMediaElement) {
+  const { currentTime, playbackRate, paused } = media
+  media.load()
+  media.playbackRate = playbackRate
+  if (currentTime > 0) media.currentTime = currentTime
+  if (!paused) void media.play().catch(() => {})
+}
+
+/**
  * Loads the source of a media element again when it fails or gets stuck.
  *
  * WebKitGTK now and then cannot load a blob that is fine (about one MP4 of 5 MB
@@ -18,9 +30,7 @@ export function retryMediaLoad(media: HTMLMediaElement, onGiveUp?: () => void): 
 
   const reload = () => {
     reloads += 1
-    const wasPlaying = !media.paused
-    media.load()
-    if (wasPlaying) void media.play().catch(() => {})
+    reloadInPlace(media)
   }
   // Runs at every start of a load, also one that the owner of the element asked for.
   const watch = () => {

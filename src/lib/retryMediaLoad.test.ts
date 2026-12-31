@@ -71,6 +71,28 @@ describe('retryMediaLoad', () => {
     expect(play).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps the speed and the position that a load resets', () => {
+    const { video, load, fail } = fakeVideo()
+    const state = { currentTime: 12, playbackRate: 1.5 }
+    for (const key of ['currentTime', 'playbackRate'] as const) {
+      Object.defineProperty(video, key, {
+        get: () => state[key],
+        set: (value: number) => {
+          state[key] = value
+        },
+      })
+    }
+    load.mockImplementation(() => {
+      state.currentTime = 0
+      state.playbackRate = 1
+    })
+    retryMediaLoad(video)
+
+    fail()
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(state).toEqual({ currentTime: 12, playbackRate: 1.5 })
+  })
+
   it('does not restart a video that breaks while it plays', () => {
     const { video, state, load, fail } = fakeVideo()
     const onGiveUp = vi.fn()
