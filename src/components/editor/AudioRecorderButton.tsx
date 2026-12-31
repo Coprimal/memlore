@@ -10,6 +10,9 @@ import { InlineOrb } from '../common/ThinkingOrb'
 import { AudioPlayer } from '../media/AudioPlayer'
 import { WaveformIndicator } from './WaveformIndicator'
 
+/** What `start_recording` answers while dictation or another take has the microphone. */
+const MICROPHONE_IN_USE = 'Recording already in progress'
+
 interface VoiceMemoModalProps {
   entryId: string
   onSaved: (result: PickMediaResult) => void
@@ -72,7 +75,9 @@ export function VoiceMemoModal({ entryId, onSaved, onClose }: VoiceMemoModalProp
               role="alert"
               className="border-danger-border text-danger-fg bg-danger-bg flex flex-col gap-2 rounded-xl border p-3 text-sm"
             >
-              <span>{error}</span>
+              <span>
+                {error === MICROPHONE_IN_USE ? t('dictation.error.microphone_in_use') : error}
+              </span>
               <Button
                 variant="ghost"
                 size="sm"
