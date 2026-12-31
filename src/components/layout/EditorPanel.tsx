@@ -1230,7 +1230,9 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
     (newTitle: string) => {
       setTitle(newTitle)
       setSaveError(null)
-      setSaveStatus('unsaved')
+      // An unsaved title marks the tab dirty by itself. "unsaved" is the body's
+      // state: only a body save ends it, and a title alone never starts one.
+      setSaveStatus((status) => (status === 'error' ? 'unsaved' : status))
       if (titleSaveTimer.current) clearTimeout(titleSaveTimer.current)
       titleSaveTimer.current = setTimeout(() => {
         titleSaveTimer.current = null
