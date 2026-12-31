@@ -74,7 +74,7 @@
     "voice_memo": "Ghi âm",
     "attach_files_error_title": "Không thể đính kèm tệp",
     "attach_files_error_ok": "OK",
-    "attach_files_error_media": "“{{filename}}” là tệp ảnh, video hoặc âm thanh nên không đính kèm ở đây được. Hãy thêm ảnh và video bằng Chèn ảnh hoặc Chèn video trong menu +, và thu âm bằng Ghi âm.",
+    "attach_files_error_media": "“{{filename}}” là tệp ảnh, video hoặc bản ghi âm WAV nên không đính kèm ở đây được. Hãy thêm ảnh và video bằng Chèn ảnh hoặc Chèn video trong menu +, và thu âm bằng Ghi âm.",
     "attach_files_error_media_web": "“{{filename}}” là ảnh hoặc video — hãy dùng trình chọn ảnh hoặc video.",
     "attach_files_error_too_large": "“{{filename}}” quá lớn (tối đa {{maxSizeMb}} MB).",
     "attach_files_error_batch": "Bạn đã chọn {{count}} tệp. Mỗi lần đính kèm tối đa {{max}} tệp.",
