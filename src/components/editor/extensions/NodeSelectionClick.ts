@@ -1,21 +1,7 @@
 import { Extension } from '@tiptap/core'
-import { NodeSelection, Plugin } from '@tiptap/pm/state'
+import { NodeSelection, Plugin, Selection } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 import { focusInPlace } from '../../../lib/overlayFocus'
-
-/**
- * WebKit takes the selection around a selected video or audio clip for a caret
- * in an empty line right after it. A click on that line then changes nothing and
- * fires no `selectionchange`, so the clip stayed selected and the next typed
- * letter replaced it. Without the old DOM selection the click sets a new one.
- * (ProseMirror works around the same thing, but only for Chrome.)
- */
-export function dropNodeSelectionOnClick(view: EditorView, event: MouseEvent): void {
-  const { selection } = view.state
-  if (event.button !== 0 || event.shiftKey || !(selection instanceof NodeSelection)) return
-  if (view.nodeDOM(selection.from)?.contains(event.target as Node)) return
-  view.dom.ownerDocument.getSelection()?.removeAllRanges()
-}
 
 /**
  * A plain press on the picture or the controls of a video. ProseMirror must not
@@ -27,10 +13,39 @@ export function dropNodeSelectionOnClick(view: EditorView, event: MouseEvent): v
 const isVideoPress = (event: MouseEvent) =>
   event.button === 0 && !event.shiftKey && event.target instanceof HTMLVideoElement
 
-/** Selects the clicked video, as ProseMirror would, once its controls had the click. */
-function selectVideoOnClick(view: EditorView, event: MouseEvent): void {
+/**
+ * WebKit takes the selection around a selected video or audio clip for a caret
+ * in an empty line right after it. A click on that line then changes nothing and
+ * fires no `selectionchange`, so the clip stayed selected and the next typed
+ * letter replaced it. Without the old DOM selection the click sets a new one.
+ * (ProseMirror works around the same thing, but only for Chrome.)
+ *
+ * A press on a video may never become a click on it (its slider released elsewhere).
+ * The editor's own selection then has to leave the other clip as well: that clip no
+ * longer looks selected, and the next insert would replace it.
+ */
+export function dropNodeSelectionOnClick(view: EditorView, event: MouseEvent): void {
+  const { selection } = view.state
+  if (event.button !== 0 || event.shiftKey || !(selection instanceof NodeSelection)) return
+  if (view.nodeDOM(selection.from)?.contains(event.target as Node)) return
+  view.dom.ownerDocument.getSelection()?.removeAllRanges()
+  if (!isVideoPress(event)) return
+  const { tr, doc } = view.state
+  const $end = doc.resolve(selection.to)
+  const text = Selection.findFrom($end, 1, true) ?? Selection.findFrom($end, -1, true)
+  if (text) view.dispatch(tr.setSelection(text))
+}
+
+/**
+ * Selects the clicked video once its controls had the click. Not after a drag of a
+ * slider, which ends in a click as well: the next Backspace would delete the video.
+ * The limit is ProseMirror's own for a click.
+ */
+function selectVideoOnClick(view: EditorView, event: MouseEvent, press: MouseEvent | null): void {
   const block = (event.target as Element).closest('.media-node')
-  if (!isVideoPress(event) || !block) return
+  if (!isVideoPress(event) || !block || !press) return
+  if (Math.abs(event.clientX - press.clientX) > 4) return
+  if (Math.abs(event.clientY - press.clientY) > 4) return
   focusInPlace(view)
   const { tr, doc, selection } = view.state
   const video = NodeSelection.create(doc, view.posAtDOM(block, 0))
@@ -41,6 +56,7 @@ export const NodeSelectionClick = Extension.create({
   name: 'nodeSelectionClick',
 
   addProseMirrorPlugins() {
+    let press: MouseEvent | null = null
     return [
       new Plugin({
         props: {
@@ -50,11 +66,12 @@ export const NodeSelectionClick = Extension.create({
           },
           handleDOMEvents: {
             mousedown: (view, event) => {
+              press = event
               dropNodeSelectionOnClick(view, event)
               return isVideoPress(event)
             },
             click: (view, event) => {
-              selectVideoOnClick(view, event)
+              selectVideoOnClick(view, event, press)
               return false
             },
           },

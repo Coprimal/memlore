@@ -35,26 +35,62 @@ describe('dropNodeSelectionOnClick', () => {
   })
 })
 
-// WebKit: a cancelled `mouseup` leaves the slider of the native controls held, so it
-// follows the mouse and takes every later click.
-it('selects a clicked video and leaves the whole click to its controls', () => {
-  const editor = new Editor({
-    element: document.body,
-    extensions: [...buildSharedExtensions(), NodeSelectionClick],
-    content: '<p>Hello</p><video src="x"></video><p></p>',
+describe('a press on a video', () => {
+  let editor: Editor
+  afterEach(() => {
+    editor.destroy()
+    document.body.innerHTML = ''
   })
-  const { view } = editor
-  // jsdom has no layout.
-  vi.spyOn(view, 'posAtCoords').mockReturnValue({ pos: 7, inside: 7 })
-  const video = view.nodeDOM(7) as HTMLVideoElement
-  video.className = 'media-node' // from the node view, which needs React
-  for (let i = 0; i < 2; i++) {
-    for (const type of ['mousedown', 'mouseup', 'click']) {
-      const event = new MouseEvent(type, { bubbles: true, cancelable: true })
+
+  // <p>Hello</p>(0-7) <img/>(7-8) <video/>(8-9) <p></p>(9-11)
+  const setUp = () => {
+    editor = new Editor({
+      element: document.body,
+      extensions: [...buildSharedExtensions(), NodeSelectionClick],
+      content: '<p>Hello</p><img src="x"><video src="x"></video><p></p>',
+    })
+    // jsdom has no layout.
+    vi.spyOn(editor.view, 'posAtCoords').mockReturnValue({ pos: 8, inside: 8 })
+    const video = editor.view.nodeDOM(8) as HTMLVideoElement
+    video.className = 'media-node' // from the node view, which needs React
+    return (type: string, clientX = 0, clientY = 0) => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY })
       video.dispatchEvent(event)
-      expect(event.defaultPrevented).toBe(false)
+      return event
     }
-    expect(editor.state.selection.toJSON()).toEqual({ type: 'node', anchor: 7 })
   }
-  editor.destroy()
+
+  // WebKit: a cancelled `mouseup` leaves the slider of the native controls held, so it
+  // follows the mouse and takes every later click.
+  it('selects the clicked video and leaves the whole click to its controls', () => {
+    const fire = setUp()
+    for (const type of ['mousedown', 'mouseup', 'click', 'mousedown', 'mouseup', 'click']) {
+      expect(fire(type, 4, 4).defaultPrevented).toBe(false)
+    }
+    expect(editor.state.selection.toJSON()).toEqual({ type: 'node', anchor: 8 })
+  })
+
+  // Backspace after moving the slider deleted the video.
+  it.each([
+    { x: 4, y: 4, selected: true },
+    { x: 5, y: 0, selected: false },
+    { x: 0, y: -5, selected: false },
+  ])('released $x, $y px away: selected $selected', ({ x, y, selected }) => {
+    const fire = setUp()
+    editor.commands.setTextSelection(3)
+    fire('mousedown')
+    fire('mouseup', x, y)
+    fire('click', x, y)
+    expect(editor.state.selection.toJSON()).toEqual(
+      selected ? { type: 'node', anchor: 8 } : { type: 'text', anchor: 3, head: 3 },
+    )
+  })
+
+  // The slider released elsewhere: the photo looked unselected, and the next insert replaced it.
+  it('takes the selection off another photo or video', () => {
+    const fire = setUp()
+    editor.commands.setNodeSelection(7)
+    fire('mousedown')
+    expect(editor.state.selection.toJSON()).toEqual({ type: 'text', anchor: 10, head: 10 })
+  })
 })
