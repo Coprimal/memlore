@@ -370,6 +370,18 @@ sync_src() {
     [ "$got" -eq "$n" ] || { echo "error: unpacked $got files, the Mac sent $n" >&2; exit 1; }
     dotenv="$(find src.new \( -name .env -o -name ".env.*" -o -name "*.env" \))"
     [ -z "$dotenv" ] || { echo "error: a dotenv file is in the copied sources: $dotenv" >&2; exit 1; }
+    # Another worktree may have built here since: its build is newer than the Mac
+    # mtime of a file that differs, and cargo would keep it. So such a file counts
+    # as changed now, and an equal one keeps the later time of the two.
+    if [ -d src ]; then
+      find src.new -type f -printf "%P\0" | while IFS= read -r -d "" f; do
+        if ! cmp -s "src/$f" "src.new/$f"; then
+          touch "src.new/$f"
+        elif [ "src/$f" -nt "src.new/$f" ]; then
+          touch -r "src/$f" "src.new/$f"
+        fi
+      done
+    fi
     # build.rs watches the repo-root dotenv (rerun-if-changed): a missing file
     # would rerun it, and rebuild the app crate, on every run. Empty reads as
     # missing; an old mtime keeps cargo fresh.
