@@ -40,14 +40,16 @@ import {
   detachMustAwaitSave,
   emitEntryDocDetached,
   emitEntryDocSaved,
+  ENTRY_MEDIA_DELETED_EVENT,
+  type EntryMediaDeletedDetail,
 } from '../../lib/inlineMediaDeletionTracker'
-import { insertMediaNodes } from '../../lib/insertMediaNodes'
+import { inlineMediaNodeType, insertMediaNodes } from '../../lib/insertMediaNodes'
 import { bumpSaveGeneration, isLatestSaveGenerationForEntry } from '../../lib/saveGeneration'
 import type { RestoreEntryVersionDetail } from '../../lib/versionEvents'
 import { setPendingRestore, getPendingRestore } from '../../lib/pendingRestore'
 import { registerEditorFlush } from '../../lib/editorFlush'
 import { finishActiveDictation } from '../../lib/dictation'
-import { autosaveDelay } from '../../lib/autosaveDelay'
+import { armTimer, autosaveDelay } from '../../lib/autosaveDelay'
 import { toast } from '../../lib/toast'
 import { consumeTitleFocus } from '../../lib/newEntry'
 import { titleForTemplate } from '../../lib/templateTitle'
@@ -282,7 +284,7 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
   // <FooterBar/> (Chunk D) can render Saving…/Saved/Error without us
   // having to colocate the indicator with the editor. A title rejected as
   // trashed is not "saving" (it can't be saved until restored), so it must
-  // not keep the tab dirty and block the lock.
+  // not keep the tab dirty.
   useEffect(() => {
     const isTitleUnsaved = !trashedLocally && title !== savedTitle
     const dirty = saveStatus === 'saving' || saveStatus === 'unsaved' || isTitleUnsaved
@@ -307,6 +309,9 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
   // flush or clear it.
   const titleSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const titleSavingRef = useRef(false)
+  /** Counts the loads: a title save that lands after the same entry was loaded
+   *  again must not touch the title of the new load. */
+  const titleLoadRef = useRef(0)
   /** Our last title save, so an older refetched copy is not adopted over it. */
   const titleSavedRef = useRef<{ id: string; at: number } | null>(null)
 
@@ -633,14 +638,19 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
       if (saveOwed && !flushed && !contentRejectedRef.current && attachedDoc) {
         triggerAutoSaveRef.current?.(attachedDoc, entryId)
       }
-      // Same for a pending debounced title save.
-      if (titleSaveTimer.current) {
-        clearTimeout(titleSaveTimer.current)
+      // Same for a pending debounced title save, and for a title whose save failed:
+      // this one stores it or says that it is lost. One in flight says so itself.
+      if (
+        titleSaveTimer.current ||
+        (!titleSavingRef.current && titleRef.current !== savedTitleRef.current)
+      ) {
+        if (titleSaveTimer.current) clearTimeout(titleSaveTimer.current)
         titleSaveTimer.current = null
         if (!titleRejectedRef.current) {
           void handleTitleSaveRef.current?.(titleRef.current)
         }
       }
+      titleLoadRef.current += 1
       // Leaving an entry whose write was rejected as trashed (never restored)
       // drops the in-memory edits with the Y.Doc; say so instead of silently.
       if (
@@ -900,8 +910,8 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
     }
   }, [entryId, activeVaultId])
 
-  // Time of the first edit of the current autosave window; null once the timer
-  // fired, and reset by the first edit after a cancel.
+  // Time of the first edit of the current autosave window, which ends when the
+  // timer fires or is cancelled; the next edit then starts a new one.
   const firstUnsavedEditAtRef = useRef<number | null>(null)
 
   // Called by Editor on every content update — schedules debounced auto-save
@@ -967,12 +977,8 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
     setSaveStatus('unsaved')
     hasUnpersistedEditsRef.current = true
     localEditGenRef.current += 1
-    if (autoSaveTimer.current) {
-      clearTimeout(autoSaveTimer.current)
-    } else {
-      // A save or an entry switch cancelled the timer: a new window starts.
-      firstUnsavedEditAtRef.current = null
-    }
+    // The timer fired, or a save or an entry switch cancelled it: a new window starts.
+    if (!autoSaveTimer.current) firstUnsavedEditAtRef.current = null
     const delay = autosaveDelay(
       now,
       firstUnsavedEditAtRef.current,
@@ -980,12 +986,15 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
       AUTO_SAVE_MAX_WAIT_MS,
     )
     firstUnsavedEditAtRef.current ??= now
-    autoSaveTimer.current = setTimeout(() => {
-      firstUnsavedEditAtRef.current = null
-      if (docRef.current && entryIdRef.current) {
-        triggerAutoSave(docRef.current, entryIdRef.current)
-      }
-    }, delay)
+    armTimer(
+      autoSaveTimer,
+      () => {
+        if (docRef.current && entryIdRef.current) {
+          triggerAutoSave(docRef.current, entryIdRef.current)
+        }
+      },
+      delay,
+    )
   }, [triggerAutoSave, versions])
 
   // A dictation keeps the callback it started with, so this one is stable and
@@ -1059,6 +1068,9 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
   const handleTitleSave = useCallback(
     async (newTitle: string): Promise<boolean> => {
       if (!entry) return false
+      const load = titleLoadRef.current
+      const isOpen = () =>
+        mountedRef.current && entry.id === entryIdRef.current && load === titleLoadRef.current
       titleSavingRef.current = true
       try {
         const updated = await updateEntry(entry.id, newTitle, undefined, undefined)
@@ -1066,9 +1078,11 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
         useEntryStore.getState().updateEntry(updated)
         // A save flushed on leave resolves after the panel moved on; don't
         // write the old entry's state into the next one.
-        if (mountedRef.current && entry.id === entryIdRef.current) {
+        if (isOpen()) {
           setEntry(updated)
           setSavedTitle(newTitle)
+          // At once: a lock can close the panel before the next render.
+          savedTitleRef.current = newTitle
           setSaveError(null)
         }
         // In-place patch instead of full invalidate — same reasoning as
@@ -1079,7 +1093,7 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
       } catch (err: unknown) {
         // Trashed elsewhere: stop quietly, same as the content auto-save.
         if (isTrashedEntryError(err)) {
-          if (mountedRef.current && entry.id === entryIdRef.current) {
+          if (isOpen()) {
             setSaveStatus('saved')
             setSaveError(null)
             titleRejectedRef.current = true
@@ -1091,7 +1105,7 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
         }
         // A late title save of the previous entry (or one flushed on unmount)
         // must not put its error on the open one.
-        if (!mountedRef.current || entry.id !== entryIdRef.current) {
+        if (!isOpen()) {
           warnLateSaveLost(entry.id, err, tRef.current('panel.late_save_lost'))
           return false
         }
@@ -1136,8 +1150,9 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
       if (event.key.toLowerCase() !== 's') return
       event.preventDefault()
       // Same guards as the flush on leave: a save rejected as trashed is not retried.
-      if (autoSaveTimer.current) {
-        clearTimeout(autoSaveTimer.current)
+      // "Unpersisted" covers a save that failed after its timer had fired.
+      if (autoSaveTimer.current || hasUnpersistedEditsRef.current) {
+        if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current)
         autoSaveTimer.current = null
         if (docRef.current && entryIdRef.current && !contentRejectedRef.current) {
           triggerAutoSaveRef.current?.(docRef.current, entryIdRef.current)
@@ -1217,7 +1232,9 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
     (newTitle: string) => {
       setTitle(newTitle)
       setSaveError(null)
-      setSaveStatus('unsaved')
+      // An unsaved title marks the tab dirty by itself. "unsaved" is the body's
+      // state: only a body save ends it, and a title alone never starts one.
+      setSaveStatus((status) => (status === 'error' ? 'unsaved' : status))
       if (titleSaveTimer.current) clearTimeout(titleSaveTimer.current)
       titleSaveTimer.current = setTimeout(() => {
         titleSaveTimer.current = null
@@ -1345,7 +1362,9 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
       .then((inlineMedia) => {
         if (cancelled || inlineMedia.length === 0) return
         const docMediaIds = extractMediaIdsFromYDoc(doc)
-        const orphans = inlineMedia.filter((r) => !docMediaIds.has(r.id))
+        const orphans = inlineMedia.filter(
+          (r) => inlineMediaNodeType(r.file_type) !== null && !docMediaIds.has(r.id),
+        )
         if (!cancelled) setOrphanedMedia(orphans)
       })
       .catch(() => {})
@@ -1362,11 +1381,7 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
     insertMediaNodes(
       editor,
       orphanedMedia.map((row) => ({
-        type: row.file_type.startsWith('video/')
-          ? 'video'
-          : row.file_type.startsWith('audio/')
-            ? 'audio'
-            : 'image',
+        type: inlineMediaNodeType(row.file_type) ?? 'image',
         src: convertFileSrc(row.storage_path),
         mediaId: row.id,
       })),
@@ -1582,6 +1597,28 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
       // Best-effort refresh — failure just means the card stays stale
       // until the next entry-list reload.
     }
+  }, [activeVaultId])
+
+  // Removed media is deleted only once its entry is left, so the refresh above
+  // reads the entry that is open now: patch the card of the entry it was in.
+  useEffect(() => {
+    const onMediaDeleted = async (event: Event) => {
+      const { entryId: id } = (event as CustomEvent<EntryMediaDeletedDetail>).detail
+      if (id === entryIdRef.current) return
+      try {
+        const updated = await getEntry(id, activeVaultId)
+        if (!updated) return
+        useEntryStore.getState().updateEntry(updated)
+        emitEntryPatched(id, {
+          cover_media_id: updated.cover_media_id,
+          media_count: updated.media_count,
+        })
+      } catch {
+        // Best-effort, as above.
+      }
+    }
+    window.addEventListener(ENTRY_MEDIA_DELETED_EVENT, onMediaDeleted)
+    return () => window.removeEventListener(ENTRY_MEDIA_DELETED_EVENT, onMediaDeleted)
   }, [activeVaultId])
 
   // Phase 6 v2 R10 — place a generated image. Inline mode inserts a

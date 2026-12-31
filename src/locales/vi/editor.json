@@ -74,7 +74,7 @@
     "voice_memo": "Ghi âm",
     "attach_files_error_title": "Không thể đính kèm tệp",
     "attach_files_error_ok": "OK",
-    "attach_files_error_media": "“{{filename}}” là tệp ảnh, video hoặc âm thanh nên không đính kèm ở đây được. Hãy thêm ảnh và video bằng Chèn ảnh hoặc Chèn video trong menu +, và thu âm bằng Ghi âm.",
+    "attach_files_error_media": "“{{filename}}” là tệp ảnh, video hoặc bản ghi âm WAV nên không đính kèm ở đây được. Hãy thêm ảnh và video bằng Chèn ảnh hoặc Chèn video trong menu +, và thu âm bằng Ghi âm.",
     "attach_files_error_media_web": "“{{filename}}” là ảnh hoặc video — hãy dùng trình chọn ảnh hoặc video.",
     "attach_files_error_too_large": "“{{filename}}” quá lớn (tối đa {{maxSizeMb}} MB).",
     "attach_files_error_batch": "Bạn đã chọn {{count}} tệp. Mỗi lần đính kèm tối đa {{max}} tệp.",
@@ -110,6 +110,11 @@
     "hint": "Hiển thị bằng KaTeX. Nhấn vào công thức có sẵn để chỉnh sửa.",
     "insert": "Chèn",
     "cancel": "Hủy"
+  },
+  "paste": {
+    "failed": "Không dán được ảnh này. Ảnh quá lớn hoặc định dạng không được hỗ trợ.",
+    "lost": "Một ảnh trong nội dung vừa dán đã bị bỏ qua, vì chỉ có địa chỉ của ảnh được sao chép. Hãy sao chép riêng ảnh đó, hoặc thêm ảnh bằng menu +.",
+    "linked": "Ảnh này vẫn nằm trên web: cần có mạng để hiển thị và không được lưu trong nhật ký của bạn."
   },
   "image_mode": {
     "inline": "Nội tuyến",
@@ -528,6 +533,10 @@
     "heic_no_preview": "Không xem trước được ảnh HEIC này",
     "heic_open": "Mở bằng trình xem ảnh",
     "heic_open_failed": "Không mở được ảnh này",
+    "video_unplayable": "Không phát được video này ở đây",
+    "video_unplayable_hint": "Video vẫn được giữ nguyên. Bản .deb của Memlore dùng codec của hệ thống và phát được nhiều định dạng hơn bản AppImage.",
+    "video_unplayable_hint_system": "Video vẫn được giữ nguyên. Có thể tệp bị hỏng, hoặc hệ thống này không có codec cho nó.",
+    "video_try_again": "Thử lại",
     "not_found": "Không tìm thấy phương tiện"
   },
   "metadata_suggestion": {

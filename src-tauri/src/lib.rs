@@ -904,9 +904,10 @@ pub fn run() {
             commands::seed_demo::seed_demo_status,
             // Window chrome
             commands::window_chrome::set_titlebar_row_height,
-            // Linux: in place of two Tauri plugins
+            // Linux: in place of two Tauri plugins, and of the page's paste data
             commands::linux_desktop::show_linux_notification,
             commands::linux_desktop::enable_linux_autostart,
+            commands::linux_desktop::save_clipboard_pictures,
             // Location Aliases
             commands::location::create_location_alias,
             commands::location::list_location_aliases,
@@ -1146,6 +1147,7 @@ pub fn run() {
                 }
                 cancel_speech(app);
                 video_backend::stop_for_quit();
+                commands::export::stop_for_quit();
                 // `AppHandle::exit` ends the loop with the windows still open.
                 commands::linux_desktop::kill_web_process_for_quit(app);
             }

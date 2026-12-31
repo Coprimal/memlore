@@ -129,9 +129,7 @@ export function FooterBar() {
   const lockTooltip =
     lockBlockedReason === 'no-password'
       ? t('sidebar.lock_app_disabled')
-      : lockBlockedReason === 'saving'
-        ? t('sidebar.lock_app_saving')
-        : t('sidebar.lock_app_with_shortcut', { shortcut: formatShortcut('mod+shift+L') })
+      : t('sidebar.lock_app_with_shortcut', { shortcut: formatShortcut('mod+shift+L') })
 
   const SidebarToggleIcon = sidebarRight
     ? sidebarCollapsed

@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowDown, Cloud, ImageIcon, ImageOff, Loader2, Music } from 'lucide-react'
+import { ArrowDown, Cloud, ImageIcon, ImageOff, Loader2, Music, VideoOff } from 'lucide-react'
 import { getMediaStatus, resolveMedia } from '../../lib/tauri'
 import { AudioPlayer } from './AudioPlayer'
 import { Button } from '../common/Button'
+import { useIsAppImage } from '../../hooks/useIsAppImage'
 import { useOpenMediaExternally } from '../../hooks/useOpenMediaExternally'
 import { cn } from '../../lib/cn'
 import { formatBytes } from '../../lib/numbers'
 import { osTraits } from '../../lib/platform'
+import { watchVideoLoad } from '../../lib/linuxMediaLoad'
 import {
   clearEnsureFailureFor,
   ensureMediaCached,
@@ -129,13 +131,6 @@ const GENERATED_NAME = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.\w+$/i
 const SPINNER_AFTER_MS = 150
 
 /**
- * WebKitGTK never loads some MP4 files with `preload="metadata"` (the element
- * stays at `readyState` 0 and play does nothing); they load with "auto". The
- * source is a local blob, so "auto" downloads nothing more.
- */
-const VIDEO_PRELOAD = osTraits.os === 'linux' ? 'auto' : 'metadata'
-
-/**
  * What the loading skeleton holds. Linux adds a spinner when loading takes a
  * while: decoding a HEIC photo can last seconds.
  */
@@ -189,6 +184,21 @@ function OpenInViewer({ mediaId }: { mediaId: string }) {
   )
 }
 
+/** What to do about a video that cannot play: the two Linux packages differ in codecs. */
+function UnplayableVideoHint() {
+  const { t } = useTranslation('editor')
+  const isAppImage = useIsAppImage()
+  return (
+    <span className="text-xs">
+      {t(
+        isAppImage
+          ? 'media_attachment.video_unplayable_hint'
+          : 'media_attachment.video_unplayable_hint_system',
+      )}
+    </span>
+  )
+}
+
 /**
  * Renders a media attachment by resolving its `mediaId` to a blob URL.
  *
@@ -203,6 +213,8 @@ function OpenInViewer({ mediaId }: { mediaId: string }) {
  * - **Cloud-only** — shows a "Tap to download" placeholder; click downloads.
  * - **Error** — shows an error placeholder with `role="alert"`.
  * - **No HEIC preview** (Linux, Windows) — a card in the shape of the photo, with its name.
+ * - **Unplayable video** (Linux) — a card that says so and can try again;
+ *   WebKitGTK shows a black box.
  */
 export function MediaAttachment({
   mediaId,
@@ -230,6 +242,34 @@ export function MediaAttachment({
   const [fullSrc, setFullSrc] = useState<string | null>(initial.current.fullSrc)
   const [error, setError] = useState<Error | null>(null)
   const [downloading, setDownloading] = useState(false)
+  /** Linux: the video that the system has no decoder for, or could not decode. */
+  const [unplayableSrc, setUnplayableSrc] = useState<string | null>(null)
+
+  /** The loading skeleton. */
+  const boxRef = useRef<HTMLDivElement>(null)
+
+  const videoRef = useCallback(
+    (video: HTMLVideoElement | null) => {
+      if (!video || osTraits.os !== 'linux') return
+      // A tapped download shows the full file also where the thumbnail is asked for.
+      const blob = [useThumbnail, false]
+        .map((thumbnail) => peekCachedMedia(mediaId, thumbnail))
+        .find((entry) => entry?.blobUrl === fullSrc)?.blob
+      return watchVideoLoad(video, blob, () => setUnplayableSrc(fullSrc))
+    },
+    [mediaId, useThumbnail, fullSrc],
+  )
+
+  const retryVideo = async () => {
+    try {
+      // The cache may have dropped the blob since.
+      const entry = await resolveCachedMedia(mediaId, useThumbnail)
+      if (entry) setFullSrc(entry.blobUrl)
+      setUnplayableSrc(null)
+    } catch (err) {
+      setError(err instanceof Error ? err : new Error(String(err)))
+    }
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -241,6 +281,32 @@ export function MediaAttachment({
     // Reset state for a fresh resolve when the mediaId changes between
     // renders (e.g. the gallery row recycles a cell with a new id).
     setError(null)
+
+    let observer: IntersectionObserver | undefined
+    let inView: Promise<void> | undefined
+    const waitForView = () =>
+      new Promise<void>((resolve) => {
+        if (!boxRef.current) return resolve()
+        observer = new IntersectionObserver((entries) => {
+          if (!entries.some((entry) => entry.isIntersecting)) return
+          observer?.disconnect()
+          resolve()
+        })
+        observer.observe(boxRef.current)
+      })
+    // WebKitGTK keeps a player with its buffers for every video of the entry, so
+    // there a video is read once its place scrolls into view.
+    const resolveInView = async () => {
+      if (osTraits.os === 'linux' && !useThumbnail) {
+        const s = await getMediaStatus(mediaId)
+        if (!cancelled && s.cachedLocally && s.fileType.startsWith('video/')) {
+          setStatus(s)
+          inView ??= waitForView()
+          await inView
+        }
+      }
+      return cancelled ? null : resolveCachedMedia(mediaId, useThumbnail)
+    }
 
     const apply = (entry: CachedMedia | null) => {
       if (cancelled) return
@@ -269,7 +335,7 @@ export function MediaAttachment({
       }
     }
 
-    resolveCachedMedia(mediaId, useThumbnail)
+    resolveInView()
       .then(apply)
       .catch((err) => {
         if (!cancelled) setError(err instanceof Error ? err : new Error(String(err)))
@@ -293,7 +359,7 @@ export function MediaAttachment({
       // Cache still cold — re-attempt the resolve. resolveCachedMedia
       // dedupes via its `pending` map so this is safe to call from
       // multiple components for the same mediaId at once.
-      resolveCachedMedia(mediaId, useThumbnail)
+      resolveInView()
         .then(apply)
         .catch((err) => {
           if (!cancelled) setError(err instanceof Error ? err : new Error(String(err)))
@@ -303,6 +369,7 @@ export function MediaAttachment({
 
     return () => {
       cancelled = true
+      observer?.disconnect()
       window.removeEventListener('memlore:media-cached', onMediaCached)
     }
     // We deliberately do NOT revoke blob URLs on unmount — they live in
@@ -458,7 +525,12 @@ export function MediaAttachment({
 
   if (!status) {
     return (
-      <div role="status" aria-label={t('media_attachment.loading')} className={skeletonClass}>
+      <div
+        ref={boxRef}
+        role="status"
+        aria-label={t('media_attachment.loading')}
+        className={skeletonClass}
+      >
         <SkeletonContent icon={skeletonIcon} iconSize={skeletonIconSize} />
       </div>
     )
@@ -479,10 +551,46 @@ export function MediaAttachment({
     if (isAudio) {
       return <AudioPlayer src={fullSrc} alt={alt || undefined} className={className} />
     }
+    if (isVideo && unplayableSrc === fullSrc) {
+      const message = t('media_attachment.video_unplayable')
+      const isCompact = placeholderVariant === 'compact'
+      return (
+        <div
+          role={previewOnly ? 'img' : 'group'}
+          aria-label={message}
+          // Without a ratio, the full view would make the card as narrow as its text.
+          style={{ aspectRatio: placeholderVariant === 'fill' ? '4 / 3' : undefined }}
+          className={cn(
+            'flex max-w-full flex-col items-center justify-center gap-1 rounded-xl',
+            'border-border-default bg-panel-2 text-fg-secondary border text-center',
+            placeholderVariant === 'fill' ? 'h-full min-h-50 w-full min-w-50' : 'w-148',
+            placeholderVariant === 'inline' && 'min-h-40',
+            !isCompact && 'p-3',
+            // A thumbnail cell can be smaller than the minimum size.
+            previewOnly && 'min-h-0 min-w-0 overflow-hidden',
+            className,
+          )}
+        >
+          <VideoOff className={cn('shrink-0', isCompact ? 'size-6' : 'size-8')} />
+          {!isCompact && <span className="text-fg text-sm font-medium">{message}</span>}
+          {!previewOnly && <UnplayableVideoHint />}
+          {!previewOnly && !isCompact && (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="mt-1"
+              onClick={() => void retryVideo()}
+            >
+              {t('media_attachment.video_try_again')}
+            </Button>
+          )}
+        </div>
+      )
+    }
     if (isVideo) {
       // Video: <video> mounts at full opacity with a `bg-panel-2` fill,
-      // and the first frame paints on top once the preload (`VIDEO_PRELOAD`)
-      // is ready. `style={skeletonStyle}` reserves the aspect-correct box
+      // and the first frame paints on top once `preload="metadata"` is
+      // ready. `style={skeletonStyle}` reserves the aspect-correct box
       // up front (only when dims are known). No opacity transition: it
       // would zero the bg-color too and re-introduce the blank-gap bug
       // we are fixing — instead the placeholder is visible during
@@ -515,7 +623,7 @@ export function MediaAttachment({
         //      mediaCache.ts). Render `<img>` so the JPEG actually decodes.
         //   2. No thumbnail available → `fullSrc` points to the full video
         //      bytes blob (MIME `video/mp4`). Render `<video>` and let the
-        //      browser fetch frame 0 (`VIDEO_PRELOAD`).
+        //      browser fetch frame 0 via `preload="metadata"`.
         const hasJpegPoster = useThumbnail && !!status.thumbnailPath
         if (hasJpegPoster) {
           return (
@@ -529,10 +637,11 @@ export function MediaAttachment({
         }
         return (
           <video
+            ref={videoRef}
             src={fullSrc}
             muted
             playsInline
-            preload={VIDEO_PRELOAD}
+            preload="metadata"
             aria-label={alt || 'Video preview'}
             style={skeletonStyle}
             className={cn('pointer-events-none', sharedVideoClass)}
@@ -542,10 +651,17 @@ export function MediaAttachment({
       return (
         <div className="relative inline-block max-w-full">
           <video
+            ref={videoRef}
             src={fullSrc}
             controls
-            autoPlay={videoAutoPlay}
-            preload={VIDEO_PRELOAD}
+            autoPlay={videoAutoPlay && osTraits.os !== 'linux'}
+            // Not the attribute on Linux: see `linuxMediaLoad.ts`.
+            onLoadedMetadata={
+              videoAutoPlay && osTraits.os === 'linux'
+                ? (e) => void e.currentTarget.play().catch(() => {})
+                : undefined
+            }
+            preload="metadata"
             aria-label={alt || undefined}
             style={skeletonStyle}
             className={sharedVideoClass}
@@ -599,6 +715,7 @@ export function MediaAttachment({
     const showIcon = skeletonIcon && !isVideo && !isAudio
     return (
       <div
+        ref={boxRef}
         role="status"
         aria-label={t('media_attachment.loading')}
         style={skeletonStyle}

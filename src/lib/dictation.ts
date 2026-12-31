@@ -204,9 +204,13 @@ function dispatchKeepingCaret({ view }: Editor, tr: Transaction): void {
   // A new caret in an editable element would also take the focus.
   const { contentEditable } = view.dom
   view.dom.contentEditable = 'false'
+  // Behind a dialog the editor is inert, and WebKit keeps no working caret in that.
+  const inert = view.dom.hasAttribute('inert')
+  view.dom.removeAttribute('inert')
   try {
     domSelection.setBaseAndExtent(anchor.node, anchor.offset, head.node, head.offset)
   } finally {
+    view.dom.toggleAttribute('inert', inert)
     view.dom.contentEditable = contentEditable
   }
 }

@@ -28,7 +28,9 @@
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::time::{Duration, Instant};
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde::{Deserialize, Serialize};
@@ -163,6 +165,29 @@ pub struct ExportedMedia {
     pub mime_type: String,
     pub size_bytes: Option<i64>,
     pub sha256: Option<String>,
+    // Not in archives of v0.3.0 and older; those builds ignore them.
+    pub insertion_mode: Option<String>,
+    pub sort_order: Option<i64>,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub duration_seconds: Option<f64>,
+}
+
+impl ExportedMedia {
+    fn new(m: &db::Media, sha256: Option<String>) -> Self {
+        Self {
+            id: m.id.clone(),
+            file_name: m.file_name.clone(),
+            mime_type: m.file_type.clone(),
+            size_bytes: m.file_size,
+            sha256,
+            insertion_mode: Some(m.insertion_mode.clone()),
+            sort_order: Some(m.sort_order),
+            width: m.width,
+            height: m.height,
+            duration_seconds: m.duration_seconds,
+        }
+    }
 }
 
 // ─── Core export logic ────────────────────────────────────────────────────────
@@ -209,19 +234,73 @@ pub fn export_data_inner(
         p
     };
 
-    let result = export_data_to_path(app, state, key_state, &tmp_path, format, scope);
-
-    match result {
-        Ok(summary) => {
-            std::fs::rename(&tmp_path, &dest_path)
-                .map_err(|e| format!("Failed to finalize export file: {e}"))?;
+    let result =
+        export_data_to_path(app, state, key_state, &tmp_path, format, scope).and_then(|summary| {
+            // Under the key, so that no archive can appear after a lock.
+            key_state.with_key(|_key| {
+                std::fs::rename(&tmp_path, &dest_path)
+                    .map_err(|e| format!("Failed to finalize export file: {e}"))
+            })?;
             Ok(summary)
-        }
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp_path);
-            Err(e)
-        }
+        });
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
     }
+    result
+}
+
+/// Held by the running export. Two exports on one day share the `.tmp` file.
+static RUNNING: Mutex<()> = Mutex::new(());
+/// Set once the app quits; stops a running export like a lock does.
+static QUITTING: AtomicBool = AtomicBool::new(false);
+
+fn begin_export() -> Result<MutexGuard<'static, ()>, String> {
+    match RUNNING.try_lock() {
+        Ok(guard) => Ok(guard),
+        Err(TryLockError::Poisoned(poisoned)) => Ok(poisoned.into_inner()),
+        Err(TryLockError::WouldBlock) => Err("An export is already running".to_string()),
+    }
+}
+
+/// Stops a running export and waits, 2 seconds at most, until it has removed
+/// its unfinished file: that is plain text. A Markdown export is only waited for.
+pub fn stop_for_quit() {
+    QUITTING.store(true, Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while begin_export().is_err() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The export's output file. Refuses every write that starts once the app is
+/// locked.
+struct UnlockedFile<'a> {
+    file: std::fs::File,
+    key_state: &'a EncryptionKeyState,
+}
+
+impl std::io::Write for UnlockedFile<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        ensure_unlocked(self.key_state).map_err(std::io::Error::other)?;
+        self.file.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
+impl std::io::Seek for UnlockedFile<'_> {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        std::io::Seek::seek(&mut self.file, pos)
+    }
+}
+
+fn ensure_unlocked(key_state: &EncryptionKeyState) -> Result<(), String> {
+    if QUITTING.load(Ordering::SeqCst) {
+        return Err("The app is quitting".to_string());
+    }
+    key_state.with_key(|_key| Ok(()))
 }
 
 fn export_data_to_path(
@@ -234,7 +313,10 @@ fn export_data_to_path(
 ) -> Result<ExportSummary, String> {
     // Gate on unlock (key_state keeps the lock/unlock contract even though
     // Phase 3 removed per-field encryption — the key must be loaded to export).
-    key_state.with_key(|_key| {
+    // Neither the key nor the connection is held while media is read and the
+    // archive is written: the UI thread waits for both, also to lock the app.
+    ensure_unlocked(key_state)?;
+    {
         let conn = state.lock()?;
 
         if let Some(app) = app {
@@ -269,6 +351,46 @@ fn export_data_to_path(
         let tag_count = all_tags.len() as u64;
         let entry_count = raw_entries.len() as u64;
 
+        // The rest of what the JSON format reads, under the same lock so that
+        // the archive is one consistent state.
+        let mut entry_rows = Vec::new();
+        let mut full_snapshot = None;
+        // Media files that exist now. One that is gone later was deleted or
+        // replaced (video compression) meanwhile: the export fails then, a
+        // backup must not leave it out silently.
+        let mut on_disk = std::collections::HashSet::new();
+        let mut note_on_disk = |path: &str| {
+            if std::path::Path::new(path).exists() {
+                on_disk.insert(path.to_string());
+            }
+        };
+        if format == ExportFormat::MemloreJson {
+            for entry in &raw_entries {
+                // The Yjs document blob (plaintext bytes).
+                let yjs_raw = db::get_entry_content(&conn, &entry.id)
+                    .map_err(|e| format!("get_entry_content {}: {e}", entry.id))?;
+                let entry_tags = db::get_tags_for_entry(&conn, &entry.id)
+                    .map_err(|e| format!("get_tags_for_entry {}: {e}", entry.id))?;
+                let media_rows = db::get_media_for_entry(&conn, &entry.id)
+                    .map_err(|e| format!("get_media_for_entry {}: {e}", entry.id))?;
+                media_rows
+                    .iter()
+                    .for_each(|m| note_on_disk(&m.storage_path));
+                entry_rows.push((yjs_raw, entry_tags, media_rows));
+            }
+            if matches!(scope, ExportScope::All) {
+                let snapshot =
+                    db::export_full_snapshot(&conn).map_err(|e| format!("snapshot export: {e}"))?;
+                let snapshot_media =
+                    db::list_backup_media_files(&conn).map_err(|e| format!("list media: {e}"))?;
+                snapshot_media
+                    .iter()
+                    .for_each(|m| note_on_disk(&m.storage_path));
+                full_snapshot = Some((snapshot, snapshot_media));
+            }
+        }
+        drop(conn);
+
         if let Some(app) = app {
             emit_progress(app, 15, "writing");
         }
@@ -277,7 +399,7 @@ fn export_data_to_path(
 
         let file = std::fs::File::create(dest_path)
             .map_err(|e| format!("Failed to create export file: {e}"))?;
-        let mut zip = ZipWriter::new(file);
+        let mut zip = ZipWriter::new(UnlockedFile { file, key_state });
 
         let opts =
             SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
@@ -330,8 +452,6 @@ fn export_data_to_path(
 
         // ── JSON format (MemloreJson) ───────────────────────────────────────
 
-        let include_full_snapshot = matches!(scope, ExportScope::All);
-
         // journals.json
         let journals_json =
             serde_json::to_vec(&journals).map_err(|e| format!("journals serialize: {e}"))?;
@@ -362,7 +482,11 @@ fn export_data_to_path(
         let mut media_zip_paths: std::collections::HashSet<String> =
             std::collections::HashSet::new();
 
-        for (idx, entry) in raw_entries.iter().enumerate() {
+        for (idx, (entry, (yjs_raw, entry_tags, media_rows))) in
+            raw_entries.iter().zip(entry_rows).enumerate()
+        {
+            ensure_unlocked(key_state)?;
+
             // Phase 3: all fields are plaintext — no decryption needed.
             let title = entry.title.clone();
             let preview_text = entry.preview_text.clone();
@@ -370,23 +494,14 @@ fn export_data_to_path(
             let location_address = entry.location_address.clone();
             let weather_summary = entry.weather_summary.clone();
 
-            // Fetch the Yjs document blob (plaintext bytes).
-            let yjs_raw = db::get_entry_content(&conn, &entry.id)
-                .map_err(|e| format!("get_entry_content {}: {e}", entry.id))?;
             let yjs_doc_b64 = yjs_raw.map(|bytes| B64.encode(&bytes));
 
-            // Fetch tags for this entry.
-            let entry_tags = db::get_tags_for_entry(&conn, &entry.id)
-                .map_err(|e| format!("get_tags_for_entry {}: {e}", entry.id))?;
             let tag_names: Vec<String> = entry_tags.into_iter().map(|t| t.name).collect();
-
-            // Fetch media for this entry.
-            let media_rows = db::get_media_for_entry(&conn, &entry.id)
-                .map_err(|e| format!("get_media_for_entry {}: {e}", entry.id))?;
 
             let mut exported_media: Vec<ExportedMedia> = Vec::new();
 
             for m in &media_rows {
+                ensure_unlocked(key_state)?;
                 total_media_count += 1;
 
                 let ext = std::path::Path::new(&m.file_name)
@@ -400,13 +515,7 @@ fn export_data_to_path(
                 if !is_safe_zip_component(&m.id) || !is_safe_zip_component(&ext) {
                     log::warn!("export: skipping media {} — unsafe id or extension", m.id);
                     media_skipped += 1;
-                    exported_media.push(ExportedMedia {
-                        id: m.id.clone(),
-                        file_name: m.file_name.clone(),
-                        mime_type: m.file_type.clone(),
-                        size_bytes: m.file_size,
-                        sha256: None,
-                    });
+                    exported_media.push(ExportedMedia::new(m, None));
                     continue;
                 }
 
@@ -415,6 +524,12 @@ fn export_data_to_path(
                 // Read the file once to compute sha256 for the entry metadata.
                 let file_bytes = match std::fs::read(&m.storage_path) {
                     Ok(b) => b,
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::NotFound
+                            && on_disk.contains(&m.storage_path) =>
+                    {
+                        return Err(format!("Failed to read media {}: {e}", m.storage_path));
+                    }
                     Err(e) => {
                         log::warn!(
                             "export: skipping missing media {} at {}: {e}",
@@ -422,13 +537,7 @@ fn export_data_to_path(
                             m.storage_path
                         );
                         media_skipped += 1;
-                        exported_media.push(ExportedMedia {
-                            id: m.id.clone(),
-                            file_name: m.file_name.clone(),
-                            mime_type: m.file_type.clone(),
-                            size_bytes: m.file_size,
-                            sha256: None,
-                        });
+                        exported_media.push(ExportedMedia::new(m, None));
                         continue;
                     }
                 };
@@ -437,13 +546,7 @@ fn export_data_to_path(
                 hasher.update(&file_bytes);
                 let sha256 = hex::encode(hasher.finalize());
 
-                exported_media.push(ExportedMedia {
-                    id: m.id.clone(),
-                    file_name: m.file_name.clone(),
-                    mime_type: m.file_type.clone(),
-                    size_bytes: m.file_size,
-                    sha256: Some(sha256),
-                });
+                exported_media.push(ExportedMedia::new(m, Some(sha256)));
 
                 // Store only the paths — bytes are re-read during the zip-copy
                 // pass to avoid holding all media in RAM simultaneously.
@@ -485,9 +588,7 @@ fn export_data_to_path(
             }
         }
 
-        if include_full_snapshot {
-            let snapshot =
-                db::export_full_snapshot(&conn).map_err(|e| format!("snapshot export: {e}"))?;
+        if let Some((snapshot, snapshot_media)) = full_snapshot {
             let snapshot_json = serde_json::to_vec(&snapshot)
                 .map_err(|e| format!("full_snapshot serialize: {e}"))?;
             zip.start_file("full_snapshot.json", opts)
@@ -495,8 +596,6 @@ fn export_data_to_path(
             zip.write_all(&snapshot_json)
                 .map_err(|e| format!("zip write full_snapshot.json: {e}"))?;
 
-            let snapshot_media =
-                db::list_backup_media_files(&conn).map_err(|e| format!("list media: {e}"))?;
             for m in snapshot_media {
                 let ext = std::path::Path::new(&m.file_name)
                     .extension()
@@ -511,7 +610,10 @@ fn export_data_to_path(
                     media_skipped += 1;
                     continue;
                 }
-                if std::fs::metadata(&m.storage_path).is_err() {
+                if let Err(e) = std::fs::metadata(&m.storage_path) {
+                    if on_disk.contains(&m.storage_path) {
+                        return Err(format!("Failed to read media {}: {e}", m.storage_path));
+                    }
                     log::warn!(
                         "export: skipping snapshot media {} at {} — file missing",
                         m.id,
@@ -529,6 +631,7 @@ fn export_data_to_path(
 
         // ── media files ─────────────────────────────────────────────────────
         for (storage_path, zip_path) in &media_to_copy {
+            ensure_unlocked(key_state)?;
             let file_bytes = std::fs::read(storage_path)
                 .map_err(|e| format!("Failed to read media {storage_path}: {e}"))?;
             zip.start_file(zip_path.as_str(), opts)
@@ -572,7 +675,7 @@ fn export_data_to_path(
             media_count: total_media_count,
             media_skipped,
         })
-    })
+    }
 }
 
 // ─── Tauri commands ───────────────────────────────────────────────────────────
@@ -596,8 +699,9 @@ fn last_export_path(last: &LastExportPath) -> Result<PathBuf, String> {
 /// - `scope`: `{"kind":"all"}`, `{"kind":"journal","journal_id":"…"}`,
 ///   `{"kind":"date_range","start":…,"end":…}`.
 ///
-/// Returns an error if the encryption key is not set (app is locked).
-#[tauri::command]
+/// Returns an error if the encryption key is not set (app is locked), also when
+/// the app is locked while the export runs; no file is left behind then.
+#[tauri::command(async)]
 pub fn export_data(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -607,6 +711,7 @@ pub fn export_data(
     format: Option<ExportFormat>,
     scope: Option<ExportScope>,
 ) -> Result<ExportSummary, String> {
+    let _running = begin_export()?;
     let dest_path = PathBuf::from(&dest);
     let summary = export_data_after_catchup_guard(
         Some(&app),
@@ -745,6 +850,7 @@ pub fn write_markdown_zip(
     dest: String,
     entries: Vec<(String, String)>,
 ) -> Result<u64, String> {
+    let _running = begin_export()?;
     let dest_path = PathBuf::from(&dest);
     let count = write_markdown_zip_unlocked(&key_state, &dest_path, &entries, |percent, phase| {
         emit_progress(&app, percent, phase)
@@ -763,7 +869,7 @@ fn write_markdown_zip_unlocked(
     entries: &[(String, String)],
     progress: impl Fn(u8, &'static str),
 ) -> Result<u64, String> {
-    key_state.with_key(|_key| Ok(()))?;
+    ensure_unlocked(key_state)?;
     let tmp_path = {
         let mut p = dest_path.to_path_buf();
         let mut name = p
@@ -1227,6 +1333,152 @@ mod tests {
             msg.to_lowercase().contains("locked"),
             "error message should mention 'locked', got: {msg}"
         );
+    }
+
+    /// Exports an entry with two media files, runs `meanwhile` (it gets the
+    /// second file) while the export reads the first, a named pipe, and
+    /// returns the export's result and how many files it left.
+    #[cfg(unix)]
+    fn export_interrupted_by(
+        meanwhile: impl FnOnce(&AppState, &std::sync::Arc<EncryptionKeyState>, &std::path::Path),
+    ) -> (Result<super::ExportSummary, String>, usize) {
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        let state = make_state();
+        let ks = std::sync::Arc::new(make_key_state());
+        let jid = journal_id(&state);
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = dir.path().join("first.jpg");
+        let second = dir.path().join("second.jpg");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success());
+        std::fs::write(&second, b"jpeg").unwrap();
+        {
+            let conn = state.lock().unwrap();
+            let entry = crate::db::create_entry(
+                &conn,
+                crate::db::CreateEntryParams {
+                    journal_id: &jid,
+                    title: Some("Secret"),
+                    content_text: Some("body text"),
+                    preview_text: None,
+                    entry_date: 1_700_000_000,
+                },
+            )
+            .unwrap();
+            for (sort_order, path) in [&pipe, &second].into_iter().enumerate() {
+                crate::db::create_media(
+                    &conn,
+                    crate::db::CreateMediaParams {
+                        entry_id: &entry.id,
+                        file_name: path.file_name().unwrap().to_str().unwrap(),
+                        file_type: "image/jpeg",
+                        storage_path: path.to_str().unwrap(),
+                        file_size: None,
+                        sort_order: sort_order as i64,
+                        insertion_mode: "inline",
+                        exif_date: None,
+                        exif_latitude: None,
+                        exif_longitude: None,
+                        width: None,
+                        height: None,
+                    },
+                )
+                .unwrap();
+            }
+        }
+        let out = tempfile::tempdir().unwrap();
+        let dest = out.path().join("export.memlore.zip");
+
+        let result = std::thread::scope(|scope| {
+            let export = scope.spawn(|| {
+                super::export_data_inner(
+                    None,
+                    &state,
+                    &ks,
+                    dest.to_string_lossy().into_owned(),
+                    super::ExportFormat::MemloreJson,
+                    super::ExportScope::All,
+                )
+            });
+            // Without blocking, a pipe opens for writing only while it is read.
+            let writer = loop {
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&pipe)
+                {
+                    Ok(writer) => break Some(writer),
+                    Err(_) if export.is_finished() => break None,
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
+                }
+            };
+            // So that no later read of it can block, whatever fails below.
+            std::fs::remove_file(&pipe).unwrap();
+            meanwhile(&state, &ks, &second);
+            drop(writer);
+            export.join().unwrap()
+        });
+        let left = std::fs::read_dir(out.path()).unwrap().count();
+        (result, left)
+    }
+
+    /// Regression: the export held the key and the connection for its whole
+    /// run, so a lock waited for it with the journal still on screen.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_during_an_export_takes_effect_at_once_and_stops_the_export() {
+        let (result, left) = export_interrupted_by(|state, ks, _| {
+            assert!(
+                state.db_handle().try_lock().is_ok(),
+                "the export must not hold the connection while it reads media"
+            );
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ks = ks.clone();
+            std::thread::spawn(move || tx.send(ks.clear_key()));
+            rx.recv_timeout(std::time::Duration::from_secs(5))
+                .expect("the export must not hold the key while it reads media")
+                .unwrap();
+        });
+
+        let err = result.unwrap_err();
+        assert!(err.contains("app is locked"), "got: {err}");
+        assert_eq!(left, 0, "a stopped export must leave no file");
+    }
+
+    /// The app stays usable during an export: a media file that goes away
+    /// meanwhile must not be left out of the archive silently.
+    #[cfg(unix)]
+    #[test]
+    fn export_fails_when_a_media_file_vanishes_while_it_runs() {
+        let (result, left) =
+            export_interrupted_by(|_, _, second| std::fs::remove_file(second).unwrap());
+
+        let err = result.unwrap_err();
+        assert!(
+            err.contains("Failed to read media") && err.contains("second.jpg"),
+            "got: {err}"
+        );
+        assert_eq!(left, 0);
+    }
+
+    /// One media file can take long to write: the lock counts inside it too.
+    #[test]
+    fn export_file_refuses_writes_once_the_app_is_locked() {
+        use std::io::Write as _;
+
+        let ks = make_key_state();
+        let mut file = super::UnlockedFile {
+            file: tempfile::tempfile().unwrap(),
+            key_state: &ks,
+        };
+        file.write_all(b"before").unwrap();
+        ks.clear_key().unwrap();
+        assert!(file.write_all(b"after").is_err());
+        assert_eq!(file.file.metadata().unwrap().len(), 6);
     }
 
     // ── Test 3: export handles empty journal ─────────────────────────────────

@@ -1203,6 +1203,7 @@ fn acquire_drive_provider_with_pending<R: tauri::Runtime>(
 
     let conn = state.lock()?;
     crate::commands::sync::configured_cloud_provider(&conn)?.ok_or_else(|| {
+        // `src/lib/rotationErrorKey.ts` matches the start of this text.
         "No cloud provider is connected on this device — connect one first, then retry.".to_string()
     })
 }

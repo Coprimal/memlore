@@ -1,8 +1,6 @@
-import { useCallback, useSyncExternalStore } from 'react'
-import { isDictationActive, subscribeDictation } from '../lib/dictation'
+import { useCallback } from 'react'
 import { lockApp } from '../lib/lock'
 import { useSettingsStore } from '../stores/settingsStore'
-import { useTabStore } from '../stores/tabStore'
 
 /**
  * Lightweight hook for the "Lock app" action — no reconcile, no
@@ -15,7 +13,8 @@ import { useTabStore } from '../stores/tabStore'
  * listeners.
  *
  * Returns:
- * - `lock()` — zeroizes the backend key then flips the UI to locked.
+ * - `lock()` — stores unsaved text (bounded wait), zeroizes the backend key,
+ *   then flips the UI to locked.
  *   Keep in sync with `useAuth.lock` — both mirror the policy "user
  *   intent wins": if the backend call fails we still flip the UI,
  *   because the user's explicit intent is "get me to a locked state."
@@ -27,17 +26,10 @@ import { useTabStore } from '../stores/tabStore'
  *   and by the keyboard shortcut to gate the chord). Centralizing the
  *   policy here keeps the footer button and global shortcut in sync.
  */
-export type LockBlockedReason = 'no-password' | 'saving'
+export type LockBlockedReason = 'no-password'
 
 export function useLockAction() {
   const encryptionMode = useSettingsStore((s) => s.encryptionMode)
-  const activeTabDirty = useTabStore((s) => {
-    const tab = s.tabs.find((t) => t.id === s.activeTabId)
-    return tab?.dirty === true
-  })
-
-  const dictating = useSyncExternalStore(subscribeDictation, isDictationActive)
-
   const canLock = encryptionMode === 'password'
 
   // Delegates to lib/lock.ts — same policy as the pure module, but
@@ -46,12 +38,7 @@ export function useLockAction() {
     await lockApp()
   }, [])
 
-  // Each dictated phrase makes the tab dirty. `lockApp` ends the dictation and stores it.
-  const lockBlockedReason: LockBlockedReason | null = !canLock
-    ? 'no-password'
-    : activeTabDirty && !dictating
-      ? 'saving'
-      : null
+  const lockBlockedReason: LockBlockedReason | null = canLock ? null : 'no-password'
 
   return {
     lock,

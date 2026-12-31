@@ -1,12 +1,15 @@
 //! Linux replacements for two calls of Tauri plugins that do not work there:
 //! `sendNotification` and the autostart plugin's `enable`. The other OSes use
-//! the plugins. Also ends WebKit's web process when the app quits.
+//! the plugins. Also ends WebKit's web process when the app quits, and reads
+//! the pictures on the clipboard, which WebKitGTK keeps from the page.
 //!
-//! TODO(later): remove both commands once the app is on Tauri 2.12 or newer,
+//! TODO(later): remove the two replacements once the app is on Tauri 2.12 or newer,
 //! with `tauri-plugin-notification` and `tauri-plugin-autostart` 2.7 or newer,
 //! which fix them (docs/LATER.md, "Linux plan — Phase 7b notes").
 
-use tauri::{AppHandle, Runtime};
+use crate::commands::media::PickImageResult;
+use crate::AppState;
+use tauri::{AppHandle, Runtime, State};
 
 /// Shows a desktop notification.
 ///
@@ -38,6 +41,49 @@ pub async fn enable_linux_autostart(app: AppHandle) -> Result<(), String> {
     #[cfg(not(target_os = "linux"))]
     {
         let _ = app;
+        Err("only for Linux".to_string())
+    }
+}
+
+/// `failed` counts the pictures that were there but could not be read or kept.
+#[derive(serde::Serialize)]
+pub struct ClipboardPictures {
+    saved: Vec<PickImageResult>,
+    failed: usize,
+}
+
+/// Saves the pictures on the clipboard, or the picture files copied in a file
+/// manager, as media of the entry. None there: nothing saved, nothing failed.
+///
+/// On macOS and Windows the page gets them with the paste event. WebKitGTK gives
+/// a page neither files nor pictures (`DataTransfer::allowsFileAccess`,
+/// webkit.org/b/271957), and its own paste shows the picture at an address that
+/// dies with the page.
+#[tauri::command]
+pub async fn save_clipboard_pictures(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    entry_id: String,
+    insertion_mode: String,
+) -> Result<ClipboardPictures, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let (pictures, unreadable) = clipboard::pictures(&app).await?;
+        let found = pictures.len();
+        let saved = crate::commands::media::save_picked_photos_inner(
+            &app,
+            &state,
+            &entry_id,
+            pictures,
+            &insertion_mode,
+        )
+        .await?;
+        let failed = unreadable + found - saved.len();
+        Ok(ClipboardPictures { saved, failed })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (app, state, entry_id, insertion_mode);
         Err("only for Linux".to_string())
     }
 }
@@ -170,6 +216,133 @@ mod notification {
 }
 
 #[cfg(target_os = "linux")]
+mod clipboard {
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use gtk::{gdk, glib, SelectionData};
+    use tauri::AppHandle;
+
+    use crate::commands::media::{
+        pasted_image_ext, read_picked_file, LIBRARY_PHOTO_EXTENSIONS, MAX_LIBRARY_PHOTO_READ_BYTES,
+        MAX_PHOTO_SELECTION,
+    };
+
+    /// The program that owns the clipboard sends the data, and it may hang.
+    const READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+    /// `(file name, bytes)` of each picture, and how many could not be read.
+    /// Copied files come before picture data, which is then only a rendering of them.
+    pub(super) async fn pictures(
+        app: &AppHandle,
+    ) -> Result<(Vec<(String, Vec<u8>)>, usize), String> {
+        let offered: Vec<String> = read(app, "TARGETS", |data| {
+            let targets = data.targets().unwrap_or_default();
+            targets.iter().map(|t| t.name().to_string()).collect()
+        })
+        .await?;
+
+        if offered.iter().any(|t| t == "text/uri-list") {
+            let uris = read(app, "text/uri-list", |data| data.uris()).await?;
+            let files: Vec<PathBuf> = uris
+                .iter()
+                .filter_map(|uri| glib::filename_from_uri(uri).ok())
+                .map(|(path, _host)| path)
+                .filter(|path| is_picture(path))
+                .collect();
+            if !files.is_empty() {
+                return Ok(read_files(&files));
+            }
+        }
+
+        let mime = match super::picture_type(&offered) {
+            None => return Ok((Vec::new(), 0)),
+            Some(None) => return Ok((Vec::new(), 1)),
+            Some(Some(mime)) => mime,
+        };
+        let bytes = read(app, mime, |data| {
+            // -1 when the owner did not answer.
+            if data.length() > 0 {
+                data.data()
+            } else {
+                Vec::new()
+            }
+        })
+        .await?;
+        let ext = pasted_image_ext(mime, &bytes);
+        // Bytes that are not the HEIC they claim to be would be stored as a PNG.
+        if bytes.is_empty() || (mime.starts_with("image/hei") && ext != "heic") {
+            return Ok((Vec::new(), 1));
+        }
+        Ok((vec![(format!("clipboard.{ext}"), bytes)], 0))
+    }
+
+    fn is_picture(path: &std::path::Path) -> bool {
+        path.extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                LIBRARY_PHOTO_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
+            })
+    }
+
+    fn read_files(files: &[PathBuf]) -> (Vec<(String, Vec<u8>)>, usize) {
+        let mut pictures = Vec::new();
+        for path in files.iter().take(MAX_PHOTO_SELECTION) {
+            match read_picked_file(path, MAX_LIBRARY_PHOTO_READ_BYTES) {
+                Ok(Some(bytes)) if !bytes.is_empty() => {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    pictures.push((name.into_owned(), bytes));
+                }
+                Ok(_) => log::warn!("clipboard: a picture file is empty or too large"),
+                Err(e) => log::warn!("clipboard: a picture file could not be read: {e}"),
+            }
+        }
+        let failed = files.len() - pictures.len();
+        (pictures, failed)
+    }
+
+    /// Asks the clipboard for `target` and hands the answer to `take`. GTK works on
+    /// the main thread only; the answer comes from its event loop, which keeps running.
+    async fn read<T: Send + 'static>(
+        app: &AppHandle,
+        target: &'static str,
+        take: fn(&SelectionData) -> T,
+    ) -> Result<T, String> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD).request_contents(
+                &gdk::Atom::intern(target),
+                move |_, data| {
+                    let _ = tx.send(take(data));
+                },
+            );
+        })
+        .map_err(|e| e.to_string())?;
+        tokio::time::timeout(READ_TIMEOUT, rx)
+            .await
+            .map_err(|_| "the clipboard did not answer".to_string())?
+            .map_err(|_| "the clipboard could not be read".to_string())
+    }
+}
+
+/// The type to ask the clipboard for, of the ones it offers: `None` without a
+/// picture, `Some(None)` when every picture type there is one Memlore cannot store.
+#[cfg(any(target_os = "linux", test))]
+fn picture_type(offered: &[String]) -> Option<Option<&'static str>> {
+    const STORED: [&str; 7] = [
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/webp",
+        "image/bmp",
+        "image/heic",
+        "image/heif",
+    ];
+    let stored = STORED.into_iter().find(|t| offered.iter().any(|o| o == t));
+    (stored.is_some() || offered.iter().any(|o| o.starts_with("image/"))).then_some(stored)
+}
+
+#[cfg(target_os = "linux")]
 fn write_autostart_entry(app: &AppHandle) -> Result<(), String> {
     use std::io::Write;
     use tauri::Manager;
@@ -245,6 +418,22 @@ fn exec_line(program: &std::path::Path) -> Option<String> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipboard_picture_type_prefers_what_can_be_stored() {
+        for (offered, expected) in [
+            (
+                &["TARGETS", "image/tiff", "image/jpeg", "image/png"][..],
+                Some(Some("image/png")),
+            ),
+            (&["image/heic", "text/plain"], Some(Some("image/heic"))),
+            (&["image/tiff", "image/svg+xml"], Some(None)),
+            (&["TARGETS", "UTF8_STRING", "text/html"], None),
+        ] {
+            let offered: Vec<String> = offered.iter().map(|t| t.to_string()).collect();
+            assert_eq!(picture_type(&offered), expected, "{offered:?}");
+        }
+    }
 
     #[test]
     fn autostart_exec_line_quotes_the_path() {

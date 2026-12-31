@@ -45,6 +45,8 @@ function spawnGhost(node: HTMLElement): void {
   // The overlay may reopen while its copy fades; never duplicate its ids.
   ghost.removeAttribute('id')
   for (const el of ghost.querySelectorAll('[id]')) el.removeAttribute('id')
+  // A copied `<audio>` would load the sound again and, in WebKitGTK, keep its stream open.
+  for (const el of ghost.querySelectorAll('audio')) el.removeAttribute('src')
 
   const remove = () => ghost.remove()
   ghost.addEventListener('animationend', (e) => {

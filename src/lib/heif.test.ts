@@ -22,5 +22,5 @@ it.each<[string, number[], boolean]>([
   ['a box that is too large', ftyp(4097, 'heic'), false],
   ['a box size with the top bit set', ftyp(0x80000018, 'heic'), false],
 ])('tells HEIF bytes from others: %s', (_name, bytes, expected) => {
-  expect(hasHeifHeader(bytes)).toBe(expected)
+  expect(hasHeifHeader(Uint8Array.from(bytes))).toBe(expected)
 })

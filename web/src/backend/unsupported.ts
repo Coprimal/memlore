@@ -282,6 +282,8 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   'read_display_media_bytes',
   // The desktop app's action for a HEIC photo its webview cannot show.
   'open_media_externally',
+  // The Linux desktop app's picture paste.
+  'save_clipboard_pictures',
   // TODO(later): see docs/LATER.md - Reminders and notifications
   'create_reminder',
   'delete_reminder',

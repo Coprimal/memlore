@@ -4,7 +4,7 @@
  * in `src-tauri/src/commands/media.rs`. The stored type is only a guess from
  * the file name: a JPEG can be called `IMG_1234.HEIC`.
  */
-export function hasHeifHeader(bytes: number[]): boolean {
+export function hasHeifHeader(bytes: Uint8Array): boolean {
   if (bytes.length < 12) return false
   const size = bytes.slice(0, 4).reduce((n, byte) => n * 256 + byte, 0)
   const type = String.fromCharCode(...bytes.slice(4, 12))

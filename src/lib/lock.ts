@@ -1,5 +1,4 @@
-import { isDictationActive } from './dictation'
-import { finishDictationAndSave } from './editorFlush'
+import { finishDictationAndSave, inTime } from './editorFlush'
 import * as tauri from './tauri'
 import { useChatComposerAttachmentsStore } from '../stores/chatComposerAttachmentsStore'
 import { useChatComposerDraftStore } from '../stores/chatComposerDraftStore'
@@ -16,28 +15,39 @@ import { useTabStore } from '../stores/tabStore'
  * Keep this and `useLockAction` aligned: any policy change here should
  * be reflected in the hook (and vice versa).
  */
-export type LockBlockedReason = 'no-password' | 'saving'
+export type LockBlockedReason = 'no-password'
 
 export function lockBlockedReason(): LockBlockedReason | null {
   const encryptionMode = useSettingsStore.getState().encryptionMode
   const canLockNow = encryptionMode === 'password'
-  if (!canLockNow) return 'no-password'
-  const { tabs, activeTabId } = useTabStore.getState()
-  const activeTab = tabs.find((t) => t.id === activeTabId)
-  // Each dictated phrase makes the tab dirty. `lockApp` ends the dictation and stores it.
-  if (activeTab?.dirty === true && !isDictationActive()) return 'saving'
-  return null
+  // Unsaved text is no reason: `lockApp` stores it. A refused lock would leave
+  // the journal open for whoever comes next.
+  return canLockNow ? null : 'no-password'
 }
 
 export function canLock(): boolean {
   return lockBlockedReason() === null
 }
 
-export async function lockApp(): Promise<void> {
+let locking: Promise<void> | null = null
+
+/**
+ * Stores the unsaved text, then locks. It always locks: a save or a backend that
+ * fails or hangs only delays it, by 2 seconds each at most. A call made meanwhile
+ * joins the running one.
+ */
+export function lockApp(): Promise<void> {
+  locking ??= saveAndLock().finally(() => {
+    locking = null
+  })
+  return locking
+}
+
+async function saveAndLock(): Promise<void> {
   // Nothing can be stored once the key is gone.
   await finishDictationAndSave('app_lock')
   try {
-    await tauri.lockEncryption()
+    await inTime(tauri.lockEncryption())
   } catch (error) {
     console.warn(
       'lockEncryption failed; key may still be in backend memory until process exit.',

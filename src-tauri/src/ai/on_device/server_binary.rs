@@ -228,8 +228,8 @@ impl From<HostRefusal> for String {
 /// Linux archives also need OpenSSL 3 from the system, which is not checked:
 /// see [`has_libgomp`].
 ///
-/// TODO(later): tell the user why in a sentence, not only by the code
-/// (docs/LATER.md, "Linux plan — Phase 2 notes").
+/// `OnDeviceLlmModelPicker.tsx` has a sentence for each refusal code of a
+/// download.
 pub fn host_asset() -> Result<&'static ServerBinaryAsset, HostRefusal> {
     asset_for(
         std::env::consts::OS,

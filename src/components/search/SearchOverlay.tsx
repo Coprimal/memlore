@@ -34,11 +34,10 @@ import { HelpCircle, Search } from 'lucide-react'
 import { highlightQuery } from '../../lib/search'
 import { SearchFilterRow } from './SearchFilterRow'
 import { defaultSearchUiFilters, hasAnyFilter, type SearchUiFilters } from './searchUiFilters'
+import { useOverlayFocus } from '../../hooks/useOverlayFocus'
+import { closeOnEscape } from '../../lib/overlayFocus'
 import { useOverlayHostBox } from '../../lib/overlayHost'
 import { playExitGhost, suppressExitGhosts } from '../../lib/exitGhost'
-
-const FOCUSABLE =
-  'a[href],button:not([disabled]),input,textarea,select,[tabindex]:not([tabindex="-1"])'
 
 export function SearchOverlay() {
   const searchOverlayOpen = useUiStore((s) => s.searchOverlayOpen)
@@ -116,45 +115,16 @@ function SearchOverlayContent({
   const inputRef = useRef<HTMLInputElement>(null)
   const hostBox = useOverlayHostBox()
 
-  // Auto-focus input when the overlay becomes visible (reopen included).
-  useEffect(() => {
-    if (!visible) return
-    inputRef.current?.focus({ preventScroll: true })
-  }, [visible])
+  useOverlayFocus(cardRef, { open: visible, initialFocus: () => inputRef.current })
 
   // Esc closes overlay — only while visible so a hidden retain-mount
   // does not steal Escape from other surfaces.
   useEffect(() => {
     if (!visible) return
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSearchOverlayOpen(false)
-    }
+    const handler = (e: KeyboardEvent) => closeOnEscape(e, () => setSearchOverlayOpen(false))
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
   }, [visible, setSearchOverlayOpen])
-
-  // Focus trap — keeps Tab/Shift+Tab inside the card
-  useEffect(() => {
-    if (!visible) return
-    const handler = (e: KeyboardEvent) => {
-      if (e.key !== 'Tab' || !cardRef.current) return
-      const focusable = Array.from(cardRef.current.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
-        (el) => !el.closest('[style*="display: none"]') && el.offsetParent !== null,
-      )
-      if (focusable.length === 0) return
-      const first = focusable[0]
-      const last = focusable[focusable.length - 1]
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault()
-        last.focus({ preventScroll: true })
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault()
-        first.focus({ preventScroll: true })
-      }
-    }
-    window.addEventListener('keydown', handler)
-    return () => window.removeEventListener('keydown', handler)
-  }, [visible])
 
   const trimmed = query.trim()
 

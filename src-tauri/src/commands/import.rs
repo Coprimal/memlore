@@ -13,6 +13,9 @@
 //!   are deleted before the import runs. Journals are preserved and will be
 //!   upserted from the archive's `journals.json` if present.
 //!
+//! Both modes remove the empty journal a new vault starts with, when nobody used
+//! it and the archive brings another one (`db::untouched_starter_journal`).
+//!
 //! The frontend wraps Replace-all in a "type DELETE to confirm" modal
 //! (see `src/components/settings/data/ImportModal.tsx`); the backend does
 //! not re-verify that gate — it trusts the caller.
@@ -261,6 +264,25 @@ struct ImportedMedia {
     size_bytes: Option<i64>,
     #[serde(default)]
     sha256: Option<String>,
+    // Absent from archives of v0.3.0 and older.
+    #[serde(default)]
+    insertion_mode: Option<String>,
+    #[serde(default)]
+    sort_order: Option<i64>,
+    #[serde(default)]
+    width: Option<i64>,
+    #[serde(default)]
+    height: Option<i64>,
+    #[serde(default)]
+    duration_seconds: Option<f64>,
+}
+
+impl ImportedMedia {
+    fn valid_insertion_mode(&self) -> Option<&str> {
+        self.insertion_mode
+            .as_deref()
+            .filter(|mode| matches!(*mode, "inline" | "attached"))
+    }
 }
 
 // ─── Day One 2023+ format structs ─────────────────────────────────────────────
@@ -617,6 +639,10 @@ fn import_memlore_zip(
         .unchecked_transaction()
         .map_err(|e| format!("begin transaction: {e}"))?;
 
+    // Before the wipe: a journal that had entries was used.
+    let starter_journal =
+        db::untouched_starter_journal(&tx).map_err(|e| format!("find starter journal: {e}"))?;
+
     if mode == ImportMode::ReplaceAll {
         db::hard_wipe_user_data(&tx).map_err(|e| format!("wipe user data: {e}"))?;
     }
@@ -741,8 +767,17 @@ fn import_memlore_zip(
         // Copy media blobs out of the archive. Blobs are plaintext inside
         // the export zip, so we do not re-encrypt — the app's media
         // pipeline stores plaintext media on disk already.
+        let mode_missing = |m: &ImportedMedia| m.valid_insertion_mode().is_none();
+        let inline_ids = if imported_entry.media.iter().any(mode_missing) {
+            inline_media_ids(imported_entry)
+        } else {
+            None
+        };
         for m in &imported_entry.media {
-            if let Err(e) = copy_media_from_zip(&mut archive, &mut files, &tx, &chosen_id, m) {
+            let is_inline = inline_ids.as_ref().is_none_or(|ids| ids.contains(&m.id));
+            if let Err(e) =
+                copy_media_from_zip(&mut archive, &mut files, &tx, &chosen_id, m, is_inline)
+            {
                 errors.push(format!(
                     "media {} for entry {}: {e}",
                     m.id, imported_entry.id
@@ -753,6 +788,20 @@ fn import_memlore_zip(
         if idx % 10 == 0 {
             let pct = 20 + (70 * (idx + 1) / total) as u8;
             emit_progress(app, pct.min(95), "writing");
+        }
+    }
+
+    // The archive's journals take the place of the empty one a new vault starts
+    // with. Not when the archive holds that same journal, or an entry fell back
+    // to it.
+    if let Some(starter) = starter_journal {
+        let replaced = !journals.is_empty() && journals.iter().all(|j| j.id != starter);
+        let unpurged = db::count_unpurged_entries_in_journal(&tx, &starter)
+            .map_err(|e| format!("count starter journal entries: {e}"))?;
+        if replaced && unpurged == 0 {
+            // No entries, so no media files to unlink.
+            db::delete_journal_in_tx(&tx, &starter)
+                .map_err(|e| format!("remove starter journal: {e}"))?;
         }
     }
 
@@ -1347,12 +1396,30 @@ fn write_entry_row(
     Ok(())
 }
 
+/// The media the entry's document shows; every other one is an attachment, also in
+/// an archive that does not say so. `None` when the document cannot be read.
+fn inline_media_ids(e: &ImportedEntry) -> Option<std::collections::BTreeSet<String>> {
+    match e.yjs_doc_b64.as_deref() {
+        None => Some(Default::default()),
+        Some(doc) => crate::yjs_doc::extract_inline_media_ids(&B64.decode(doc).ok()?),
+    }
+}
+
+/// The length of a voice memo, for an archive that does not carry it.
+fn wav_duration_seconds(path: &Path) -> Option<f64> {
+    let reader = hound::WavReader::open(path).ok()?;
+    Some(f64::from(reader.duration()) / f64::from(reader.spec().sample_rate))
+}
+
+/// `is_inline`: whether the entry's document shows `m`, used when the archive does
+/// not say how it is attached.
 fn copy_media_from_zip(
     archive: &mut ZipArchive<std::fs::File>,
     files: &mut ImportedFiles,
     conn: &rusqlite::Connection,
     entry_id: &str,
     m: &ImportedMedia,
+    is_inline: bool,
 ) -> Result<(), String> {
     // Determine the zip path used by export: `media/<id>.<ext>`.
     let ext = Path::new(&m.file_name)
@@ -1409,18 +1476,35 @@ fn copy_media_from_zip(
         return db::update_media_storage_path(conn, &m.id, &dest.to_string_lossy())
             .map_err(|e| format!("update media row: {e}"));
     }
-    db::insert_imported_media(
+    let guessed_mode = if is_inline { "inline" } else { "attached" };
+    let insertion_mode = m.valid_insertion_mode().unwrap_or(guessed_mode);
+    let usable = |seconds: &f64| seconds.is_finite() && *seconds > 0.0;
+    let duration_seconds = m.duration_seconds.filter(usable).or_else(|| {
+        let is_memo = m.mime_type == "audio/wav";
+        is_memo.then(|| wav_duration_seconds(&dest))?.filter(usable)
+    });
+    db::insert_apple_imported_media(
         conn,
-        &m.id,
-        entry_id,
-        &m.file_name,
-        &m.mime_type,
-        &dest.to_string_lossy(),
-        m.size_bytes,
-        "inline",
+        db::AppleImportedMediaParams {
+            id: &m.id,
+            entry_id,
+            file_name: &m.file_name,
+            file_type: &m.mime_type,
+            storage_path: &dest.to_string_lossy(),
+            thumbnail_path: None,
+            file_size: m.size_bytes,
+            sort_order: m.sort_order.unwrap_or(0),
+            insertion_mode,
+            width: m.width,
+            height: m.height,
+            duration_seconds,
+            // TODO(later): not in the archive, see docs/LATER.md.
+            exif_date: None,
+            exif_latitude: None,
+            exif_longitude: None,
+        },
     )
-    .map_err(|e| format!("insert media row: {e}"))?;
-    Ok(())
+    .map_err(|e| format!("insert media row: {e}"))
 }
 
 /// Whether the OS deleted the only copy of this attachment: an earlier import
@@ -5905,6 +5989,18 @@ mod tests {
     /// A Memlore ZIP with one entry and one attachment, as a hostile archive
     /// would carry it.
     fn write_crafted_zip(zip: &Path, id: &str, file_name: &str, sha256: Option<&str>, blob: &[u8]) {
+        write_crafted_zip_with_journals(zip, "[]", id, file_name, sha256, blob);
+    }
+
+    /// `journals` is the text of `journals.json`; the entry names none of them.
+    fn write_crafted_zip_with_journals(
+        zip: &Path,
+        journals: &str,
+        id: &str,
+        file_name: &str,
+        sha256: Option<&str>,
+        blob: &[u8],
+    ) {
         use std::io::Write as _;
         let entry = serde_json::json!({
             "id": "crafted-entry", "journal_id": "any", "entry_date": 1_700_000_500,
@@ -5919,7 +6015,7 @@ mod tests {
         let mut zw = zip::ZipWriter::new(fs::File::create(zip).unwrap());
         for (name, bytes) in [
             ("manifest.json", manifest as &[u8]),
-            ("journals.json", b"[]"),
+            ("journals.json", journals.as_bytes()),
             ("tags.json", b"[]"),
             ("entries.jsonl", entry.as_bytes()),
             (&format!("media/{id}.{ext}"), blob),
@@ -5929,6 +6025,204 @@ mod tests {
             zw.write_all(bytes).unwrap();
         }
         zw.finish().unwrap();
+    }
+
+    /// A document that shows one picture.
+    fn yjs_with_media(media_id: &str) -> Vec<u8> {
+        use yrs::{ReadTxn, StateVector, Transact, WriteTxn, Xml, XmlElementPrelim, XmlFragment};
+        let doc = yrs::Doc::new();
+        let mut txn = doc.transact_mut();
+        let fragment = txn.get_or_insert_xml_fragment("default");
+        let image = fragment.push_back(&mut txn, XmlElementPrelim::empty("image"));
+        image.insert_attribute(&mut txn, "data-media-id", media_id);
+        txn.encode_state_as_update_v1(&StateVector::default())
+    }
+
+    /// Two seconds of silence.
+    fn wav_bytes() -> Vec<u8> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 8_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::new(&mut bytes, spec).unwrap();
+        (0..16_000).for_each(|_| writer.write_sample(0i16).unwrap());
+        writer.finalize().unwrap();
+        bytes.into_inner()
+    }
+
+    // A backup import turned every attached file into an inline one ("not visible in
+    // the editor") and lost the length of voice memos.
+    #[test]
+    fn memlore_zip_merge_keeps_how_media_is_attached() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = make_state();
+        seed_entry(
+            &state,
+            &make_key_state(),
+            "host",
+            "host body",
+            1_700_000_000,
+        );
+        let rows = |state: &AppState| -> Vec<_> {
+            let conn = state.lock().unwrap();
+            let entry_id = db::list_all_entries(&conn).unwrap()[0].id.clone();
+            let media = db::get_media_for_entry(&conn, &entry_id).unwrap();
+            let row = |m: db::Media| {
+                let size = (m.width, m.height);
+                (
+                    m.id,
+                    m.insertion_mode,
+                    m.sort_order,
+                    size,
+                    m.duration_seconds,
+                )
+            };
+            media.into_iter().map(row).collect()
+        };
+        {
+            let conn = state.lock().unwrap();
+            let entry_id = db::list_all_entries(&conn).unwrap()[0].id.clone();
+            // The entry has no document, so "inline" and 83.5 cannot be a guess.
+            for (index, (mode, ext)) in
+                [("attached", "wav"), ("inline", "png"), ("attached", "wav")]
+                    .into_iter()
+                    .enumerate()
+            {
+                let path = dir.path().join(format!("m{index}.{ext}"));
+                fs::write(&path, wav_bytes()).unwrap();
+                db::insert_apple_imported_media(
+                    &conn,
+                    db::AppleImportedMediaParams {
+                        id: &format!("m{index}"),
+                        entry_id: &entry_id,
+                        file_name: &format!("m{index}.{ext}"),
+                        file_type: if ext == "wav" {
+                            "audio/wav"
+                        } else {
+                            "image/png"
+                        },
+                        storage_path: &path.to_string_lossy(),
+                        thumbnail_path: None,
+                        file_size: Some(1),
+                        sort_order: 5 - index as i64,
+                        insertion_mode: mode,
+                        width: (ext == "png").then_some(40),
+                        height: (ext == "png").then_some(30),
+                        // Not the length of the file: it must come from the archive.
+                        duration_seconds: (ext == "wav").then_some(83.5),
+                        exif_date: None,
+                        exif_latitude: None,
+                        exif_longitude: None,
+                    },
+                )
+                .unwrap();
+            }
+        }
+        let zip = dir.path().join("backup.zip");
+        export_zip(&state, &zip, ExportScope::All);
+
+        let fresh = make_state();
+        let root = tempfile::tempdir().unwrap();
+        let summary = import_zip(&fresh, root.path(), &zip, ImportMode::MergeNewer);
+        assert!(summary.errors.is_empty(), "{:?}", summary.errors);
+        assert_eq!(rows(&fresh), rows(&state));
+        assert_eq!(rows(&fresh).len(), 3);
+    }
+
+    // Archives of v0.1.0 to v0.3.0 do not say how a file is attached.
+    #[test]
+    fn memlore_zip_of_an_old_version_infers_how_media_is_attached() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = dir.path().join("old.zip");
+        let wav = wav_bytes();
+        let sha256 = hex::encode(Sha256::digest(&wav));
+        let entry = |id: &str, yjs: Option<Vec<u8>>, media: &[(&str, &str, &str)]| {
+            let media: Vec<_> = media
+                .iter()
+                .map(|(id, file_name, mime_type)| {
+                    serde_json::json!({
+                        "id": id, "file_name": file_name, "mime_type": mime_type,
+                        "size_bytes": wav.len(), "sha256": sha256,
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "id": id, "journal_id": "old-journal", "entry_date": 1_700_000_500,
+                "title": null, "content_text": id, "yjs_doc_b64": yjs.map(|doc| B64.encode(doc)),
+                "preview_text": null, "emotion": null, "location_label": null,
+                "location_address": null, "weather_summary": null, "weather_icon": null,
+                "latitude": null, "longitude": null, "is_favorite": false,
+                "created_at": 1_700_000_500, "updated_at": 1_700_000_500, "tags": [],
+                "media": media,
+            })
+            .to_string()
+        };
+        let entries = [
+            entry(
+                "entry-doc",
+                Some(yjs_with_media("shown")),
+                &[
+                    ("shown", "a.png", "image/png"),
+                    ("memo", "b.wav", "audio/wav"),
+                    ("file", "c.pdf", "application/pdf"),
+                ],
+            ),
+            entry(
+                "entry-no-doc",
+                None,
+                &[("alone", "d.pdf", "application/pdf")],
+            ),
+            entry(
+                "entry-bad-doc",
+                Some(b"not a document".to_vec()),
+                &[("unknown", "e.pdf", "application/pdf")],
+            ),
+        ]
+        .join("\n");
+        let journals = r##"[{"id":"old-journal","name":"Old","color":"#4F46E5","created_at":1,"updated_at":1,"sort_order":0,"is_deleted":false}]"##;
+        let manifest = r#"{"schema_version":2,"exported_at":"","app_version":"0.3.0","entry_count":3,"journal_count":1,"tag_count":0,"media_count":5}"#;
+        {
+            use std::io::Write as _;
+            let mut zw = zip::ZipWriter::new(fs::File::create(&zip).unwrap());
+            for (name, bytes) in [
+                ("journals.json", journals.as_bytes()),
+                ("tags.json", b"[]"),
+                ("entries.jsonl", entries.as_bytes()),
+                ("media/shown.png", &wav),
+                ("media/memo.wav", &wav),
+                ("media/file.pdf", &wav),
+                ("media/alone.pdf", &wav),
+                ("media/unknown.pdf", &wav),
+                ("manifest.json", manifest.as_bytes()),
+            ] {
+                zw.start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                zw.write_all(bytes).unwrap();
+            }
+            zw.finish().unwrap();
+        }
+
+        let state = make_state();
+        let summary = import_zip(&state, dir.path(), &zip, ImportMode::MergeNewer);
+        assert!(summary.errors.is_empty(), "{:?}", summary.errors);
+        assert_eq!(summary.imported, 3);
+        let conn = state.lock().unwrap();
+        for (id, mode, duration) in [
+            ("shown", "inline", None),
+            ("memo", "attached", Some(2.0)),
+            ("file", "attached", None),
+            ("alone", "attached", None),
+            // Nothing to infer from: as before.
+            ("unknown", "inline", None),
+        ] {
+            let row = db::get_media(&conn, id).unwrap().unwrap();
+            assert_eq!(row.insertion_mode, mode, "{id}");
+            assert_eq!(row.duration_seconds, duration, "{id}");
+            assert!(Path::new(&row.storage_path).exists(), "{id}");
+        }
     }
 
     fn import_zip(state: &AppState, root: &Path, zip: &Path, mode: ImportMode) -> ImportSummary {
@@ -6210,6 +6504,209 @@ mod tests {
             assert_eq!(file_names(root.path()).len(), 1);
             assert_eq!(db::count_media(&conn).unwrap(), 1);
         }
+    }
+
+    /// A backup of a vault with one entry. Returns the id of its journal.
+    fn write_backup_zip(zip: &Path, whole_vault: bool) -> String {
+        let source = make_state();
+        seed_entry(&source, &make_key_state(), "old", "old body", 1_700_000_000);
+        let journal_id = default_journal_id(&source);
+        let scope = if whole_vault {
+            ExportScope::All
+        } else {
+            ExportScope::Journal {
+                journal_id: journal_id.clone(),
+            }
+        };
+        export_zip(&source, zip, scope);
+        journal_id
+    }
+
+    fn live_journal_ids(state: &AppState) -> Vec<String> {
+        let journals = db::list_journals_unfiltered(&state.lock().unwrap()).unwrap();
+        journals.into_iter().map(|j| j.id).collect()
+    }
+
+    #[test]
+    fn backup_import_removes_the_untouched_starter_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        for mode in [ImportMode::MergeNewer, ImportMode::ReplaceAll] {
+            // With and without the full snapshot that only "replace all" reads.
+            for whole_vault in [true, false] {
+                for onboarded in [true, false] {
+                    let case = format!("{mode:?}, {whole_vault}, {onboarded}");
+                    let zip = dir.path().join("backup.zip");
+                    let imported = write_backup_zip(&zip, whole_vault);
+                    let state = make_state();
+                    if onboarded {
+                        // The onboarding step saves the journal, also unchanged.
+                        let starter = default_journal_id(&state);
+                        let conn = state.lock().unwrap();
+                        db::update_journal(&conn, &starter, "My Journal", Some("#10B981")).unwrap();
+                    }
+
+                    let summary = import_zip(&state, dir.path(), &zip, mode);
+
+                    assert!(summary.errors.is_empty(), "{case}: {:?}", summary.errors);
+                    assert_eq!(summary.imported, 1, "{case}");
+                    assert_eq!(live_journal_ids(&state), [imported], "{case}");
+                }
+            }
+        }
+    }
+
+    /// The removal is a normal journal delete: a tombstone that waits for sync.
+    #[test]
+    fn removed_starter_journal_leaves_a_pending_tombstone() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = dir.path().join("backup.zip");
+        let imported = write_backup_zip(&zip, true);
+        let state = make_state();
+        let starter = default_journal_id(&state);
+        let before = db::get_journal(&state.lock().unwrap(), &starter)
+            .unwrap()
+            .unwrap();
+
+        import_zip(&state, dir.path(), &zip, ImportMode::MergeNewer);
+
+        let conn = state.lock().unwrap();
+        let row = db::get_journal(&conn, &starter).unwrap().unwrap();
+        assert!(row.is_deleted);
+        assert!(row.updated_at > before.updated_at);
+        let mut pending = db::list_pending_journal_ids(&conn).unwrap();
+        pending.sort();
+        let mut expected = vec![starter.clone(), imported];
+        expected.sort();
+        assert_eq!(pending, expected);
+        let published = db::list_local_journal_summaries_for_push(&conn).unwrap();
+        assert!(published
+            .iter()
+            .any(|j| j.journal_id == starter && j.is_deleted));
+    }
+
+    #[test]
+    fn backup_import_keeps_a_starter_journal_that_was_used() {
+        type Use = fn(&Connection, &str);
+        fn add_entry(conn: &Connection, journal_id: &str) -> String {
+            let params = db::CreateEntryParams {
+                journal_id,
+                title: None,
+                content_text: Some("mine"),
+                preview_text: None,
+                entry_date: 1_700_000_900,
+            };
+            db::create_entry(conn, params).unwrap().id
+        }
+        let uses: [(&str, Use); 12] = [
+            ("entry", |conn, id| {
+                add_entry(conn, id);
+            }),
+            ("trashed entry", |conn, id| {
+                let entry = add_entry(conn, id);
+                db::trash_entry(conn, &entry, now_unix()).unwrap();
+            }),
+            ("purged entry", |conn, id| {
+                let entry = add_entry(conn, id);
+                db::soft_delete_entry(conn, &entry).unwrap();
+            }),
+            ("renamed", |conn, id| {
+                db::update_journal(conn, id, "Diary", None).unwrap();
+            }),
+            ("changed after onboarding", |conn, id| {
+                db::update_journal(conn, id, "My Journal", Some("#10B981")).unwrap();
+                db::update_journal(conn, id, "My Journal", Some("#4F46E5")).unwrap();
+            }),
+            ("locked", |conn, id| {
+                db::set_journal_locked(conn, id, true).unwrap();
+            }),
+            ("auto tag", |conn, id| {
+                let tag = db::upsert_tag_by_name(conn, "daily", None).unwrap();
+                db::set_journal_auto_tags(conn, id, &[tag]).unwrap();
+            }),
+            ("named in a setting", |conn, id| {
+                let key = crate::ai::provider::settings_keys::MCP_DEFAULT_JOURNAL_ID;
+                db::set_setting(conn, key, id).unwrap();
+            }),
+            ("second journal", |conn, _| {
+                db::create_journal(conn, "Work", None).unwrap();
+            }),
+            // Its tombstone would delete what another device wrote in it.
+            ("synced", |conn, id| {
+                db::mark_journal_synced(conn, id, 1).unwrap();
+            }),
+            ("synced, then pending again", |conn, id| {
+                db::mark_journal_synced(conn, id, 1).unwrap();
+                db::reset_all_journal_sync_state_to_pending(conn).unwrap();
+            }),
+            // Other devices may know the journal although its own push never
+            // got an answer.
+            ("only the metadata was pushed", |conn, _| {
+                db::set_surface_push_hash(conn, "metadata", "hash").unwrap();
+            }),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        // An archive without a full snapshot, so both modes keep the journals.
+        let zip = dir.path().join("backup.zip");
+        let imported = write_backup_zip(&zip, false);
+        for (case, use_it) in uses {
+            for mode in [ImportMode::MergeNewer, ImportMode::ReplaceAll] {
+                let state = make_state();
+                let starter = default_journal_id(&state);
+                use_it(&state.lock().unwrap(), &starter);
+
+                import_zip(&state, dir.path(), &zip, mode);
+
+                let live = live_journal_ids(&state);
+                assert!(live.contains(&starter), "{case}, {mode:?}");
+                assert!(live.contains(&imported), "{case}, {mode:?}");
+            }
+        }
+    }
+
+    /// The archive brings a journal, but its entry names one that is missing
+    /// there and lands in the starter: removing that would delete the entry.
+    #[test]
+    fn backup_import_keeps_a_starter_journal_that_received_an_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = dir.path().join("backup.zip");
+        // Sorted after the starter, which is therefore the fallback journal.
+        let journals = r##"[{"id":"other","name":"Other","color":"#4F46E5","created_at":1,"updated_at":1,"sort_order":1,"is_deleted":false}]"##;
+        write_crafted_zip_with_journals(&zip, journals, "media-1", "a.jpg", None, b"blob");
+        for mode in [ImportMode::MergeNewer, ImportMode::ReplaceAll] {
+            let state = make_state();
+            let starter = default_journal_id(&state);
+
+            import_zip(&state, dir.path(), &zip, mode);
+
+            let live = live_journal_ids(&state);
+            assert!(live.contains(&starter), "{mode:?}: {live:?}");
+            assert!(live.contains(&"other".to_string()), "{mode:?}: {live:?}");
+            let conn = state.lock().unwrap();
+            let entry = db::get_entry(&conn, "crafted-entry").unwrap().unwrap();
+            assert_eq!(entry.journal_id, starter, "{mode:?}");
+            assert!(!entry.is_deleted, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn backup_import_keeps_the_starter_journal_when_none_replaces_it() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // No journal in the archive: its entry falls back to the starter.
+        let zip = dir.path().join("no-journal.zip");
+        write_crafted_zip(&zip, "media-1", "a.jpg", None, b"blob");
+        let state = make_state();
+        let starter = default_journal_id(&state);
+        import_zip(&state, dir.path(), &zip, ImportMode::MergeNewer);
+        assert_eq!(live_journal_ids(&state), [starter]);
+
+        // The archive is a backup of this same empty vault.
+        let state = make_state();
+        let starter = default_journal_id(&state);
+        let zip = dir.path().join("same-vault.zip");
+        export_zip(&state, &zip, ExportScope::All);
+        import_zip(&state, dir.path(), &zip, ImportMode::MergeNewer);
+        assert_eq!(live_journal_ids(&state), [starter]);
     }
 
     fn export_zip(state: &AppState, zip: &Path, scope: ExportScope) {

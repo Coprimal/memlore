@@ -1,11 +1,13 @@
 import { useEditor, EditorContent } from '@tiptap/react'
 import type { Editor as TipTapEditor, Extension } from '@tiptap/core'
+import type { Transaction } from '@tiptap/pm/state'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import {
   getEntry,
+  saveClipboardPictures,
   savePastedImage,
   updateEntryDate,
   markEntryDateUserEdited,
@@ -33,9 +35,11 @@ import { BODY_OVERLAY_HOST_ID } from '../../lib/overlayHost'
 import { FileViewerModal } from '../media/FileViewerModal'
 import { downloadAttachment } from '../../lib/attachmentDownload'
 import { toast } from '../../lib/toast'
-import { isWeb } from '../../lib/platform'
+import { isLinux, isWeb } from '../../lib/platform'
+import { dropsPicture, pictureSource } from '../../lib/pastedPicture'
 import {
   createInlineMediaDeletionTracker,
+  mediaRemovalOf,
   type InlineMediaDeletionTracker,
 } from '../../lib/inlineMediaDeletionTracker'
 import { insertMediaNodes } from '../../lib/insertMediaNodes'
@@ -56,6 +60,9 @@ import { SlashMenuExtension } from './extensions/SlashMenu'
 import { MentionSuggestion } from './extensions/MentionSuggestion'
 import { EmojiShortcodes } from './extensions/EmojiShortcodes'
 import { EditorDropIndicator } from './extensions/EditorDropIndicator'
+import { PastedMediaGuard } from './extensions/PastedMediaGuard'
+import { NodeSelectionClick } from './extensions/NodeSelectionClick'
+import { ControlCharGuard } from './extensions/ControlCharGuard'
 
 import { useCapabilities } from '../../hooks/useCapabilities'
 import { useEditorMathEnabled } from '../../hooks/useEditorMathEnabled'
@@ -600,6 +607,11 @@ export function Editor({
     if (images.length > 0) onCoverMaybeChanged?.()
   }
 
+  const notifyPasteRef = useRef((_kind: 'failed' | 'lost' | 'linked') => {})
+  notifyPasteRef.current = (kind) => toast(t(`paste.${kind}`), { duration: 6000 })
+  // The types of the paste events that wait for what WebKitGTK pastes itself.
+  const nativePastesRef = useRef(new WeakMap<ClipboardEvent, readonly string[]>())
+
   // Same stability trick as the other refs above: the paste handler (created
   // once inside useEditor) always calls the latest version.
   const handlePasteModeSelectRef = useRef(handlePasteModeSelect)
@@ -628,6 +640,9 @@ export function Editor({
       extensions: [
         ...buildSharedExtensions({ mathExtensions }),
         EditorDropIndicator,
+        NodeSelectionClick,
+        PastedMediaGuard.configure({ onFound: (kind) => notifyPasteRef.current(kind) }),
+        ControlCharGuard,
         Collaboration.configure({ document: doc, field: 'default' }),
         Placeholder.configure({ placeholder: t('placeholder') }),
         Find,
@@ -657,15 +672,34 @@ export function Editor({
       ],
       editable,
       editorProps: {
-        handlePaste(view, event) {
+        handlePaste(view, event, slice) {
           const currentEntryId = entryIdRef.current
           if (!currentEntryId) return false
-          const items = event.clipboardData?.items
-          if (!items) return false
+          const data = event.clipboardData
+          const html = data?.getData('text/html') ?? ''
 
           // Collect ALL image items to support burst-paste (multiple images).
-          const imageItems = Array.from(items).filter((i) => i.type.startsWith('image/'))
-          if (imageItems.length === 0) return false
+          const imageItems = Array.from(data?.items ?? []).filter((i) =>
+            i.type.startsWith('image/'),
+          )
+          const capturedTypes = nativePastesRef.current.get(event)
+          const source = pictureSource({
+            isLinux: isLinux(),
+            pictureItems: imageItems.length,
+            types: capturedTypes ?? data?.types ?? [],
+            text: data?.getData('text/plain') || data?.getData('text/uri-list') || '',
+            html,
+            captured: capturedTypes !== undefined,
+            slice,
+          })
+          if (source === 'native') {
+            nativePastesRef.current.set(event, [...(data?.types ?? [])])
+            return false
+          }
+          if (source === 'default') {
+            if (dropsPicture(html)) notifyPasteRef.current('lost')
+            return false
+          }
 
           // Capture caret position synchronously before any async work.
           const coords = view.coordsAtPos(view.state.selection.anchor)
@@ -673,6 +707,7 @@ export function Editor({
           // Snapshot the anchor position so inline insertions land at the paste
           // point even if the user moves the caret while the popover is open.
           pasteSelectionRef.current = view.state.selection.anchor
+          const pastedOver = view.state.selection
 
           // Route the pasted bytes through the same DB + upload pipeline as the
           // file picker, so the media row + encrypted sync work identically.
@@ -683,11 +718,11 @@ export function Editor({
           // for multi-MB bursts we could switch to a Channel<Uint8Array> or an
           // fs-plugin temp-file path when the payload grows large enough to
           // matter. Measured thresholds live in docs/plans/phase-3.
-          void (async () => {
+          const saveItems = async () => {
             const results = await Promise.allSettled(
               imageItems.map(async (item) => {
                 const blob = item.getAsFile()
-                if (!blob) throw new Error('Could not read clipboard image')
+                if (!blob?.size) throw new Error('Could not read clipboard image')
                 const buf = new Uint8Array(await blob.arrayBuffer())
                 return savePastedImage(
                   currentEntryId,
@@ -708,31 +743,54 @@ export function Editor({
             const failed = results.filter(
               (r): r is PromiseRejectedResult => r.status === 'rejected',
             )
-            if (failed.length > 0) {
-              // Parse IMAGE_TOO_LARGE out of the rejection reasons so the
-              // failure isn't silently swallowed. Paste errors are less
-              // user-critical than picker errors (the user can re-pick from
-              // disk), so we log a clear console message rather than opening
-              // a modal — matching the existing paste-rejection pattern.
-              for (const r of failed) {
-                const reason: unknown = r.reason
-                const raw =
-                  typeof reason === 'string'
-                    ? reason
-                    : reason instanceof Error
-                      ? reason.message
-                      : String(reason)
-                if (raw.startsWith('IMAGE_TOO_LARGE:')) {
-                  // eslint-disable-next-line no-console
-                  console.warn('[Editor] pasted image rejected as too large:', raw)
-                } else {
-                  // eslint-disable-next-line no-console
-                  console.error('[Editor] paste image failed to save:', raw)
-                }
+            // The user gets one short message; the reason goes to the console.
+            for (const r of failed) {
+              const reason: unknown = r.reason
+              const raw =
+                typeof reason === 'string'
+                  ? reason
+                  : reason instanceof Error
+                    ? reason.message
+                    : String(reason)
+              if (raw.startsWith('IMAGE_TOO_LARGE:')) {
+                // eslint-disable-next-line no-console
+                console.warn('[Editor] pasted image rejected as too large:', raw)
+              } else {
+                // eslint-disable-next-line no-console
+                console.error('[Editor] paste image failed to save:', raw)
               }
             }
+            return { saved, failed: failed.length }
+          }
 
-            if (saved.length === 0) return
+          const saveFromClipboard = async () => {
+            try {
+              return await saveClipboardPictures(currentEntryId, 'inline')
+            } catch (err) {
+              console.error('[Editor] the clipboard picture was not saved:', err)
+              return { saved: [], failed: 1 }
+            }
+          }
+
+          void (async () => {
+            const { saved, failed } = await (source === 'items' ? saveItems() : saveFromClipboard())
+            if (failed > 0) notifyPasteRef.current('failed')
+            // Another entry is open now: the picture stays with the one it was
+            // pasted into, whose banner offers "Recover".
+            if (entryIdRef.current !== currentEntryId) return
+            if (saved.length === 0) {
+              if (failed > 0) return
+              // No picture after all, e.g. copied files of another kind.
+              if (slice.size > 0 && !view.isDestroyed && view.editable) {
+                const { tr, selection } = view.state
+                // Replace only what was selected at the paste, not a newer selection.
+                if (selection.eq(pastedOver)) tr.replaceSelection(slice)
+                else tr.replaceRange(selection.to, selection.to, slice)
+                view.dispatch(tr.scrollIntoView().setMeta('paste', true))
+              }
+              if (dropsPicture(html)) notifyPasteRef.current('lost')
+              return
+            }
 
             // Trigger EXIF date + location suggestion checks now that media
             // rows exist. Fire-and-forget here (no spinner) — paste opens the
@@ -867,14 +925,15 @@ export function Editor({
   useEffect(() => {
     if (!editor) return
     const tracker = mediaDeletionTrackerRef.current
-    const recompute = () => {
+    const recompute = (update?: { transaction: Transaction }) => {
       const currentSet = new Set<string>()
       editor.state.doc.descendants((node) => {
         const id = node.attrs?.['data-media-id']
         if (typeof id === 'string' && id.length > 0) currentSet.add(id)
         return true
       })
-      if (entryId) tracker?.observe(entryId, currentSet)
+      const removal = update && mediaRemovalOf(update.transaction, window.event?.type)
+      if (entryId) tracker?.observe(entryId, currentSet, removal)
 
       const next = [...currentSet].sort().join(',')
       if (next !== prevMediaIdsRef.current) {

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '../../../../hooks/useAuth'
+import { rotationErrorKey } from '../../../../lib/rotationErrorKey'
 import { useSecureWizardStore } from '../../../../stores/secureWizardStore'
 import { useUiStore } from '../../../../stores/uiStore'
 import { Callout } from '../../../common/Callout'
@@ -37,7 +38,7 @@ export function PhraseLeakSteps({ render }: SecureWizardStepProps) {
     try {
       const result = await resetRecoveryPhrase(currentPassword)
       if (!result.success) {
-        setStepStatus('error', RESET_FALLBACK_ERROR)
+        setStepStatus('error', rotationErrorKey(result.error, RESET_FALLBACK_ERROR))
         return
       }
       if (!result.mnemonic) {

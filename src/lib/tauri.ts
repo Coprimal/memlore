@@ -1018,6 +1018,20 @@ export const savePastedImage = async (
   return result
 }
 
+/** Linux only: saves the pictures on the clipboard, which WebKitGTK keeps from
+ * the page. `failed` counts the ones that could not be read or kept. */
+export const saveClipboardPictures = async (
+  entryId: string,
+  insertionMode: MediaInsertionMode,
+): Promise<{ saved: PickImageResult[]; failed: number }> => {
+  const result = await invoke<{ saved: PickImageResult[]; failed: number }>(
+    'save_clipboard_pictures',
+    { entryId, insertionMode },
+  )
+  if (result.saved.length > 0) emitMediaChanged()
+  return result
+}
+
 export interface MediaStatus {
   mediaId: string
   /** Only the desktop app sends it. */
@@ -1045,8 +1059,15 @@ export interface MediaStatus {
 export const getMediaStatus = (mediaId: string): Promise<MediaStatus> =>
   invoke('get_media_status', { mediaId })
 
-export const readMediaBytes = (mediaId: string): Promise<number[]> =>
-  invoke('read_media_bytes', { mediaId })
+// The desktop sends raw bytes (an `ArrayBuffer`), the web backend a `number[]`.
+const readBytes = async (
+  command: string,
+  args: Record<string, unknown>,
+): Promise<Uint8Array<ArrayBuffer>> =>
+  toUint8Array(await invoke<unknown>(command, args)) as Uint8Array<ArrayBuffer>
+
+export const readMediaBytes = (mediaId: string): Promise<Uint8Array<ArrayBuffer>> =>
+  readBytes('read_media_bytes', { mediaId })
 
 /** Copy the decrypted on-disk bytes for `mediaId` to `destPath`. The
  *  frontend drives the native Save As… dialog and passes the chosen
@@ -1058,14 +1079,20 @@ export const exportMediaToPath = (mediaId: string, destPath: string): Promise<vo
  * file when no thumbnail exists on disk. Used by the gallery to keep cell
  * decoding fast — editor and lightbox should use {@link readMediaBytes}
  * for full resolution. */
-export const readMediaThumbnailBytes = (mediaId: string): Promise<number[]> =>
-  invoke('read_media_thumbnail_bytes', { mediaId })
+export const readMediaThumbnailBytes = (mediaId: string): Promise<Uint8Array<ArrayBuffer>> =>
+  readBytes('read_media_thumbnail_bytes', { mediaId })
 
 /** Bytes the Linux webview can show: a JPEG preview for a HEIC photo, the
  * stored bytes for anything else. Rejects with a `heic_…` code when there is no
  * preview. Desktop only. */
-export const readDisplayMediaBytes = (mediaId: string, thumbnail: boolean): Promise<number[]> =>
-  invoke('read_display_media_bytes', { mediaId, thumbnail })
+export const readDisplayMediaBytes = (
+  mediaId: string,
+  thumbnail: boolean,
+): Promise<Uint8Array<ArrayBuffer>> => readBytes('read_display_media_bytes', { mediaId, thumbnail })
+
+/** The package this app came in, e.g. `deb` or `appimage`; null for a dev run. The same as
+ * `getBundleType` of `@tauri-apps/api/app`, a module the web builds do not have. */
+export const getBundleType = (): Promise<string | null> => invoke('plugin:app|bundle_type')
 
 /** Open a HEIC photo in the system's image viewer (Linux and Windows only). Rejects for any
  * other media, and while the vault is locked. */

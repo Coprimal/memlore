@@ -74,7 +74,7 @@
     "voice_memo": "Voice memo",
     "attach_files_error_title": "Couldn’t attach files",
     "attach_files_error_ok": "OK",
-    "attach_files_error_media": "“{{filename}}” is a photo, video or audio file and can’t be attached here. Add photos and videos with Insert image or Insert video in the + menu, and record audio with Voice memo.",
+    "attach_files_error_media": "“{{filename}}” is a photo, a video or a WAV recording and can’t be attached here. Add photos and videos with Insert image or Insert video in the + menu, and record audio with Voice memo.",
     "attach_files_error_media_web": "“{{filename}}” is a photo or video — use the image or video picker instead.",
     "attach_files_error_too_large": "“{{filename}}” is too large (max {{maxSizeMb}} MB).",
     "attach_files_error_batch": "You picked {{count}} files. Please attach at most {{max}} at a time.",
@@ -110,6 +110,11 @@
     "hint": "Rendered with KaTeX. Click an existing equation to edit it.",
     "insert": "Insert",
     "cancel": "Cancel"
+  },
+  "paste": {
+    "failed": "This picture can’t be pasted. It is too large, or its format isn’t supported.",
+    "lost": "A picture in the pasted content was left out, because only its address was copied. Copy the picture on its own, or add it with the + menu.",
+    "linked": "This picture stays on the web: it needs a connection to show, and it is not kept in your journal."
   },
   "image_mode": {
     "inline": "Inline",
@@ -528,6 +533,10 @@
     "heic_no_preview": "No preview for this HEIC photo",
     "heic_open": "Open in image viewer",
     "heic_open_failed": "The photo could not be opened",
+    "video_unplayable": "This video can't play here",
+    "video_unplayable_hint": "The video is kept unchanged. The .deb version of Memlore uses the system's codecs and plays more formats than the AppImage.",
+    "video_unplayable_hint_system": "The video is kept unchanged. It may be damaged, or this system has no codec for it.",
+    "video_try_again": "Try again",
     "not_found": "Media not found"
   },
   "metadata_suggestion": {

@@ -44,7 +44,7 @@ export async function downloadAttachment(media: MediaRow): Promise<DownloadResul
     if (isWeb) {
       // `read_media_bytes` downloads, verifies and caches on its own, so
       // `ensureMediaCached` would only read the file a second time.
-      const bytes = new Uint8Array(await readMediaBytes(media.id))
+      const bytes = await readMediaBytes(media.id)
       const type = media.file_type || 'application/octet-stream'
       downloadBlob(new Blob([bytes], { type }), media.file_name)
       return 'saved'
