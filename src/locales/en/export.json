@@ -33,5 +33,6 @@
   },
   "reveal": "Reveal in Finder",
   "reveal_explorer": "Show in Explorer",
+  "reveal_folder": "Show in folder",
   "reveal_failed": "Could not show the exported file."
 }

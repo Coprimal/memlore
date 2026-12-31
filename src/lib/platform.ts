@@ -202,7 +202,8 @@ export function icloudLabelKeys(os: OsTraits['os']): {
 
 /** i18n key (namespace `export`) of the button that shows an export in the OS file manager. */
 export function revealLabelKey(os: OsTraits['os']): string {
-  return os === 'windows' ? 'reveal_explorer' : 'reveal'
+  if (os === 'windows') return 'reveal_explorer'
+  return os === 'linux' ? 'reveal_folder' : 'reveal'
 }
 
 /**

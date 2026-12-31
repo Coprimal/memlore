@@ -33,5 +33,6 @@
   },
   "reveal": "Hiển thị trong Finder",
   "reveal_explorer": "Hiển thị trong Explorer",
+  "reveal_folder": "Hiển thị trong thư mục",
   "reveal_failed": "Không thể hiển thị tệp đã xuất."
 }
