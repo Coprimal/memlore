@@ -1,7 +1,7 @@
 import type { Editor, EditorEvents, MappablePosition } from '@tiptap/core'
 import { isChangeOrigin } from '@tiptap/extension-collaboration'
 import type { ResolvedPos } from '@tiptap/pm/model'
-import { Selection, TextSelection } from '@tiptap/pm/state'
+import { Selection, TextSelection, type Transaction } from '@tiptap/pm/state'
 import { listen } from '@tauri-apps/api/event'
 import { errMsg } from './errMsg'
 import i18n from './i18n'
@@ -186,6 +186,31 @@ function follow(
   session.position = editor.utils.createMappablePosition(position)
 }
 
+/**
+ * Writing into a text node moves the browser's caret in it to its start.
+ * ProseMirror repairs that only while the editor has the focus, but WebKit types
+ * at that caret also when nothing has it, as after a dialog on Linux.
+ */
+function dispatchKeepingCaret({ view }: Editor, tr: Transaction): void {
+  const domSelection = document.getSelection()
+  const repair =
+    view.dom.contains(domSelection?.anchorNode ?? null) &&
+    !view.dom.contains(document.activeElement)
+  view.dispatch(tr)
+  const { selection } = view.state
+  if (!domSelection || !repair || !(selection instanceof TextSelection)) return
+  const anchor = view.domAtPos(selection.anchor)
+  const head = view.domAtPos(selection.head)
+  // A new caret in an editable element would also take the focus.
+  const { contentEditable } = view.dom
+  view.dom.contentEditable = 'false'
+  try {
+    domSelection.setBaseAndExtent(anchor.node, anchor.offset, head.node, head.offset)
+  } finally {
+    view.dom.contentEditable = contentEditable
+  }
+}
+
 /** Returns whether text went in. `silent`: without the `update` event. */
 function insert(session: Session, texts: string[], silent = false): boolean {
   const { editor, touched } = session
@@ -227,7 +252,7 @@ function insert(session: Session, texts: string[], silent = false): boolean {
   }
   if (storedMarks) tr.setStoredMarks(storedMarks)
   if (silent) tr.setMeta('preventUpdate', true)
-  editor.view.dispatch(tr.setMeta(DICTATED, pos))
+  dispatchKeepingCaret(editor, tr.setMeta(DICTATED, pos))
   return editor.state.doc !== doc
 }
 

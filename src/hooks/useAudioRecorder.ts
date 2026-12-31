@@ -42,6 +42,20 @@ export interface UseAudioRecorderResult {
   reset: () => void
 }
 
+/** Deletes a take that nobody can save any more. Best-effort: the file may already
+ *  be gone. */
+function discardTake(tempPath: string): void {
+  discardAudioMemo(tempPath).catch(() => {})
+}
+
+/** Releases the microphone. The backend writes the take to a file, so that goes too. */
+function abandonRecording(sessionId: string): void {
+  stopRecording(sessionId).then(
+    ({ tempPath }) => discardTake(tempPath),
+    () => {},
+  )
+}
+
 /**
  * Manages the full audio recording lifecycle:
  *
@@ -66,6 +80,8 @@ export function useAudioRecorder(): UseAudioRecorderResult {
   const tempPathRef = useRef<string | null>(null)
   const durationRef = useRef<number>(0)
   const previewUrlRef = useRef<string | null>(null)
+  const startingRef = useRef(false)
+  const mountedRef = useRef(true)
 
   const clearTicker = useCallback(() => {
     if (intervalRef.current !== null) {
@@ -84,32 +100,31 @@ export function useAudioRecorder(): UseAudioRecorderResult {
 
   // On unmount: stop a live recording, discard a pending preview, revoke any
   // blob URL — best-effort cleanup so the backend doesn't keep capturing or
-  // leak temp WAV files if the component disappears mid-flow.
+  // leak temp WAV files if the component disappears mid-flow. A command that is
+  // still running then cleans up after itself, see `mountedRef`.
   useEffect(() => {
+    mountedRef.current = true
     return () => {
+      mountedRef.current = false
       clearTicker()
       revokePreview()
       const sid = sessionIdRef.current
-      if (sid !== null) {
-        void Promise.resolve(stopRecording(sid)).catch(() => {
-          // unmounted — nothing to do
-        })
-      }
+      if (sid !== null) abandonRecording(sid)
       const tempPath = tempPathRef.current
-      if (tempPath !== null) {
-        void Promise.resolve(discardAudioMemo(tempPath)).catch(() => {
-          // unmounted — nothing to do
-        })
-      }
+      if (tempPath !== null) discardTake(tempPath)
     }
   }, [clearTicker, revokePreview])
 
   const start = useCallback(() => {
+    // A second click would fail, and the recording of the first would never end.
+    if (startingRef.current) return
+    startingRef.current = true
     setElapsed(0)
     setError(null)
 
     startRecording()
       .then((id) => {
+        if (!mountedRef.current) return abandonRecording(id)
         sessionIdRef.current = id
         setSessionId(id)
         setState('recording')
@@ -124,20 +139,26 @@ export function useAudioRecorder(): UseAudioRecorderResult {
         sessionIdRef.current = null
         setSessionId(null)
       })
+      .finally(() => {
+        startingRef.current = false
+      })
   }, [clearTicker])
 
   const stop = useCallback(() => {
-    if (state !== 'recording' || sessionId === null) return
+    // The ref, not the state: a second click before the preview would fail.
+    const sid = sessionIdRef.current
+    if (state !== 'recording' || sid === null) return
 
     clearTicker()
-    const sid = sessionId
     sessionIdRef.current = null
 
     stopRecording(sid)
       .then(async ({ tempPath, durationSeconds }) => {
+        if (!mountedRef.current) return discardTake(tempPath)
         tempPathRef.current = tempPath
         durationRef.current = durationSeconds
         const bytes = await readAudioMemoBytes(tempPath)
+        if (!mountedRef.current) return
         // Tauri returns Vec<u8> as number[] over IPC; convert to Uint8Array
         // for Blob construction.
         const blob = new Blob([new Uint8Array(bytes)], { type: 'audio/wav' })
@@ -153,7 +174,7 @@ export function useAudioRecorder(): UseAudioRecorderResult {
         setError(err instanceof Error ? err.message : String(err))
         setSessionId(null)
       })
-  }, [state, sessionId, clearTicker])
+  }, [state, clearTicker])
 
   const save = useCallback(
     (entryId: string, onDone: (result: PickMediaResult) => void) => {
@@ -161,15 +182,18 @@ export function useAudioRecorder(): UseAudioRecorderResult {
       if (state !== 'preview' || tempPath === null) return
 
       setState('saving')
+      // Not the unmount's to delete while the backend still reads it.
+      tempPathRef.current = null
       saveAudioMemo(entryId, tempPath, durationRef.current)
         .then((result) => {
-          tempPathRef.current = null
           revokePreview()
           onDone(result)
           setElapsed(0)
           setState('idle')
         })
         .catch((err: unknown) => {
+          if (!mountedRef.current) return discardTake(tempPath)
+          tempPathRef.current = tempPath
           setState('error')
           setError(err instanceof Error ? err.message : String(err))
         })
