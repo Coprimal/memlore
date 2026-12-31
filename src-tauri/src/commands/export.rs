@@ -32,7 +32,7 @@ use std::path::PathBuf;
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Runtime, State};
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
@@ -92,10 +92,28 @@ struct ExportProgress {
     phase: &'static str,
 }
 
-fn emit_progress(app: &AppHandle, percent: u8, phase: &'static str) {
-    if let Err(e) = app.emit(EXPORT_PROGRESS_EVENT, ExportProgress { percent, phase }) {
-        log::warn!("emit export:progress failed: {e}");
+/// Where an export or import reports how far it is. The commands pass their
+/// app handle wrapped in the event they emit; tests pass `None`.
+pub trait TransferProgress {
+    fn report(&self, percent: u8, phase: &'static str);
+}
+
+/// Reports as `export:progress` events.
+struct ExportEvents<'a, R: Runtime>(&'a AppHandle<R>);
+
+impl<R: Runtime> TransferProgress for ExportEvents<'_, R> {
+    fn report(&self, percent: u8, phase: &'static str) {
+        if let Err(e) = self
+            .0
+            .emit(EXPORT_PROGRESS_EVENT, ExportProgress { percent, phase })
+        {
+            log::warn!("emit export:progress failed: {e}");
+        }
     }
+}
+
+fn emit_progress(app: &dyn TransferProgress, percent: u8, phase: &'static str) {
+    app.report(percent, phase);
 }
 
 /// Refuse a user-initiated export until an active sync has finished pulling
@@ -113,7 +131,7 @@ fn ensure_export_sync_catchup_complete(conn: &rusqlite::Connection) -> Result<()
 }
 
 fn export_data_after_catchup_guard(
-    app: Option<&AppHandle>,
+    app: Option<&dyn TransferProgress>,
     state: &AppState,
     key_state: &EncryptionKeyState,
     dest: String,
@@ -185,7 +203,7 @@ pub fn write_complete_memlore_backup(
 }
 
 pub fn export_data_inner(
-    app: Option<&AppHandle>,
+    app: Option<&dyn TransferProgress>,
     state: &AppState,
     key_state: &EncryptionKeyState,
     dest: String,
@@ -224,7 +242,7 @@ pub fn export_data_inner(
 }
 
 fn export_data_to_path(
-    app: Option<&AppHandle>,
+    app: Option<&dyn TransferProgress>,
     state: &AppState,
     key_state: &EncryptionKeyState,
     dest_path: &PathBuf,
@@ -584,8 +602,8 @@ fn export_data_to_path(
 ///
 /// Returns an error if the encryption key is not set (app is locked).
 #[tauri::command]
-pub fn export_data(
-    app: AppHandle,
+pub fn export_data<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     key_state: State<'_, EncryptionKeyState>,
     dest: String,
@@ -593,7 +611,7 @@ pub fn export_data(
     scope: Option<ExportScope>,
 ) -> Result<ExportSummary, String> {
     export_data_after_catchup_guard(
-        Some(&app),
+        Some(&ExportEvents(&app)),
         &state,
         &key_state,
         dest,
@@ -705,8 +723,8 @@ fn list_markdown_export_entries_inner(
 /// TODO: stream entries in batches or move Markdown rendering to Rust to
 /// eliminate the IPC bottleneck (follow-up, post-Phase 5 MVP).
 #[tauri::command(async)]
-pub fn write_markdown_zip(
-    app: AppHandle,
+pub fn write_markdown_zip<R: Runtime>(
+    app: AppHandle<R>,
     dest: String,
     entries: Vec<(String, String)>,
 ) -> Result<u64, String> {
@@ -723,7 +741,7 @@ pub fn write_markdown_zip(
         p
     };
 
-    let result = write_markdown_zip_to_path(&app, &tmp_path, &entries);
+    let result = write_markdown_zip_to_path(&ExportEvents(&app), &tmp_path, &entries);
 
     match result {
         Ok(count) => {
@@ -741,7 +759,7 @@ pub fn write_markdown_zip(
 }
 
 fn write_markdown_zip_to_path(
-    app: &AppHandle,
+    app: &dyn TransferProgress,
     dest_path: &PathBuf,
     entries: &[(String, String)],
 ) -> Result<u64, String> {

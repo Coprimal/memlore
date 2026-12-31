@@ -23,9 +23,10 @@ use std::path::{Path, PathBuf};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Runtime};
 use zip::ZipArchive;
 
+use crate::commands::export::TransferProgress;
 use crate::db;
 use crate::utils::time::now_unix;
 use crate::{AppState, EncryptionKeyState};
@@ -172,11 +173,42 @@ struct ImportProgress {
     phase: &'static str,
 }
 
-fn emit_progress(app: Option<&AppHandle>, percent: u8, phase: &'static str) {
-    if let Some(app) = app {
-        if let Err(e) = app.emit(IMPORT_PROGRESS_EVENT, ImportProgress { percent, phase }) {
+/// What an import uses of the app: its progress, and the queue that compresses
+/// imported videos. Tests pass `None`.
+pub trait ImportApp: TransferProgress {
+    fn compression_queue(
+        &self,
+    ) -> Option<std::sync::Arc<crate::commands::compression::CompressionQueue>>;
+}
+
+/// Reports as `import:progress` events.
+struct ImportEvents<'a, R: Runtime>(&'a AppHandle<R>);
+
+impl<R: Runtime> TransferProgress for ImportEvents<'_, R> {
+    fn report(&self, percent: u8, phase: &'static str) {
+        if let Err(e) = self
+            .0
+            .emit(IMPORT_PROGRESS_EVENT, ImportProgress { percent, phase })
+        {
             log::warn!("emit import:progress failed: {e}");
         }
+    }
+}
+
+impl<R: Runtime> ImportApp for ImportEvents<'_, R> {
+    fn compression_queue(
+        &self,
+    ) -> Option<std::sync::Arc<crate::commands::compression::CompressionQueue>> {
+        use tauri::Manager;
+        self.0
+            .try_state::<std::sync::Arc<crate::commands::compression::CompressionQueue>>()
+            .map(|queue| queue.inner().clone())
+    }
+}
+
+fn emit_progress<P: TransferProgress + ?Sized>(app: Option<&P>, percent: u8, phase: &'static str) {
+    if let Some(app) = app {
+        app.report(percent, phase);
     }
 }
 
@@ -436,7 +468,7 @@ fn skip_merge_duplicate(
 /// `<app data>/media` in the app ([`app_media_root`]), a temp folder in tests.
 #[allow(clippy::too_many_arguments)]
 pub fn import_data_inner(
-    app: Option<&AppHandle>,
+    app: Option<&dyn ImportApp>,
     state: &AppState,
     key_state: &EncryptionKeyState,
     media_root: &Path,
@@ -505,7 +537,7 @@ pub fn import_data_inner(
 
 #[allow(clippy::too_many_arguments)]
 pub fn import_data_inner_with_options(
-    app: Option<&AppHandle>,
+    app: Option<&dyn ImportApp>,
     state: &AppState,
     key_state: &EncryptionKeyState,
     media_root: &Path,
@@ -537,7 +569,7 @@ pub fn import_data_inner_with_options(
 // ─── Memlore ZIP importer ───────────────────────────────────────────────────
 
 fn import_memlore_zip(
-    app: Option<&AppHandle>,
+    app: Option<&dyn ImportApp>,
     state: &AppState,
     media_root: &Path,
     backup_db_key: Option<&[u8; 32]>,
@@ -770,7 +802,7 @@ fn import_memlore_zip(
 }
 
 fn import_full_snapshot_zip(
-    app: Option<&AppHandle>,
+    app: Option<&dyn ImportApp>,
     state: &AppState,
     media_root: &Path,
     archive: &mut ZipArchive<std::fs::File>,
@@ -1107,7 +1139,7 @@ fn upsert_tag_by_name(
 /// `<app data>/media`, where every other attachment lives. Deliberately not a
 /// setting: the webview can write any setting and must not be able to choose
 /// where an import writes.
-fn app_media_root(app: &AppHandle) -> Result<PathBuf, String> {
+fn app_media_root<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
     use tauri::Manager;
     let media_root = app
         .path()
@@ -1601,7 +1633,7 @@ fn copy_blob_from_zip(
 // ─── Markdown / Plain-text folder importer ───────────────────────────────────
 
 fn import_text_folder(
-    app: Option<&AppHandle>,
+    app: Option<&dyn ImportApp>,
     state: &AppState,
     src: &str,
     mode: ImportMode,
@@ -1812,7 +1844,7 @@ fn import_text_folder(
 // ─── Day One importer ─────────────────────────────────────────────────────────
 
 fn import_dayone_zip(
-    app: Option<&AppHandle>,
+    app: Option<&dyn ImportApp>,
     state: &AppState,
     media_root: &Path,
     src: &str,
@@ -2071,7 +2103,7 @@ fn import_dayone_zip(
 // ─── Journey importer ─────────────────────────────────────────────────────────
 
 fn import_journey_zip(
-    app: Option<&AppHandle>,
+    app: Option<&dyn ImportApp>,
     state: &AppState,
     media_root: &Path,
     src: &str,
@@ -2549,8 +2581,8 @@ fn ymd_hms_to_unix_utc(y: i64, m: u32, d: u32, hh: u32, mm: u32, ss: u32) -> Opt
 /// paint and the window stops responding. Same pattern as `sync_now` /
 /// `uninstall_preview`.
 #[tauri::command]
-pub async fn import_data(
-    app: AppHandle,
+pub async fn import_data<R: Runtime>(
+    app: AppHandle<R>,
     src: String,
     format: ImportFormat,
     mode: ImportMode,
@@ -2563,7 +2595,7 @@ pub async fn import_data(
         let key_state = app.state::<EncryptionKeyState>();
         let media_root = app_media_root(&app)?;
         import_data_inner_with_options(
-            Some(&app),
+            Some(&ImportEvents(&app)),
             &state,
             &key_state,
             &media_root,
@@ -2582,8 +2614,8 @@ pub async fn import_data(
 /// Yjs on the same sync path as import. A sync command freezes the window
 /// for the whole scan.
 #[tauri::command]
-pub async fn preview_apple_journal_import(
-    app: AppHandle,
+pub async fn preview_apple_journal_import<R: Runtime>(
+    app: AppHandle<R>,
     src: String,
     options: Option<AppleJournalImportOptions>,
 ) -> Result<AppleJournalImportPreview, String> {
@@ -2591,14 +2623,20 @@ pub async fn preview_apple_journal_import(
         use tauri::Manager;
         let state = app.state::<AppState>();
         let key_state = app.state::<EncryptionKeyState>();
-        preview_apple_journal_import_inner(Some(&app), &state, &key_state, src, options)
+        preview_apple_journal_import_inner(
+            Some(&ImportEvents(&app)),
+            &state,
+            &key_state,
+            src,
+            options,
+        )
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
 pub fn preview_apple_journal_import_inner(
-    app: Option<&AppHandle>,
+    app: Option<&dyn TransferProgress>,
     state: &AppState,
     key_state: &EncryptionKeyState,
     src: String,
@@ -3564,7 +3602,7 @@ fn apple_export_source_hash(
 }
 
 fn preview_apple_journal_folder(
-    app: Option<&AppHandle>,
+    app: Option<&dyn TransferProgress>,
     state: &AppState,
     src: &str,
     options: Option<&AppleJournalImportOptions>,
@@ -3763,7 +3801,7 @@ fn account_apple_preview(
 }
 
 fn import_apple_journal_folder(
-    app: Option<&AppHandle>,
+    app: Option<&dyn ImportApp>,
     state: &AppState,
     media_root: &Path,
     src: &str,
@@ -3827,19 +3865,13 @@ fn import_apple_journal_folder(
 /// queue is unavailable (tests, no Tauri context) the resume sweep after the
 /// next unlock picks them up instead, so the hold is never permanent.
 fn enqueue_import_video_compression(
-    app: Option<&AppHandle>,
+    app: Option<&dyn ImportApp>,
     jobs: Vec<crate::commands::compression::CompressionJob>,
 ) {
     if jobs.is_empty() {
         return;
     }
-    use tauri::Manager;
-    let Some(app) = app else {
-        return;
-    };
-    let Some(queue) =
-        app.try_state::<std::sync::Arc<crate::commands::compression::CompressionQueue>>()
-    else {
+    let Some(queue) = app.and_then(|app| app.compression_queue()) else {
         return;
     };
     for job in jobs {
@@ -4600,7 +4632,7 @@ mod tests {
     }
 
     fn import_data_inner(
-        app: Option<&AppHandle>,
+        app: Option<&dyn ImportApp>,
         state: &AppState,
         key_state: &EncryptionKeyState,
         src: String,
@@ -4615,7 +4647,7 @@ mod tests {
 
     #[allow(clippy::too_many_arguments)]
     fn import_data_inner_with_options(
-        app: Option<&AppHandle>,
+        app: Option<&dyn ImportApp>,
         state: &AppState,
         key_state: &EncryptionKeyState,
         src: String,
