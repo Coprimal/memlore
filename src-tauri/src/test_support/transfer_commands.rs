@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{mpsc, Mutex, MutexGuard, PoisonError};
 
 use memlore_engine::import_markdown::append_markdown_to_doc;
 use memlore_engine::yjs_doc::{extract_entry_text, extract_structure_dump};
@@ -29,6 +29,13 @@ use crate::db::{self, AppleImportedMediaParams, SyncEntryRow};
 use crate::ops::export::{export_selection_after_catchup_guard, ExportJob, ExportSelection};
 use crate::ops::transfer::TransferControl;
 use crate::{AppState, EncryptionKeyState};
+
+/// Held around an export command: a second one at the same time is refused.
+static ONE_EXPORT: Mutex<()> = Mutex::new(());
+
+fn wait_to_export() -> MutexGuard<'static, ()> {
+    ONE_EXPORT.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 const JOURNAL_COLOUR: &str = "a0000000-0000-4000-8000-000000000001";
 const JOURNAL_PLAIN: &str = "a0000000-0000-4000-8000-000000000002";
@@ -220,6 +227,7 @@ impl Vault {
     }
 
     fn export(&self, dest: &Path, scope: ExportScope) -> Result<ExportSummary, String> {
+        let _one = wait_to_export();
         export_data(
             self.app.handle().clone(),
             self.app.state(),
@@ -850,6 +858,7 @@ fn markdown_zip_holds_the_files_it_was_given() {
     let dest = out.path().join("notes.zip");
     let progress = vault.listen(EXPORT_PROGRESS);
 
+    let one = wait_to_export();
     let written = write_markdown_zip(
         vault.app.handle().clone(),
         path_text(&dest),
@@ -859,6 +868,7 @@ fn markdown_zip_holds_the_files_it_was_given() {
         ],
     )
     .unwrap();
+    drop(one);
 
     assert_eq!(written, 2);
     assert_eq!(

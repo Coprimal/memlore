@@ -3991,6 +3991,7 @@ pub fn preview_apple_journal_import_inner(
     let control = TransferControl {
         progress: app,
         cancel: None,
+        ..Default::default()
     };
     key_state.with_key(|_key| preview_apple_journal_folder(control, state, &src, options.as_ref()))
 }
@@ -5978,6 +5979,7 @@ mod tests {
                 control: TransferControl {
                     progress: app,
                     cancel: None,
+                    ..Default::default()
                 },
                 ..test_env(root)
             };
@@ -6002,6 +6004,7 @@ mod tests {
                 control: TransferControl {
                     progress: app,
                     cancel: None,
+                    ..Default::default()
                 },
                 ..test_env(root)
             };
@@ -9587,6 +9590,7 @@ mod tests {
                 let control = TransferControl {
                     progress: Some(&progress),
                     cancel: Some(&stop),
+                    ..Default::default()
                 };
 
                 let summary = import_stepped(&state, control, root.path(), &src, format, 2);
@@ -10040,6 +10044,7 @@ mod tests {
             let control = TransferControl {
                 progress: Some(&progress),
                 cancel: None,
+                ..Default::default()
             };
 
             import_stepped(&state, control, root.path(), &src, &format, 25).unwrap();
@@ -10100,6 +10105,7 @@ mod tests {
             let control = TransferControl {
                 progress: Some(&progress),
                 cancel: Some(&stop),
+                ..Default::default()
             };
 
             let summary = import_stepped(&state, control, root.path(), export.path(), &format, 25);

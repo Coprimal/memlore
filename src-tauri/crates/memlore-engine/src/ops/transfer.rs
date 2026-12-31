@@ -36,13 +36,25 @@ pub const TRANSFER_CANCELLED: &str = "TRANSFER_CANCELLED";
 pub struct TransferControl<'a> {
     /// Tests pass `None`.
     pub progress: Option<&'a dyn TransferProgress>,
-    /// Set to stop the transfer. It belongs to this one and is never reset.
+    /// Set to stop the transfer, and never reset. It belongs to this one, but the
+    /// desktop's export gets the flag that is set once the app quits.
     pub cancel: Option<&'a AtomicBool>,
+    /// Stops the transfer too, with the error it answers. It may take a lock of
+    /// the vault, so it is for an export only: an import looks at its control
+    /// also while it holds the vault.
+    pub refuse: Option<&'a dyn Fn() -> Result<(), String>>,
 }
 
 impl<'a> TransferControl<'a> {
-    /// [`TRANSFER_CANCELLED`] once the transfer was stopped.
+    /// [`TRANSFER_CANCELLED`] once the transfer was stopped, or what `refuse`
+    /// says.
     pub fn check(&self) -> Result<(), String> {
+        self.check_cancel()?;
+        self.refuse.map_or(Ok(()), |refuse| refuse())
+    }
+
+    /// The part of [`Self::check`] that can be asked while the vault is held.
+    pub(crate) fn check_cancel(&self) -> Result<(), String> {
         match self.cancel {
             Some(cancel) if cancel.load(Ordering::Relaxed) => Err(TRANSFER_CANCELLED.to_string()),
             _ => Ok(()),
@@ -109,8 +121,9 @@ pub trait VaultAccess {
         -> Result<(), String>;
 }
 
-/// The desktop's: its commands hold the key for the whole job, and an import in
-/// one transaction makes one call for all that it writes.
+/// The vault of the desktop's import, whose command holds the key for the whole
+/// job and which makes one call for all that it writes in its transaction. The
+/// desktop's export asks for the key at each call instead: `ops::export`.
 impl VaultAccess for AppState {
     fn with_conn(
         &self,

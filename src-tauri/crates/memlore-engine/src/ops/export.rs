@@ -38,6 +38,9 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::TryLockError;
+use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde::{Deserialize, Serialize};
@@ -152,6 +155,8 @@ fn ensure_export_sync_catchup_complete(
     Ok(())
 }
 
+/// The desktop's export. `cancel` stops it, and so does a lock of the app; no
+/// file is left then.
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
 pub fn export_data_after_catchup_guard(
@@ -163,13 +168,19 @@ pub fn export_data_after_catchup_guard(
     scope: ExportScope,
     app_version: &str,
     credentials: &dyn CloudCredentialStore,
+    cancel: Option<&AtomicBool>,
 ) -> Result<ExportSummary, String> {
     {
         let conn = state.lock()?;
         ensure_export_sync_catchup_complete(&conn, credentials)?;
     }
 
-    export_data_inner(app, state, key_state, dest, format, scope, app_version)
+    let control = TransferControl {
+        progress: app,
+        cancel,
+        ..Default::default()
+    };
+    export_while_unlocked(control, state, key_state, dest, format, scope, app_version)
 }
 
 /// What an export works with.
@@ -181,15 +192,14 @@ pub struct ExportJob<'a> {
     /// written meanwhile. The last step puts the finished archive in its place,
     /// so none appears once the vault refuses.
     ///
-    /// It has to refuse, or to set the cancel of `control`, as soon as the app
-    /// locks, and for an [`ExportSelection::Readable`] also when locked entries
-    /// are covered again or the open vault closes: the selection stays what it
-    /// was.
+    /// It has to refuse, or to stop `control`, as soon as the app locks, and for
+    /// an [`ExportSelection::Readable`] also when locked entries are covered
+    /// again or the open vault closes: the selection stays what it was.
     pub vault: &'a dyn VaultAccess,
     pub control: TransferControl<'a>,
-    /// Asked for an attachment without a file here, when its turn has come. It
-    /// may take long, and the file it names stays the caller's. `None` exports
-    /// without them.
+    /// Asked for an attachment that had no file here when the export started,
+    /// once its turn has come. It may take long, and the file it names stays the
+    /// caller's. `None` exports without them.
     pub media_file: Option<&'a dyn Fn(&db::Media) -> Option<PathBuf>>,
     pub app_version: &'a str,
 }
@@ -199,8 +209,9 @@ pub struct ExportJob<'a> {
 /// `full_snapshot.json` and every media file of the vault, so a
 /// [`ExportSelection::Readable`] export with it is refused.
 ///
-/// The error is `transfer::TRANSFER_CANCELLED` when `job` was stopped. No file
-/// is left after any error.
+/// The error is `transfer::TRANSFER_CANCELLED` when the `cancel` of `job` was
+/// set, and that of its `refuse` when this stopped it. No file is left after any
+/// error.
 pub fn export_selection_after_catchup_guard(
     job: ExportJob<'_>,
     dest: &Path,
@@ -271,21 +282,51 @@ const ENTRIES_MEMBER: &str = "entries.jsonl";
 /// How often a finished archive is written again because something in it left the
 /// selection meanwhile.
 const MAX_REWRITES: usize = 3;
+/// How long a step waits before it asks for the connection again.
+const CONNECTION_RETRY: Duration = Duration::from_millis(5);
+const JOURNAL_CHANGED: &str = "The journal changed during the export. Export again.";
+const ATTACHMENT_CHANGED: &str = "An attachment changed during the export. Export again.";
 
-/// A vault that is held for the whole export.
-struct HeldVault<'a>(&'a rusqlite::Connection);
+/// The desktop's vault, which refuses while the app is locked. A step holds the
+/// key and the connection; between two steps both are free, also to lock the app.
+///
+/// A step never waits for the connection while it holds the key: other commands
+/// ask for the key while they hold the connection.
+struct UnlockedVault<'a> {
+    state: &'a AppState,
+    key_state: &'a EncryptionKeyState,
+    control: TransferControl<'a>,
+}
 
-impl VaultAccess for HeldVault<'_> {
+impl VaultAccess for UnlockedVault<'_> {
     fn with_conn(
         &self,
         f: &mut dyn FnMut(&rusqlite::Connection) -> Result<(), String>,
     ) -> Result<(), String> {
-        f(self.0)
+        let connection = self.state.db_handle();
+        loop {
+            let has_run = self.key_state.with_key(|_key| {
+                let conn = match connection.try_lock() {
+                    Ok(conn) => conn,
+                    // As `AppState::lock` does.
+                    Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                    Err(TryLockError::WouldBlock) => return Ok(false),
+                };
+                f(&conn)?;
+                Ok(true)
+            })?;
+            if has_run {
+                return Ok(());
+            }
+            self.control.check_cancel()?;
+            std::thread::sleep(CONNECTION_RETRY);
+        }
     }
 }
 
-/// The desktop's export, without the guard. It holds the key and the connection
-/// from start to end: the archive, snapshot included, is one state of the vault.
+/// The desktop's export, without the guard. The app stays usable meanwhile: the
+/// entries are read in steps, the snapshot in one, and the last look at the
+/// vault decides which entries stay in the archive.
 pub fn export_data_inner(
     app: Option<&dyn TransferProgress>,
     state: &AppState,
@@ -295,31 +336,48 @@ pub fn export_data_inner(
     scope: ExportScope,
     app_version: &str,
 ) -> Result<ExportSummary, String> {
+    let control = TransferControl {
+        progress: app,
+        ..Default::default()
+    };
+    export_while_unlocked(control, state, key_state, dest, format, scope, app_version)
+}
+
+/// Every step and every write to the archive asks for the key: once the app is
+/// locked, nothing more of the journal gets on the disk.
+fn export_while_unlocked(
+    control: TransferControl<'_>,
+    state: &AppState,
+    key_state: &EncryptionKeyState,
+    dest: String,
+    format: ExportFormat,
+    scope: ExportScope,
+    app_version: &str,
+) -> Result<ExportSummary, String> {
     let dest = PathBuf::from(dest);
-    let full_snapshot = matches!(scope, ExportScope::All);
-    // Gate on unlock (key_state keeps the lock/unlock contract even though
-    // Phase 3 removed per-field encryption — the key must be loaded to export).
-    key_state.with_key(|_key| {
-        let conn = state.lock()?;
-        let job = ExportJob {
-            vault: &HeldVault(&conn),
-            control: TransferControl {
-                progress: app,
-                cancel: None,
-            },
-            media_file: None,
-            app_version,
-        };
-        export_to_dest(
-            job,
-            &TransferLimits::desktop().with_free_space_of(folder_of(&dest)),
-            &dest,
-            format,
-            &scope,
-            &ExportSelection::Desktop,
-            full_snapshot,
-        )
-    })
+    let ensure_unlocked = || key_state.with_key(|_key| Ok(()));
+    let job = ExportJob {
+        vault: &UnlockedVault {
+            state,
+            key_state,
+            control,
+        },
+        control: TransferControl {
+            refuse: Some(&ensure_unlocked),
+            ..control
+        },
+        media_file: None,
+        app_version,
+    };
+    export_to_dest(
+        job,
+        &TransferLimits::desktop().with_free_space_of(folder_of(&dest)),
+        &dest,
+        format,
+        &scope,
+        &ExportSelection::Desktop,
+        matches!(scope, ExportScope::All),
+    )
 }
 
 fn export_to_dest(
@@ -347,7 +405,7 @@ fn export_to_dest(
             job.control.report(100, "done");
             Ok(summary)
         }
-        // What fails after a cancel fails because of it.
+        // What fails after a cancel or a lock fails because of it.
         Err(e) => Err(job.control.check().err().unwrap_or(e)),
     }
 }
@@ -392,7 +450,7 @@ impl PartialFile {
                 return Ok(Some(self));
             }
             // It can have been stopped while it waited for the vault.
-            job.control.check()?;
+            job.control.check_cancel()?;
             std::fs::rename(&self.path, dest)
                 .map_err(|e| format!("Failed to finalize export file: {e}"))?;
             Ok(None)
@@ -496,7 +554,7 @@ impl<'a> ArchiveWriter<'a> {
 
     /// The same archive, in a new file, with only these `members` and, of the
     /// entries, only those whose place in `entries` is true.
-    fn keep_only(self, members: &HashSet<&str>, entries: &[bool]) -> Result<Self, String> {
+    fn keep_only(self, members: &HashSet<String>, entries: &[bool]) -> Result<Self, String> {
         let failed = |e: zip::result::ZipError| format!("zip rewrite: {e}");
         // Deleted last, once `archive` has closed it.
         let old_file = self.partial;
@@ -604,6 +662,8 @@ struct PlannedMedia {
     entry_id: Option<String>,
     storage_path: String,
     recorded_size: u64,
+    /// Its file was here when the export started.
+    was_here: bool,
 }
 
 /// An entry as one step reads it.
@@ -617,7 +677,8 @@ struct EntryRow {
 /// An entry whose line is in the archive.
 struct WrittenEntry {
     id: String,
-    /// Media id, and the member that holds the file if there is one.
+    /// Media id, and the member for its file, which the archive may not have.
+    /// `None` when its name is unsafe.
     media: Vec<(String, Option<String>)>,
 }
 
@@ -651,6 +712,7 @@ fn write_memlore_zip(
             let media =
                 db::list_backup_media_files(conn).map_err(|e| format!("list media: {e}"))?;
             planned.extend(media.into_iter().map(|m| PlannedMedia {
+                was_here: Path::new(&m.storage_path).exists(),
                 id: m.id,
                 entry_id: None,
                 storage_path: m.storage_path,
@@ -661,6 +723,7 @@ fn write_memlore_zip(
                 let media = db::get_media_for_entry(conn, id)
                     .map_err(|e| format!("get_media_for_entry {id}: {e}"))?;
                 planned.extend(media.into_iter().map(|m| PlannedMedia {
+                    was_here: Path::new(&m.storage_path).exists(),
                     recorded_size: recorded_size(&m),
                     id: m.id,
                     entry_id: Some(m.entry_id),
@@ -693,9 +756,17 @@ fn write_memlore_zip(
     // ── media/ ──────────────────────────────────────────────────────────────
     // The sha256 of each file in the archive, by member.
     let mut stored: HashMap<String, String> = HashMap::new();
+    // The members whose file is not here or cannot be exported.
+    let mut left_out: HashSet<String> = HashSet::new();
     let mut progress = Progress::new(control, 15, 75, media_bytes);
     let mut buffer = vec![0; COPY_BUFFER];
-    for PlannedMedia { id, entry_id, .. } in &planned {
+    for PlannedMedia {
+        id,
+        entry_id,
+        was_here,
+        ..
+    } in &planned
+    {
         control.check()?;
         let media = with_vault(job.vault, |conn| {
             if let Some(entry_id) = entry_id {
@@ -717,16 +788,30 @@ fn write_memlore_zip(
             log::warn!("export: skipping media {id} — unsafe id or extension");
             continue;
         };
-        let file = File::open(&media.storage_path).ok().or_else(|| {
-            let fetched = (job.media_file?)(&media)?;
-            File::open(fetched).ok()
-        });
+        let file = match File::open(&media.storage_path) {
+            Ok(file) => Some(file),
+            // Deleted or replaced (video compression) since the export started: a
+            // backup must not leave it out silently.
+            Err(e) if *was_here && e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(format!("Failed to read media {}: {e}", media.storage_path));
+            }
+            Err(_) if *was_here => None,
+            Err(_) => job
+                .media_file
+                .and_then(|fetch| File::open(fetch(&media)?).ok()),
+        };
         let Some(file) = file.filter(|f| f.metadata().is_ok_and(|m| m.len() <= largest)) else {
             log::warn!("export: skipping media {id} — no file, or too large");
+            left_out.insert(member);
             continue;
         };
-        if let Some(sha256) = archive.add_media(&member, file, &mut buffer, &mut progress)? {
-            stored.insert(member, sha256);
+        match archive.add_media(&member, file, &mut buffer, &mut progress)? {
+            Some(sha256) => {
+                stored.insert(member, sha256);
+            }
+            None => {
+                left_out.insert(member);
+            }
         }
     }
 
@@ -767,12 +852,15 @@ fn write_memlore_zip(
 
     // ── What still belongs, and the members that depend on it ───────────────
     let look = |conn: &rusqlite::Connection, written: &[WrittenEntry]| -> Result<_, String> {
-        let selected: HashSet<String> = selected_entries(conn, selection, None)?
-            .into_iter()
-            .filter(|entry| scope.holds(entry))
-            .map(|entry| entry.id)
-            .collect();
+        let selected = selected_ids(conn, selection, scope)?;
         let belongs: Vec<bool> = written.iter().map(|e| selected.contains(&e.id)).collect();
+        // An entry that was away at its turn has no line. It must not be left out
+        // silently when it is back.
+        let has_line: HashSet<&str> = written.iter().map(|e| e.id.as_str()).collect();
+        let is_back = |id: &String| selected.contains(id) && !has_line.contains(id.as_str());
+        if entry_ids.iter().any(is_back) {
+            return Err(JOURNAL_CHANGED.to_string());
+        }
         let journals = selected_journals(conn, selection)?;
         let ids = still_there(written, &belongs).map(|entry| entry.id.as_str());
         let tags = selected_tags(conn, selection, ids)?;
@@ -794,31 +882,51 @@ fn write_memlore_zip(
             } else {
                 None
             };
+            // An attachment that came or was replaced (video compression) after
+            // the attachments were written: the archive would name it, and a
+            // backup must not leave its file out silently.
+            let ensure_known = |id: &str, member: Option<&String>| {
+                let known = |m: &String| stored.contains_key(m) || left_out.contains(m);
+                if member.is_none_or(known) {
+                    return Ok(());
+                }
+                let media = db::get_media(conn, id).map_err(|e| format!("get_media: {e}"))?;
+                if media.is_some_and(|m| file_size(&m.storage_path).is_some()) {
+                    return Err(ATTACHMENT_CHANGED.to_string());
+                }
+                Ok(())
+            };
+            for (id, member) in still_there(&written, &selected.0).flat_map(|e| &e.media) {
+                ensure_known(id, member.as_ref())?;
+            }
+            for m in snapshot.iter().flat_map(|(_, media)| media) {
+                ensure_known(&m.id, media_member(&m.id, &m.file_name).as_ref())?;
+            }
             Ok((selected, snapshot))
         })?;
 
         let mut media_count = 0;
-        let mut members: HashSet<&str> = HashSet::new();
+        let mut members: HashSet<String> = HashSet::new();
         let mut skipped: HashSet<&str> = HashSet::new();
+        let mut count = |id, member: Option<String>| {
+            match member.filter(|member| stored.contains_key(member)) {
+                Some(member) => members.insert(member),
+                None => skipped.insert(id),
+            };
+        };
         for entry in still_there(&written, &belongs) {
             media_count += entry.media.len() as u64;
             for (id, member) in &entry.media {
-                match member {
-                    Some(member) => members.insert(member),
-                    None => skipped.insert(id),
-                };
+                count(id, member.clone());
             }
         }
         for media in snapshot.iter().flat_map(|(_, media)| media) {
-            let member = media_member(&media.id, &media.file_name);
-            match member.and_then(|member| stored.get_key_value(&member)) {
-                Some((member, _)) => members.insert(member),
-                None => skipped.insert(&media.id),
-            };
+            count(&media.id, media_member(&media.id, &media.file_name));
         }
         let media_skipped = skipped.len() as u64;
         if must_rewrite || belongs.contains(&false) || members.len() != stored.len() {
             archive = archive.keep_only(&members, &belongs)?;
+            stored.retain(|member, _| members.contains(member));
         }
         // The lines that the archive has now.
         let mut belongs = belongs.into_iter();
@@ -929,10 +1037,8 @@ fn entry_line(
     let mut exported_media = Vec::with_capacity(media.len());
     for m in media {
         // A file that was renamed since is not found under its new name.
-        let file = media_member(&m.id, &m.file_name)
-            .and_then(|member| stored.get_key_value(&member))
-            .map(|(member, sha256)| (member.clone(), sha256.clone()));
-        let (member, sha256) = file.unzip();
+        let member = media_member(&m.id, &m.file_name);
+        let sha256 = member.as_ref().and_then(|m| stored.get(m)).cloned();
         written.media.push((m.id.clone(), member));
         exported_media.push(ExportedMedia {
             id: m.id,
@@ -976,6 +1082,7 @@ fn write_text_zip(
     selection: &ExportSelection,
 ) -> Result<ExportSummary, String> {
     let control = job.control;
+    control.check()?;
     control.report(5, "collecting");
     let (entries, journal_count, tag_count) = with_vault(job.vault, |conn| {
         let entries = selected_entry_rows(conn, selection, scope)?;
@@ -1009,8 +1116,16 @@ fn write_text_zip(
         media_count: 0,
         media_skipped: 0,
     };
-    // Only the desktop writes this format, and it holds the vault all the time.
-    archive.finish()?.move_to(dest, job, |_| Ok(true))?;
+    // The files were written while the vault was free. The other format takes out
+    // what left the selection since; this one fails.
+    archive.finish()?.move_to(dest, job, |conn| {
+        let selected = selected_ids(conn, selection, scope)?;
+        if entries.iter().all(|entry| selected.contains(&entry.id)) {
+            Ok(true)
+        } else {
+            Err(JOURNAL_CHANGED.to_string())
+        }
+    })?;
     Ok(summary)
 }
 
@@ -1030,6 +1145,16 @@ fn selected_entries(
         }
     }
     .map_err(|e| e.to_string())
+}
+
+fn selected_ids(
+    conn: &rusqlite::Connection,
+    selection: &ExportSelection,
+    scope: &ExportScope,
+) -> Result<HashSet<String>, String> {
+    let mut entries = selected_entries(conn, selection, None)?;
+    entries.retain(|entry| scope.holds(entry));
+    Ok(entries.into_iter().map(|entry| entry.id).collect())
 }
 
 fn selected_entry_rows(
@@ -1368,6 +1493,7 @@ mod tests {
             super::ExportScope::All,
             TEST_APP_VERSION,
             &DbSettingCredentialStore,
+            None,
         )
         .unwrap_err();
 
@@ -1400,6 +1526,7 @@ mod tests {
             super::ExportScope::All,
             TEST_APP_VERSION,
             &DbSettingCredentialStore,
+            None,
         )
         .unwrap();
 
@@ -1425,6 +1552,7 @@ mod tests {
             super::ExportScope::All,
             TEST_APP_VERSION,
             &DbSettingCredentialStore,
+            None,
         )
         .unwrap();
 
@@ -1452,6 +1580,7 @@ mod tests {
             super::ExportScope::All,
             TEST_APP_VERSION,
             &DbSettingCredentialStore,
+            None,
         )
         .unwrap();
 
@@ -1479,6 +1608,7 @@ mod tests {
             super::ExportScope::All,
             TEST_APP_VERSION,
             &DbSettingCredentialStore,
+            None,
         )
         .unwrap();
 
@@ -1507,6 +1637,7 @@ mod tests {
             super::ExportScope::All,
             TEST_APP_VERSION,
             &DbSettingCredentialStore,
+            None,
         )
         .unwrap_err();
 
@@ -2417,6 +2548,7 @@ mod tests {
             control: super::TransferControl {
                 progress: Some(&progress),
                 cancel: Some(&cancel),
+                ..Default::default()
             },
             ..job_of(&state)
         };
@@ -2524,6 +2656,473 @@ mod tests {
             assert_eq!(member.compression(), method, "{name}");
             let sha256 = hex::encode(Sha256::digest(&bytes));
             assert_eq!(exported.sha256.as_ref(), Some(&sha256), "{name}");
+        }
+    }
+
+    /// Exports an entry with two attachments, runs `meanwhile` (it gets the
+    /// second file) while the export reads the first, a named pipe, and returns
+    /// the export's result and how many files it left.
+    #[cfg(unix)]
+    fn export_interrupted_by(
+        scope_of: impl FnOnce(String) -> super::ExportScope,
+        meanwhile: impl FnOnce(&AppState, &std::sync::Arc<EncryptionKeyState>, &std::path::Path),
+    ) -> (Result<super::ExportSummary, String>, usize) {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+        use std::time::Duration;
+
+        struct Percents(Sender<u8>);
+        impl super::TransferProgress for Percents {
+            fn report(&self, percent: u8, _phase: &'static str) {
+                let _ = self.0.send(percent);
+            }
+        }
+
+        let state = make_state();
+        let ks = std::sync::Arc::new(make_key_state());
+        let journal = journal_id(&state);
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = dir.path().join("first.jpg");
+        let second = dir.path().join("second.jpg");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        std::fs::write(&second, b"jpeg").unwrap();
+        {
+            let conn = state.lock().unwrap();
+            let entry = add_entry(&conn, &journal, "Secret", 1);
+            for (place, path) in [&pipe, &second].into_iter().enumerate() {
+                let name = path.file_name().unwrap().to_str().unwrap();
+                let id = add_file(&conn, &entry, name, path.to_str().unwrap(), 4);
+                // An export goes by the id or by the place in the entry.
+                conn.execute(
+                    "UPDATE media SET id = ?1, sort_order = ?1 WHERE id = ?2",
+                    rusqlite::params![place.to_string(), id],
+                )
+                .unwrap();
+            }
+        }
+        let scope_to_export = scope_of(journal);
+        let out = tempfile::tempdir().unwrap();
+        let dest = out.path().join("export.memlore.zip");
+
+        let (tx, percents) = channel();
+        let result = std::thread::scope(|scope| {
+            let (state, ks, dest) = (&state, &ks, &dest);
+            let export = scope.spawn(move || {
+                super::export_data_inner(
+                    Some(&Percents(tx)),
+                    state,
+                    ks,
+                    dest.to_string_lossy().into_owned(),
+                    super::ExportFormat::MemloreJson,
+                    scope_to_export,
+                    TEST_APP_VERSION,
+                )
+            });
+            // Without blocking, a pipe opens for writing only while it is read.
+            let mut writer = loop {
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&pipe)
+                {
+                    Ok(writer) => break Some(writer),
+                    Err(_) if export.is_finished() => break None,
+                    Err(_) => std::thread::sleep(Duration::from_millis(5)),
+                }
+            };
+            // On macOS a reader that is still opening the pipe can miss that the
+            // writer is gone, and waits for ever. So not before it has read.
+            while let Some(writer) = &mut writer {
+                let _ = writer.write(b"x");
+                match percents.recv_timeout(Duration::from_millis(50)) {
+                    Ok(percent) if percent > 15 => break,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                    _ => {}
+                }
+            }
+            // So that no later read of it can block, whatever fails below.
+            std::fs::remove_file(&pipe).unwrap();
+            meanwhile(state, ks, &second);
+            drop(writer);
+            export.join().unwrap()
+        });
+        let left = std::fs::read_dir(out.path()).unwrap().count();
+        (result, left)
+    }
+
+    /// Regression: the export held the key and the connection for its whole
+    /// run, so a lock waited for it with the journal still on screen.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_during_an_export_takes_effect_at_once_and_stops_the_export() {
+        let (result, left) = export_interrupted_by(
+            |_| super::ExportScope::All,
+            |state, ks, _| {
+                assert!(
+                    state.db_handle().try_lock().is_ok(),
+                    "the export must not hold the connection while it reads media"
+                );
+                let (tx, rx) = std::sync::mpsc::channel();
+                let ks = ks.clone();
+                std::thread::spawn(move || tx.send(ks.clear_key()));
+                rx.recv_timeout(std::time::Duration::from_secs(5))
+                    .expect("the export must not hold the key while it reads media")
+                    .unwrap();
+            },
+        );
+
+        let err = result.unwrap_err();
+        assert!(err.contains("app is locked"), "got: {err}");
+        assert_eq!(left, 0, "a stopped export must leave no file");
+    }
+
+    /// The app stays usable during an export: an attachment that goes away
+    /// meanwhile must not be left out of the archive silently, with the
+    /// snapshot or without.
+    #[cfg(unix)]
+    #[test]
+    fn export_fails_when_a_media_file_vanishes_while_it_runs() {
+        type ScopeOf = fn(String) -> super::ExportScope;
+        let scopes: [ScopeOf; 2] = [
+            |_| super::ExportScope::All,
+            |journal_id| super::ExportScope::Journal { journal_id },
+        ];
+        for scope_of in scopes {
+            let (result, left) = export_interrupted_by(scope_of, |_, _, second| {
+                std::fs::remove_file(second).unwrap()
+            });
+
+            let err = result.unwrap_err();
+            assert!(
+                err.contains("Failed to read media") && err.contains("second.jpg"),
+                "got: {err}"
+            );
+            assert_eq!(left, 0);
+        }
+    }
+
+    const CHANGED: &str = "An attachment changed during the export. Export again.";
+    const JOURNAL_CHANGED: &str = "The journal changed during the export. Export again.";
+
+    /// The desktop's export of an entry with the attachment `old.mov` and of an
+    /// unused tag. `before` runs before each step, with its number and the path
+    /// of a file that no row names: the 1st step is the first look, the 2nd is for
+    /// the attachment, the 3rd for the entry, the 4th is the last look and the 5th
+    /// puts the archive in its place. Returns how many files are left too.
+    fn export_with_changes(
+        format: super::ExportFormat,
+        full_snapshot: bool,
+        before: &dyn Fn(usize, &Connection, &str),
+    ) -> (Result<super::ExportSummary, String>, usize) {
+        struct Watched<'a> {
+            state: &'a AppState,
+            steps: std::cell::Cell<usize>,
+            before: &'a dyn Fn(usize, &Connection),
+        }
+        impl super::VaultAccess for Watched<'_> {
+            fn with_conn(
+                &self,
+                f: &mut dyn FnMut(&Connection) -> Result<(), String>,
+            ) -> Result<(), String> {
+                let conn = self.state.lock()?;
+                self.steps.set(self.steps.get() + 1);
+                (self.before)(self.steps.get(), &conn);
+                f(&conn)
+            }
+        }
+
+        let state = make_state();
+        let journal_id = journal_id(&state);
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old.mov");
+        let new = dir.path().join("new.mp4");
+        std::fs::write(&old, "old").unwrap();
+        std::fs::write(&new, "new").unwrap();
+        {
+            let conn = state.lock().unwrap();
+            let entry = add_entry(&conn, &journal_id, "text", 1);
+            add_file(&conn, &entry, "old.mov", old.to_str().unwrap(), 3);
+            crate::db::create_tag(&conn, "unused", None).unwrap();
+        }
+        let vault = Watched {
+            state: &state,
+            steps: Default::default(),
+            before: &|step, conn| before(step, conn, new.to_str().unwrap()),
+        };
+        let scope = if full_snapshot {
+            super::ExportScope::All
+        } else {
+            super::ExportScope::Journal { journal_id }
+        };
+        let out = tempfile::tempdir().unwrap();
+        let result = super::export_to_dest(
+            job_of(&vault),
+            &super::TransferLimits::desktop(),
+            &out.path().join("export.zip"),
+            format,
+            &scope,
+            &super::ExportSelection::Desktop,
+            full_snapshot,
+        );
+        (result, std::fs::read_dir(out.path()).unwrap().count())
+    }
+
+    /// What video compression does to a row.
+    fn compress(conn: &Connection, name: &str, path: &str) {
+        let sql = "UPDATE media SET file_name = ?1, storage_path = ?2";
+        assert_eq!(conn.execute(sql, [name, path]).unwrap(), 1);
+    }
+
+    /// Regression: a video that was compressed after it was in the archive was
+    /// taken out again, and only counted as skipped.
+    #[test]
+    fn an_attachment_replaced_during_an_export_is_in_the_archive_or_fails_it() {
+        // Later the archive has the old file, and names it.
+        for (full_snapshot, failing) in [(true, vec![3, 4]), (false, vec![3])] {
+            for step in 2..=5 {
+                let (result, files) = export_with_changes(
+                    super::ExportFormat::MemloreJson,
+                    full_snapshot,
+                    &|now, conn, new| {
+                        if now == step {
+                            compress(conn, "new.mp4", new);
+                        }
+                    },
+                );
+
+                let case = format!("snapshot {full_snapshot}, step {step}: {result:?}");
+                if failing.contains(&step) {
+                    assert_eq!(
+                        (result.err().as_deref(), files),
+                        (Some(CHANGED), 0),
+                        "{case}"
+                    );
+                } else {
+                    let summary = result.expect(&case);
+                    assert_eq!((summary.media_count, summary.media_skipped), (1, 0));
+                    assert_eq!(files, 1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_attachment_added_during_an_export_fails_it_unless_its_file_is_not_here() {
+        for full_snapshot in [true, false] {
+            for is_here in [true, false] {
+                let (result, files) = export_with_changes(
+                    super::ExportFormat::MemloreJson,
+                    full_snapshot,
+                    &|step, conn, new| {
+                        if step == 3 {
+                            let entry = crate::db::list_all_entries(conn).unwrap().remove(0).id;
+                            add_file(conn, &entry, "new.mp4", if is_here { new } else { "" }, 3);
+                        }
+                    },
+                );
+
+                if is_here {
+                    assert_eq!((result.unwrap_err().as_str(), files), (CHANGED, 0));
+                } else {
+                    let summary = result.unwrap();
+                    assert_eq!((summary.media_count, summary.media_skipped), (2, 1));
+                    assert_eq!(files, 1);
+                }
+            }
+        }
+    }
+
+    /// Only the snapshot names the attachment of an invisible entry. The first
+    /// last look finds its row under another name and without a file, the second
+    /// one, after a rewrite, as it was. No entry is read: the 3rd step is the last
+    /// look.
+    #[test]
+    fn an_attachment_that_a_rewrite_took_out_fails_the_export_when_it_is_back() {
+        let (result, files) = export_with_changes(
+            super::ExportFormat::MemloreJson,
+            true,
+            &|step, conn, new| match step {
+                1 => {
+                    let sql = "UPDATE entries SET is_invisible = 1";
+                    assert_eq!(conn.execute(sql, []).unwrap(), 1);
+                }
+                3 => compress(conn, "new.mp4", ""),
+                4 => {
+                    let sql = "UPDATE tags SET is_deleted = 1";
+                    assert_eq!(conn.execute(sql, []).unwrap(), 1);
+                }
+                5 => compress(conn, "old.mov", new),
+                _ => {}
+            },
+        );
+
+        assert_eq!((result.unwrap_err().as_str(), files), (CHANGED, 0));
+    }
+
+    /// Privacy: the plain-text files are written while the vault is free. Its
+    /// 2nd step puts the archive in its place.
+    #[test]
+    fn a_plain_text_export_fails_when_an_entry_leaves_while_it_runs() {
+        for leaves in [
+            "UPDATE journals SET is_invisible = 1",
+            "UPDATE entries SET is_invisible = 1",
+            "UPDATE entries SET is_deleted = 1",
+        ] {
+            let (result, files) =
+                export_with_changes(super::ExportFormat::PlainText, true, &|step, conn, _| {
+                    if step == 2 {
+                        assert!(conn.execute(leaves, []).unwrap() > 0);
+                    }
+                });
+            assert_eq!(
+                (result.err().as_deref(), files),
+                (Some(JOURNAL_CHANGED), 0),
+                "{leaves}"
+            );
+        }
+
+        let (result, files) =
+            export_with_changes(super::ExportFormat::PlainText, true, &|_, _, _| {});
+        assert_eq!((result.unwrap().entry_count, files), (1, 1));
+    }
+
+    /// The archive has no line of an entry that was away at its turn.
+    #[test]
+    fn an_export_fails_when_an_entry_it_passed_over_is_back() {
+        let run = |away: usize, back: usize| {
+            export_with_changes(super::ExportFormat::MemloreJson, true, &|step, conn, _| {
+                if step == away || step == back {
+                    let sql = "UPDATE entries SET is_deleted = ?1";
+                    assert_eq!(conn.execute(sql, [step == away]).unwrap(), 1);
+                }
+            })
+        };
+        // Back at the last look, or as the archive is put in its place.
+        for back in [4, 5] {
+            let (result, files) = run(3, back);
+            assert_eq!(
+                (result.err().as_deref(), files),
+                (Some(JOURNAL_CHANGED), 0),
+                "back at step {back}"
+            );
+        }
+
+        let (result, files) = run(3, usize::MAX);
+        assert_eq!((result.unwrap().entry_count, files), (0, 1));
+    }
+
+    /// Regression: other commands ask for the key while they hold the
+    /// connection, so an export that waits for it must not hold the key.
+    #[test]
+    fn an_export_that_waits_for_the_connection_leaves_the_key_free() {
+        use std::sync::mpsc::{channel, Sender};
+        use std::time::Duration;
+
+        struct Started(Sender<()>);
+        impl super::TransferProgress for Started {
+            fn report(&self, _percent: u8, _phase: &'static str) {
+                let _ = self.0.send(());
+            }
+        }
+
+        for locks_the_app in [true, false] {
+            let state = make_state();
+            let ks = std::sync::Arc::new(make_key_state());
+            let out = tempfile::tempdir().unwrap();
+            let dest = out.path().join("export.zip").to_string_lossy().into_owned();
+            let (started, is_started) = channel();
+            let (answer, answered) = channel();
+
+            let (key_was_free, result) = std::thread::scope(|scope| {
+                let conn = state.lock().unwrap();
+                let (state, export_ks) = (&state, &ks);
+                let export = scope.spawn(move || {
+                    super::export_data_inner(
+                        Some(&Started(started)),
+                        state,
+                        export_ks,
+                        dest,
+                        super::ExportFormat::MemloreJson,
+                        super::ExportScope::All,
+                        TEST_APP_VERSION,
+                    )
+                });
+                // Reported just before the export asks for the vault.
+                let _ = is_started.recv_timeout(Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(100));
+                let ks = ks.clone();
+                scope.spawn(move || {
+                    let _ = ks.is_initialized();
+                    if locks_the_app {
+                        ks.clear_key().unwrap();
+                    }
+                    let _ = answer.send(());
+                });
+                let key_was_free = answered.recv_timeout(Duration::from_secs(2)).is_ok();
+                // Whatever came of it: every thread can end now.
+                drop(conn);
+                (key_was_free, export.join().unwrap())
+            });
+
+            assert!(key_was_free, "the export held the key while it waited");
+            let files = std::fs::read_dir(out.path()).unwrap().count();
+            if locks_the_app {
+                let error = result.unwrap_err();
+                assert!(error.contains("app is locked"), "got: {error}");
+                assert_eq!(files, 0);
+            } else {
+                result.unwrap();
+                assert_eq!(files, 1);
+            }
+        }
+    }
+
+    /// One media file can take long to write: the lock counts inside it too.
+    #[test]
+    fn export_file_refuses_writes_once_the_app_is_locked() {
+        use std::io::Write as _;
+
+        let ks = make_key_state();
+        let ensure_unlocked = || ks.with_key(|_key| Ok(()));
+        let control = super::TransferControl {
+            refuse: Some(&ensure_unlocked),
+            ..Default::default()
+        };
+        let mut file = control.stoppable(tempfile::tempfile().unwrap());
+        file.write_all(b"before").unwrap();
+        ks.clear_key().unwrap();
+        assert!(file.write_all(b"after").is_err());
+        assert_eq!(file.into_inner().metadata().unwrap().len(), 6);
+    }
+
+    /// How the desktop stops an export when the app quits.
+    #[test]
+    fn a_cancelled_desktop_export_ends_without_a_file() {
+        let state = make_state();
+        let out = tempfile::tempdir().unwrap();
+        for format in [
+            super::ExportFormat::MemloreJson,
+            super::ExportFormat::PlainText,
+        ] {
+            let result = super::export_data_after_catchup_guard(
+                None,
+                &state,
+                &make_key_state(),
+                out.path().join("export.zip").to_string_lossy().into_owned(),
+                format,
+                super::ExportScope::All,
+                TEST_APP_VERSION,
+                &DbSettingCredentialStore,
+                Some(&std::sync::atomic::AtomicBool::new(true)),
+            );
+
+            assert_eq!(
+                result.unwrap_err(),
+                crate::ops::transfer::TRANSFER_CANCELLED
+            );
+            assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
         }
     }
 

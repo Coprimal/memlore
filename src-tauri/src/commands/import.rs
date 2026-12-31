@@ -131,6 +131,7 @@ pub async fn import_data<R: Runtime>(
                 control: TransferControl {
                     progress: Some(&progress),
                     cancel: None,
+                    ..Default::default()
                 },
                 lost_import_dir: Some(&old_import_dir()),
                 // Only the Apple Journal import compresses videos, and the first

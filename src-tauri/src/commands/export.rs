@@ -2,6 +2,10 @@
 //! file keeps what is the desktop's: the `export:progress` event, the app
 //! version and the store of the cloud credentials.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::time::{Duration, Instant};
+
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Runtime, State};
 
@@ -34,14 +38,39 @@ impl<R: Runtime> TransferProgress for ExportEvents<'_, R> {
     }
 }
 
+/// Held by the running export. Two Markdown exports on one day share the `.tmp`
+/// file.
+static RUNNING: Mutex<()> = Mutex::new(());
+/// Set once the app quits; stops a running export like a lock does.
+static QUITTING: AtomicBool = AtomicBool::new(false);
+
+fn begin_export() -> Result<MutexGuard<'static, ()>, String> {
+    match RUNNING.try_lock() {
+        Ok(guard) => Ok(guard),
+        Err(TryLockError::Poisoned(poisoned)) => Ok(poisoned.into_inner()),
+        Err(TryLockError::WouldBlock) => Err("An export is already running".to_string()),
+    }
+}
+
+/// Stops a running export and waits, 2 seconds at most, until it has removed
+/// its unfinished file: that is plain text. A Markdown export is only waited for.
+pub fn stop_for_quit() {
+    QUITTING.store(true, Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while begin_export().is_err() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Export journal data to a file at `dest`.
 ///
 /// - `format`: `"memlore_json"` (default), `"plain_text"`.
 /// - `scope`: `{"kind":"all"}`, `{"kind":"journal","journal_id":"…"}`,
 ///   `{"kind":"date_range","start":…,"end":…}`.
 ///
-/// Returns an error if the encryption key is not set (app is locked).
-#[tauri::command]
+/// Returns an error if the encryption key is not set (app is locked), also when
+/// the app is locked while the export runs; no file is left behind then.
+#[tauri::command(async)]
 pub fn export_data<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, AppState>,
@@ -50,6 +79,7 @@ pub fn export_data<R: Runtime>(
     format: Option<ExportFormat>,
     scope: Option<ExportScope>,
 ) -> Result<ExportSummary, String> {
+    let _running = begin_export()?;
     crate::ops::export::export_data_after_catchup_guard(
         Some(&ExportEvents(&app)),
         &state,
@@ -59,6 +89,7 @@ pub fn export_data<R: Runtime>(
         scope.unwrap_or_default(),
         env!("CARGO_PKG_VERSION"),
         &DesktopCredentialStore,
+        Some(&QUITTING),
     )
 }
 
@@ -85,5 +116,6 @@ pub fn write_markdown_zip<R: Runtime>(
     dest: String,
     entries: Vec<(String, String)>,
 ) -> Result<u64, String> {
+    let _running = begin_export()?;
     crate::ops::export::write_markdown_zip(&ExportEvents(&app), dest, entries)
 }
