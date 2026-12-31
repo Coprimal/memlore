@@ -95,6 +95,22 @@
         "addsSchema": false
       },
       {
+        "export": "NodeSelectionClick",
+        "module": "/src/components/editor/extensions/NodeSelectionClick",
+        "name": "nodeSelectionClick",
+        "type": "extension",
+        "conditional": false,
+        "addsSchema": false
+      },
+      {
+        "export": "ControlCharGuard",
+        "module": "/src/components/editor/extensions/ControlCharGuard",
+        "name": "controlCharGuard",
+        "type": "extension",
+        "conditional": false,
+        "addsSchema": false
+      },
+      {
         "export": "Collaboration",
         "module": "@tiptap/extension-collaboration",
         "name": "collaboration",
