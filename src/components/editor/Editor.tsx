@@ -58,6 +58,7 @@ import { EmojiShortcodes } from './extensions/EmojiShortcodes'
 import { EditorDropIndicator } from './extensions/EditorDropIndicator'
 
 import { useCapabilities } from '../../hooks/useCapabilities'
+import { NodeSelectionClick } from './extensions/NodeSelectionClick'
 import { useEditorMathEnabled } from '../../hooks/useEditorMathEnabled'
 import { useEditorEmojiShortcodesEnabled } from '../../hooks/useEditorEmojiShortcodesEnabled'
 import { useEditorFixedTitleEnabled } from '../../hooks/useEditorFixedTitleEnabled'
@@ -630,6 +631,7 @@ export function Editor({
         EditorDropIndicator,
         Collaboration.configure({ document: doc, field: 'default' }),
         Placeholder.configure({ placeholder: t('placeholder') }),
+        NodeSelectionClick,
         Find,
         ...(emojiShortcodesEnabled ? [EmojiShortcodes] : []),
         SlashMenuExtension.configure({
