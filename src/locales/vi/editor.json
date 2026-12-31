@@ -469,6 +469,30 @@
       "unknown": "Đã xảy ra lỗi. Hãy thử lại."
     }
   },
+  "dictation": {
+    "start": "Nhập bằng giọng nói",
+    "stop": "Dừng nhập bằng giọng nói",
+    "stop_short": "Dừng",
+    "language": "Ngôn ngữ nói",
+    "more_languages": "Ngôn ngữ khác…",
+    "press_to_start": "Bấm micro để bắt đầu nói.",
+    "starting": "Đang bắt đầu…",
+    "listening": "Đang nghe: {{language}}",
+    "stopping": "Đang hoàn tất…",
+    "no_sound": "Micro không có âm thanh. Hãy kiểm tra xem micro đã bật và Memlore đã được phép dùng micro chưa.",
+    "error": {
+      "microphone_in_use": "Micro đang được dùng cho một lượt ghi âm khác. Hãy thử lại khi lượt đó kết thúc.",
+      "microphone_unavailable": "Không mở được micro. Hãy kiểm tra xem đã kết nối micro và đã cho phép Memlore dùng micro trong cài đặt hệ thống chưa."
+    },
+    "ended": {
+      "silence": "Đã dừng nhập bằng giọng nói vì một lúc lâu không nghe thấy bạn nói.",
+      "no_sound": "Đã dừng nhập bằng giọng nói vì micro không có âm thanh. Hãy kiểm tra xem micro đã bật và Memlore đã được phép dùng micro chưa.",
+      "left": "Đã dừng nhập bằng giọng nói vì bạn rời khỏi bài viết. Phần đã nhận dạng vẫn nằm trong bài viết đó.",
+      "read_only": "Đã dừng nhập bằng giọng nói vì bài viết không còn chỉnh sửa được. Phần đã nhận dạng vẫn nằm trong bài viết.",
+      "privacy": "Đã dừng nhập bằng giọng nói để giữ riêng tư cho bạn. Phần đã nhận dạng vẫn nằm trong bài viết.",
+      "editor_changed": "Đã dừng nhập bằng giọng nói vì trình soạn thảo vừa tải lại. Phần đã nhận dạng vẫn nằm trong bài viết."
+    }
+  },
   "template_form": {
     "create_title": "Mẫu mới",
     "edit_title": "Sửa mẫu",

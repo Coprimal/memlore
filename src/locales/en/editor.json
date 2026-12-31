@@ -469,6 +469,30 @@
       "unknown": "Something went wrong. Try again."
     }
   },
+  "dictation": {
+    "start": "Dictate",
+    "stop": "Stop dictation",
+    "stop_short": "Stop",
+    "language": "Dictation language",
+    "more_languages": "More languages…",
+    "press_to_start": "Press the microphone to start dictating.",
+    "starting": "Starting…",
+    "listening": "Listening in {{language}}",
+    "stopping": "Finishing…",
+    "no_sound": "No sound from the microphone. Check that it is on and that Memlore is allowed to use it.",
+    "error": {
+      "microphone_in_use": "The microphone is already in use by another recording. Try again once it has ended.",
+      "microphone_unavailable": "Couldn't open the microphone. Check that one is connected and that Memlore is allowed to use it in the system settings."
+    },
+    "ended": {
+      "silence": "Dictation ended because nobody spoke for a while.",
+      "no_sound": "Dictation ended because no sound came from the microphone. Check that it is on and that Memlore is allowed to use it.",
+      "left": "Dictation ended because you left the entry. The text so far is in that entry.",
+      "read_only": "Dictation ended because the entry can no longer be edited. The text so far is in the entry.",
+      "privacy": "Dictation ended for your privacy. The text so far is in the entry.",
+      "editor_changed": "Dictation ended because the editor was reloaded. The text so far is in the entry."
+    }
+  },
   "template_form": {
     "create_title": "New Template",
     "edit_title": "Edit Template",
