@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { getIntlLocale } from '../lib/dates'
 import { downloadedAssetImpact, type DownloadedAssetKind } from '../lib/downloadedAssetImpact'
 import { navigateToSetting } from '../lib/settingsNavigation'
+import { speechLanguageList } from '../lib/speechLanguageNames'
+import { SPEECH_MODELS } from '../lib/speechPacks'
 import {
   BASEMAP_SIZE_BYTES,
   clearFontCache,
@@ -13,6 +17,8 @@ import { useBasemap } from './useBasemap'
 import { useMapSourceSettings } from './useMapSourceSettings'
 import { useOnDeviceModels } from './useOnDeviceModels'
 import { BINARY_PHASE_ID, useOnDeviceLlmModels } from './useOnDeviceLlmModels'
+import { findSpeechLanguage, useSpeechLanguage } from './useSpeechLanguage'
+import { useSpeechPacks } from './useSpeechPacks'
 import { useThemeCustomization } from './useThemeCustomization'
 
 export type { DownloadedAssetKind }
@@ -40,6 +46,7 @@ function openForKind(kind: DownloadedAssetKind): () => void {
     case 'embed_model':
     case 'llm_model':
     case 'llm_binary':
+    case 'speech_pack':
       return () => navigateToSetting('ai', { aiTab: 'chat' })
     case 'basemap':
       return () => navigateToSetting('location', { locationTab: 'geocoding' })
@@ -51,6 +58,10 @@ function openForKind(kind: DownloadedAssetKind): () => void {
 export function useDownloadedAssets(): UseDownloadedAssetsReturn {
   const embed = useOnDeviceModels()
   const llm = useOnDeviceLlmModels()
+  const { packs: speechPacks, languages, remove: removeSpeechPack } = useSpeechPacks()
+  const speechPackId = findSpeechLanguage(useSpeechLanguage(), languages)?.packId ?? null
+  const { i18n } = useTranslation()
+  const locale = getIntlLocale(i18n.language)
   const basemap = useBasemap()
   const { source: mapSource } = useMapSourceSettings()
   const { providers, forgetGeneration, forgetEmbedding } = useAIProviderConfig()
@@ -111,6 +122,7 @@ export function useDownloadedAssets(): UseDownloadedAssetsReturn {
       genChatModel,
       embedProvider,
       embedModel,
+      speechPackId,
       mapSource,
       customFontFamily: customGoogleFontFamily,
     }
@@ -176,6 +188,25 @@ export function useDownloadedAssets(): UseDownloadedAssetsReturn {
       })
     }
 
+    for (const pack of speechPacks) {
+      if (pack.state.status !== 'ready') continue
+      const kind = 'speech_pack' as const
+      const { inUse, impactKey } = downloadedAssetImpact({ ...snapshot, kind, id: pack.id })
+      rows.push({
+        id: pack.id,
+        kind,
+        title: speechLanguageList(pack.languages, locale),
+        sizeBytes: pack.installedBytes,
+        licenseSpdx: SPEECH_MODELS.licenseSpdx,
+        licenseUrl: SPEECH_MODELS.url,
+        inUse,
+        impactKey,
+        openSetting: openForKind(kind),
+        // The chosen language stays: its next use offers the download again.
+        remove: () => removeSpeechPack(pack.id),
+      })
+    }
+
     if (basemap.status === 'ready') {
       const kind = 'basemap' as const
       const { inUse, impactKey } = downloadedAssetImpact({ ...snapshot, kind })
@@ -218,6 +249,10 @@ export function useDownloadedAssets(): UseDownloadedAssetsReturn {
   }, [
     embed,
     llm,
+    speechPacks,
+    speechPackId,
+    removeSpeechPack,
+    locale,
     basemap,
     genProvider,
     genChatModel,

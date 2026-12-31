@@ -93,6 +93,7 @@ import { ResponseLanguagePicker } from './ResponseLanguagePicker'
 import { SettingsRow } from './SettingsRow'
 import { SETTINGS_SURFACE_CARD } from './SettingsSurfaceCard'
 import { SettingsTabList } from './SettingsTabList'
+import { SpeechSettings } from './SpeechSettings'
 import { Toggle } from './Toggle'
 import { useTabSlideDirection } from './useTabSlideDirection'
 
@@ -103,7 +104,8 @@ import { useTabSlideDirection } from './useTabSlideDirection'
  *   1. General   — AI response language
  *   2. Providers — Connected/Available provider lists + per-provider modal
  *   3. Models    — every provider+model slot: chat, image, and embedding
- *                  (the embedding card also carries the index controls)
+ *                  (the embedding card also carries the index controls),
+ *                  and on-device speech to text
  *   4. Features  — per-feature toggles gated on slot readiness
  *   5. Memory & Persona — memory provider + settings, and the persona group
  *
@@ -277,6 +279,7 @@ function ReadOnlyAISettingsPanel() {
 
 function FullAISettingsPanel() {
   const { t } = useTranslation('ai')
+  const { speechToText } = useCapabilities()
   const {
     settings,
     refresh,
@@ -662,6 +665,12 @@ function FullAISettingsPanel() {
                       ) : null
                     }
                   />
+                  {/* Needs no provider: the recognizer runs in the app. */}
+                  {speechToText && (
+                    <SettingCard title={t('speech.title')}>
+                      <SpeechSettings />
+                    </SettingCard>
+                  )}
                 </div>
               )}
 

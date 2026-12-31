@@ -474,6 +474,7 @@
       "remove_in_use_body": "Removing it will disable {{impact}}.",
       "offline_map": "Offline map",
       "custom_fonts": "Custom fonts",
+      "speech_pack": "Speech to text: {{languages}}",
       "groups": {
         "maps": "Maps",
         "ai": "AI",
@@ -483,6 +484,7 @@
         "embed_model": "semantic search, emotion suggestions, and RAG / Daily Chat memory",
         "llm_model": "on-device Daily Chat and generation",
         "llm_binary": "on-device Daily Chat and generation",
+        "speech_pack": "speech to text in the language you chose, until you download it again",
         "basemap": "Locations, map previews, and the heatmap",
         "fonts": "the custom editor font, which will fall back to the default"
       }

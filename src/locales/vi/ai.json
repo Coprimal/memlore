@@ -516,6 +516,42 @@
       }
     }
   },
+  "speech": {
+    "title": "Chuyển giọng nói thành văn bản",
+    "privacy": "Giọng nói được chuyển thành văn bản ngay trên máy tính này. Không có âm thanh nào được gửi tới dịch vụ nhận dạng giọng nói.",
+    "limits": "Mỗi lần chỉ nhận dạng được một ngôn ngữ. Nói tiếng Việt xen tiếng Anh sẽ cho kết quả kém.",
+    "language": "Ngôn ngữ nói",
+    "not_chosen": "Chưa chọn",
+    "not_installed": "Chưa tải về máy tính này",
+    "unavailable": "Ở đây chưa có ngôn ngữ nào để nhận dạng giọng nói.",
+    "choose": "Chọn ngôn ngữ",
+    "packs": "Các gói ngôn ngữ đã tải",
+    "modal_title": "Chọn ngôn ngữ bạn nói",
+    "search": "Tìm ngôn ngữ",
+    "loading": "Đang tải danh sách ngôn ngữ",
+    "no_match": "Không có ngôn ngữ nào khớp với từ khóa.",
+    "installed": "Đã cài",
+    "pack_others": "kèm theo {{languages}}",
+    "source": "Mô hình từ {{name}} trên Hugging Face.",
+    "download": "Tải xuống",
+    "downloading": "Đang tải… {{percent}}%",
+    "cancel": "Hủy",
+    "retry": "Thử lại",
+    "done": "Xong",
+    "delete": "Xóa",
+    "delete_title": "Xóa gói ngôn ngữ này?",
+    "delete_description": "{{languages}}: gói này sẽ bị xóa khỏi máy tính. Bạn có thể tải lại sau.",
+    "delete_description_chosen": "{{languages}}: gói này phục vụ ngôn ngữ bạn đã chọn. Muốn chuyển giọng nói thành văn bản tiếp, bạn sẽ phải tải lại.",
+    "error": {
+      "download": "Tải xuống thất bại. Hãy kiểm tra kết nối mạng và dung lượng trống trên ổ đĩa rồi thử lại.",
+      "damaged": "Tệp tải về bị hỏng. Hãy thử lại.",
+      "storage": "Không thể thay đổi tệp trên máy tính này. Hãy kiểm tra dung lượng trống và quyền truy cập thư mục rồi thử lại.",
+      "in_use": "Gói ngôn ngữ này đang được dùng. Hãy đợi quá trình chuyển giọng nói thành văn bản kết thúc rồi xóa.",
+      "downloading": "Gói ngôn ngữ này đang được tải. Hãy hủy lượt tải trước.",
+      "save": "Không lưu được ngôn ngữ.",
+      "unknown": "Đã xảy ra lỗi. Hãy thử lại."
+    }
+  },
   "emotion": {
     "suggestion_label": "Gợi ý AI",
     "suggestion_text": "✨ {{emoji}} {{emotion}} (cường độ {{intensity}})",
