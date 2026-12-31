@@ -144,6 +144,33 @@ describe('holdPageBehind', () => {
     expect(document.activeElement).toBe(get('title'))
   })
 
+  // Typing was lost after search was opened with its button from the entry's title.
+  describe('opened with a button from the title', () => {
+    const pressOpener = (focused: boolean) => {
+      get('title').focus()
+      get('opener').dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+      if (!focused) return get('title').blur()
+      get('opener').focus()
+      vi.spyOn(get('opener'), 'matches').mockReturnValue(false)
+    }
+
+    it.each([
+      { on: 'Linux', focused: true },
+      { on: 'macOS', focused: false },
+    ])('gives the focus back to the title on $on', ({ focused }) => {
+      pressOpener(focused)
+      close(openOverlay('upper', 'field'))
+      expect(document.activeElement).toBe(get('title'))
+    })
+
+    it('forgets the title at the next key', () => {
+      pressOpener(false)
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', bubbles: true }))
+      close(openOverlay('upper', 'field'))
+      expect(document.activeElement).not.toBe(get('title'))
+    })
+  })
+
   it('gives the focus back when an overlay opened from another one outlives it', () => {
     get('title').focus()
     const releaseLower = openOverlay('lower', 'first')

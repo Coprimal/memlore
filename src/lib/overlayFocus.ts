@@ -45,13 +45,24 @@ const isPage = (el: Element | null) => !el || el === document.body
 const isClickedButton = (el: Element | null) =>
   el?.tagName === 'BUTTON' && !el.matches(':focus-visible')
 
+/**
+ * The text field that had the focus at the last mouse press, until the next key.
+ * That press takes the focus away before the clicked button opens an overlay, and the
+ * page's caret does not tell: it is not in the entry then.
+ */
+let fieldBeforePress: HTMLElement | null = null
 /** From a keydown until the keypress that WebKit sends in the same task is over. */
 let isKeyRunning = false
 if (typeof document !== 'undefined') {
-  const track = () => {
+  const track = (e: Event) => {
+    const active = document.activeElement
+    const isField = e.type === 'mousedown' && active?.matches('input, textarea')
+    fieldBeforePress = isField ? (active as HTMLElement) : null
+    if (e.type !== 'keydown') return
     isKeyRunning = true
     setTimeout(() => (isKeyRunning = false))
   }
+  document.addEventListener('mousedown', track, true)
   document.addEventListener('keydown', track, true)
   // Enter on a button clicks it from the keypress, which is then over.
   document.addEventListener('click', () => (isKeyRunning = false), true)
@@ -66,7 +77,7 @@ const holds = new WeakMap<Element, number>()
  * Where the user is, as the places to give the focus back to, best first. Call it
  * while rendering the overlay: `autoFocus` moves the focus before any effect runs.
  *
- * The editor with the page's caret goes before a clicked button.
+ * The text field or the editor the user came from goes before a clicked button.
  */
 export function rememberPlaces(): HTMLElement[] {
   const focused = document.activeElement as HTMLElement | null
@@ -75,8 +86,9 @@ export function rememberPlaces(): HTMLElement[] {
   caret = caret?.closest(EDITOR)
   // The entry, not an editable part of one of its blocks.
   for (let el = caret; el; el = el.parentElement?.closest(EDITOR)) caret = el
-  const places = isPage(focused) ? [caret] : [focused, caret]
-  if (isClickedButton(focused)) places.reverse()
+  const isPressed = isPage(focused) || isClickedButton(focused)
+  const button = isPage(focused) ? null : focused
+  const places = isPressed ? [fieldBeforePress, caret, button] : [focused, caret]
   // An overlay opened from another one, which may be gone when this one closes.
   return [...places, ...(open.at(-1)?.places ?? [])].filter((el) => !!el) as HTMLElement[]
 }
