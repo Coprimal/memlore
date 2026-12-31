@@ -970,6 +970,7 @@ mod tests {
     use memlore_engine::AppState;
 
     use super::*;
+    use crate::drive::ConnectOutcomeFfi;
     use crate::sync::test_support::{
         cloud_tree, connect_folder, device_id, engine_at, serial, sync_and_wait, DesktopRole,
     };
@@ -2307,5 +2308,175 @@ mod tests {
         assert!(peers.everything() == before, "a refusal changed something");
         assert_eq!(phone.pending_rotation().unwrap(), None);
         assert_eq!(phone.list_devices().unwrap().len(), 1);
+    }
+
+    const LIVE_PASSWORD: &str = "12345678";
+
+    /// The one line format of [`live_peer`]. Never pass it a secret.
+    fn say(line: &str) {
+        println!("live_peer: {line}");
+    }
+
+    /// The epoch the shared folder's keyring is at, for the status lines.
+    fn live_epoch(sync_dir: &Path) -> String {
+        cloud_tree(sync_dir)
+            .into_iter()
+            .find(|(name, _)| name.ends_with("/_meta.json"))
+            .and_then(|(_, bytes)| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .map_or("unknown".to_string(), |meta| meta["epoch"].to_string())
+    }
+
+    /// One sync, whose outcome is said; whether it was clean.
+    fn live_sync(engine: &Arc<MemloreEngine>, sync_dir: &Path) -> bool {
+        let status = sync_and_wait(engine);
+        say(&format!(
+            "sync: {:?}, blocked: {:?}, error: {:?}, waiting to be pushed: {}, epoch {}",
+            status.phase,
+            status.blocked,
+            status.error,
+            status.pending_count,
+            live_epoch(sync_dir)
+        ));
+        status.phase == SyncPhaseFfi::Synced && status.blocked.is_none()
+    }
+
+    /// Write an entry and sync it to the shared folder.
+    fn live_entry(engine: &Arc<MemloreEngine>, sync_dir: &Path, title: &str) {
+        let id = engine.create_entry(title.to_string(), None).unwrap();
+        write_text(engine, &id, &format!("Body of: {title}"));
+        say(&format!("wrote \"{title}\""));
+        assert!(live_sync(engine, sync_dir), "the entry was not synced");
+    }
+
+    /// The words in `path`. The error never shows them.
+    fn live_phrase(path: &Path) -> String {
+        let words = std::fs::read_to_string(path);
+        let words = words.unwrap_or_else(|e| panic!("{} was not read: {e}", path.display()));
+        words.trim().to_string()
+    }
+
+    fn live_device(device: &DeviceFfi) -> String {
+        let id: String = device.id.chars().take(8).collect();
+        let this_phone = if device.is_current {
+            ", this phone"
+        } else {
+            ""
+        };
+        let state = if device.is_revoked {
+            "revoked"
+        } else {
+            "not revoked"
+        };
+        format!("device \"{}\" {id}, {state}{this_phone}", device.name)
+    }
+
+    /// Not a test of its own: the phone's side of a manual run against a real
+    /// desktop app. Each call does the step `MEMLORE_LIVE_PEER_STEP` (`create`,
+    /// `sync`, `rotate`, `reset`, `revoke`) in `MEMLORE_LIVE_PEER_DIR`, an
+    /// existing scratch folder: `sync/` is the shared sync folder, `phone/`
+    /// this phone's vault, and `phrase.txt` and `phrase-new.txt` hold the
+    /// words to type on the desktop. Delete the folder afterwards.
+    #[test]
+    #[ignore = "one step of a manual run against a desktop app; see the doc comment"]
+    fn live_peer() {
+        let _serial = serial();
+        let var =
+            |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("set {name} to run this"));
+        let step = var("MEMLORE_LIVE_PEER_STEP");
+        assert!(
+            ["create", "sync", "rotate", "reset", "revoke"].contains(&step.as_str()),
+            "MEMLORE_LIVE_PEER_STEP is not a step: {step}"
+        );
+        // Absolute: the vault keeps the path of `sync/`.
+        let dir = std::fs::canonicalize(var("MEMLORE_LIVE_PEER_DIR"))
+            .expect("MEMLORE_LIVE_PEER_DIR is not an existing directory");
+        let (sync_dir, phone_dir) = (dir.join("sync"), dir.join("phone"));
+        let (phrase_file, new_phrase_file) = (dir.join("phrase.txt"), dir.join("phrase-new.txt"));
+
+        if step == "create" {
+            assert!(!phone_dir.exists(), "phone/ exists: use an empty folder");
+            std::fs::create_dir_all(&sync_dir).unwrap();
+            let used = std::fs::read_dir(&sync_dir).unwrap().next().is_some();
+            assert!(!used, "sync/ is not empty: use an empty folder");
+            let phone = engine_at(&phone_dir, Arc::default());
+            let phrase = phone.create_vault(LIVE_PASSWORD.to_string()).unwrap();
+            std::fs::write(&phrase_file, phrase).unwrap();
+            let connected = connect_folder(&phone, &sync_dir, "live-peer").unwrap();
+            assert_eq!(connected, ConnectOutcomeFfi::Connected);
+            say("created and connected the vault, wrote phrase.txt");
+            live_entry(&phone, &sync_dir, "From the phone 1");
+            return;
+        }
+
+        assert!(phone_dir.is_dir(), "no phone/ yet: run the step create");
+        let phone = engine_at(&phone_dir, Arc::default());
+        phone.unlock(LIVE_PASSWORD.to_string()).unwrap();
+        say(&format!("unlocked, epoch {}", live_epoch(&sync_dir)));
+        match step.as_str() {
+            "sync" => {
+                let clean = live_sync(&phone, &sync_dir);
+                let page = phone.list_entries(None, 1).unwrap();
+                say(&format!("{} entries", page.total));
+                for entry in page.items {
+                    say(&format!("entry {:?}", entry.title.unwrap_or_default()));
+                }
+                for device in Arc::clone(&phone).refresh_devices().unwrap() {
+                    say(&live_device(&device));
+                }
+                say(&format!(
+                    "pending rotation: {:?}",
+                    phone.pending_rotation().unwrap()
+                ));
+                assert!(clean, "the sync did not end clean");
+            }
+            "rotate" => {
+                Arc::clone(&phone)
+                    .rotate_keys(LIVE_PASSWORD.into(), live_phrase(&phrase_file))
+                    .unwrap();
+                say("rotated the keys");
+                assert!(live_sync(&phone, &sync_dir), "no sync after the rotation");
+                live_entry(&phone, &sync_dir, "From the phone 2 (after rotate)");
+            }
+            "reset" => {
+                let words = phone.begin_phrase_reset(LIVE_PASSWORD.into()).unwrap();
+                std::fs::write(&new_phrase_file, words).unwrap();
+                if let Err(e) = Arc::clone(&phone).reset_recovery_phrase(LIVE_PASSWORD.into()) {
+                    let pending = phone.pending_rotation().unwrap();
+                    if pending.is_none() {
+                        // The vault never took them.
+                        std::fs::remove_file(&new_phrase_file).unwrap();
+                    }
+                    panic!("the reset failed: {e:?}, pending rotation: {pending:?}");
+                }
+                say("reset the recovery phrase, wrote phrase-new.txt");
+                assert!(live_sync(&phone, &sync_dir), "no sync after the reset");
+                live_entry(&phone, &sync_dir, "From the phone 3 (after reset)");
+            }
+            "revoke" => {
+                let devices = Arc::clone(&phone).refresh_devices().unwrap();
+                let others: Vec<&DeviceFfi> = devices
+                    .iter()
+                    .filter(|device| !device.is_current && !device.is_revoked)
+                    .collect();
+                let [peer] = others[..] else {
+                    panic!(
+                        "revoke needs exactly one other device that is not revoked, there are {}",
+                        others.len()
+                    );
+                };
+                let words = if new_phrase_file.exists() {
+                    live_phrase(&new_phrase_file)
+                } else {
+                    live_phrase(&phrase_file)
+                };
+                Arc::clone(&phone)
+                    .revoke_device(peer.id.clone(), LIVE_PASSWORD.into(), words)
+                    .unwrap();
+                say(&format!("revoked the device \"{}\"", peer.name));
+                assert!(live_sync(&phone, &sync_dir), "no sync after the revoke");
+                live_entry(&phone, &sync_dir, "From the phone 4 (after revoke)");
+            }
+            _ => unreachable!("checked above"),
+        }
     }
 }
