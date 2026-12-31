@@ -5,6 +5,7 @@ import { Button } from '../common/Button'
 import { Callout } from '../common/Callout'
 import { PasswordInput } from '../common/PasswordInput'
 import { TextInput } from '../common/TextInput'
+import { refreshBiometricEnabled } from '../../hooks/useAuth'
 import { BIP39_EN } from '../../lib/bip39-wordlist-en'
 import { errMsg } from '../../lib/errMsg'
 import { resumeRotation } from '../../lib/tauri'
@@ -67,6 +68,8 @@ export function RotationResumeModal({ open, isRevoke, onCompleted }: Props) {
           : raw || t('security.rotation_resume.error_fallback')
       setError(msg)
       setIsBusy(false)
+    } finally {
+      await refreshBiometricEnabled()
     }
   }
 

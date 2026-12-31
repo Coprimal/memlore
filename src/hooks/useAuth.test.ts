@@ -545,6 +545,34 @@ describe('useAuth (password-only model)', () => {
     expect(r.error).toBe('wrong password string')
   })
 
+  // A dismissed keyring or Touch ID prompt at the end of a rotation turns the
+  // unlock off in the backend; the toggle in Settings must not stay on. A failed
+  // rotation can have dropped it too.
+  it.each([
+    { command: 'rotateMasterKey', fails: false },
+    { command: 'rotateMasterKey', fails: true },
+    { command: 'resetRecoveryPhrase', fails: false },
+    { command: 'resetRecoveryPhrase', fails: true },
+  ] as const)(
+    '$command shows an unlock the backend turned off (fails: $fails)',
+    async ({ command, fails }) => {
+      vi.mocked(tauri.getEncryptionMode).mockResolvedValue('password')
+      vi.mocked(tauri.isBiometricAvailable).mockResolvedValue(true)
+      vi.mocked(tauri.isBiometricUnlockEnabled).mockResolvedValue(true)
+      if (fails) vi.mocked(tauri[command]).mockRejectedValue('upload failed')
+
+      const { result } = renderHook(() => useAuth())
+      await waitFor(() => expect(result.current.isBiometricEnabled).toBe(true))
+
+      vi.mocked(tauri.isBiometricUnlockEnabled).mockResolvedValue(false)
+      await act(async () => {
+        const r = await result.current[command]('currentpassword', 'word '.repeat(24).trim())
+        expect(r.success).toBe(!fails)
+      })
+      expect(result.current.isBiometricEnabled).toBe(false)
+    },
+  )
+
   // ─── confirmRotationRecoverySaved ───────────────────────────────────────
 
   it('confirmRotationRecoverySaved: returns { success: true } when backend resolves', async () => {

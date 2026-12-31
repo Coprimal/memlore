@@ -18,6 +18,20 @@ export type BiometricResult =
   | { success: true }
   | { success: false; reason: 'cancelled' | 'turned_off' | 'failed' }
 
+/**
+ * Shows what the backend says about biometric unlock. Call it after every key
+ * rotation, a failed one too: the backend turns the unlock off when it could not
+ * wrap the new key, for example after a dismissed prompt. Never throws.
+ */
+export async function refreshBiometricEnabled(): Promise<void> {
+  try {
+    const enabled = await tauri.isBiometricUnlockEnabled()
+    useSettingsStore.getState().setBiometricEnabled(enabled)
+  } catch (error) {
+    console.warn('Failed to read whether biometric unlock is on:', error)
+  }
+}
+
 /// `useAuth` owns the app-lock + encryption-key lifecycle.
 ///
 /// ## Encryption mode model
@@ -297,6 +311,8 @@ export function useAuth() {
               ? error.message
               : 'Failed to rotate master key'
         return { success: false, error: message }
+      } finally {
+        await refreshBiometricEnabled()
       }
     },
     [],
@@ -322,6 +338,8 @@ export function useAuth() {
               ? error.message
               : 'Failed to reset recovery phrase'
         return { success: false, error: message }
+      } finally {
+        await refreshBiometricEnabled()
       }
     },
     [],
