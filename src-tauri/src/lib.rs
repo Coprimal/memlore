@@ -88,6 +88,8 @@ pub fn run() {
         return;
     }
 
+    commands::speech::silence_speech_panics();
+
     #[cfg(target_os = "linux")]
     child_env::set_gstreamer_env();
 
@@ -303,9 +305,8 @@ pub fn run() {
             app.manage(GDriveSessionState::new());
             app.manage(commands::gdrive::PendingOAuthState::new());
             app.manage(LastEditState::new());
-            app.manage(commands::audio::AudioSamplesState::new());
-            app.manage(commands::audio::AudioStreamState::new());
-            app.manage(commands::audio::AudioSessionState::new());
+            app.manage(commands::audio::MicrophoneSlot::default());
+            app.manage(commands::audio::Recorder::default());
             app.manage(commands::updater::PendingUpdate::default());
             // Phase 6 v2 R11+: two-slot AI provider registry. Holds independent
             // `Arc<dyn AIProvider>` instances for the generation (chat + image)
@@ -351,6 +352,16 @@ pub fn run() {
                 log::warn!("on-device-llm: stale .part sweep failed: {e}");
             }
             app.manage(llm_asset_manager);
+            // On-device speech-to-text: language packs and running transcriptions.
+            let speech_assets = std::sync::Arc::new(ai::speech_assets::SpeechAssetManager::new(
+                data_dir.join("speech"),
+            ));
+            app.manage(std::sync::Arc::clone(&speech_assets));
+            app.manage(commands::speech::SpeechJobs::default());
+            app.manage(std::sync::Arc::new(
+                commands::dictation::Dictations::default(),
+            ));
+            tauri::async_runtime::spawn_blocking(move || speech_assets.clean_up_at_start());
             // On-device LLM chat (Phase 3 Task 2 + Task 3): the `llama-server`
             // sidecar lifecycle manager. Held as `Arc<LlamaServerManager>` in
             // managed state (commands take `State<Arc<…>>`); production defaults
@@ -445,6 +456,12 @@ pub fn run() {
                 indexer
                     .swappable()
                     .swap(ai::embedder::stub_embedder_for_indexer());
+                lock_app_handle
+                    .state::<commands::speech::SpeechJobs>()
+                    .cancel_all();
+                lock_app_handle
+                    .state::<std::sync::Arc<commands::dictation::Dictations>>()
+                    .cancel_all();
                 // Do not stop the MCP server here. The socket must stay up
                 // so a client gets "Memlore is locked" instead of ECONNREFUSED.
             });
@@ -1043,6 +1060,16 @@ pub fn run() {
             commands::on_device_llm::get_on_device_llm_server_status,
             commands::on_device_llm::on_device_llm_binary_status,
             commands::on_device_llm::delete_on_device_llm_binary,
+            // On-device speech-to-text
+            commands::speech::list_speech_packs,
+            commands::speech::download_speech_pack,
+            commands::speech::cancel_speech_pack_download,
+            commands::speech::delete_speech_pack,
+            commands::speech::transcribe_media,
+            commands::speech::cancel_transcription,
+            commands::dictation::start_dictation,
+            commands::dictation::stop_dictation,
+            commands::dictation::cancel_dictation,
             // Offline world PMTiles basemap (Phase 3 T11)
             commands::basemap::download_basemap,
             commands::basemap::cancel_basemap_download,
@@ -1146,6 +1173,14 @@ pub fn run() {
                     app.try_state::<std::sync::Arc<commands::compression::CompressionQueue>>()
                 {
                     queue.stop();
+                }
+                if let Some(jobs) = app.try_state::<commands::speech::SpeechJobs>() {
+                    jobs.cancel_all();
+                }
+                if let Some(dictations) =
+                    app.try_state::<std::sync::Arc<commands::dictation::Dictations>>()
+                {
+                    dictations.cancel_all();
                 }
                 video_backend::stop_for_quit();
                 // `AppHandle::exit` ends the loop with the windows still open.

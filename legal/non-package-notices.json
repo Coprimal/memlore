@@ -247,6 +247,31 @@
     "note": "The pinned Hugging Face repos declare license: apache-2.0 with license_link ai.google.dev/gemma/docs/gemma_4_license (checked 2026-10-22). The Gemma Terms of Use cover Gemma 1 to 3n only."
   },
   {
+    "name": "TinyASR speech-to-text models (38 language packs)",
+    "license": "Apache-2.0",
+    "attribution": "TelegramMessenger/TinyASR. Trained primarily on YODAS v3 (ESPnet, https://huggingface.co/datasets/espnet/yodas3, CC BY 3.0, https://creativecommons.org/licenses/by/3.0/), a corpus of Creative Commons-licensed YouTube audio; its dataset card gives the attribution per source. The Uzbek model was trained in collaboration with kotib.ai.",
+    "url": "https://huggingface.co/TelegramMessenger/TinyASR",
+    "whereUsed": "Optional on-device speech-to-text (desktop), downloaded on request, SHA-256 verified (src-tauri/crates/memlore-engine/src/ai/speech/catalog.json). Not in the installer.",
+    "note": "Licence and attribution from the model card at the pinned revision 0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239. The recognizer code is the tinyasr crate, listed with the Rust crates."
+  },
+  {
+    "name": "tinypar paragraph model",
+    "license": "Apache-2.0",
+    "attribution": "TelegramMessenger/TinyASR",
+    "url": "https://huggingface.co/TelegramMessenger/TinyASR",
+    "whereUsed": "Splits a transcribed voice memo into paragraphs (desktop), downloaded with the first speech-to-text language pack, SHA-256 verified (src-tauri/crates/memlore-engine/src/ai/speech/catalog.json). Not in the installer.",
+    "note": "Part of the TinyASR model repository, whose Apache-2.0 licence covers its models/ folder."
+  },
+  {
+    "name": "Silero VAD",
+    "license": "MIT",
+    "attribution": "Copyright (c) 2020-present Silero Team",
+    "url": "https://github.com/snakers4/silero-vad",
+    "whereUsed": "Voice activity detection for on-device speech-to-text (desktop), downloaded with the first language pack from the TinyASR model repository, SHA-256 verified (src-tauri/crates/memlore-engine/src/ai/speech/catalog.json). Not in the installer.",
+    "note": "Licence text from https://github.com/snakers4/silero-vad/blob/master/LICENSE",
+    "text": "MIT License\n\nCopyright (c) 2020-present Silero Team\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n"
+  },
+  {
     "name": "simpleheat",
     "license": "BSD-2-Clause",
     "attribution": "(c) 2014, Vladimir Agafonkin",

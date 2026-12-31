@@ -474,6 +474,7 @@
       "remove_in_use_body": "Xóa tệp sẽ tắt {{impact}}.",
       "offline_map": "Bản đồ offline",
       "custom_fonts": "Font tùy chỉnh",
+      "speech_pack": "Chuyển giọng nói thành văn bản: {{languages}}",
       "groups": {
         "maps": "Bản đồ",
         "ai": "AI",
@@ -483,6 +484,7 @@
         "embed_model": "tìm kiếm ngữ nghĩa, gợi ý cảm xúc, và bộ nhớ RAG / Daily Chat",
         "llm_model": "Daily Chat và sinh nội dung on-device",
         "llm_binary": "Daily Chat và sinh nội dung on-device",
+        "speech_pack": "tính năng chuyển giọng nói thành văn bản cho ngôn ngữ bạn đã chọn, cho đến khi bạn tải lại",
         "basemap": "Vị trí, bản xem trước bản đồ, và heatmap",
         "fonts": "font tùy chỉnh của trình soạn thảo (sẽ trở về font mặc định)"
       }

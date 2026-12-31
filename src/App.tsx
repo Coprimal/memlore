@@ -49,6 +49,7 @@ import { hydrateMediaViewMode } from './hooks/useMediaViewMode'
 import { hydrateEditorJustifyEnabled } from './hooks/useEditorJustifyEnabled'
 import { hydrateEditorRightToLeftEnabled } from './hooks/useEditorRightToLeftEnabled'
 import { hydrateEditorTypography } from './hooks/useEditorTypography'
+import { hydrateSpeechLanguage } from './hooks/useSpeechLanguage'
 import { ensureMathExtensions } from './lib/editorMath'
 import { useDesignSystem } from './hooks/useDesignSystem'
 import { useTitlebarRowHeightSync } from './hooks/useTitlebarRowHeightSync'
@@ -201,6 +202,7 @@ function App() {
     void hydrateLayoutPreset()
     void hydrateDashboardCards()
     void hydrateEditorMediaStripCollapsed()
+    void hydrateSpeechLanguage()
     mirrorLanguageToVault()
     // Sync status/settings were first read against the `:memory:` placeholder
     // (before unlock), so they look like "Sync off" / defaults. Re-fetch now

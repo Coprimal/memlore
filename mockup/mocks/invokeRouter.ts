@@ -565,6 +565,10 @@ const SAFE_DEFAULTS: Record<string, unknown | ((args: Record<string, unknown>) =
   on_device_llm_binary_status: onDeviceLlmBinaryStatus,
   delete_on_device_llm_binary: deleteOnDeviceLlmBinary,
 
+  // Speech-to-text needs the desktop recognizer: the demo offers no pack.
+  list_speech_packs: { packs: [], languages: [] },
+  transcribe_media: [],
+
   // Paged AI history — empty-page shape consumed by usePagedQuery
   // (useDailyChatSessions). `usePagedQuery` null-guards the result, but
   // these keep the preview realistic.

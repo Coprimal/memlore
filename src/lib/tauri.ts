@@ -2664,6 +2664,99 @@ export const onDeviceLlmBinaryStatus = (): Promise<OnDeviceLlmBinaryStatusPayloa
  *  stopped first. Never rejects. */
 export const deleteOnDeviceLlmBinary = (): Promise<void> => invoke('delete_on_device_llm_binary')
 
+// ─── On-device speech-to-text ───────────────────────────────────────────────
+
+/** Download state of a speech language pack (Rust `DownloadState`). */
+export type SpeechPackStateWire =
+  | { status: 'not_downloaded' }
+  | { status: 'downloading'; progress: number }
+  | { status: 'ready' }
+  | { status: 'error'; code: string }
+
+export interface SpeechPackWire {
+  id: string
+  /** The model's own language codes, e.g. `vi`, `ar-EG`. */
+  languages: string[]
+  /** Bytes still to download, with the files that all packs share when those are
+   *  missing. 0 once the pack is ready. */
+  downloadBytes: number
+  /** Size on disk once installed. */
+  installedBytes: number
+  state: SpeechPackStateWire
+}
+
+export interface SpeechPackListWire {
+  packs: SpeechPackWire[]
+  /** Every language once, with the pack that serves it now: an installed one, else
+   *  the one to download. */
+  languages: { code: string; packId: string }[]
+}
+
+/** Event: the download state of a pack changed. */
+export const SPEECH_PACK_STATE_EVENT = 'speech:pack-state'
+export interface SpeechPackStateEvent {
+  id: string
+  state: SpeechPackStateWire
+}
+
+/** Event: progress of a `transcribeMedia` job. */
+export const SPEECH_TRANSCRIBE_PROGRESS_EVENT = 'speech:transcribe-progress'
+export interface SpeechTranscribeProgressEvent {
+  jobId: string
+  /** Part of the recording that was read, 0 to 1. */
+  progress: number
+}
+
+export const listSpeechPacks = (): Promise<SpeechPackListWire> => invoke('list_speech_packs')
+
+/** Resolves once the download has started; `SPEECH_PACK_STATE_EVENT` tells the rest. */
+export const downloadSpeechPack = (id: string): Promise<void> =>
+  invoke('download_speech_pack', { id })
+
+export const cancelSpeechPackDownload = (id: string): Promise<void> =>
+  invoke('cancel_speech_pack_download', { id })
+
+/** Rejects with `speech_pack_in_use` while a job uses the pack. */
+export const deleteSpeechPack = (id: string): Promise<void> => invoke('delete_speech_pack', { id })
+
+/** Turn a stored voice memo (WAV, cached on this device) into paragraphs of plain
+ *  text. The caller makes `jobId`, so that it can cancel and tell events apart.
+ *  Rejects with a `speech_*` code. */
+export const transcribeMedia = (
+  jobId: string,
+  mediaId: string,
+  language: string,
+): Promise<string[]> => invoke('transcribe_media', { jobId, mediaId, language })
+
+/** The pending `transcribeMedia` then rejects with `speech_cancelled`. */
+export const cancelTranscription = (jobId: string): Promise<void> =>
+  invoke('cancel_transcription', { jobId })
+
+/** Event of a running dictation. `partial` replaces the partial before it, `commit`
+ *  is final and replaces the open partial, `noSound` tells that the microphone
+ *  delivers digital silence, or sound again. Nothing follows `done` or `error`. */
+export const SPEECH_DICTATION_EVENT = 'speech:dictation'
+export type SpeechDictationEvent = { sessionId: string } & (
+  | { kind: 'partial' | 'commit'; text: string }
+  | { kind: 'noSound'; active: boolean }
+  | { kind: 'done'; reason: 'stopped' | 'silence' | 'no_sound' }
+  | { kind: 'error'; code: string }
+)
+
+/** Resolves once the microphone is open and the models are loaded. The caller makes
+ *  `sessionId` and listens to `SPEECH_DICTATION_EVENT` before. Rejects with a
+ *  `speech_*` or `microphone_*` code. */
+export const startDictation = (sessionId: string, language: string): Promise<void> =>
+  invoke('start_dictation', { sessionId, language })
+
+/** The text that is still open follows as events, then `done`. */
+export const stopDictation = (sessionId: string): Promise<void> =>
+  invoke('stop_dictation', { sessionId })
+
+/** No event of the session follows once this resolves. */
+export const cancelDictation = (sessionId: string): Promise<void> =>
+  invoke('cancel_dictation', { sessionId })
+
 // ─── AI feature toggles + privacy receipt (Phase 6 v2 R3) ───────────────────
 
 /** Comprehensive AI settings snapshot for the Settings panel. */

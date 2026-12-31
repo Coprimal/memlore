@@ -1,0 +1,31 @@
+# Vendored copy: every edit against upstream is marked "Memlore:" (see VENDORED.md).
+[package]
+name = "tinyasr"
+version = "0.1.0"
+edition = "2024"
+# Memlore: added. The AVX-512 intrinsics in src/kernels.rs are stable since 1.89.
+rust-version = "1.89"
+license = "Apache-2.0"
+description = "tinyasr is a lightweight speech recognition library and collection of quantized INT4 models bringing competitive, multilingual ASR accuracy at a tiny download size (~30–38 MiB per model) for 75 languages to every device — mobile, desktop, and browser (WebAssembly)."
+keywords = ["speech-to-text", "asr", "speech-recognition", "transcription", "audio"]
+repository = "https://github.com/dkaraush/tinyasr"
+include = ["src/**", "include/**", "Cargo.toml", "README.md", "LICENSE"]
+# Memlore: `readme` removed, README.md is not copied.
+
+[lib]
+# Memlore: `staticlib` removed, only the engine links this crate.
+crate-type = ["rlib"]
+
+[features]
+default = ["std"]
+std = []
+c-api = []
+
+[dependencies]
+
+# Memlore: `[profile.release]` removed, Cargo ignores profiles outside the workspace root.
+
+# Memlore: added. Cargo caps the lints of registry crates but not of path crates,
+# and the Linux test run fails on any warning.
+[lints.rust]
+warnings = "allow"

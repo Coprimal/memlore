@@ -153,6 +153,8 @@ export const QUERY_DEFAULTS: Record<string, DefaultValue> = {
   list_on_device_llm_models: [],
   get_on_device_llm_server_status: { state: 'stopped' },
   on_device_llm_binary_status: { installed: false, size_bytes: 0 },
+  // TODO(later): see docs/LATER.md - speech-to-text
+  list_speech_packs: { packs: [], languages: [] },
   // TODO(later): see docs/LATER.md - daily chats
   chat_session_for_entry: null,
   chat_search_attachable_entries: [],
@@ -342,6 +344,15 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   'clear_font_cache',
   'download_google_font',
   'refresh_google_fonts_catalog',
+  // TODO(later): see docs/LATER.md - speech-to-text
+  'cancel_dictation',
+  'cancel_speech_pack_download',
+  'cancel_transcription',
+  'delete_speech_pack',
+  'download_speech_pack',
+  'start_dictation',
+  'stop_dictation',
+  'transcribe_media',
   // TODO(later): see docs/LATER.md - Audio recording
   'discard_audio_memo',
   'get_recording_levels',

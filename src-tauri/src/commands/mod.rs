@@ -9,6 +9,7 @@ pub mod basemap;
 pub mod cloud;
 pub mod compression;
 pub mod crypto;
+pub mod dictation;
 pub mod entries;
 pub mod export;
 pub mod fonts;
@@ -34,6 +35,7 @@ pub mod second_lock;
 #[cfg(debug_assertions)]
 pub mod seed_demo;
 pub mod settings;
+pub mod speech;
 pub mod stats;
 pub mod stats_export;
 pub mod streaks;

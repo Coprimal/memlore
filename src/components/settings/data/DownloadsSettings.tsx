@@ -1,7 +1,10 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useDownloadedAssets, type DownloadedAsset } from '../../../hooks/useDownloadedAssets'
+import { errMsg } from '../../../lib/errMsg'
 import { formatBytes } from '../../../lib/numbers'
+import { speechPackErrorKey } from '../../../lib/speechPacks'
+import { toast } from '../../../lib/toast'
 import { ModelLicenseLink } from '../../ai/ModelLicenseLink'
 import { Button } from '../../common/Button'
 import { ConfirmDialog } from '../../common/ConfirmDialog'
@@ -11,9 +14,15 @@ import { SettingsSection } from '../SettingsSection'
 
 const ROW = 'px-4'
 
-function rowTitle(row: DownloadedAsset, t: (key: string) => string): string {
+function rowTitle(
+  row: DownloadedAsset,
+  t: (key: string, options?: Record<string, string>) => string,
+): string {
   if (row.kind === 'basemap') return t('data_section.downloads.offline_map')
   if (row.kind === 'fonts') return t('data_section.downloads.custom_fonts')
+  if (row.kind === 'speech_pack') {
+    return t('data_section.downloads.speech_pack', { languages: row.title })
+  }
   return row.title
 }
 
@@ -59,9 +68,23 @@ export function DownloadsSettings() {
 
   const maps = assets.filter((a) => a.kind === 'basemap')
   const ai = assets.filter(
-    (a) => a.kind === 'embed_model' || a.kind === 'llm_model' || a.kind === 'llm_binary',
+    (a) =>
+      a.kind === 'embed_model' ||
+      a.kind === 'llm_model' ||
+      a.kind === 'llm_binary' ||
+      a.kind === 'speech_pack',
   )
   const editor = assets.filter((a) => a.kind === 'fonts')
+
+  async function handleRemove(row: DownloadedAsset) {
+    try {
+      await row.remove()
+    } catch (e) {
+      if (row.kind !== 'speech_pack') throw e
+      // A refusal that the user can act on, e.g. a transcription still uses the pack.
+      toast(t(speechPackErrorKey(errMsg(e)), { ns: 'ai' }), { duration: 5000 })
+    }
+  }
 
   return (
     <div>
@@ -122,7 +145,7 @@ export function DownloadsSettings() {
             : t('data_section.downloads.remove_idle')
         }
         confirmLabel={t('data_section.downloads.remove')}
-        onConfirm={() => pending?.remove()}
+        onConfirm={() => (pending ? handleRemove(pending) : undefined)}
         onClose={() => setPending(null)}
       />
     </div>
