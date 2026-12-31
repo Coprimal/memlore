@@ -224,8 +224,8 @@ mod linux {
         attempt_marker, is_real_dir, preview_file, remove_if_present, HEIC_PREVIEW_DIR,
         MAX_ATTEMPTS, TEMP_PREFIX,
     };
-    use crate::commands::import::open_source_nofollow;
     use crate::commands::media::require_media_unlocked;
+    use crate::ops::import::open_source_nofollow;
     use crate::{db, AppState, EncryptionKeyState};
 
     /// Longest edge of a preview.
@@ -848,8 +848,8 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::import::is_vault_on_disk;
     use crate::commands::media::delete_media;
+    use crate::ops::import::is_vault_on_disk;
     use crate::test_support::mock_app::mock_app_with_state;
     use crate::{EncryptionKeyState, StartupMode};
     use std::time::SystemTime;

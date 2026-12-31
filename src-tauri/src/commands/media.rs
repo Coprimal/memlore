@@ -22,9 +22,9 @@ pub use crate::ops::media::PickImageResult;
 pub(crate) use crate::ops::media::SANITIZED_FILENAME_MAX_BYTES;
 pub(crate) use crate::ops::media::{
     delete_media_inner, is_safe_cache_filename, mime_from_ext, remove_media_files_best_effort,
-    resolve_compression_mode, resolve_video_compression_mode, sanitize_attachment_filename,
-    save_attached_file_to_media_dir, save_media_to_media_dir, update_media_insertion_mode_impl,
-    validate_cloud_path, validate_insertion_mode,
+    resolve_video_compression_mode, sanitize_attachment_filename, save_attached_file_to_media_dir,
+    save_media_to_media_dir, update_media_insertion_mode_impl, validate_cloud_path,
+    validate_insertion_mode,
 };
 
 /// Result of a multi-clip video pick. `saved` is every clip that was written;

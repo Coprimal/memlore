@@ -16,6 +16,9 @@ default = ["fastembed", "speech"]
 fastembed = ["dep:fastembed"]
 # On-device speech-to-text (`ai::speech`). On by default, off in the mobile FFI.
 speech = ["dep:tinyasr"]
+# The printable recovery sheet and its QR reader (`ops::recovery_sheet`). Not in
+# `default`: the desktop turns it on, the mobile FFI does not yet.
+recovery-sheet = ["dep:printpdf", "dep:lopdf", "dep:qrcode", "dep:rqrr", "dep:flate2"]
 # Turns on the test-only items (`cfg(any(test, feature = "test-support"))`) for
 # the desktop glue tests (`src-tauri/Cargo.toml` [dev-dependencies]). Never add
 # it to `default`; `src/lib.rs` refuses to compile it in a release build.
@@ -61,6 +64,28 @@ whatlang = "0.18.0"
 # `utils::boot_file::test_support`) compile in the non-test lib build.
 tempfile = "3"
 bip39 = { version = "2", default-features = false, features = ["std", "zeroize"] }
+# Phase 4 (recovery sheet): QR encode (render the 24-word mnemonic as a QR for
+# the export sheet) + QR decode (read a mnemonic back from an exported sheet
+# image). Two small, pure-Rust, well-maintained crates — no camera/scanning
+# stack. Both integrate with the `image` crate already above.
+qrcode = { version = "0.14", default-features = false, features = ["image"], optional = true }
+rqrr = { version = "0.10", optional = true }
+# Recovery sheet is rendered as a PDF. printpdf is pure Rust (no system binary,
+# no wkhtmltopdf). `default-features = false` deliberately drops its `images`
+# feature so it does NOT pull a second, conflicting `image` crate version — the
+# QR is embedded from raw greyscale pixels (RawImage/R8), not via printpdf's
+# own decoder. Built-in PDF fonts (Helvetica/Courier) mean no font file to bundle.
+printpdf = { version = "0.12", default-features = false, optional = true }
+# Pure-Rust PDF parser. Used ONLY to read the recovery sheet back on import:
+# the QR is extracted directly from the PDF's embedded image XObject (full
+# module resolution, no page-scaling) instead of forcing the user to crop a
+# screenshot of the whole sheet. No rendering/rasterizer, no system binary.
+lopdf = { version = "0.44", default-features = false, optional = true }
+# Used to inflate a recovery-sheet PDF's FlateDecode QR stream through a
+# size-bounded reader — lopdf's own `decompressed_content` has no output cap, so
+# a crafted image stream could inflate unbounded. Already in the tree via image/
+# printpdf; declared directly so the bounded decode is explicit.
+flate2 = { version = "1", optional = true }
 pulldown-cmark = { version = "0.13.4", default-features = false }
 dom_query = "0.27"
 unicode-normalization = "0.1"

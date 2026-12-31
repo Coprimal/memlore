@@ -30,7 +30,7 @@ serde_json = "1"
 
 [dependencies]
 memlore-core = { path = "crates/memlore-core" }
-memlore-engine = { path = "crates/memlore-engine" }
+memlore-engine = { path = "crates/memlore-engine", features = ["recovery-sheet"] }
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 log = "0.4"
@@ -94,33 +94,12 @@ whatlang = "0.18.0"
 # `--json` stream doesn't carry an `agent_message` event).
 tempfile = "3"
 bip39 = { version = "2", default-features = false, features = ["std", "zeroize"] }
-# Phase 4 (recovery sheet): QR encode (render the 24-word mnemonic as a QR for
-# the export sheet) + QR decode (read a mnemonic back from an exported sheet
-# image). Two small, pure-Rust, well-maintained crates — no camera/scanning
-# stack. Both integrate with the `image` crate already above.
-qrcode = { version = "0.14", default-features = false, features = ["image"] }
-rqrr = "0.10"
-# Recovery sheet is rendered as a PDF. printpdf is pure Rust (no system binary,
-# no wkhtmltopdf). `default-features = false` deliberately drops its `images`
-# feature so it does NOT pull a second, conflicting `image` crate version — the
-# QR is embedded from raw greyscale pixels (RawImage/R8), not via printpdf's
-# own decoder. Built-in PDF fonts (Helvetica/Courier) mean no font file to bundle.
-printpdf = { version = "0.12", default-features = false }
-# Pure-Rust PDF parser. Used ONLY to read the recovery sheet back on import:
-# the QR is extracted directly from the PDF's embedded image XObject (full
-# module resolution, no page-scaling) instead of forcing the user to crop a
-# screenshot of the whole sheet. No rendering/rasterizer, no system binary.
-lopdf = { version = "0.44", default-features = false }
-# Used to inflate a recovery-sheet PDF's FlateDecode QR stream through a
-# size-bounded reader — lopdf's own `decompressed_content` has no output cap, so
-# a crafted image stream could inflate unbounded. Already in the tree via image/
-# printpdf; declared directly so the bounded decode is explicit.
-flate2 = "1"
 # tar + flate2 — extract `llama-server` out of the `.tar.gz` release archives the
 # on-device LLM JIT downloader fetches for macOS/Linux hosts (Phase 2 Task 2).
 # `zip` covers the Windows `.zip` variant; there is no existing tar extractor in
 # the codebase (only zlib streams in sync/recovery + the zip crate).
 tar = "0.4"
+flate2 = "1"
 pulldown-cmark = { version = "0.13.4", default-features = false }
 # Browser-grade HTML5 parser (html5ever 0.38) for Apple Journal folder import.
 # Already present transitively; declared directly so the Apple scanner can
@@ -237,6 +216,9 @@ wiremock = "0.6"
 # from another test can't perturb eviction-count assertions. See
 # `docs/LATER.md` "Testing" entry.
 serial_test = "3"
+# Same version and features as memlore-engine: `test_support::transfer_commands`
+# reads the recovery-sheet PDF itself.
+lopdf = { version = "0.44", default-features = false }
 
 [profile.dev]
 opt-level = 1

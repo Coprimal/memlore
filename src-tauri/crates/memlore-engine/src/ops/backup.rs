@@ -1,6 +1,6 @@
 //! Complete recovery-compatible `.memlore.zip` backup, plus the export
 //! manifest/summary types and zip helpers it shares with the user-facing
-//! export in `commands::export`. No Tauri types: the caller supplies the
+//! export in `ops::export`. No Tauri types: the caller supplies the
 //! `app_version` written to `manifest.json` (desktop passes its package
 //! version; the engine passes `ops::app_info::app_version()`).
 
