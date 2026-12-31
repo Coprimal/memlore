@@ -9,7 +9,7 @@ import {
   createInlineMediaDeletionTracker,
   emitEntryDocDetached,
 } from './inlineMediaDeletionTracker'
-import { insertMediaNodes, type InlineMediaItem } from './insertMediaNodes'
+import { inlineMediaNodeType, insertMediaNodes, type InlineMediaItem } from './insertMediaNodes'
 import { extractMediaIdsFromYDoc } from './yjs'
 
 const ITEMS: InlineMediaItem[] = [
@@ -173,5 +173,20 @@ describe('insertMediaNodes', () => {
     expect(blocks(editor)[0]).toBe('a')
     editor.commands.redo()
     expect(blocks(editor)).toEqual(['a', '#m1', '#m2', '#m3', ''])
+  })
+})
+
+describe('inlineMediaNodeType', () => {
+  // An older import marked attached files as inline; "Recover" then put a PDF in
+  // the text as a picture, and deleting that broken picture deleted the PDF.
+  it.each([
+    ['image/heic', 'image'],
+    ['video/quicktime', 'video'],
+    ['audio/wav', 'audio'],
+    ['application/pdf', null],
+    ['text/plain', null],
+    ['application/octet-stream', null],
+  ])('%s is shown as %s', (fileType, node) => {
+    expect(inlineMediaNodeType(fileType)).toBe(node)
   })
 })
