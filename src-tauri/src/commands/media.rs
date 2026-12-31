@@ -439,10 +439,10 @@ async fn generate_video_thumbnail_best_effort(
 /// Opportunistically transcode the video at `src` to a smaller H.264/AAC `.mp4`
 /// per `mode`, returning the path to a freshly-written temp file when the
 /// output is STRICTLY smaller than the source. Returns `None` — caller keeps
-/// the original — for `Off`, non-macOS, any transcode failure, or when the
-/// output is not smaller (an already-compressed clip can re-encode larger with
-/// pure quality loss, so we never trade bytes for nothing). The caller owns the
-/// returned temp file and MUST delete it after use.
+/// the original — for `Off`, an OS without a transcoder, any transcode failure,
+/// or when the output is not smaller (an already-compressed clip can re-encode
+/// larger with pure quality loss, so we never trade bytes for nothing). The
+/// caller owns the returned temp file and MUST delete it after use.
 pub(crate) async fn transcode_video_to_temp(
     src: &Path,
     mode: crate::utils::video_compression::VideoCompressionMode,
@@ -450,7 +450,8 @@ pub(crate) async fn transcode_video_to_temp(
     // `Off` (or any mode without a preset) → skip before touching the FS.
     let preset = mode.preset_name()?;
     let src_size = std::fs::metadata(src).ok()?.len();
-    let out_path = std::env::temp_dir().join(format!("xj-transcode-{}.mp4", uuid::Uuid::new_v4()));
+    let out_path = crate::video_backend::temp_dir()?
+        .join(format!("xj-transcode-{}.mp4", uuid::Uuid::new_v4()));
     let ok = crate::video_backend::transcode(src.to_path_buf(), out_path.clone(), preset).await;
     if !ok {
         let _ = std::fs::remove_file(&out_path);
@@ -550,10 +551,10 @@ pub async fn pick_video(
     }
 
     // Insert-first: save the ORIGINAL immediately and return, then transcode in
-    // the background. On macOS with a non-Off mode, hold the original out of
-    // cloud upload (`awaiting_compression`) and enqueue a compression job — the
-    // worker swaps in the smaller .mp4 and clears the hold. Off / non-macOS keep
-    // the original as-is and upload normally (unchanged behavior).
+    // the background. With a transcoder available and a non-Off mode, hold the
+    // original out of cloud upload (`awaiting_compression`) and enqueue a
+    // compression job — the worker swaps in the smaller .mp4 and clears the
+    // hold. Otherwise keep the original as-is and upload normally.
     let should_compress = crate::video_backend::transcode_availability()
         == crate::video_backend::TranscodeAvailability::Available
         && video_mode.preset_name().is_some();
@@ -2017,6 +2018,7 @@ pub fn clear_media_cache(
     let stats = {
         let conn = state.lock().map_err(|e| e.to_string())?;
         crate::sync::media_cache::clear_all_cache(&conn).map_err(|e| e.to_string())?;
+        crate::commands::heic_preview::clear_previews();
         let used_bytes = crate::db::sum_evictable_cache_bytes(&conn).map_err(|e| e.to_string())?;
         let max_bytes = crate::db::get_media_cache_max_bytes(&conn).map_err(|e| e.to_string())?;
         MediaCacheStats {
@@ -2298,6 +2300,7 @@ pub fn delete_media(
     // Consistent with resolve_media, get_media_status, read_media_bytes.
     require_media_unlocked(&conn, &key_state)?;
     delete_media_inner(&conn, &media_id)?;
+    crate::commands::heic_preview::delete_preview(&media_id);
     drop(conn);
     // Re-arm the throttled own-cloud media prune so the NEXT automatic sync
     // sweeps this media's now-orphaned cloud blob, rather than waiting for a

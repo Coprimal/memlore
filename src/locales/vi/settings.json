@@ -98,7 +98,8 @@
       "app_path_hint": "Xóa {{path}} sau khi Memlore thoát.",
       "app_not_removable_macos": "Ứng dụng không thể tự xóa từ vị trí này. Hãy tự chuyển Memlore vào Thùng rác sau khi nó thoát.",
       "app_not_removable_windows": "Dữ liệu của bạn sẽ bị xóa. Hãy gỡ ứng dụng trong Settings → Apps → Installed apps.",
-      "app_not_removable_linux": "Dữ liệu của bạn sẽ bị xóa. Hãy gỡ ứng dụng bằng trình quản lý gói của bạn.",
+      "app_not_removable_linux": "Dữ liệu của bạn sẽ bị xóa. Hãy gỡ ứng dụng bằng trình quản lý gói của bạn, hoặc xóa tệp AppImage.",
+      "app_package_manager_hint": "Dữ liệu của bạn sẽ bị xóa. Sau đó hãy gỡ ứng dụng bằng lệnh này:",
       "app_not_removable_other": "Dữ liệu của bạn sẽ bị xóa. Nền tảng này không hỗ trợ tự gỡ ứng dụng.",
       "cloud_note": "Dữ liệu đã đồng bộ lên Google Drive hoặc iCloud vẫn được giữ nguyên — các thiết bị khác vẫn hoạt động. Hãy ngắt đồng bộ trước nếu bạn muốn xóa cả phần đó.",
       "skipped_label": "SẼ KHÔNG bị xóa — nằm ngoài phạm vi Memlore được phép xóa",
@@ -486,6 +487,7 @@
       "remove_in_use_body": "Xóa tệp sẽ tắt {{impact}}.",
       "offline_map": "Bản đồ offline",
       "custom_fonts": "Font tùy chỉnh",
+      "speech_pack": "Chuyển giọng nói thành văn bản: {{languages}}",
       "groups": {
         "maps": "Bản đồ",
         "ai": "AI",
@@ -495,6 +497,7 @@
         "embed_model": "tìm kiếm ngữ nghĩa, gợi ý cảm xúc, và bộ nhớ RAG / Daily Chat",
         "llm_model": "Daily Chat và sinh nội dung on-device",
         "llm_binary": "Daily Chat và sinh nội dung on-device",
+        "speech_pack": "tính năng chuyển giọng nói thành văn bản cho ngôn ngữ bạn đã chọn, cho đến khi bạn tải lại",
         "basemap": "Vị trí, bản xem trước bản đồ, và heatmap",
         "fonts": "font tùy chỉnh của trình soạn thảo (sẽ trở về font mặc định)"
       }
@@ -1310,7 +1313,13 @@
       "warning_hello": "Khi bạn bật Windows Hello hoặc chuyển sang đây, Windows sẽ hỏi xác nhận hai lần: hãy xác nhận cả hai. Một chương trình khác chạy dưới tài khoản Windows của bạn có thể yêu cầu Windows Hello cấp khóa của Memlore. Chỉ cần bạn xác nhận một lần là chương trình đó có thể mở nhật ký, nên hãy chỉ xác nhận yêu cầu do chính bạn bắt đầu trong Memlore. Memlore không biết được máy này có bảo vệ khóa bằng chip bảo mật hay không: hãy đặt mã PIN dài, vì người có bản sao ổ đĩa có thể đoán ra mã PIN ngắn.",
       "other_install_hello": "Windows Hello đang được thiết lập ở bản Memlore còn lại trên máy này (bản cài từ trình cài đặt hoặc bản Microsoft Store). Ở bản này bạn mở khóa bằng mật khẩu. Chuyển sang đây thì bản kia sẽ không dùng Windows Hello nữa.",
       "move_hello": "Chuyển Windows Hello sang đây",
-      "move_failed_hello": "Không thể chuyển Windows Hello. Mật khẩu của bạn vẫn dùng được. Hãy thử lại."
+      "move_failed_hello": "Không thể chuyển Windows Hello. Mật khẩu của bạn vẫn dùng được. Hãy thử lại.",
+      "title_keyring": "Mở khóa bằng keyring hệ thống",
+      "failed_keyring": "Không thể cập nhật mở khóa bằng keyring hệ thống. Hãy kiểm tra keyring đã mở khóa rồi thử lại.",
+      "unavailable_keyring": "Không tìm thấy keyring hệ thống. Hãy dùng mật khẩu của bạn.",
+      "confirm_title_keyring": "Bật mở khóa bằng keyring hệ thống?",
+      "confirm_body_keyring": "Memlore lưu một khóa trong keyring hệ thống để mở nhật ký của bạn. Mật khẩu của bạn vẫn dùng được.",
+      "confirm_enable_keyring": "Bật"
     },
     "devices": {
       "title": "Thiết bị đã kết nối",
@@ -1492,6 +1501,23 @@
       "custom": "Tuỳ chỉnh",
       "off": "Tắt",
       "standard": "Tiêu chuẩn"
+    },
+    "openh264": {
+      "attribution": "OpenH264 Video Codec provided by Cisco Systems, Inc.",
+      "consent_hint": "Máy tính này không có bộ mã hóa H.264. Memlore có thể tải một bộ từ Cisco để nén video mới và tạo ảnh xem trước cho chúng. Cho đến lúc đó, video được giữ nguyên.",
+      "download": "Tải xuống",
+      "error": {
+        "network": "Tải xuống thất bại. Hãy kiểm tra kết nối mạng rồi thử lại.",
+        "remove": "Memlore không gỡ được bộ mã hóa. Hãy thử lại.",
+        "storage": "Memlore không lưu được bộ mã hóa. Hãy kiểm tra dung lượng đĩa trống rồi thử lại.",
+        "unusable": "Bộ mã hóa trên máy tính này bị hỏng hoặc không tải được. Hãy tải lại hoặc gỡ bỏ.",
+        "verification": "Tệp tải về không đúng với tệp Memlore cần nên đã bị loại bỏ."
+      },
+      "installed_hint": "Giúp Memlore nén video H.264 và tạo ảnh xem trước cho chúng. Video HEVC được giữ nguyên.",
+      "remove": "Gỡ bỏ",
+      "retry": "Thử lại",
+      "source": "Từ Cisco, phiên bản {{version}} (dung lượng tải: {{size}}).",
+      "title": "Bộ mã hóa video H.264"
     },
     "photo_desc": {
       "aggressive": "Đổi kích thước về 1600 px và mã hóa lại ở chất lượng JPEG 75. Tệp nhỏ hơn, nén thấy rõ hơn một chút — phù hợp khi băng thông đồng bộ hạn chế.",

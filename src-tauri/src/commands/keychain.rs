@@ -25,9 +25,9 @@
 //!
 //! ## Platform gating
 //!
-//! Every function checks `os_key_store::backend()` plus, except for removal,
-//! `is_available()`; macOS (Touch ID) and Windows (Windows Hello, when it is set
-//! up) have a backend. Without one:
+//! Every function checks `os_key_store::backend()` plus, except for removal off Linux,
+//! `is_available()`; macOS (Touch ID), Linux (Secret Service, when one answers)
+//! and Windows (Windows Hello, when it is set up) have a backend. Without one:
 //! * `is_biometric_available` / `is_os_kek_available` return `false` cleanly.
 //! * `is_biometric_unlock_enabled` reads the setting and the boot file but is
 //!   meaningful only when combined with a real Keychain.
@@ -37,7 +37,6 @@
 //!   `false`.
 //! * `generate_os_kek` / `get_os_kek` return `OsKekError::Unavailable`.
 //!
-//! TODO(later): Linux Secret Service (libsecret) — see docs/LATER.md.
 //!
 //! ## Password-change interaction
 //!
@@ -60,7 +59,7 @@
 use tauri::State;
 use zeroize::Zeroizing;
 
-use crate::os_key_store::{self, OsKeyStore};
+use crate::os_key_store::{self, OsKeyStore, OsKeyStoreKind};
 use crate::utils::boot_file::UnlockMethod;
 use crate::AppState;
 use crate::EncryptionKeyState;
@@ -130,8 +129,9 @@ fn available_store() -> Option<&'static dyn OsKeyStore> {
 ///
 /// This is a coarse check: `true` on macOS (actual Touch ID hardware /
 /// enrollment is verified lazily by the OS when the Keychain item is accessed),
-/// on Windows whether Windows Hello is set up, `false` elsewhere. The call must
-/// never panic — callers include settings screens that render on every platform.
+/// on Linux whether a Secret Service answers, on Windows whether Windows Hello
+/// is set up, `false` elsewhere. The call must never panic — callers include
+/// settings screens that render on every platform.
 #[tauri::command(async)]
 pub fn is_biometric_available() -> Result<bool, String> {
     Ok(is_os_kek_available())
@@ -182,10 +182,15 @@ pub(crate) fn get_os_kek() -> Result<Zeroizing<[u8; 32]>, OsKekError> {
 /// Remove the os_kek from the OS keystore. Idempotent — a missing item is
 /// not an error. No-op without an OS key store.
 ///
-/// Does not ask `is_available()`: Windows says no while Hello is not set up and
-/// after any error, and "removed" would then be untrue.
+/// A system keyring that is not available is left alone, or the startup wipe
+/// would wait for D-Bus or a password prompt (see `SecretServiceStore::
+/// is_available`). Windows is asked in any case: Hello counts as not available
+/// while it is not set up and after any error, and "removed" would be untrue.
 pub(crate) fn remove_os_kek() -> Result<(), String> {
     match os_key_store::backend() {
+        Some(store) if store.kind() == OsKeyStoreKind::SystemKeyring && !store.is_available() => {
+            Ok(())
+        }
         Some(store) => store.remove(),
         None => Ok(()),
     }
@@ -249,9 +254,9 @@ pub fn enable_biometric_unlock(
 
 /// Disable biometric unlock: clear `os_kek_wrapped_master` from the boot file
 /// (reverting `unlock_method` to `Password`, which remains valid since
-/// `wrapped_key` is untouched), remove the Keychain item, and clear the
-/// setting. Idempotent — a missing Keychain item or boot file field is not an
-/// error. The orchestration (and why the boot file goes first) lives in
+/// `wrapped_key` is untouched), clear the setting, and remove the Keychain
+/// item. Idempotent — a missing Keychain item or boot file field is not an
+/// error. The orchestration (and why the order matters) lives in
 /// `memlore_engine::vault::biometric::disable_biometric_unlock`.
 #[tauri::command(async)]
 pub fn disable_biometric_unlock(
@@ -277,21 +282,19 @@ pub fn disable_biometric_unlock(
 }
 
 /// Re-wrap the NEW master key under the existing os_kek after a key rotation,
-/// updating the boot file's `os_kek_wrapped_master` in place. On failure the
-/// engine drops the boot file's os_kek wrap, wipes the Keychain entry and
-/// clears the setting, so the UI falls back to password unlock (never a
-/// lockout). See `memlore_engine::vault::biometric::restore_biometric_after_rotation`.
+/// updating the boot file's `os_kek_wrapped_master` in place. On failure, or
+/// when the OS key store is not reachable, the engine drops the boot file's
+/// os_kek wrap, wipes the Keychain entry (a key store that is not reachable
+/// keeps its entry, which then wraps nothing) and clears the setting, so the UI
+/// falls back to password unlock (never a lockout). See `memlore_engine::vault::biometric::restore_biometric_after_rotation`.
 ///
-/// No-op without an OS key store or when biometric is not enabled.
+/// No-op when biometric is not enabled.
 pub(crate) fn restore_biometric_keychain_after_rotation<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &crate::AppState,
     key_state: &crate::EncryptionKeyState,
 ) {
     let _op = biometric_op_guard();
-    if !is_os_kek_available() {
-        return;
-    }
     use tauri::Manager;
 
     let data_dir = match app.path().app_data_dir() {
@@ -471,8 +474,9 @@ mod tests {
     // helpers to `memlore_engine::vault::biometric`.
     //
     // Not compiled on Linux and Windows, which have a store of their own. The
-    // Windows rules are tested in `os_key_store::hello`; `backend()` is `None` in
-    // Windows test builds, so no test reaches a user's real key.
+    // Linux store is tested in `os_key_store::linux`, the Windows rules in
+    // `os_key_store::hello`; `backend()` is `None` in their test builds, so no
+    // test reaches a user's real key.
 
     // The frontend shows nothing on a cancel and re-reads the setting after a
     // refusal, by these codes alone.

@@ -996,7 +996,8 @@ pub async fn confirm_first_time_setup(
         session_id.as_deref(),
         unlock_method.as_deref(),
         &DesktopVaultHooks,
-    )?;
+    )
+    .map_err(mark_os_unlock_failure)?;
 
     // Best-effort Drive publish: if connected, upload V2 keyring now.
     // Failure is non-fatal — the dirty flag will cause a retry on next sync.
@@ -1019,6 +1020,28 @@ pub async fn confirm_first_time_setup(
     }
 
     Ok(())
+}
+
+/// Starts the error of `confirm_first_time_setup` when the os_kek step failed.
+/// That step runs after the words and the password were accepted and before
+/// anything is written, so the same setup can be resubmitted password-only.
+/// Matched in `RecoveryPassphraseConfirmScreen.tsx`.
+const OS_UNLOCK_SETUP_FAILED: &str = "OS_UNLOCK_SETUP_FAILED";
+
+/// How the errors of the engine's `resolve_unlock_method_with_os_kek` start
+/// (`only_os_kek_failures_are_marked`).
+const OS_KEK_FAILURES: [&str; 3] = [
+    "os_kek unlock is not available",
+    "failed to generate os_kek",
+    "failed to wrap master under os_kek",
+];
+
+fn mark_os_unlock_failure(error: String) -> String {
+    if OS_KEK_FAILURES.iter().any(|start| error.starts_with(start)) {
+        format!("{OS_UNLOCK_SETUP_FAILED}: {error}")
+    } else {
+        error
+    }
 }
 
 /// Test shim: the engine's `confirm_first_time_setup_inner` with the
@@ -2116,6 +2139,9 @@ pub async fn remove_device(
 /// Divergent security heads stay in each command (validate-existing phrase vs
 /// mint-new phrase + vault-identity proof). Keeping one tail forces any future
 /// guard added here onto both flows.
+///
+/// `phrase_is_new` is true only for the reset: the job is then marked so the
+/// stashed words outlive `done` until the user confirms them.
 async fn finish_master_rotation<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
@@ -2123,6 +2149,7 @@ async fn finish_master_rotation<R: tauri::Runtime>(
     provider: &crate::sync::CloudProvider,
     current_password: &str,
     recovery_mnemonic: &str,
+    phrase_is_new: bool,
 ) -> Result<(), String> {
     use tauri::Manager;
     let boot_path = app
@@ -2134,20 +2161,32 @@ async fn finish_master_rotation<R: tauri::Runtime>(
     // Lazy rotate: generate new content key + new master, skip cloud re-encryption.
     // The recovery mnemonic is stashed atomically inside rotate_keys — the stash
     // guarantees publish_keyring(Stashed) can always find it.
-    let (rotation_id, ctx, new_content_epoch) = crate::sync::rotation::rotate::rotate_keys(
-        provider,
-        state,
-        key_state,
-        current_password,
-        None,                    // not revoking a specific device
-        Some(recovery_mnemonic), // stash atomically — wedge-proof
-        boot_path.as_deref(),
-    )
-    .await?;
+    let (rotation_id, ctx, new_content_epoch) = if phrase_is_new {
+        crate::sync::rotation::rotate::rotate_keys_for_phrase_reset(
+            provider,
+            state,
+            key_state,
+            current_password,
+            recovery_mnemonic,
+            boot_path.as_deref(),
+        )
+        .await?
+    } else {
+        crate::sync::rotation::rotate::rotate_keys(
+            provider,
+            state,
+            key_state,
+            current_password,
+            None,                    // not revoking a specific device
+            Some(recovery_mnemonic), // stash atomically — wedge-proof
+            boot_path.as_deref(),
+        )
+        .await?
+    };
 
     // Publish new keyring using the stashed mnemonic.
-    // The recovery stash is cleared atomically inside finalize_publish_local when
-    // the job transitions to `done` — no separate clear is needed here.
+    // finalize_publish_local settles the stash with the `done` transition:
+    // cleared for an unchanged phrase, kept until confirmed for a new one.
     crate::sync::rotation::publish_keyring(
         provider,
         state,
@@ -2244,6 +2283,7 @@ pub async fn rotate_master_key(
         &provider,
         &current_password,
         &recovery_mnemonic,
+        false, // the phrase is unchanged
     )
     .await
 }
@@ -2271,14 +2311,16 @@ pub async fn rotate_master_key(
 ///    substance — the whole point of Flow G is to replace a phrase the user
 ///    no longer trusts, so requiring that phrase would defeat the flow.
 ///
-/// The new mnemonic is stashed atomically inside `rotate_keys` (same
-/// `ROTATION_NEW_RECOVERY_MNEMONIC_STASH` wedge-proof path: job-row-exists
-/// ⇒ stash-exists) and surfaced to the UI via the EXISTING
-/// `get_pending_rotation_recovery` / `confirm_rotation_recovery_saved` gate —
-/// no new reveal command, no new persistence, no weakening of the "mnemonic
-/// is never stored long-term" invariant. Crash-resume is identical to
-/// `rotate_master_key`'s: `resume_rotation` drives an interrupted job
-/// forward the same way regardless of which command created the stash.
+/// The new mnemonic is stashed atomically inside `rotate_keys_for_phrase_reset`
+/// (same `ROTATION_NEW_RECOVERY_MNEMONIC_STASH` wedge-proof path:
+/// job-row-exists ⇒ stash-exists), which also marks the job as a phrase reset
+/// (`ROTATION_RECOVERY_REVEAL_JOB_ID`). The command returns the words, and the
+/// stash keeps them past `done` until the user confirms, surfaced through the
+/// existing `get_pending_rotation_recovery` / `confirm_rotation_recovery_saved`
+/// gate: no new reveal command, and the mnemonic is still never stored
+/// long-term. Crash-resume is identical to `rotate_master_key`'s:
+/// `resume_rotation` drives an interrupted job forward the same way, and the
+/// marker makes its finalize keep the new words for the reveal.
 ///
 /// Per design doc §5 Flow G, operation (a) — "new phrase, same master" — is
 /// deliberately NOT offered (Drive revision history can retain a prior
@@ -2365,21 +2407,17 @@ pub async fn reset_recovery_phrase<R: tauri::Runtime>(
         &provider,
         &current_password,
         &*new_mnemonic,
+        true, // new words: the stash is kept until the user confirms them
     )
     .await?;
 
-    // RETURN THE PHRASE. This is not a convenience — it is the only surviving
-    // copy by the time this line runs.
-    //
-    // `finalize_publish_local` clears the rotation stash in the *same
-    // transaction* that sets the job to `DONE`, and `recovery_reveal_ready`
-    // requires `DONE` — so `get_pending_rotation_recovery` has a zero-width
-    // window and can never return this phrase. That clearing is correct for
-    // `rotate_master_key`, where the stash holds the user's *unchanged* phrase
-    // and revealing it would pop a false "your phrase changed" modal. Flow G
-    // is the opposite case: it replaces the phrase, so failing to hand it back
-    // here leaves the vault wrapped under words nobody has ever seen —
-    // permanently unrecoverable while still appearing to work locally.
+    // Return the phrase so the UI can show it at once. It is not the only
+    // copy: the job is marked as a phrase reset, so `finalize_publish_local`
+    // keeps the stash past `DONE` and `get_pending_rotation_recovery` returns
+    // the words until `confirm_rotation_recovery_saved`. That covers a crash
+    // or quit before the user saved them, and a reset that was interrupted
+    // and finished by `resume_rotation` (which never passes through here).
+    // Without it the vault would be wrapped under words nobody has ever seen.
     Ok(new_mnemonic.to_string())
 }
 
@@ -2388,7 +2426,9 @@ pub async fn reset_recovery_phrase<R: tauri::Runtime>(
 ///
 /// Positive gate (fail-safe): returns `Some(phrase)` ONLY when ALL conditions
 /// hold simultaneously:
-///   1. A stashed phrase is present.
+///   1. A stashed phrase is present. Behind a `done` job that is only the case
+///      for a phrase reset (Flow G) the user has not confirmed yet; a routine
+///      rotation's stash is cleared with the `done` transition.
 ///   2. The latest rotation job exists AND is in state `done`.
 ///   3. That job is a ROTATE (not a REVOKE) — `revoked_device_id IS NULL`.
 ///
@@ -2403,11 +2443,7 @@ pub async fn reset_recovery_phrase<R: tauri::Runtime>(
 #[tauri::command]
 pub fn get_pending_rotation_recovery(state: State<'_, AppState>) -> Result<Option<String>, String> {
     let conn = state.lock()?;
-    let job = db::find_latest_rotation_job(&conn).map_err(|e| e.to_string())?;
-    if !db::recovery_reveal_ready(job.as_ref()) {
-        return Ok(None);
-    }
-    db::get_rotation_recovery_stash(&conn).map_err(|e| e.to_string())
+    db::pending_rotation_recovery(&conn).map_err(|e| e.to_string())
 }
 
 /// Clear the stashed new recovery mnemonic after the user confirms they saved it.
@@ -2422,20 +2458,14 @@ pub fn get_pending_rotation_recovery(state: State<'_, AppState>) -> Result<Optio
 /// Gating confirm is what makes "confirm unreachable when unsafe" robust: even
 /// if the UI calls this command spuriously (e.g. from a stale component), it
 /// cannot clear a phrase that belongs to an in-progress job.  The positive
-/// gate is the real guard; `discard_orphaned_rotation_job_if_any` also clears
-/// the stash on abort as a best-effort hygiene step.
+/// gate is the real guard.
 ///
 /// Idempotent when the gate holds: safe to call even if the stash is already
 /// absent.
 #[tauri::command]
 pub fn confirm_rotation_recovery_saved(state: State<'_, AppState>) -> Result<(), String> {
     let conn = state.lock()?;
-    let job = db::find_latest_rotation_job(&conn).map_err(|e| e.to_string())?;
-    if !db::recovery_reveal_ready(job.as_ref()) {
-        // Gate does not hold — treat as a no-op; do NOT clear the stash.
-        return Ok(());
-    }
-    db::clear_rotation_recovery_stash(&conn).map_err(|e| e.to_string())
+    db::confirm_rotation_recovery_saved(&conn).map_err(|e| e.to_string())
 }
 
 /// Resume an interrupted rotation after a crash or app restart.
@@ -4983,6 +5013,54 @@ mod tests {
             result.unwrap_err().contains("incorrect password"),
             "error must mention incorrect password"
         );
+    }
+
+    /// The confirm screen offers to finish password-only on this marker, and says
+    /// "wrong words" or "wrong password" without it.
+    #[test]
+    fn only_os_kek_failures_are_marked() {
+        use memlore_engine::vault::biometric::FakeKeystoreHooks;
+
+        let password = "correct-pass12";
+        let confirm = |word: Option<&str>, typed: &str| {
+            let conn = setup();
+            let handle =
+                begin_first_time_setup_inner(&conn, password, "Device", KdfParams::FAST).unwrap();
+            let mut answers: Vec<String> = handle
+                .challenge_indices
+                .iter()
+                .map(|&i| handle.mnemonic[i].clone())
+                .collect();
+            if let Some(word) = word {
+                answers[0] = word.to_string();
+            }
+            let hooks = FakeKeystoreHooks::default();
+            hooks
+                .fail_generate
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            memlore_engine::vault::setup::confirm_first_time_setup_inner(
+                conn,
+                &EncryptionKeyState::new(),
+                &handle.setup_id,
+                &answers,
+                typed,
+                std::path::Path::new("/tmp/unused.db"),
+                None,
+                None,
+                Some("both"),
+                &hooks,
+            )
+            .map(drop)
+            .map_err(mark_os_unlock_failure)
+            .unwrap_err()
+        };
+
+        assert!(confirm(None, password).starts_with(OS_UNLOCK_SETUP_FAILED));
+        assert!(!confirm(Some("not-a-word"), password).contains(OS_UNLOCK_SETUP_FAILED));
+        assert!(!confirm(None, "wrong-password12").contains(OS_UNLOCK_SETUP_FAILED));
+        // Another failure that only mentions the os_kek is not this one.
+        let later = "Failed to write boot file: no os_kek_wrapped_master".to_string();
+        assert_eq!(mark_os_unlock_failure(later.clone()), later);
     }
 
     /// `confirm_first_time_setup_inner` rejects stale setup_id.

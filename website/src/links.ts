@@ -40,7 +40,15 @@ export const webAppLive = true
 export const linuxDownloadsLive = false
 export const windowsDownloadsLive = false
 
-// Placeholder download routes on the stats Worker (like `downloadUrl` for macOS).
-// The OS plans add the Worker routes and fill these in before flipping a flag.
-export const linuxDownloadUrl = 'https://dl.memlore.app/linux'
+// Download routes on the stats Worker (like `downloadUrl` for macOS), one per
+// Linux package and architecture: `/linux-*` in workers/stats/src/index.ts.
+export const linuxDownloads = [
+  { label: 'Linux AppImage (x86_64)', href: 'https://dl.memlore.app/linux-appimage-x64' },
+  { label: 'Linux AppImage (arm64)', href: 'https://dl.memlore.app/linux-appimage-arm64' },
+  { label: 'Linux .deb (x86_64)', href: 'https://dl.memlore.app/linux-deb-x64' },
+  { label: 'Linux .deb (arm64)', href: 'https://dl.memlore.app/linux-deb-arm64' },
+]
+
+// Placeholder: the Windows plan adds the Worker route and fills this in before
+// flipping its flag.
 export const windowsDownloadUrl = 'https://dl.memlore.app/windows'

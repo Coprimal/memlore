@@ -440,6 +440,59 @@
     "discard_confirm": "Discard",
     "level_aria": "Recording level"
   },
+  "transcribe": {
+    "button": "Transcribe",
+    "unsupported": "Only WAV recordings can be transcribed, like the memos you record in Memlore.",
+    "title": "Transcribe voice memo",
+    "hint": "Speech recognition runs on this computer and makes mistakes. Check the text before you insert it.",
+    "language": "Spoken language: {{language}}",
+    "change_language": "Change language",
+    "fetching": "Downloading the recording…",
+    "progress": "Transcribing… {{percent}}%",
+    "text": "Transcript",
+    "no_speech": "No speech was recognized in this recording. Check that the spoken language is right.",
+    "retry": "Try again",
+    "insert": "Insert",
+    "inserted": "Text added at the end of the entry",
+    "discard_title": "Discard your changes?",
+    "discard_description": "The text you edited will be lost.",
+    "discard_confirm": "Discard",
+    "error": {
+      "not_found": "This recording is no longer in the entry.",
+      "fetch": "Couldn't download the recording. Check your internet connection and sync, then try again.",
+      "read": "Couldn't read the recording. The file may be damaged.",
+      "too_long": "This recording is longer than 4 hours, which is the limit.",
+      "model": "Couldn't load the language pack. Try again. If that doesn't help, delete the pack in Settings and download it again.",
+      "pack": "The pack for this language isn't on this computer. Choose the language again to download it.",
+      "busy": "Another transcription or dictation is still running. Try again once it has ended.",
+      "stopped": "The transcription was stopped.",
+      "unknown": "Something went wrong. Try again."
+    }
+  },
+  "dictation": {
+    "start": "Dictate",
+    "stop": "Stop dictation",
+    "stop_short": "Stop",
+    "language": "Dictation language",
+    "more_languages": "More languages…",
+    "press_to_start": "Press the microphone to start dictating.",
+    "starting": "Starting…",
+    "listening": "Listening in {{language}}",
+    "stopping": "Finishing…",
+    "no_sound": "No sound from the microphone. Check that it is on and that Memlore is allowed to use it.",
+    "error": {
+      "microphone_in_use": "The microphone is already in use by another recording. Try again once it has ended.",
+      "microphone_unavailable": "Couldn't open the microphone. Check that one is connected and that Memlore is allowed to use it in the system settings."
+    },
+    "ended": {
+      "silence": "Dictation ended because nobody spoke for a while.",
+      "no_sound": "Dictation ended because no sound came from the microphone. Check that it is on and that Memlore is allowed to use it.",
+      "left": "Dictation ended because you left the entry. The text so far is in that entry.",
+      "read_only": "Dictation ended because the entry can no longer be edited. The text so far is in the entry.",
+      "privacy": "Dictation ended for your privacy. The text so far is in the entry.",
+      "editor_changed": "Dictation ended because the editor was reloaded. The text so far is in the entry."
+    }
+  },
   "template_form": {
     "create_title": "New Template",
     "edit_title": "Edit Template",

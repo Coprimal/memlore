@@ -36,7 +36,8 @@ function openLocationSettings(updateActiveTab: ReturnType<typeof useUpdateActive
 /**
  * Empty-state chooser shown until a usable map source exists
  * (offline basemap ready, MapTiler key, or MapKit token). Apple Maps
- * is omitted when the compile-time token is missing.
+ * is omitted where the OS does not offer MapKit (Linux) or the compile-time
+ * token is missing.
  *
  * OSM attribution is not shown here — this panel does not render tiles.
  * Offline / MapTiler maps keep © OSM on the Leaflet control once they load.

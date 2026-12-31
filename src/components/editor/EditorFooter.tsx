@@ -47,6 +47,7 @@ import { extractAiErrorCode } from '../../lib/aiErrorCode'
 const TOOLBAR_BUTTON_CLASS = 'rounded-lg'
 const TOOLBAR_ICON_BUTTON_STYLE = { padding: '0 8px' } as const
 import { VoiceMemoModal } from './AudioRecorderButton'
+import { DictationControl } from './DictationControl'
 import { EntryTagsPill } from './EntryTagsPill'
 import { EntryJournalBadge } from './EntryJournalBadge'
 import { useImageInsertPicker } from '../../hooks/useImageInsertPicker'
@@ -111,6 +112,8 @@ interface EditorFooterProps {
   mathEnabled?: boolean
   onInsertInlineMath?: () => void
   onInsertBlockMath?: () => void
+  /** See `EditorProps.onDictationPhrase`. */
+  onDictationPhrase?: () => void
 }
 
 // ─── Actions menu row ─────────────────────────────────────────────────────────
@@ -195,6 +198,7 @@ export function EditorFooter({
   mathEnabled = false,
   onInsertInlineMath,
   onInsertBlockMath,
+  onDictationPhrase,
 }: EditorFooterProps) {
   const { t } = useTranslation('editor')
   const { t: tAi } = useTranslation('ai')
@@ -953,6 +957,10 @@ export function EditorFooter({
             </FloatingPortal>
           )}
         </div>
+
+        {caps.speechToText && editor && (
+          <DictationControl editor={editor} onPhraseInserted={onDictationPhrase} />
+        )}
       </div>
 
       {showRecorder && entry.id && (

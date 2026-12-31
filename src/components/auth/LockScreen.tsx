@@ -79,9 +79,15 @@ export function LockScreen() {
     setIsBiometricLoading(true)
     try {
       const result = await unlockWithBiometric()
-      if (!result.success && result.reason !== 'cancelled') {
+      // The keyring's text also covers a locked keyring, which asks for nothing
+      // and counts as cancelled.
+      if (!result.success && (result.reason !== 'cancelled' || UNLOCK_LABELS.failed)) {
         setError(
-          result.reason === 'turned_off' ? t(UNLOCK_LABELS.turnedOff) : t('lock.biometric_failed'),
+          t(
+            result.reason === 'turned_off'
+              ? UNLOCK_LABELS.turnedOff
+              : (UNLOCK_LABELS.failed ?? 'lock.biometric_failed'),
+          ),
         )
       }
     } finally {

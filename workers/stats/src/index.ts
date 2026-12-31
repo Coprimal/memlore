@@ -4,8 +4,11 @@ import {
   REPO,
   dmgUrl,
   feedUrl,
+  linuxAssetUrl,
   versionFromFeed,
   windowsExeUrl,
+  type LinuxArch,
+  type LinuxFormat,
 } from './releases'
 import { renderStats } from './stats'
 
@@ -130,6 +133,23 @@ async function handleDownload(
   return redirect(location)
 }
 
+function handleLinux(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  format: LinuxFormat,
+  arch: LinuxArch,
+): Promise<Response> {
+  return handleDownload(
+    request,
+    env,
+    ctx,
+    feedUrl('linux'),
+    (version) => linuxAssetUrl(version, format, arch),
+    `linux-${format}-${arch}`,
+  )
+}
+
 interface GhAsset {
   name?: unknown
   download_count?: unknown
@@ -166,6 +186,14 @@ export default {
     switch (url.pathname) {
       case '/mac':
         return handleDownload(request, env, ctx, LATEST_JSON_URL, dmgUrl, 'mac')
+      case '/linux-appimage-x64':
+        return handleLinux(request, env, ctx, 'appimage', 'x64')
+      case '/linux-appimage-arm64':
+        return handleLinux(request, env, ctx, 'appimage', 'arm64')
+      case '/linux-deb-x64':
+        return handleLinux(request, env, ctx, 'deb', 'x64')
+      case '/linux-deb-arm64':
+        return handleLinux(request, env, ctx, 'deb', 'arm64')
       case '/':
         return redirect('https://memlore.app')
       case '/windows':

@@ -173,9 +173,13 @@ pub fn enable_biometric_unlock(
 
 /// Disable biometric unlock: clear `os_kek_wrapped_master` from the boot file
 /// (reverting `unlock_method` to `Password`, which remains valid since
-/// `wrapped_key` is untouched), remove the os_kek from the OS keystore, and
-/// clear the setting. Idempotent — a missing keystore item or boot file field
+/// `wrapped_key` is untouched), clear the setting, and remove the os_kek from
+/// the OS keystore. Idempotent — a missing keystore item or boot file field
 /// is not an error.
+///
+/// An error from the removal means biometric unlock is off but its key may
+/// still be in the keystore. The `AppState` lock is not held during the
+/// removal, which can wait for a keyring prompt.
 ///
 /// The Tauri-free body of the desktop `disable_biometric_unlock` command.
 pub fn disable_biometric_unlock(
@@ -184,7 +188,7 @@ pub fn disable_biometric_unlock(
     hooks: &dyn VaultPlatformHooks,
 ) -> Result<(), String> {
     // ORDER MATTERS: update the boot file FIRST, remove the keystore item
-    // second. The reverse order is a latent brick — on a device whose only
+    // LAST. The reverse order is a latent brick — on a device whose only
     // unlock method is os_kek, `save()` correctly refuses to write a boot
     // file with zero unlock methods, but by then the os_kek would already
     // be destroyed, leaving a boot file claiming OsKek with nothing behind
@@ -210,10 +214,22 @@ pub fn disable_biometric_unlock(
         }
     }
 
-    hooks.remove_os_kek()?;
-
-    let conn = state.lock()?;
-    write_biometric_enabled(&conn, false)
+    // The setting goes before the removal: with it still `true`, a removal that
+    // fails, or a quit while its prompt is open, would let the next key rotation
+    // turn the unlock back on (`restore_biometric_after_rotation`).
+    let setting = state
+        .lock()
+        .and_then(|conn| write_biometric_enabled(&conn, false));
+    // Also when the setting write failed: without the key nothing can come back.
+    let removal = hooks.remove_os_kek().map_err(|e| {
+        format!(
+            "Biometric unlock is off, but its key may remain in the system keyring or Keychain: {e}"
+        )
+    });
+    match (setting, removal) {
+        (Err(setting), Err(removal)) => Err(format!("{setting}; {removal}")),
+        (setting, removal) => setting.and(removal),
+    }
 }
 
 /// Re-wrap the NEW master key under the existing os_kek after a key rotation,
@@ -227,12 +243,14 @@ pub fn disable_biometric_unlock(
 /// that safe baseline: the os_kek itself is untouched (it is independent of
 /// the master), only its wrap of the master needs updating.
 ///
-/// On any failure it drops the boot file's os_kek wrap, wipes the os_kek
-/// keystore item and clears the biometric setting so the UI falls back to
-/// password unlock gracefully (password is unaffected by rotation's master
-/// change, so this is never a lockout).
+/// On any failure, an unreachable keystore included, it drops the boot file's
+/// os_kek wrap, wipes the os_kek keystore item and clears the biometric setting
+/// so the UI falls back to password unlock gracefully (password is unaffected
+/// by rotation's master change, so this is never a lockout). An unreachable
+/// keystore keeps its item: it cannot be removed, and it wraps nothing in the
+/// boot file any more.
 ///
-/// No-op when the platform has no OS keystore or biometric is not enabled.
+/// No-op when biometric is not enabled.
 /// The Tauri-free body of the desktop `restore_biometric_keychain_after_rotation`.
 pub fn restore_biometric_after_rotation(
     db_path: &Path,
@@ -240,10 +258,6 @@ pub fn restore_biometric_after_rotation(
     key_state: &EncryptionKeyState,
     hooks: &dyn VaultPlatformHooks,
 ) {
-    if !hooks.is_os_kek_available() {
-        return;
-    }
-
     // Read the setting without holding the lock during the (slow) keystore call.
     let enabled = match state.lock() {
         Ok(conn) => read_biometric_enabled(&conn).unwrap_or(false),
@@ -262,6 +276,9 @@ pub fn restore_biometric_after_rotation(
         Ok(boot)
     };
     let result: Result<(), String> = (|| {
+        if !hooks.is_os_kek_available() {
+            return Err("the OS keystore is not reachable".to_string());
+        }
         load_password_boot()?;
 
         // Reuse the existing os_kek — it wraps the master, not the other
@@ -588,7 +605,17 @@ pub struct FakeKeystoreHooks {
     /// Runs once while the next prompt is open: what the rest of the app does
     /// before the user answers.
     pub during_prompt: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// When `true`, the platform's keystore cannot be reached.
+    pub unavailable: std::sync::atomic::AtomicBool,
+    /// When set, `remove_os_kek` runs this first and fails, keeping the key,
+    /// if it returns an error.
+    pub on_remove: std::sync::Mutex<Option<FakeOnRemove>>,
 }
+
+/// See [`FakeKeystoreHooks::on_remove`].
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub type FakeOnRemove = Box<dyn Fn() -> Result<(), String> + Send>;
 
 #[cfg(any(test, feature = "test-support"))]
 impl FakeKeystoreHooks {
@@ -614,7 +641,7 @@ impl VaultPlatformHooks for FakeKeystoreHooks {
     fn post_unlock(&self, _state: &AppState) {}
 
     fn is_os_kek_available(&self) -> bool {
-        true
+        !self.unavailable.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn generate_os_kek(&self) -> Result<zeroize::Zeroizing<[u8; 32]>, String> {
@@ -649,6 +676,9 @@ impl VaultPlatformHooks for FakeKeystoreHooks {
     }
 
     fn remove_os_kek(&self) -> Result<(), String> {
+        if let Some(on_remove) = &*self.on_remove.lock().unwrap() {
+            on_remove()?;
+        }
         *self.key.lock().unwrap() = None;
         Ok(())
     }
@@ -1010,6 +1040,83 @@ mod tests {
         assert_eq!(hooks.stored_key(), Some([9u8; 32]), "the key must stay");
         assert_eq!(setting(&state).as_deref(), Some("true"));
         assert_eq!(std::fs::read(&boot_path).unwrap(), boot_before);
+    }
+
+    /// A dismissed keyring prompt makes the removal fail with the key still in
+    /// the keystore. Disable must stay off all the same: the next key rotation
+    /// reads the setting and would wrap the new master under the leftover key.
+    /// The setting is written before the removal, which can wait on a prompt
+    /// while the user quits, and without the DB lock held.
+    #[test]
+    fn a_disable_that_cannot_remove_the_key_stays_off() {
+        let (_dir, db_path, state, key_state) =
+            unlocked_vault(&password_boot(Some(&"ef".repeat(60))));
+        let boot_path = boot_file::boot_path(&db_path);
+        write_biometric_enabled(&state.lock().unwrap(), true).unwrap();
+        let hooks = FakeKeystoreHooks::default();
+        *hooks.key.lock().unwrap() = Some([9u8; 32]);
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+        *hooks.on_remove.lock().unwrap() = Some(Box::new({
+            let (db, seen) = (state.db_handle(), seen.clone());
+            move || {
+                let conn = db.try_lock().map_err(|_| "the DB lock is held")?;
+                *seen.lock().unwrap() = Some(read_biometric_enabled(&conn)?);
+                Err("prompt dismissed".to_string())
+            }
+        }));
+
+        let err = disable_biometric_unlock(&db_path, &state, &hooks).unwrap_err();
+
+        assert!(err.contains("prompt dismissed"), "{err}");
+        assert_eq!(setting(&state).as_deref(), Some("false"));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            Some(false),
+            "the setting must be off before the removal"
+        );
+        assert_eq!(hooks.stored_key(), Some([9u8; 32]));
+        let boot = boot_file::load(&boot_path).unwrap();
+        assert_eq!(boot.os_kek_wrapped_master, None);
+        assert_eq!(boot.unlock_method, UnlockMethod::Password);
+
+        restore_biometric_after_rotation(&db_path, &state, &key_state, &hooks);
+
+        let boot = boot_file::load(&boot_path).unwrap();
+        assert_eq!(boot.os_kek_wrapped_master, None, "turned back on");
+        assert_eq!(setting(&state).as_deref(), Some("false"));
+    }
+
+    /// The other half of the same rule: a failed setting write is reported, but
+    /// the key is removed all the same.
+    #[test]
+    fn disable_removes_the_key_when_the_setting_write_fails() {
+        let (_dir, db_path, state, _key_state) =
+            unlocked_vault(&password_boot(Some(&"ef".repeat(60))));
+        write_biometric_enabled(&state.lock().unwrap(), true).unwrap();
+        fail_biometric_setting_writes(&state);
+        let hooks = FakeKeystoreHooks::default();
+        *hooks.key.lock().unwrap() = Some([9u8; 32]);
+
+        let err = disable_biometric_unlock(&db_path, &state, &hooks).unwrap_err();
+
+        assert!(err.contains("injected setting write failure"), "{err}");
+        assert_eq!(hooks.stored_key(), None);
+    }
+
+    /// A rotation drops the boot file's os_kek wrap. With the keystore out of
+    /// reach nothing can wrap the new master, so the setting must not stay on.
+    #[test]
+    fn restore_after_rotation_turns_off_when_the_keystore_is_unreachable() {
+        let (_dir, db_path, state, key_state) = unlocked_vault(&password_boot(None));
+        write_biometric_enabled(&state.lock().unwrap(), true).unwrap();
+        let hooks = FakeKeystoreHooks::default();
+        hooks
+            .unavailable
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+
+        restore_biometric_after_rotation(&db_path, &state, &key_state, &hooks);
+
+        assert_eq!(setting(&state).as_deref(), Some("false"));
     }
 
     /// After a key rotation the boot file has no os_kek wrap and restore

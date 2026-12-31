@@ -1,5 +1,6 @@
 import {
   getMediaStatus,
+  readDisplayMediaBytes,
   readMediaBytes,
   readMediaThumbnailBytes,
   resolveMedia,
@@ -8,6 +9,7 @@ import {
 } from '../../lib/tauri'
 import { emitMediaCached } from '../../lib/mediaEvents'
 import { hasHeifHeader } from '../../lib/heif'
+import { osTraits } from '../../lib/platform'
 
 /**
  * Module-level cache for resolved media blob URLs.
@@ -53,6 +55,40 @@ export interface CachedMedia {
   status: ResolvedStatus
   /** Whether the blob was read from the thumbnail file or the full image. */
   useThumbnail: boolean
+}
+
+/** Linux could make no preview of a HEIC photo, which its webview cannot show. */
+export class HeicPreviewError extends Error {
+  readonly status: MediaStatus
+
+  constructor(code: string, status: MediaStatus) {
+    super(code)
+    this.status = status
+  }
+}
+
+/**
+ * Recent `HeicPreviewError`s by media id, kept for `ENSURE_FAILURE_TTL_MS`:
+ * every `media-cached` event makes each mounted attachment ask again.
+ */
+const heicFailures = new Map<string, { code: string; at: number }>()
+
+/** The JPEG preview of a HEIC photo (Linux only). */
+async function readHeicPreview(status: MediaStatus, useThumbnail: boolean): Promise<number[]> {
+  const { mediaId } = status
+  const failure = heicFailures.get(mediaId)
+  if (failure && Date.now() - failure.at < ENSURE_FAILURE_TTL_MS) {
+    throw new HeicPreviewError(failure.code, status)
+  }
+  try {
+    return await readDisplayMediaBytes(mediaId, useThumbnail)
+  } catch (err) {
+    // Anything else, such as a locked vault, is not about HEIC.
+    const code = String(err)
+    if (!code.startsWith('heic_')) throw err
+    heicFailures.set(mediaId, { code, at: Date.now() })
+    throw new HeicPreviewError(code, status)
+  }
 }
 
 const MAX_ENTRIES = 200
@@ -193,9 +229,16 @@ export function resolveCachedMedia(
     if (!haveFull && !(useThumbnail && haveThumb)) {
       return null
     }
-    const bytes = useThumbnail
-      ? await readMediaThumbnailBytes(mediaId)
-      : await readMediaBytes(mediaId)
+    // WebKitGTK cannot show HEIC. A thumbnail file is always a JPEG.
+    const needsHeicPreview =
+      osTraits.os === 'linux' &&
+      (status.fileType === 'image/heic' || status.fileType === 'image/heif') &&
+      !(useThumbnail && haveThumb)
+    const bytes = needsHeicPreview
+      ? await readHeicPreview(status, useThumbnail)
+      : useThumbnail
+        ? await readMediaThumbnailBytes(mediaId)
+        : await readMediaBytes(mediaId)
     // When `useThumbnail` is true AND the row actually has a thumbnail file,
     // the bytes we just read are the on-disk JPEG. Pin the Blob's MIME to
     // `image/jpeg` so a video tile rendering with `useThumbnail` doesn't
@@ -204,8 +247,8 @@ export function resolveCachedMedia(
     // but `haveThumb` is false (no thumb file → backend falls through to
     // the full media), keep the row's native MIME so a video file stays
     // decodable as a video.
-    const usingThumbBytes = useThumbnail && haveThumb
-    const blobType = usingThumbBytes ? 'image/jpeg' : status.fileType || 'application/octet-stream'
+    const isJpeg = needsHeicPreview || (useThumbnail && haveThumb)
+    const blobType = isJpeg ? 'image/jpeg' : status.fileType || 'application/octet-stream'
     const blob = new Blob([new Uint8Array(bytes)], { type: blobType })
     const blobUrl = URL.createObjectURL(blob)
 
@@ -268,6 +311,7 @@ export function peekCachedStatus(mediaId: string): ResolvedStatus | null {
  * SQLite row.
  */
 export function invalidateMediaCache(mediaId: string): void {
+  heicFailures.delete(mediaId)
   for (const useThumbnail of [false, true]) {
     const key = keyOf(mediaId, useThumbnail)
     const entry = cache.get(key)
@@ -415,6 +459,7 @@ export function _resetMediaCacheForTests(): void {
   pending.clear()
   ensureInflight.clear()
   ensureFailures.clear()
+  heicFailures.clear()
   ensureQueue.length = 0
   ensureRunning = 0
 }

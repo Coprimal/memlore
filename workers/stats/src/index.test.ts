@@ -114,6 +114,59 @@ describe('esc', () => {
   })
 })
 
+describe('Linux download routes', () => {
+  const RELEASE = 'https://github.com/Coprimal/memlore/releases/download/v1.2.3'
+
+  async function get(path: string, feed: unknown, method = 'GET') {
+    const fetched: string[] = []
+    const bound: unknown[][] = []
+    const waited: Promise<unknown>[] = []
+    vi.stubGlobal('fetch', (url: string) => {
+      fetched.push(url)
+      return Promise.resolve(new Response(JSON.stringify(feed)))
+    })
+    const db = {
+      prepare: () => ({
+        bind: (...args: unknown[]) => {
+          bound.push(args)
+          return { run: async () => ({}) }
+        },
+      }),
+    }
+    const res = await worker.fetch(
+      new Request(`https://dl.memlore.app${path}`, { method }),
+      { DB: db as unknown as D1Database },
+      { waitUntil: (p: Promise<unknown>) => waited.push(p) } as unknown as ExecutionContext,
+    )
+    await Promise.all(waited)
+    return { res, fetched, platforms: bound.map((args) => args.at(-1)) }
+  }
+
+  // The same names as FEED_KEYS.linux in scripts/update-feed.ts and release-linux.sh.
+  it.each([
+    ['/linux-appimage-x64', 'Memlore_1.2.3_amd64.AppImage'],
+    ['/linux-appimage-arm64', 'Memlore_1.2.3_aarch64.AppImage'],
+    ['/linux-deb-x64', 'Memlore_1.2.3_amd64.deb'],
+    ['/linux-deb-arm64', 'Memlore_1.2.3_arm64.deb'],
+  ])('%s redirects to %s and counts its own platform', async (path, asset) => {
+    const { res, fetched, platforms } = await get(path, { version: '1.2.3' })
+    expect(res.status).toBe(302)
+    expect(res.headers.get('location')).toBe(`${RELEASE}/${asset}`)
+    expect(fetched).toEqual(['https://memlore.app/updates/linux/latest.json'])
+    expect(platforms).toEqual([path.slice(1)])
+
+    const head = await get(path, { version: '1.2.3' }, 'HEAD')
+    expect(head.res.headers.get('location')).toBe(`${RELEASE}/${asset}`)
+    expect(head.platforms).toEqual([])
+  })
+
+  it('falls back to the releases page on a bad feed version', async () => {
+    const { res } = await get('/linux-deb-x64', { version: '1.0.0/../../evil?x=' })
+    expect(res.status).toBe(302)
+    expect(res.headers.get('location')).toBe('https://github.com/Coprimal/memlore/releases/latest')
+  })
+})
+
 // A link checker sending HEAD must get the same redirect a browser gets — HTTP
 // requires HEAD wherever GET is supported — but must never land in `downloads`.
 // Without this test, dropping the HEAD branch would let probes silently inflate

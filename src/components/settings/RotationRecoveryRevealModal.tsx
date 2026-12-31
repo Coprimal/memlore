@@ -14,7 +14,7 @@ interface Props {
   phrase: string
   /**
    * True when this reveal follows a **reset** (Flow G): the phrase is NEW, the
-   * old words are dead, and these 24 words are the only surviving copy. False
+   * old words are dead, and the user has not saved these 24 words yet. False
    * (default) for a plain rotate, where the phrase is unchanged. Drives the
    * title/body copy — showing "phrase unchanged" on a reset is a data-loss trap.
    */

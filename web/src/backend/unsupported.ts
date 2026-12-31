@@ -114,6 +114,8 @@ export const QUERY_DEFAULTS: Record<string, DefaultValue> = {
   find_nearby_aliases: [],
   // TODO(later): see docs/LATER.md - basemap
   basemap_status: { status: 'not_downloaded', path: null, size_bytes: null },
+  // The Linux desktop app's codec download; its Settings row is never mounted here.
+  get_openh264_status: null,
   // TODO(later): see docs/LATER.md - reminders and notifications
   list_reminders: [],
   // Version retention is a desktop setting; the web reads history read-only (commands/versions.ts).
@@ -155,6 +157,8 @@ export const QUERY_DEFAULTS: Record<string, DefaultValue> = {
   list_on_device_llm_models: [],
   get_on_device_llm_server_status: { state: 'stopped' },
   on_device_llm_binary_status: { installed: false, size_bytes: 0 },
+  // TODO(later): see docs/LATER.md - speech-to-text
+  list_speech_packs: { packs: [], languages: [] },
   // TODO(later): see docs/LATER.md - daily chats
   chat_session_for_entry: null,
   chat_search_attachable_entries: [],
@@ -271,11 +275,17 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   'delete_basemap',
   'download_basemap',
   'read_basemap_range',
+  // The Linux desktop app's codec download.
+  'download_openh264',
+  'remove_openh264',
+  // The Linux desktop app's HEIC previews.
+  'read_display_media_bytes',
   // The desktop app's action for a HEIC photo its webview cannot show.
   'open_media_externally',
   // TODO(later): see docs/LATER.md - Reminders and notifications
   'create_reminder',
   'delete_reminder',
+  'show_linux_notification',
   'update_reminder',
   // TODO(later): see docs/LATER.md - Import and export
   'export_data',
@@ -329,6 +339,7 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   'set_version_retention_days',
   'snapshot_entry_version',
   // TODO(later): see docs/LATER.md - Updater and desktop shell
+  'enable_linux_autostart',
   'install_update',
   'quit_app',
   'restart_app',
@@ -341,6 +352,15 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   'refresh_google_fonts_catalog',
   // The Windows desktop app's link to the HEVC extension.
   'open_hevc_extension_page',
+  // TODO(later): see docs/LATER.md - speech-to-text
+  'cancel_dictation',
+  'cancel_speech_pack_download',
+  'cancel_transcription',
+  'delete_speech_pack',
+  'download_speech_pack',
+  'start_dictation',
+  'stop_dictation',
+  'transcribe_media',
   // TODO(later): see docs/LATER.md - Audio recording
   'discard_audio_memo',
   'get_recording_levels',

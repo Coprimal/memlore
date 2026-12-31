@@ -141,12 +141,26 @@ const ja: Messages = {
       textWeb: '現在は macOS と Web に対応。Memlore の成長を見守ってください。',
       textMac:
         'まずは macOS から、じっくり時間をかけて心地よく仕上げています。Memlore の成長を見守ってください。',
+      textLinux: '現在は macOS、Linux、Web に対応。Memlore の成長を見守ってください。',
       web: 'Web',
       download: 'ダウンロード',
       comingSoon: '近日公開',
       planned: '予定',
       downloadAria: 'GitHub からダウンロード',
       openAria: 'Web アプリを開く',
+      linux: {
+        title: 'Linux にインストールする',
+        text: 'x86_64 または arm64 で、glibc 2.35 以降（Ubuntu 22.04 以降）が必要です。`.deb` 版はシステムの WebKitGTK 4.1 を使い、入っていなければ apt がインストールします。AppImage 版には同梱されています。これまでに動作を確認したのは Ubuntu 26.04（arm64）です。ほかのバージョン、x86_64、ほかのディストリビューションでも動作する見込みですが、まだ確認していません。',
+        appimage:
+          'AppImage: `chmod +x Memlore_*.AppImage` で実行権限を付けてから開きます。起動しない場合は、`libfuse2`（Ubuntu 24.04 以降は `libfuse2t64`）、またはお使いのディストリビューションの FUSE 2 パッケージをインストールしてください。GNOME の Dock では汎用アイコンで表示されることがあります。',
+        deb: 'Debian パッケージ: `sudo apt install ./Memlore_*.deb` でインストールします。`dpkg -i` と違い、apt ならオンデバイス AI と HEIC 写真のための推奨パッケージも一緒に入ります。',
+        ai: 'オンデバイス AI（llama-server）には `libgomp1` パッケージが必要です。AppImage 版ではご自身でインストールしてください。arm64 では glibc 2.38 以降（Ubuntu 24.04 以降）も必要です。',
+        heic: 'HEIC 写真（iPhone）のプレビューには、libheif とその HEVC デコーダーが必要です。Ubuntu 24.04 以降は `libheif-plugin-libde265`、Ubuntu 22.04 は `libheif1` です。AppImage 版ではご自身でインストールしてください。ない場合、写真は "プレビューなし" のカードで表示され、ファイルはそのまま残ります。インストール後は Memlore を再起動してください。',
+        video:
+          '動画: `.deb` 版では、任意のパッケージ `gstreamer1.0-libav` で H.264 と HEVC のデコーダーを追加できます。ただし、再生できない動画が残ることもあります。コーデックのパッケージは起動時に一度だけ検索するので、インストール後は Memlore を再起動してください。AppImage 版は内蔵のコーデックだけを使うため、VP9/WebM は再生できますが、H.264 と HEVC は再生できません。',
+        keyring:
+          'システムのキーリング（Secret Service、GNOME Keyring など）でのロック解除は任意で、初期設定ではオフです。キーリングのロックが解除されている間は、あなたのアカウントで動作するアプリが、Memlore がそこに保存した鍵を読み取れます。パスワードはいつでも使えます。',
+      },
     },
     footer: {
       titleLead: 'なんでもない日こそ、',
@@ -166,6 +180,7 @@ const ja: Messages = {
       meta: 'アカウント不要 · デバイス上で暗号化',
       metaWeb: '現在は macOS と Web に対応',
       metaMac: '現在は macOS に対応',
+      metaLinux: '現在は macOS、Linux、Web に対応',
     },
     spec: {
       label: 'Memlore とは',

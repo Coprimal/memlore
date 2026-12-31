@@ -1,0 +1,2 @@
+# `cargo fmt --all` follows path dependencies; this copy stays byte-identical to upstream.
+disable_all_formatting = true

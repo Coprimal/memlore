@@ -6,8 +6,8 @@
 //! `is_available()` and keep the engine orchestration; a backend only
 //! stores, retrieves and removes the 32-byte os_kek.
 //!
-//! The Linux plan adds `linux.rs` (Secret Service); Windows uses `windows.rs`
-//! (Windows Hello). Contract: the "Seam contract" → "OsKeyStore"
+//! Linux uses `linux.rs` (Secret Service), Windows `windows.rs` (Windows
+//! Hello). Contract: the "Seam contract" → "OsKeyStore"
 //! section of `docs/plans/2026-12-03-desktop-cross-platform-foundation/README.md`.
 
 use memlore_engine::vault::OsKekError;
@@ -15,6 +15,8 @@ use zeroize::Zeroizing;
 
 #[cfg(any(windows, test))]
 pub(crate) mod hello;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(all(windows, not(test)))]
@@ -28,8 +30,8 @@ pub(crate) enum OsKeyStoreKind {
     /// `'touch_id'`: `MacKeychain`.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     TouchId,
-    /// `'system_keyring'`: Secret Service (Linux plan).
-    #[allow(dead_code)] // seam for the Linux/Windows plans
+    /// `'system_keyring'`: `SecretServiceStore`.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     SystemKeyring,
     /// `'windows_hello'`: `HelloKeyStore`.
     #[cfg_attr(not(all(windows, not(test))), allow(dead_code))]
@@ -73,7 +75,6 @@ pub(crate) enum OsKeyStoreKind {
 ///   * `Other(msg)`: anything else. That includes a blob that is damaged, that
 ///     cannot be read, or that does not open with the current credential.
 pub(crate) trait OsKeyStore: Send + Sync {
-    #[allow(dead_code)] // seam for the Linux/Windows plans
     fn kind(&self) -> OsKeyStoreKind;
     /// Coarse check: whether this store can be used at all. Real hardware or
     /// enrolment is verified lazily by the OS when the item is accessed.
@@ -90,19 +91,26 @@ pub(crate) trait OsKeyStore: Send + Sync {
 
 /// The OS key store of the build OS, or `None` where there is none yet.
 ///
-/// Windows test builds have none either: some tests run whole commands (recovery
-/// wipes the os_kek), and those must never reach the user's Hello. The rules are
-/// tested in `hello.rs`.
+/// Linux and Windows test builds have none either: some tests run whole commands
+/// (recovery wipes the os_kek), and those must never reach the user's real key.
+/// The Secret Service lets any process delete the item; the tests in `linux.rs`
+/// build their own store on a throwaway bus. The Windows Hello rules are tested
+/// in `hello.rs`.
 pub(crate) fn backend() -> Option<&'static dyn OsKeyStore> {
     #[cfg(target_os = "macos")]
     {
         Some(&macos::MacKeychain)
     }
+    #[cfg(all(target_os = "linux", not(test)))]
+    {
+        static STORE: linux::SecretServiceStore = linux::SecretServiceStore::new();
+        Some(&STORE)
+    }
     #[cfg(all(windows, not(test)))]
     {
         windows::store().map(|store| store as &dyn OsKeyStore)
     }
-    #[cfg(not(any(target_os = "macos", all(windows, not(test)))))]
+    #[cfg(not(any(target_os = "macos", all(any(target_os = "linux", windows), not(test)))))]
     {
         None
     }

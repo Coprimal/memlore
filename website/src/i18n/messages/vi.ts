@@ -142,12 +142,26 @@ const vi: Messages = {
       textWeb: 'Hiện có trên macOS và web. Hãy theo dõi Memlore lớn lên.',
       textMac:
         'Chúng tôi bắt đầu với macOS và dành thời gian để mọi thứ thật vừa vặn. Hãy theo dõi Memlore lớn lên.',
+      textLinux: 'Hiện có trên macOS, Linux và web. Hãy theo dõi Memlore lớn lên.',
       web: 'Web',
       download: 'Tải về',
       comingSoon: 'Sắp ra mắt',
       planned: 'Dự kiến',
       downloadAria: 'Tải từ GitHub',
       openAria: 'Mở ứng dụng web',
+      linux: {
+        title: 'Cài đặt trên Linux',
+        text: 'Memlore cần glibc 2.35 trở lên (Ubuntu 22.04 trở lên), trên x86_64 hoặc arm64. Bản `.deb` dùng WebKitGTK 4.1 của hệ thống, apt sẽ tự cài nếu máy chưa có. Bản AppImage đã kèm sẵn. Đến nay app mới được kiểm thử trên Ubuntu 26.04 (arm64). Các phiên bản khác, x86_64 và các bản phân phối khác có lẽ vẫn chạy được nhưng chưa được kiểm thử.',
+        appimage:
+          'AppImage: cấp quyền chạy cho file bằng `chmod +x Memlore_*.AppImage` rồi mở lên. Nếu app không khởi động, hãy cài `libfuse2` (`libfuse2t64` trên Ubuntu 24.04 trở lên), hoặc gói FUSE 2 của bản phân phối bạn dùng. GNOME có thể hiện một biểu tượng chung cho app trên dock.',
+        deb: 'Gói Debian: cài bằng `sudo apt install ./Memlore_*.deb`. Khác với `dpkg -i`, apt cài luôn các gói khuyến nghị cho AI trên thiết bị và ảnh HEIC.',
+        ai: 'AI trên thiết bị (llama-server) cần gói `libgomp1`. Với bản AppImage, bạn cần tự cài gói này. Trên arm64 còn cần glibc 2.38 trở lên (Ubuntu 24.04 trở lên).',
+        heic: 'Ảnh HEIC (iPhone) cần libheif và bộ giải mã HEVC của nó để xem trước: `libheif-plugin-libde265` trên Ubuntu 24.04 trở lên, `libheif1` trên Ubuntu 22.04. Với bản AppImage, bạn cần tự cài gói này. Nếu thiếu, ảnh hiện thành một thẻ "Không xem trước được" và file gốc vẫn nguyên vẹn. Hãy khởi động lại Memlore sau khi cài.',
+        video:
+          'Video: với bản `.deb`, gói tùy chọn `gstreamer1.0-libav` bổ sung bộ giải mã H.264 và HEVC, dù vẫn có thể có video không phát được. Hãy khởi động lại Memlore sau khi cài gói này, vì app chỉ tìm các gói codec một lần mỗi khi khởi động. Bản AppImage chỉ dùng codec của riêng nó: phát được VP9/WebM, nhưng không bao giờ phát được H.264 hay HEVC.',
+        keyring:
+          'Mở khóa bằng keyring hệ thống (Secret Service, ví dụ GNOME Keyring) là tùy chọn và mặc định tắt. Khi keyring đang mở khóa, các ứng dụng chạy dưới tài khoản của bạn có thể đọc khóa mà Memlore lưu trong đó. Mật khẩu của bạn luôn dùng được.',
+      },
     },
     footer: {
       titleLead: 'Những ngày bình thường',
@@ -167,6 +181,7 @@ const vi: Messages = {
       meta: 'Không cần tài khoản · Mã hóa trên thiết bị của bạn',
       metaWeb: 'Hiện có trên macOS và web',
       metaMac: 'Hiện có trên macOS',
+      metaLinux: 'Hiện có trên macOS, Linux và web',
     },
     spec: {
       label: 'Memlore là gì',

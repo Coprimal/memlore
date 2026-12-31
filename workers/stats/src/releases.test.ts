@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { dmgUrl, isValidVersion, versionFromFeed, windowsExeUrl } from './releases'
+import { dmgUrl, isValidVersion, linuxAssetUrl, versionFromFeed, windowsExeUrl } from './releases'
 
 describe('dmgUrl', () => {
   it('composes the published .dmg asset URL', () => {
@@ -60,5 +60,6 @@ describe('versionFromFeed', () => {
   it('never lets a malformed feed version reach a URL', () => {
     const hostile = { version: '1.0.0/../../evil?x=' }
     expect(versionFromFeed(hostile)).toBeNull()
+    expect(linuxAssetUrl(hostile.version, 'deb', 'x64')).toBeNull()
   })
 })

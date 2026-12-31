@@ -66,15 +66,102 @@ are appended to it:
   builds read. A failed append leaves that OS on its previous feed and never
   touches macOS.
 - Every OS append runs locally on this Mac: Linux through `release-linux.sh`
-  (added by the Linux plan), which builds in the OrbStack machines
-  `memlore-arm64` / `memlore-amd64` through `scripts/linux/linux.sh`; Windows
-  per the Windows plan. An OS append never has a GitHub Actions variant, and
-  `/cf-ship` has no `--cloud` (removed on 2026-12-05).
+  (see "Linux append" below), which builds in the Linux build VMs through
+  `scripts/linux/linux.sh`; Windows per the Windows plan. An OS append never has
+  a GitHub Actions variant, and `/cf-ship` has no `--cloud` (removed on
+  2026-12-05).
 - The minisign key never leaves the Mac: build machines and VMs build
   unsigned, the Mac signs.
 - Windows: `release-windows-local.sh`, see [Windows append](#windows-append).
 - `MEMLORE_UPDATE_ENDPOINT_TEST` is never set for a build that a release script
   signs or publishes.
+
+### Linux append
+
+`release-linux.sh` (in `.coding-friend/skills/cf-ship-custom/scripts/`) runs on
+this Mac, from `main`, after macOS `vX` is published. There is no GitHub Actions
+path and no cloud variant.
+
+```bash
+S=.coding-friend/skills/cf-ship-custom/scripts/release-linux.sh
+bash $S --self-test        # signs and verifies one dummy file
+bash $S vX.Y.Z --dry-run   # builds and signs the committed HEAD, publishes nothing
+
+LINUX_RELEASES_ENABLED=1 bash $S vX.Y.Z            # the real run
+LINUX_RELEASES_ENABLED=1 bash $S vX.Y.Z --resume   # continues a run whose bundles are already signed
+```
+
+`LINUX_RELEASES_ENABLED` is the switch for publishing. A real run, `--resume`
+included, refuses unless it is exactly `1`; `--dry-run`, `--update-test` and
+`--self-test` do not need it. `/cf-ship` passes the value written in its Step B7b:
+`0` until the first Linux release, which is run by hand with `1`. Set it back to
+`0` there to pause Linux releases.
+
+**Setup, once**
+
+- Two VMPal build VMs: the arm64 build VM and the amd64 build VM (Rosetta).
+  Their ids are in `/Volumes/Thi2TB/vmpal-build/linux-vms.conf`, outside git.
+- `bash scripts/linux/linux.sh aarch64 setup` and the same with `x86_64` install
+  the toolchains. Everything in a VM stays under `/build/Memlore/`; logs,
+  listings and bundles come back to
+  `/Volumes/Thi2TB/vmpal-build/Memlore/<arm64|amd64>/`.
+- On the Mac: Homebrew bash 5 or newer, `jq`, `gh`, `minisign`
+  (`brew install minisign`), and the updater key described below.
+- `scripts/linux/linux.sh` must pin the AppImage build tools by URL and SHA256
+  and pass `--release` to `bundle-guards.sh`. The script checks both and refuses
+  to build a bundle it would sign otherwise. Not done yet: `docs/LATER.md`,
+  "Linux plan — Phase 8 notes".
+
+**What a run does**
+
+1. It checks the tag, the version, the published macOS release, that `main`
+   equals `origin/main` with nothing staged, and that the scripts it runs have no
+   uncommitted changes. It then signs and verifies one dummy file, so a missing
+   key or a wrong password stops it here.
+2. It takes the Linux lock (`~/.vmpal-locks/linux.lock`). If another session
+   holds it, the script exits 75 and has changed nothing: wait and run it again.
+3. It checks the tag out into a detached worktree under
+   `/Volumes/Thi2TB/vmpal-build/Memlore/release-wt/` and builds there, so other
+   work in this checkout cannot end up in a release: arm64 first, then amd64. The
+   amd64 build runs under Rosetta, about 5 times slower: expect hours.
+4. The build secrets (`GDRIVE_CLIENT_ID`, `GDRIVE_CLIENT_SECRET`,
+   `GOOGLE_FONTS_API_KEY`, `MEMLORE_MAPKIT_TOKEN`) reach a VM by name only
+   (`vmpal exec --env NAME`). The AppImage is repacked and each architecture's
+   guards run inside its VM; `SHA256SUMS` records what they checked.
+5. The Mac checks those hashes, signs the 4 bundles and verifies every signature
+   with `minisign`.
+6. It uploads 4 bundles and 4 `.sig` files, downloads each one back and compares
+   it. It never overwrites an asset.
+7. It commits and pushes `website/updates/linux-latest.json`, then waits until
+   `https://memlore.app/updates/linux/latest.json` serves it.
+
+**Work dir and `--resume`**
+
+Each build has its own dir under
+`~/Library/Application Support/memlore-release/linux/` (`vX.Y.Z`,
+`vX.Y.Z-dry-run`, `vX.Y.Z-update-test-<version>`); `MEMLORE_RELEASE_DIR` replaces
+`~/Library/Application Support/memlore-release`. A `.<name>.lock` folder next to
+it keeps a second run out until the first one ends.
+
+`--resume` never builds or signs. It reuses the signed set in `release/` after
+checking its hashes, its signatures (each one names its own file) and `COMMIT`,
+which must be the tag's commit. If the dir is gone but all 8 files are on the
+release, it lists them and stops: nothing on this Mac proves which commit they
+came from. Add `--trust-release-assets` to accept them.
+
+**When a run fails**
+
+- Before the upload: Linux users keep their current feed. Fix the cause and run
+  it again, with `--resume` once the bundles are signed. The build uses the
+  tag's own `scripts/linux/`, so a fix there only reaches the next patch.
+- An upload was cut short: the script names the asset. Delete that one asset with
+  the printed command, then `--resume`.
+- The feed commit was not pushed: run the `git push origin <commit>:refs/heads/main`
+  command the script prints, then `--resume`. Never a plain `git push`: it would
+  publish every other commit on `main`. If the script lists commits instead of a
+  command, `main` holds something else too: sort that out by hand first.
+- The website deploy failed: repair it, then `--resume`, which only checks the
+  live feed.
 
 ## Local release (default)
 

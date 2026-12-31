@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { BasemapStatusKind } from '../lib/tauri'
+import type { BasemapStatusKind, SpeechPackListWire } from '../lib/tauri'
 import type { AIEmbedProviderConfig, AIGenProviderConfig } from '../types/ai'
 import type { MapTileSource } from './useMapSourceSettings'
 import {
@@ -17,6 +17,7 @@ const mockBasemapDelete = vi.fn()
 const mockForgetGeneration = vi.fn()
 const mockForgetEmbedding = vi.fn()
 const mockResetCustomFont = vi.fn()
+const mockSpeechRemove = vi.fn()
 
 type EmbedCatalogEntry = {
   id: string
@@ -43,6 +44,13 @@ const mockBasemap = {
   size_bytes: null as number | null,
   delete: mockBasemapDelete,
 }
+
+const mockSpeech: SpeechPackListWire & { remove: typeof mockSpeechRemove } = {
+  packs: [],
+  languages: [],
+  remove: mockSpeechRemove,
+}
+let mockSpeechLanguage: string | null = null
 
 const mockMapSource = {
   source: null as MapTileSource | null,
@@ -73,6 +81,18 @@ vi.mock('./useOnDeviceLlmModels', async () => {
   return {
     ...actual,
     useOnDeviceLlmModels: () => mockLlm,
+  }
+})
+
+vi.mock('./useSpeechPacks', () => ({
+  useSpeechPacks: () => mockSpeech,
+}))
+
+vi.mock('./useSpeechLanguage', async () => {
+  const actual = await vi.importActual<typeof import('./useSpeechLanguage')>('./useSpeechLanguage')
+  return {
+    ...actual,
+    useSpeechLanguage: () => mockSpeechLanguage,
   }
 })
 
@@ -107,6 +127,7 @@ vi.mock('../lib/tauri', async () => {
     ...actual,
     getFontCacheStats: vi.fn(),
     clearFontCache: vi.fn(),
+    setSetting: vi.fn(),
     onDeviceLlmBinaryStatus: vi.fn(),
   }
 })
@@ -167,6 +188,9 @@ function resetMocks() {
   mockLlm.binaryState = { status: 'not_downloaded' }
   mockBasemap.status = 'not_downloaded'
   mockBasemap.size_bytes = null
+  mockSpeech.packs = []
+  mockSpeech.languages = []
+  mockSpeechLanguage = null
   mockMapSource.source = null
   mockAi.providers.generation = null
   mockAi.providers.embedding = null
@@ -178,6 +202,7 @@ function resetMocks() {
   mockForgetGeneration.mockReset()
   mockForgetEmbedding.mockReset()
   mockResetCustomFont.mockReset()
+  mockSpeechRemove.mockReset()
   mockEmbedRemove.mockResolvedValue(undefined)
   mockLlmRemove.mockResolvedValue(undefined)
   mockLlmRemoveBinary.mockResolvedValue(undefined)
@@ -185,6 +210,8 @@ function resetMocks() {
   mockForgetGeneration.mockResolvedValue(undefined)
   mockForgetEmbedding.mockResolvedValue(undefined)
   mockResetCustomFont.mockResolvedValue(undefined)
+  mockSpeechRemove.mockResolvedValue(undefined)
+  vi.mocked(tauri.setSetting).mockReset()
   vi.mocked(tauri.getFontCacheStats).mockReset()
   vi.mocked(tauri.clearFontCache).mockReset()
   vi.mocked(tauri.onDeviceLlmBinaryStatus).mockReset()
@@ -319,6 +346,39 @@ describe('useDownloadedAssets', () => {
     })
 
     expect(order).toEqual(['forget', 'removeBinary'])
+  })
+
+  it('lists ready speech packs and keeps the chosen language when its pack is removed', async () => {
+    const pack = (id: string, languages: string[], ready: boolean) => ({
+      id,
+      languages,
+      downloadBytes: 5,
+      installedBytes: 7,
+      state: { status: ready ? ('ready' as const) : ('not_downloaded' as const) },
+    })
+    mockSpeech.packs = [
+      pack('vi', ['vi'], true),
+      pack('en-ru-uk', ['en', 'ru', 'uk'], true),
+      pack('ko', ['ko'], false),
+    ]
+    mockSpeech.languages = [
+      { code: 'vi', packId: 'vi' },
+      { code: 'en', packId: 'en-ru-uk' },
+      { code: 'ko', packId: 'ko' },
+    ]
+    mockSpeechLanguage = 'vi'
+
+    const { result } = await renderAssets()
+    expect(result.current.assets.map((a) => [a.kind, a.title, a.sizeBytes, a.inUse])).toEqual([
+      ['speech_pack', 'Vietnamese', 7, true],
+      ['speech_pack', 'English, Russian, Ukrainian', 7, false],
+    ])
+
+    await act(async () => {
+      await findById(result.current.assets, 'vi').remove()
+    })
+    expect(mockSpeechRemove).toHaveBeenCalledWith('vi')
+    expect(tauri.setSetting).not.toHaveBeenCalled()
   })
 
   it('fonts remove clears the cache and resets a custom family', async () => {

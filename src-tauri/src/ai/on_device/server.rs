@@ -985,7 +985,12 @@ impl ServerRuntime for RealServerRuntime {
         port: u16,
         ctx_size: u32,
     ) -> Result<ServerChild, String> {
+        // An installed binary can come from another machine with the data
+        // folder. On a glibc it cannot load, fail now, not after the health
+        // timeout.
+        super::server_binary::host_asset()?;
         let mut cmd = tokio::process::Command::new(binary_path);
+        crate::child_env::use_host_env(cmd.as_std_mut());
         cmd.arg("-m").arg(model_path);
         cmd.arg("--host").arg("127.0.0.1");
         cmd.arg("--port").arg(port.to_string());
@@ -1492,9 +1497,10 @@ mod tests {
         let mgr = manager(rt.clone());
         let (_tmp, assets) = stamped_assets(&[llm_catalog::GEMMA_4_E2B_IT]);
 
+        // An idle time long enough that the elapsed time after touch() is
+        // shorter on a slow or busy host too.
+        tokio::time::sleep(Duration::from_millis(250)).await;
         let before = mgr.last_used_elapsed();
-        // small delay so the touch() delta is observable
-        tokio::time::sleep(Duration::from_millis(5)).await;
 
         let port = mgr
             .ensure_running(llm_catalog::GEMMA_4_E2B_IT, &assets)

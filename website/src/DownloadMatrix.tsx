@@ -2,7 +2,7 @@ import { ArrowUpRight, Download, Globe, Laptop, Monitor, Smartphone } from 'luci
 import { latestStableWebVersion } from './changelog/changelogData'
 import {
   downloadUrl,
-  linuxDownloadUrl,
+  linuxDownloads,
   linuxDownloadsLive,
   webAppLive,
   webAppUrl,
@@ -24,36 +24,44 @@ type PlatformName = keyof typeof platformIcons
 
 type PlatformStatus = 'download' | 'open' | 'planned' | 'comingSoon'
 
-/** A desktop OS row: a download link once its launch flag is on, else "Planned" with no link. */
-function desktopRow(name: 'Windows' | 'Linux', live: boolean, href: string) {
+type PlatformItem = { name: PlatformName; status: PlatformStatus; href?: string; label?: string }
+
+/** Desktop OS rows: download links once the launch flag is on, else one "Planned" row with no link. */
+function desktopRows(
+  name: 'Windows' | 'Linux',
+  live: boolean,
+  downloads: { href: string; label?: string }[],
+): PlatformItem[] {
   return live
-    ? { name, status: 'download' as const, href }
-    : { name, status: 'planned' as const, href: undefined }
+    ? downloads.map((download) => ({ name, status: 'download', ...download }))
+    : [{ name, status: 'planned' }]
 }
 
-const platformItems = [
-  { name: 'macOS' as const, status: 'download' as const, href: downloadUrl },
+const platformItems: PlatformItem[] = [
+  { name: 'macOS', status: 'download', href: downloadUrl },
   {
-    name: 'Web' as const,
-    status: webAppLive ? ('open' as const) : ('comingSoon' as const),
+    name: 'Web',
+    status: webAppLive ? 'open' : 'comingSoon',
     href: webAppLive ? webAppUrl : undefined,
   },
-  desktopRow('Windows', windowsDownloadsLive, windowsDownloadUrl),
-  desktopRow('Linux', linuxDownloadsLive, linuxDownloadUrl),
-  { name: 'Android' as const, status: 'planned' as const },
-  { name: 'iOS' as const, status: 'comingSoon' as const },
-] satisfies { name: PlatformName; status: PlatformStatus; href?: string }[]
+  ...desktopRows('Windows', windowsDownloadsLive, [{ href: windowsDownloadUrl }]),
+  ...desktopRows('Linux', linuxDownloadsLive, linuxDownloads),
+  { name: 'Android', status: 'planned' },
+  { name: 'iOS', status: 'comingSoon' },
+]
 
-/** One row per platform, in the landing page's "Platforms" section. */
+/** One row per platform (per package on Linux), in the landing page's "Platforms" section. */
 export function DownloadMatrix() {
   return (
     <div className="platform-list">
       {platformItems.map((item) => {
         const Icon = platformIcons[item.name]
         return (
-          <div key={item.name}>
+          <div key={item.label ?? item.name}>
             <Icon className="size-5.5" />
-            <span>{item.name === 'Web' ? msg().landing.platforms.web : item.name}</span>
+            <span>
+              {item.name === 'Web' ? msg().landing.platforms.web : (item.label ?? item.name)}
+            </span>
             {item.href ? (
               <strong>
                 <a
@@ -62,7 +70,9 @@ export function DownloadMatrix() {
                     ? {
                         target: '_blank',
                         rel: 'noreferrer',
-                        'aria-label': msg().landing.platforms.downloadAria,
+                        'aria-label': item.label
+                          ? `${item.label}: ${msg().landing.platforms.downloadAria}`
+                          : msg().landing.platforms.downloadAria,
                       }
                     : {
                         'aria-label': msg().landing.platforms.openAria,
@@ -87,5 +97,41 @@ export function DownloadMatrix() {
         )
       })}
     </div>
+  )
+}
+
+/** Renders `backtick` parts of a message as code. */
+function withCode(text: string) {
+  return text.split('`').map((part, i) =>
+    i % 2 === 1 ? (
+      <code key={i} style={{ fontFamily: 'var(--font-mono)', overflowWrap: 'anywhere' }}>
+        {part}
+      </code>
+    ) : (
+      part
+    ),
+  )
+}
+
+const linuxSteps = ['appimage', 'deb', 'ai', 'heic', 'video', 'keyring'] as const
+
+/** Linux requirements and install steps, below the matrix. Only rendered while `linuxDownloadsLive`. */
+export function LinuxInstall() {
+  const linux = msg().landing.platforms.linux
+  return (
+    <section className="platform-section">
+      <div>
+        <h2>{linux.title}</h2>
+        <p>{withCode(linux.text)}</p>
+      </div>
+      {/* The matrix gives its first three rows equal heights; these rows fit their text. */}
+      <div className="platform-list" style={{ gridTemplateRows: 'none' }}>
+        {linuxSteps.map((step) => (
+          <div key={step}>
+            <span style={{ minWidth: 0 }}>{withCode(linux[step])}</span>
+          </div>
+        ))}
+      </div>
+    </section>
   )
 }

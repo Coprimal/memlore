@@ -1,14 +1,20 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest'
 import { canLock, lockApp, lockBlockedReason } from './lock'
 import { useChatComposerAttachmentsStore } from '../stores/chatComposerAttachmentsStore'
 import { useChatComposerDraftStore } from '../stores/chatComposerDraftStore'
 import { useSettingsStore } from '../stores/settingsStore'
 import { useSyncStore } from '../stores/syncStore'
 import { makeDefaultTab, useTabStore, type Tab } from '../stores/tabStore'
+import { finishActiveDictation, isDictationActive } from './dictation'
+import { registerEditorFlush } from './editorFlush'
 import * as tauri from './tauri'
 
 vi.mock('./tauri', () => ({
   lockEncryption: vi.fn().mockResolvedValue(undefined),
+}))
+vi.mock('./dictation', () => ({
+  finishActiveDictation: vi.fn(() => false),
+  isDictationActive: vi.fn(() => false),
 }))
 
 function seedSettings(partial: Partial<ReturnType<typeof useSettingsStore.getState>>) {
@@ -72,6 +78,14 @@ describe('lockBlockedReason', () => {
     useTabStore.setState({ tabs: [makeTab({ id: 'tab-1', dirty: true })], activeTabId: 'tab-1' })
     expect(lockBlockedReason()).toBe('saving')
   })
+
+  // Every dictated phrase makes the tab dirty, and lockApp stores it.
+  it('returns null while dictating, although the active tab is dirty', () => {
+    seedSettings({ encryptionMode: 'password' })
+    useTabStore.setState({ tabs: [makeTab({ id: 'tab-1', dirty: true })], activeTabId: 'tab-1' })
+    vi.mocked(isDictationActive).mockReturnValueOnce(true)
+    expect(lockBlockedReason()).toBeNull()
+  })
 })
 
 describe('lockApp', () => {
@@ -133,5 +147,84 @@ describe('lockApp', () => {
     await lockApp()
 
     expect(useSyncStore.getState().notices).toEqual([])
+  })
+
+  describe('while dictating', () => {
+    async function lockWith(flush: () => Promise<void>) {
+      const steps: string[] = []
+      vi.mocked(tauri.lockEncryption).mockImplementationOnce(async () => {
+        steps.push('key cleared')
+      })
+      const unregister = registerEditorFlush(async () => {
+        steps.push('flush')
+        await flush()
+        steps.push('stored')
+      })
+      try {
+        const locked = lockApp()
+        await vi.advanceTimersByTimeAsync(1999)
+        const before = [...steps]
+        await vi.advanceTimersByTimeAsync(1)
+        await locked
+        return { before, steps }
+      } finally {
+        unregister()
+      }
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers()
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      vi.mocked(isDictationActive).mockReturnValueOnce(true)
+      vi.mocked(finishActiveDictation).mockReturnValueOnce(true)
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+    })
+
+    it('stores the last phrase before the key is cleared', async () => {
+      const { steps } = await lockWith(() => new Promise((resolve) => setTimeout(resolve, 500)))
+
+      expect(finishActiveDictation).toHaveBeenLastCalledWith('app_lock')
+      expect(steps).toEqual(['flush', 'stored', 'key cleared'])
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('waits at most 2 seconds for a flush that hangs', async () => {
+      const { before, steps } = await lockWith(() => new Promise(() => {}))
+
+      expect(before).toEqual(['flush'])
+      expect(steps).toEqual(['flush', 'key cleared'])
+      expect(useSettingsStore.getState().isLocked).toBe(true)
+    })
+
+    const fail = () => {
+      throw new Error('secret words')
+    }
+    it.each([
+      {
+        what: 'the flush fails',
+        end: () => true,
+        flush: async () => fail(),
+        expected: ['flush', 'key cleared'],
+      },
+      {
+        // The sentences before it can still be stored.
+        what: 'ending the dictation throws',
+        end: fail,
+        flush: async () => {},
+        expected: ['flush', 'stored', 'key cleared'],
+      },
+    ])('locks when $what, and logs no text', async ({ end, flush, expected }) => {
+      vi.mocked(finishActiveDictation).mockReset().mockImplementationOnce(end)
+      const { steps } = await lockWith(flush)
+
+      expect(steps).toEqual(expected)
+      expect(useSettingsStore.getState().isLocked).toBe(true)
+      expect(console.warn).toHaveBeenCalledOnce()
+      expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toContain('secret')
+    })
   })
 })

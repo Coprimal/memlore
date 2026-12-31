@@ -261,7 +261,10 @@ export function useAuth() {
   }, [setBiometricEnabled])
 
   // Turn biometric unlock off: wipes the Keychain item. Idempotent on the
-  // backend — a missing item is not an error.
+  // backend — a missing item is not an error. A failure can still leave it off
+  // (only the key removal failed), so the toggle shows what the backend says.
+  // TODO(later): the backend's "off, but its key may remain" reason is only
+  // logged; see docs/LATER.md ("System unlock 'off, key may remain' follow-ups").
   const disableBiometric = useCallback(async (): Promise<BiometricResult> => {
     try {
       await tauri.disableBiometricUnlock()
@@ -269,6 +272,8 @@ export function useAuth() {
       return { success: true }
     } catch (error) {
       console.warn('Failed to disable biometric unlock:', error)
+      const enabled = await tauri.isBiometricUnlockEnabled().catch(() => null)
+      if (enabled !== null) setBiometricEnabled(enabled)
       return { success: false, reason: 'failed' }
     }
   }, [setBiometricEnabled])
@@ -298,10 +303,10 @@ export function useAuth() {
   )
 
   // Reset the recovery phrase (Flow G): mint a NEW master key AND a NEW 24-word
-  // phrase together, forward-only. The returned mnemonic is the ONLY surviving
-  // copy — the backend clears the rotation stash in the same transaction that
-  // finalises the reset, so `getPendingRotationRecovery` can never return it.
-  // The caller must reveal `mnemonic` right away (there is no relaunch re-reveal).
+  // phrase together, forward-only. The caller reveals the returned `mnemonic`
+  // right away. The backend also keeps it until `confirmRotationRecoverySaved`,
+  // so a quit or crash before the user saved it is covered by
+  // `getPendingRotationRecovery` at the next unlock or after a resume.
   const resetRecoveryPhrase = useCallback(
     async (
       currentPassword: string,

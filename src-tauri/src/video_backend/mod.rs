@@ -2,19 +2,23 @@
 //! or imported videos on each desktop OS.
 //!
 //! Every function dispatches to the backend of the build OS. macOS forwards to
-//! AVFoundation (`crate::macos::photo_picker`), Windows to Media Foundation
-//! (`windows.rs`); every other OS gets the pass-through default (no poster, no
-//! transcode), so videos are stored unchanged there.
+//! AVFoundation (`crate::macos::photo_picker`), Linux to the system's GStreamer
+//! (`linux.rs`), Windows to Media Foundation (`windows.rs`); every other OS gets
+//! the pass-through default (no poster, no transcode), so videos are stored
+//! unchanged there.
 //!
-//! The Linux plan adds `linux.rs` (GStreamer + OpenH264). Contract: the "Seam
-//! contract" → "VideoBackend" section of
+//! Contract: the "Seam contract" → "VideoBackend" section of
 //! `docs/plans/2026-12-03-desktop-cross-platform-foundation/README.md`.
 
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "linux")]
+mod openh264;
 #[cfg(windows)]
 mod windows;
 #[cfg(any(windows, test))]
@@ -27,24 +31,29 @@ mod windows_rules;
 pub enum TranscodeAvailability {
     Available,
     /// A codec must be downloaded first (Linux plan: OpenH264).
-    #[allow(dead_code)] // seam for the Linux/Windows plans
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     NeedsCodecDownload,
     Unavailable,
 }
 
-/// Whether this machine can transcode videos. macOS returns a constant; Windows
-/// starts Media Foundation once and caches the answer, so do not call this on
-/// the main thread.
+/// Whether this machine can transcode videos. macOS returns a constant; Linux
+/// probes GStreamer once, which can take seconds, and Windows starts Media
+/// Foundation once. Both cache the answer, so do not call this on the main
+/// thread.
 pub(crate) fn transcode_availability() -> TranscodeAvailability {
     #[cfg(target_os = "macos")]
     {
         macos::transcode_availability()
     }
+    #[cfg(target_os = "linux")]
+    {
+        linux::transcode_availability()
+    }
     #[cfg(windows)]
     {
         windows::transcode_availability()
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
         TranscodeAvailability::Unavailable
     }
@@ -57,11 +66,15 @@ pub(crate) async fn extract_poster_jpeg(video: PathBuf, max_edge: usize) -> Opti
     {
         macos::extract_poster_jpeg(video, max_edge).await
     }
+    #[cfg(target_os = "linux")]
+    {
+        linux::extract_poster_jpeg(video, max_edge).await
+    }
     #[cfg(windows)]
     {
         windows::extract_poster_jpeg(video, max_edge).await
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
         let _ = (video, max_edge);
         None
@@ -75,14 +88,16 @@ pub(crate) async fn transcode(src: PathBuf, out: PathBuf, preset: &'static str) 
     {
         macos::transcode(src, out, preset).await
     }
+    #[cfg(target_os = "linux")]
+    {
+        linux::transcode(src, out, preset).await
+    }
     #[cfg(windows)]
     {
         windows::transcode(src, out, preset).await
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
-        // TODO(later): no transcode on Linux yet, videos are stored unchanged.
-        // See docs/LATER.md → "Cross-platform (Windows/Linux) video transcode".
         let _ = (src, out, preset);
         false
     }
@@ -102,11 +117,120 @@ pub(crate) fn hevc_decode_availability() -> TranscodeAvailability {
     }
 }
 
+/// The codec that `NeedsCodecDownload` asks for: Cisco's OpenH264 on Linux.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CodecDownload {
+    #[serde(flatten)]
+    pub state: CodecDownloadState,
+    pub version: String,
+    pub download_bytes: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub enum CodecDownloadState {
+    NotInstalled,
+    /// Also while a removal runs.
+    Downloading,
+    Installed,
+    /// The last download failed, or the installed file is unusable.
+    Failed {
+        reason: &'static str,
+    },
+}
+
+/// State of the codec download, or `None` where there is none to offer. Reads
+/// files, so do not call this on the main thread.
+pub(crate) fn codec_download_status() -> Option<CodecDownload> {
+    #[cfg(target_os = "linux")]
+    {
+        openh264::status()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// Downloads and installs the codec. Call it only when the user asked for it.
+/// `progress` gets whole percents; an error is a short code for the frontend.
+pub(crate) async fn download_codec(progress: impl Fn(u8)) -> Result<(), &'static str> {
+    #[cfg(target_os = "linux")]
+    {
+        openh264::download(progress).await.map_err(|e| e.code())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = progress;
+        Err("unsupported")
+    }
+}
+
+/// Deletes the downloaded codec.
+pub(crate) async fn remove_codec() -> Result<(), &'static str> {
+    #[cfg(target_os = "linux")]
+    {
+        openh264::remove().await.map_err(|e| e.code())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err("unsupported")
+    }
+}
+
+/// Starts the video backend on a background thread and returns at once, so its
+/// slow first use (Linux scans the GStreamer plugins) does not fall into an
+/// import that holds the database lock. A downloaded codec is looked for in
+/// `data_dir`, so call this before anything else here.
+pub(crate) fn warm_up(data_dir: &Path) {
+    #[cfg(target_os = "linux")]
+    {
+        openh264::set_data_dir(data_dir);
+        linux::warm_up();
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = data_dir;
+}
+
+/// Makes the folder of [`temp_dir`] ready, and deletes what an earlier run left
+/// in it. Call it once at startup, before the first transcode or voice memo.
+pub(crate) fn prepare_temp_dir(data_dir: &Path) {
+    #[cfg(target_os = "linux")]
+    linux::prepare_temp_dir(data_dir);
+    #[cfg(not(target_os = "linux"))]
+    let _ = data_dir;
+}
+
+/// Where to write transcode output and recorded voice memos (`audio.rs`), or
+/// `None` when there is no safe place for them. The system's temp folder belongs
+/// to the user alone on macOS and Windows; on Linux it is `/tmp`, so the app's
+/// data folder has one.
+pub(crate) fn temp_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::temp_dir()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Some(std::env::temp_dir())
+    }
+}
+
+/// Cancels running poster and transcode jobs because the app is quitting. Call
+/// it after `CompressionQueue::stop`: a cancelled transcode never returns, so
+/// its clip stays held and is compressed after the next unlock. Only the Linux
+/// backend decodes and encodes in this process and has to clean up.
+pub(crate) fn stop_for_quit() {
+    #[cfg(target_os = "linux")]
+    linux::stop_for_quit();
+}
+
 /// The pixel box (width, height) of an engine preset name, for backends that
 /// scale themselves. Keys are the engine's full preset names
 /// (`memlore-engine/src/utils/video_compression.rs` `PRESET_LADDER`, private
 /// to the engine, so they are listed again here). Any other string → `None`.
-#[allow(dead_code)] // seam for the Linux/Windows plans
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn preset_box(preset: &str) -> Option<(u32, u32)> {
     match preset {
         "AVAssetExportPreset640x480" => Some((640, 480)),

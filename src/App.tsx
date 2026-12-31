@@ -49,6 +49,7 @@ import { hydrateMediaViewMode } from './hooks/useMediaViewMode'
 import { hydrateEditorJustifyEnabled } from './hooks/useEditorJustifyEnabled'
 import { hydrateEditorRightToLeftEnabled } from './hooks/useEditorRightToLeftEnabled'
 import { hydrateEditorTypography } from './hooks/useEditorTypography'
+import { hydrateSpeechLanguage } from './hooks/useSpeechLanguage'
 import { ensureMathExtensions } from './lib/editorMath'
 import { useDesignSystem } from './hooks/useDesignSystem'
 import { useTitlebarRowHeightSync } from './hooks/useTitlebarRowHeightSync'
@@ -201,6 +202,7 @@ function App() {
     void hydrateLayoutPreset()
     void hydrateDashboardCards()
     void hydrateEditorMediaStripCollapsed()
+    void hydrateSpeechLanguage()
     mirrorLanguageToVault()
     // Sync status/settings were first read against the `:memory:` placeholder
     // (before unlock), so they look like "Sync off" / defaults. Re-fetch now
@@ -212,15 +214,25 @@ function App() {
     emitDbReady()
   }, [dbReady])
 
-  // Once the real vault is unlocked, check for an unconfirmed rotation phrase
-  // and re-reveal it. Gated on `dbReady` (same condition as the hydration
-  // effect) so the getter never runs against the `:memory:` placeholder.
+  // Once the real vault is unlocked, check for an unconfirmed NEW recovery
+  // phrase and re-reveal it. Only a phrase reset leaves one behind (a routine
+  // rotation keeps the phrase and clears its stash), hence `isReset`. Gated on
+  // `dbReady` (same condition as the hydration effect) so the getter never
+  // runs against the `:memory:` placeholder.
+  //
+  // Asked again once a force re-pair is over, and that answer replaces what
+  // was fetched before it: after a re-pair onto another master the backend
+  // drops the words (they may be dead), and the modal must not show them.
   useEffect(() => {
-    if (!dbReady) return
+    if (!dbReady || forceRePairRequired) return
+    let stale = false
     void getPendingRotationRecovery().then((phrase) => {
-      if (phrase) setPendingRotationPhrase(phrase)
+      if (!stale) setPendingRotationPhrase(phrase, true)
     })
-  }, [dbReady, getPendingRotationRecovery])
+    return () => {
+      stale = true
+    }
+  }, [dbReady, forceRePairRequired, getPendingRotationRecovery])
 
   // Wire tab keyboard shortcuts (⌘T, ⌘W, ⌘1..9, ⌘⇧←/→)
   useTabShortcuts()
@@ -497,12 +509,12 @@ function App() {
         isRevoke={isRevoke}
         onCompleted={async () => {
           clearResumeRequired()
-          // D: After a ROTATE resume, the backend has finished and published a
-          // new recovery phrase. Re-fetch it now so the reveal modal surfaces
-          // immediately without waiting for the next relaunch.
+          // D: When the resumed job was an interrupted phrase reset, nobody
+          // has seen the new words yet: the backend kept them, so fetch and
+          // reveal them now. A resumed routine rotation returns nothing.
           if (!isRevoke) {
             const phrase = await getPendingRotationRecovery()
-            if (phrase) setPendingRotationPhrase(phrase)
+            if (phrase) setPendingRotationPhrase(phrase, true)
           }
         }}
       />

@@ -65,7 +65,7 @@ Memlore Web ([web.memlore.app](https://web.memlore.app)) is an in-browser compan
 
 ## 🚀 Development
 
-**Prerequisites:** [Rust](https://rustup.rs/) 1.88+, [Node.js](https://nodejs.org/) 20+, [pnpm](https://pnpm.io/) 9+, and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your OS. VS Code: install the recommended extensions when prompted (format-on-save + ESLint).
+**Prerequisites:** [Rust](https://rustup.rs/) 1.89+, [Node.js](https://nodejs.org/) 20+, [pnpm](https://pnpm.io/) 9+, and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your OS. VS Code: install the recommended extensions when prompted (format-on-save + ESLint).
 
 `mockup/` is the in-browser preview of the Tauri app UI (mocked backend). `website/` is the public marketing site and interactive demo at [memlore.app](https://memlore.app). `web/` is the production Web companion app.
 
@@ -120,7 +120,7 @@ Optional `.env` (copy `.env.example`): [Google Drive OAuth](docs/gdrive-oauth-se
 
 macOS is the shipping desktop OS. Linux and Windows plug into the same code through a few seams: platform detection and OS traits (`src/lib/platform.ts`), shortcut labels, window chrome, the OS key store (`src-tauri/src/os_key_store/`), the video backend (`src-tauri/src/video_backend/`), the photo picker, the MCP socket path, the per-OS update feed and the CLI `PATH`. The full table is in [CONTRIBUTING.md](CONTRIBUTING.md#cross-platform-development).
 
-Linux builds and tests (arm64 and x64) run locally through `scripts/linux/linux.sh`, in two isolated OrbStack machines (`memlore-arm64`, `memlore-amd64`; Ubuntu 22.04) whose toolchains and target folders live on the external SSD under `/Volumes/Thi2TB/orbstack/memlore/<arch>/`. GUI smoke tests run in a separate test-only Linux VM through `scripts/linux/smoke-vm.sh`, which never builds. There is no CI for Linux, x64 or Windows checks: everything runs on the maintainer's Mac. Maintainers keep a feature × OS parity table locally.
+Linux builds and tests (arm64 and x64) run locally through `scripts/linux/linux.sh`, in two shared VMPal build VMs on the external SSD (an arm64 one and an amd64 one through Rosetta; Ubuntu 22.04). The sources are copied in, the build runs inside the VM, and logs, listings and bundles come back to `/Volumes/Thi2TB/vmpal-build/Memlore/<arm64|amd64>/`. Only one Linux VM runs at a time (lock `~/.vmpal-locks/linux.lock`). GUI smoke tests run in a separate test-only Linux VM through `scripts/linux/smoke-vm.sh`, which never builds. There is no CI for Linux, x64 or Windows checks: everything runs on the maintainer's Mac. Maintainers keep a feature × OS parity table locally.
 
 ### 📦 Releasing
 

@@ -5,6 +5,7 @@ import { useAuth } from '../../hooks/useAuth'
 import { useMoveWindowsHello } from '../../hooks/useMoveWindowsHello'
 import { Button } from '../common/Button'
 import { Callout } from '../common/Callout'
+import { Modal } from '../common/Modal'
 import { RestoredScroll } from '../common/RestoredScroll'
 import { cn } from '../../lib/cn'
 import { MIN_PASSWORD_LEN } from '../../lib/passwordStrength'
@@ -29,6 +30,7 @@ import {
 import { osTraits, unlockLabelKeys } from '../../lib/platform'
 
 const UNLOCK_LABELS = unlockLabelKeys(osTraits.unlockKind)
+const IS_KEYRING = osTraits.unlockKind === 'system_keyring'
 
 const SECURITY_TABS: { id: SecurityTab; labelKey: string; defaultLabel: string }[] = [
   {
@@ -100,6 +102,7 @@ export function EncryptionSettings() {
   // Biometric toggle state.
   const [biometricError, setBiometricError] = useState('')
   const [isBiometricBusy, setIsBiometricBusy] = useState(false)
+  const [confirmKeyring, setConfirmKeyring] = useState(false)
 
   // Security guide side panel.
   const [securityGuideOpen, setSecurityGuideOpen] = useState(false)
@@ -156,7 +159,9 @@ export function EncryptionSettings() {
       // a rapid second toggle would otherwise outrun the store update.
       const result = next ? await enableBiometric() : await disableBiometric()
       if (!result.success && result.reason !== 'cancelled') {
-        setBiometricError(t('security.biometric.failed'))
+        setBiometricError(
+          t(IS_KEYRING ? 'security.biometric.failed_keyring' : 'security.biometric.failed'),
+        )
       }
     } finally {
       setIsBiometricBusy(false)
@@ -255,7 +260,7 @@ export function EncryptionSettings() {
             <SettingsRow
               id="settings-anchor-biometric"
               divider={false}
-              title={t('security.biometric.title')}
+              title={t(UNLOCK_LABELS.settingsTitle)}
               hint={t(
                 inOtherInstall
                   ? 'security.biometric.other_install_hello'
@@ -275,13 +280,18 @@ export function EncryptionSettings() {
               ) : (
                 <Toggle
                   checked={isBiometricEnabled}
-                  onChange={handleBiometricToggle}
-                  ariaLabel={t('security.biometric.aria')}
+                  onChange={(next) => {
+                    if (next && IS_KEYRING) setConfirmKeyring(true)
+                    else void handleBiometricToggle(next)
+                  }}
+                  ariaLabel={t(
+                    IS_KEYRING ? UNLOCK_LABELS.settingsTitle : 'security.biometric.aria',
+                  )}
                   disabled={isBiometricBusy || isChangeBusy || inOtherInstall === null}
                 />
               )}
             </SettingsRow>
-            {UNLOCK_LABELS.warning && (
+            {!IS_KEYRING && UNLOCK_LABELS.warning && (
               <Callout tone="warning" size="sm" className="mb-3">
                 {t(UNLOCK_LABELS.warning)}
               </Callout>
@@ -293,8 +303,8 @@ export function EncryptionSettings() {
             id="settings-anchor-biometric"
             className={ROW}
             divider={false}
-            title={t('security.biometric.title')}
-            hint={t('security.biometric.unavailable')}
+            title={t(UNLOCK_LABELS.settingsTitle)}
+            hint={t(UNLOCK_LABELS.settingsUnavailable)}
           />
         )}
       </SettingsGroup>
@@ -418,6 +428,32 @@ export function EncryptionSettings() {
           {t('security.status_password_on_desc')}
         </p>
       </div>
+
+      {confirmKeyring && UNLOCK_LABELS.warning && (
+        <Modal onClose={() => setConfirmKeyring(false)}>
+          <Modal.Header description={t('security.biometric.confirm_body_keyring')}>
+            {t('security.biometric.confirm_title_keyring')}
+          </Modal.Header>
+          <Modal.Body>
+            <Callout tone="warning">{t(UNLOCK_LABELS.warning)}</Callout>
+          </Modal.Body>
+          <Modal.Footer>
+            <Button variant="ghost" size="sm" onClick={() => setConfirmKeyring(false)}>
+              {t('security.password.cancel')}
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => {
+                setConfirmKeyring(false)
+                void handleBiometricToggle(true)
+              }}
+            >
+              {t('security.biometric.confirm_enable_keyring')}
+            </Button>
+          </Modal.Footer>
+        </Modal>
+      )}
 
       <SecurityHowItWorksPanel
         open={securityGuideOpen}

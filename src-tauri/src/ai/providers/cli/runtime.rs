@@ -115,7 +115,7 @@ impl CliBinary {
 }
 
 /// Find a CLI binary by name. Search order:
-/// 1. The inherited `PATH`.
+/// 1. The `PATH` that the child gets ([`crate::child_env::host_path`]).
 /// 2. A curated list of well-known install prefixes (Homebrew, cargo,
 ///    nvm latest, volta, npm-global, …). Picks the first that exists
 ///    AND is executable.
@@ -129,7 +129,9 @@ impl CliBinary {
 pub fn resolve_binary(name: &str) -> Result<CliBinary, AiError> {
     let in_prefixes = prefix_candidates(name);
     let mut refused = None;
-    let on_path = which::which_all(name).into_iter().flatten();
+    let path = Some(crate::child_env::host_path()).filter(|p| !p.is_empty());
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let on_path = which::which_in_all(name, path, cwd).into_iter().flatten();
     for found in on_path.chain(in_prefixes.iter().filter(|p| is_executable(p)).cloned()) {
         match CliBinary::from_file(found) {
             Ok(binary) => return Ok(binary),
@@ -292,7 +294,7 @@ fn is_executable(path: &std::path::Path) -> bool {
 /// directory) are dropped. If joining still fails (an entry holding the
 /// separator or a quote), the inherited PATH is returned unchanged.
 pub fn augmented_path() -> String {
-    let inherited = std::env::var("PATH").unwrap_or_default();
+    let inherited = crate::child_env::host_path();
     let entries = well_known_prefixes()
         .into_iter()
         .chain(std::env::split_paths(&inherited).filter(|p| !p.as_os_str().is_empty()));
@@ -550,6 +552,7 @@ pub async fn spawn_jsonl<F>(
 where
     F: FnMut(Value) -> Result<bool, AiError> + Send,
 {
+    crate::child_env::use_host_env(cmd.as_std_mut());
     cmd.env("PATH", augmented_path());
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())

@@ -34,7 +34,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::download::DownloadState;
 use super::llm_catalog;
-use super::server_binary::{self, ServerBinaryAsset, SERVER_VERSION_TAG};
+use super::server_binary::{self, HostRefusal, ServerBinaryAsset, SERVER_VERSION_TAG};
 
 /// Ready-marker filename written into a model's dir only after a verified
 /// GGUF fetch. Distinct from the embedding manager's `.on_device_ready` so a
@@ -328,10 +328,21 @@ impl LlmAssetManager {
     /// On unix the exec bit (`0o755`) is set on the extracted binary.
     ///
     /// Idempotent: short-circuits to `Ok(())` if the binary is already
-    /// present. Rejects unsupported hosts via
-    /// [`super::server_binary::current_platform_asset`].
+    /// present. Rejects hosts that cannot run it (a too old glibc, no libgomp)
+    /// via [`super::server_binary::host_asset`], before anything is downloaded.
     pub async fn ensure_server_binary(
         &self,
+        fetcher: &dyn LlmFetcher,
+        cancel: &CancellationToken,
+    ) -> Result<(), String> {
+        self.ensure_binary_of(server_binary::host_asset(), fetcher, cancel)
+            .await
+    }
+
+    /// [`Self::ensure_server_binary`] for the asset the host was resolved to.
+    async fn ensure_binary_of(
+        &self,
+        asset: Result<&'static ServerBinaryAsset, HostRefusal>,
         fetcher: &dyn LlmFetcher,
         cancel: &CancellationToken,
     ) -> Result<(), String> {
@@ -339,8 +350,10 @@ impl LlmAssetManager {
             self.set_state(BINARY_KEY, DownloadState::Ready);
             return Ok(());
         }
-        let asset =
-            server_binary::current_platform_asset().map_err(|_e| "unsupported_host".to_string())?;
+        let asset = asset.map_err(|e| {
+            log::warn!("on-device LLM: {}", e.message);
+            e.code.to_string()
+        })?;
 
         self.set_state(BINARY_KEY, DownloadState::Downloading { progress: 0 });
 
@@ -913,16 +926,19 @@ mod tests {
 
     // ─── 4. ensure_server_binary: install, exec perms, idempotent ─────────
 
+    /// This host's catalog entry, whatever its glibc: the build VMs are older
+    /// than the arm64 asset's floor, and these tests run no real binary.
+    fn catalog_asset() -> &'static ServerBinaryAsset {
+        server_binary::find_asset(std::env::consts::OS, std::env::consts::ARCH)
+            .expect("test host must be in the catalog")
+    }
+
     #[tokio::test]
-    #[cfg_attr(
-        all(target_os = "linux", target_arch = "aarch64"),
-        ignore = "no llama-server catalog asset for linux/aarch64 yet (Linux plan); see docs/LATER.md"
-    )]
     async fn ensure_server_binary_extracts_and_is_idempotent() {
         let tmp = tempfile::tempdir().unwrap();
         let mgr = manager(&tmp);
 
-        let asset = server_binary::current_platform_asset().expect("test host must be supported");
+        let asset = catalog_asset();
         let payload = b"#!/bin/sh\necho i am llama-server\n".to_vec();
 
         // Build a real in-memory archive matching the asset's actual format
@@ -933,7 +949,7 @@ mod tests {
         let fetcher = FakeFetcher::ok(archive_bytes);
         assert!(!mgr.is_binary_installed(), "binary must not exist yet");
 
-        mgr.ensure_server_binary(&fetcher, &CancellationToken::new())
+        mgr.ensure_binary_of(Ok(asset), &fetcher, &CancellationToken::new())
             .await
             .expect("ensure must succeed on supported host");
 
@@ -980,7 +996,7 @@ mod tests {
         );
 
         // Second call short-circuits — binary already present.
-        mgr.ensure_server_binary(&fetcher, &CancellationToken::new())
+        mgr.ensure_binary_of(Ok(asset), &fetcher, &CancellationToken::new())
             .await
             .expect("idempotent second call must succeed");
         assert_eq!(
@@ -993,17 +1009,13 @@ mod tests {
     // ─── 5. ensure_server_binary fetcher error → Error, no binary ─────────
 
     #[tokio::test]
-    #[cfg_attr(
-        all(target_os = "linux", target_arch = "aarch64"),
-        ignore = "no llama-server catalog asset for linux/aarch64 yet (Linux plan); see docs/LATER.md"
-    )]
     async fn ensure_server_binary_error_state_and_no_binary() {
         let tmp = tempfile::tempdir().unwrap();
         let mgr = manager(&tmp);
         let fetcher = FakeFetcher::err("download_io");
 
         let err = mgr
-            .ensure_server_binary(&fetcher, &CancellationToken::new())
+            .ensure_binary_of(Ok(catalog_asset()), &fetcher, &CancellationToken::new())
             .await
             .expect_err("fetcher error must propagate");
         assert_eq!(err, "download_io");
@@ -1017,6 +1029,35 @@ mod tests {
             !mgr.is_binary_installed(),
             "binary must not exist after a failed fetch"
         );
+    }
+
+    // ─── 5a. a too old glibc, or no libgomp, is refused before any download ─
+
+    #[tokio::test]
+    async fn ensure_server_binary_refuses_a_too_old_glibc_before_downloading() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager(&tmp);
+        let fetcher = FakeFetcher::ok(vec![1]);
+
+        for (glibc, libgomp, code) in [
+            // Below the arm64 asset's floor.
+            ("2.35", true, "unsupported_host"),
+            ("2.38", false, "missing_libgomp1"),
+        ] {
+            let err = mgr
+                .ensure_binary_of(
+                    server_binary::asset_for("linux", "aarch64", Some(glibc), libgomp),
+                    &fetcher,
+                    &CancellationToken::new(),
+                )
+                .await
+                .expect_err("this host cannot run the arm64 asset");
+
+            assert_eq!(err, code);
+            assert_eq!(fetcher.call_count(), 0, "nothing may be fetched");
+            assert!(!mgr.binary_dir().exists(), "nothing may be written");
+            assert_eq!(mgr.state(BINARY_KEY), DownloadState::NotDownloaded);
+        }
     }
 
     // ─── 5b. model_on_disk_bytes: .part / final-gguf / neither ────────────
@@ -1234,6 +1275,7 @@ mod tests {
             sha256: "0000000000000000000000000000000000000000000000000000000000000000",
             archive_member: None,
             display_name: "Fake Windows (x64)",
+            min_glibc: None,
         };
         let exe_bytes = b"MZ\x90\x00 fake llama-server.exe payload".to_vec();
 
@@ -1308,6 +1350,7 @@ mod tests {
             sha256: "0000000000000000000000000000000000000000000000000000000000000000",
             archive_member: None,
             display_name: "Fake macOS (Apple Silicon)",
+            min_glibc: None,
         };
         let server_bytes = b"#!/bin/sh\necho i am llama-server\n".to_vec();
 

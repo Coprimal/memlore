@@ -1,19 +1,12 @@
-//! Audio recording commands.
+//! The microphone and the voice memo commands.
 //!
 //! # Architecture
 //!
-//! Three Tauri-managed states handle the lifecycle of a recording session:
-//!
-//! - `AudioSamplesState` – accumulates raw i16 PCM samples via the cpal
-//!   data callback (inside an `Arc<Mutex<Vec<i16>>>`).
-//! - `AudioStreamState` – wraps a `RecordingThread` handle. The recording
-//!   thread owns the `cpal::Stream` for its entire lifetime and is the only
-//!   thread that creates or drops it — satisfying Core Audio's same-thread
-//!   lifecycle requirement without any `unsafe impl Send`. A rendezvous
-//!   `SyncSender<()>` is used to signal the thread to stop; after it returns
-//!   the stream is guaranteed dropped.
-//! - `AudioSessionState` – stores the session token so `stop_recording` can
-//!   validate the caller's UUID.
+//! - [`MicrophoneSlot`] - only one owner (a voice memo or a dictation) has the
+//!   microphone at a time.
+//! - [`Capture`] - one running recording: its own sample buffer, and the thread
+//!   that owns the `cpal::Stream` for its entire lifetime.
+//! - [`Recorder`] - the voice memo that is being recorded.
 //!
 //! # Commands
 //!
@@ -25,7 +18,10 @@
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::Duration;
 use tauri::{Manager, State};
 
 use crate::commands::media::{save_media_to_media_dir, PickImageResult};
@@ -39,90 +35,155 @@ use crate::AppState;
 /// just stops growing rather than crashing the process with an OOM.
 const MAX_SAMPLES: usize = 48_000 * 60 * 30;
 
+/// How long a device may take to open.
+const START_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub(super) type Samples = Arc<Mutex<Vec<i16>>>;
+
 // ---------------------------------------------------------------------------
-// Recording-thread handle — no unsafe required.
-//
-// cpal::Stream is !Send on macOS because the underlying Core Audio AudioUnit
-// must be created and destroyed on the same OS thread.  The previous design
-// stored the stream in global Tauri state using `unsafe impl Send`, relying on
-// an unenforceable "same command-thread" assumption.
-//
-// This design fixes the soundness issue: a dedicated recording thread owns the
-// stream for its entire lifetime.  start_recording spawns the thread, which
-// builds and plays the stream, then blocks on a rendezvous channel.
-// stop_recording sends the stop signal, then joins the thread — at that point
-// the stream is guaranteed to have been dropped on its own thread.
-//
-// `SyncSender<()>` and `JoinHandle<()>` are both `Send`, so `RecordingThread`
-// is `Send` without any unsafe.
+// The microphone
 // ---------------------------------------------------------------------------
 
-/// Handle to the OS thread that owns the active cpal recording stream.
-struct RecordingThread {
-    /// Rendezvous channel (bound 0): sending () blocks until the recording
-    /// thread's `recv()` fires, triggering an orderly shutdown.
-    stop_tx: std::sync::mpsc::SyncSender<()>,
-    handle: std::thread::JoinHandle<()>,
-}
+/// Tauri-managed state: whether somebody has the microphone.
+#[derive(Default)]
+pub struct MicrophoneSlot(Arc<AtomicBool>);
 
-/// Tauri-managed state: the sample buffer shared between the cpal data
-/// callback and the command handlers.
-pub struct AudioSamplesState(pub Arc<Mutex<Vec<i16>>>);
+/// The right to use the microphone. Dropping it frees the slot.
+pub struct MicrophoneGuard(Arc<AtomicBool>);
 
-impl AudioSamplesState {
-    pub fn new() -> Self {
-        Self(Arc::new(Mutex::new(Vec::new())))
+impl MicrophoneSlot {
+    /// `None` when it is taken.
+    pub fn reserve(&self) -> Option<MicrophoneGuard> {
+        let taken = self.0.swap(true, Ordering::SeqCst);
+        (!taken).then(|| MicrophoneGuard(Arc::clone(&self.0)))
     }
 }
 
-impl Default for AudioSamplesState {
-    fn default() -> Self {
-        Self::new()
+impl Drop for MicrophoneGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
     }
 }
 
-/// Tauri-managed state: the active recording thread handle (if any).
-pub struct AudioStreamState(Mutex<Option<RecordingThread>>);
+/// A running recording of the default input device. Dropping it closes the
+/// device.
+///
+/// `cpal::Stream` is not `Send` on macOS: Core Audio wants it created and
+/// destroyed on one thread. So a thread of its own builds the stream, waits and
+/// drops it.
+pub struct Capture {
+    samples: Samples,
+    sample_rate: u32,
+    /// The thread ends when the sender is dropped. `None` once it has ended.
+    thread: Option<(mpsc::Sender<()>, JoinHandle<()>)>,
+    _slot: MicrophoneGuard,
+}
 
-impl AudioStreamState {
-    pub fn new() -> Self {
-        Self(Mutex::new(None))
+impl Capture {
+    pub fn start(slot: MicrophoneGuard) -> Result<Self, String> {
+        Self::start_with(slot, open_default_input)
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<RecordingThread>> {
-        match self.0.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
+    /// `open` runs on the capture thread. It returns the sample rate and the
+    /// stream, which writes to the buffer until it is dropped on that thread.
+    pub(super) fn start_with<S>(
+        slot: MicrophoneGuard,
+        open: impl FnOnce(Samples) -> Result<(S, u32), String> + Send + 'static,
+    ) -> Result<Self, String> {
+        let samples = Samples::default();
+        let buffer = Arc::clone(&samples);
+        let (opened, result) = mpsc::sync_channel(1);
+        let (stop, stopped) = mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || match open(buffer) {
+            Ok((_stream, sample_rate)) => {
+                let _ = opened.send(Ok(sample_rate));
+                // Returns at once when the start was given up meanwhile.
+                let _ = stopped.recv();
+            }
+            Err(e) => {
+                let _ = opened.send(Err(e));
+            }
+        });
+        let Ok(opened) = result.recv_timeout(START_TIMEOUT) else {
+            // The device may still open: the slot stays taken until it is closed.
+            drop(stop);
+            std::thread::spawn(move || {
+                let _ = thread.join();
+                drop(slot);
+            });
+            return Err("Audio recording thread timed out during startup".to_string());
+        };
+        let sample_rate = opened?;
+        Ok(Self {
+            samples,
+            sample_rate,
+            thread: Some((stop, thread)),
+            _slot: slot,
+        })
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    fn samples(&self) -> MutexGuard<'_, Vec<i16>> {
+        self.samples.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes the mono samples that have arrived since the last call.
+    pub fn drain(&self) -> Vec<i16> {
+        std::mem::take(&mut *self.samples())
+    }
+
+    /// Closes the device and takes the remaining samples. The slot is free only
+    /// after that.
+    pub fn stop(mut self) -> Vec<i16> {
+        self.close();
+        self.drain()
+    }
+
+    fn close(&mut self) {
+        if let Some((stop, thread)) = self.thread.take() {
+            drop(stop);
+            let _ = thread.join();
         }
     }
 }
 
-impl Default for AudioStreamState {
-    fn default() -> Self {
-        Self::new()
+impl Drop for Capture {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
-/// Tauri-managed state: the current session UUID (set by `start_recording`,
-/// cleared by `stop_recording`).
-pub struct AudioSessionState(Mutex<Option<String>>);
-
-impl AudioSessionState {
-    pub fn new() -> Self {
-        Self(Mutex::new(None))
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<String>> {
-        match self.0.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        }
-    }
+fn open_default_input(samples: Samples) -> Result<(cpal::Stream, u32), String> {
+    let device = cpal::default_host()
+        .default_input_device()
+        .ok_or_else(|| "No audio input device available".to_string())?;
+    let supported_config = device
+        .default_input_config()
+        .map_err(|e| format!("Could not get input config: {e}"))?;
+    let config: cpal::StreamConfig = supported_config.clone().into();
+    let channels = config.channels as usize;
+    let stream = match supported_config.sample_format() {
+        cpal::SampleFormat::I16 => build_input_stream_i16(&device, &config, samples, channels),
+        cpal::SampleFormat::F32 => build_input_stream_f32(&device, &config, samples, channels),
+        cpal::SampleFormat::U16 => build_input_stream_u16(&device, &config, samples, channels),
+        other => Err(format!("Unsupported sample format: {other:?}")),
+    }?;
+    stream
+        .play()
+        .map_err(|e| format!("Stream play error: {e}"))?;
+    Ok((stream, config.sample_rate.0))
 }
 
-impl Default for AudioSessionState {
-    fn default() -> Self {
-        Self::new()
+/// Tauri-managed state: the voice memo being recorded, with its session id.
+#[derive(Default)]
+pub struct Recorder(Mutex<Option<(String, Capture)>>);
+
+impl Recorder {
+    fn lock(&self) -> MutexGuard<'_, Option<(String, Capture)>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -138,52 +199,6 @@ pub struct StopRecordingResult {
 }
 
 // ---------------------------------------------------------------------------
-// Recording thread body
-// ---------------------------------------------------------------------------
-
-/// Body of the dedicated recording thread. Builds and plays the cpal stream on
-/// this thread, signals `result_tx` with Ok/Err, then blocks on `stop_rx`.
-/// When `stop_rx` fires (or disconnects), the function returns and `stream` is
-/// dropped — on this thread, satisfying Core Audio's lifecycle requirement.
-fn run_recording_thread(
-    device: cpal::Device,
-    config: cpal::StreamConfig,
-    sample_format: cpal::SampleFormat,
-    samples: Arc<Mutex<Vec<i16>>>,
-    channels: usize,
-    result_tx: std::sync::mpsc::SyncSender<Result<(), String>>,
-    stop_rx: std::sync::mpsc::Receiver<()>,
-) {
-    let buf_clone = Arc::clone(&samples);
-    let stream_result = match sample_format {
-        cpal::SampleFormat::I16 => build_input_stream_i16(&device, &config, buf_clone, channels),
-        cpal::SampleFormat::F32 => build_input_stream_f32(&device, &config, buf_clone, channels),
-        cpal::SampleFormat::U16 => build_input_stream_u16(&device, &config, buf_clone, channels),
-        other => Err(format!("Unsupported sample format: {other:?}")),
-    };
-
-    let stream = match stream_result {
-        Ok(s) => s,
-        Err(e) => {
-            let _ = result_tx.send(Err(e));
-            return;
-        }
-    };
-
-    if let Err(e) = stream.play() {
-        let _ = result_tx.send(Err(format!("Stream play error: {e}")));
-        return;
-    }
-
-    // Signal start_recording that the stream is running successfully.
-    let _ = result_tx.send(Ok(()));
-
-    // Block until stop_recording sends the stop signal (or disconnects).
-    // On return, `stream` is dropped here — on this thread — as required.
-    let _ = stop_rx.recv();
-}
-
-// ---------------------------------------------------------------------------
 // Commands
 // ---------------------------------------------------------------------------
 
@@ -192,78 +207,18 @@ fn run_recording_thread(
 /// Returns the session UUID that must be passed to `stop_recording`.
 #[tauri::command]
 pub fn start_recording(
-    samples_state: State<'_, AudioSamplesState>,
-    stream_state: State<'_, AudioStreamState>,
-    session_state: State<'_, AudioSessionState>,
+    microphone: State<'_, MicrophoneSlot>,
+    recorder: State<'_, Recorder>,
 ) -> Result<String, String> {
-    // If a session is already active, reject the call.
-    {
-        let current = session_state.lock();
-        if current.is_some() {
-            return Err("Recording already in progress".to_string());
-        }
-    }
+    let slot = microphone
+        .reserve()
+        .ok_or_else(|| "Recording already in progress".to_string())?;
+    // Now, not after the user has spoken.
+    memo_dir()?;
 
-    let host = cpal::default_host();
-    let device = host
-        .default_input_device()
-        .ok_or_else(|| "No audio input device available".to_string())?;
-
-    let supported_config = device
-        .default_input_config()
-        .map_err(|e| format!("Could not get input config: {e}"))?;
-
-    let config: cpal::StreamConfig = supported_config.clone().into();
-    let sample_rate = config.sample_rate.0;
-    let channels = config.channels as usize;
-    let sample_format = supported_config.sample_format();
-
-    // Clear any leftover samples from a previous session.
-    {
-        let mut buf = samples_state.0.lock().unwrap_or_else(|p| p.into_inner());
-        buf.clear();
-    }
-
-    // Two channels:
-    // - `result_tx/rx`: the recording thread signals startup success or failure.
-    // - `stop_tx/rx` (rendezvous, bound 0): stop_recording sends () to trigger
-    //   an orderly shutdown; the send() blocks until the thread's recv() fires,
-    //   then handle.join() guarantees the stream was dropped on the right thread.
-    let (result_tx, result_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
-    let (stop_tx, stop_rx) = std::sync::mpsc::sync_channel::<()>(0);
-
-    let buf_clone = Arc::clone(&samples_state.0);
-    let handle = std::thread::spawn(move || {
-        run_recording_thread(
-            device,
-            config,
-            sample_format,
-            buf_clone,
-            channels,
-            result_tx,
-            stop_rx,
-        );
-    });
-
-    // Wait for the recording thread to confirm the stream is running.
-    match result_rx.recv_timeout(std::time::Duration::from_secs(5)) {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => {
-            let _ = handle.join();
-            return Err(e);
-        }
-        Err(_) => {
-            // Thread hung during startup; abandon it.
-            return Err("Audio recording thread timed out during startup".to_string());
-        }
-    }
-
+    let capture = Capture::start(slot)?;
     let session_id = uuid::Uuid::new_v4().to_string();
-    let session_token = format!("{session_id}|{sample_rate}");
-
-    *stream_state.lock() = Some(RecordingThread { stop_tx, handle });
-    *session_state.lock() = Some(session_token);
-
+    *recorder.lock() = Some((session_id.clone(), capture));
     Ok(session_id)
 }
 
@@ -361,65 +316,30 @@ fn build_input_stream_f32(
 /// Stop recording and write the captured audio to a temp WAV file.
 ///
 /// `session_id` must match the UUID returned by `start_recording`.
-/// Signals the recording thread to stop via the rendezvous channel, then joins
-/// it — at that point the cpal stream is guaranteed to have been dropped on the
-/// recording thread. Returns `{ temp_path, duration_seconds }`.
+/// Returns `{ temp_path, duration_seconds }`.
 #[tauri::command]
 pub fn stop_recording(
     session_id: String,
-    samples_state: State<'_, AudioSamplesState>,
-    stream_state: State<'_, AudioStreamState>,
-    session_state: State<'_, AudioSessionState>,
+    recorder: State<'_, Recorder>,
 ) -> Result<StopRecordingResult, String> {
-    // Validate the session token.
-    let token = {
-        let guard = session_state.lock();
-        guard
-            .clone()
-            .ok_or_else(|| "No recording in progress".to_string())?
+    let capture = {
+        let mut recording = recorder.lock();
+        match recording.take() {
+            None => return Err("No recording in progress".to_string()),
+            Some((id, capture)) if id == session_id => capture,
+            other => {
+                *recording = other;
+                return Err("Session ID mismatch".to_string());
+            }
+        }
     };
-
-    // Token format: "<uuid>|<sample_rate>"
-    let (stored_id, sample_rate_str) = token
-        .split_once('|')
-        .ok_or_else(|| "Corrupt session token".to_string())?;
-
-    if stored_id != session_id {
-        return Err("Session ID mismatch".to_string());
-    }
-
-    let sample_rate: u32 = sample_rate_str
-        .parse()
-        .map_err(|_| "Invalid sample rate in token".to_string())?;
-
-    // Take the recording-thread handle out of state.
-    let recording = stream_state
-        .lock()
-        .take()
-        .ok_or_else(|| "No recording in progress (stream missing)".to_string())?;
-    *session_state.lock() = None;
-
-    // Signal the recording thread to stop.
-    // `stop_tx` is a rendezvous channel (bound 0): send() blocks until the
-    // thread's recv() fires.  The thread then returns, dropping the stream on
-    // its own thread — satisfying Core Audio's same-thread lifecycle guarantee.
-    // An Err here means the thread already exited (panic/disconnect), which is
-    // acceptable; we still join below.
-    let _ = recording.stop_tx.send(());
-
-    // Wait for the thread to fully exit (stream guaranteed dropped after this).
-    let _ = recording.handle.join();
-
-    // Now read samples — the data callback has definitely stopped.
-    let samples = {
-        let mut guard = samples_state.0.lock().unwrap_or_else(|p| p.into_inner());
-        std::mem::take(&mut *guard)
-    };
+    let sample_rate = capture.sample_rate();
+    let samples = capture.stop();
 
     let duration_seconds = samples.len() as f64 / sample_rate as f64;
 
     // Write WAV to a temp file.
-    let temp_dir = std::env::temp_dir();
+    let temp_dir = memo_dir()?;
     let temp_name = format!("memlore_memo_{}.wav", uuid::Uuid::new_v4());
     let temp_path = temp_dir.join(&temp_name);
 
@@ -434,6 +354,12 @@ pub fn stop_recording(
 // ---------------------------------------------------------------------------
 // Path-validation helpers for save_audio_memo
 // ---------------------------------------------------------------------------
+
+/// Where a recorded memo waits, unencrypted, until it is attached or discarded.
+fn memo_dir() -> Result<PathBuf, String> {
+    crate::video_backend::temp_dir()
+        .ok_or_else(|| "No private folder for the recording".to_string())
+}
 
 /// Returns true only for filenames matching the exact pattern the app writes:
 /// `memlore_memo_<UUID>.wav` where UUID is 8-4-4-4-12 lowercase hex.
@@ -472,9 +398,9 @@ pub(crate) fn validate_wav_header(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Validates that `temp_path` is a safe, non-symlink WAV temp file inside the
-/// system temp directory. Returns the canonicalized path on success.
-fn validate_audio_temp_path(temp_path: &str) -> Result<PathBuf, String> {
+/// Validates that `temp_path` is a safe, non-symlink WAV temp file inside `dir`
+/// ([`memo_dir`]). Returns the canonicalized path on success.
+fn validate_audio_temp_path(temp_path: &str, dir: &Path) -> Result<PathBuf, String> {
     let path = PathBuf::from(temp_path);
 
     // 1. Filename must match the app's own naming convention.
@@ -500,11 +426,9 @@ fn validate_audio_temp_path(temp_path: &str) -> Result<PathBuf, String> {
     let canonical = path
         .canonicalize()
         .map_err(|e| format!("Cannot resolve temp_path: {e}"))?;
-    let temp_root = std::env::temp_dir()
-        .canonicalize()
-        .unwrap_or_else(|_| std::env::temp_dir());
+    let temp_root = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
     if !canonical.starts_with(&temp_root) {
-        return Err("temp_path must be inside the system temp directory".to_string());
+        return Err("temp_path must be inside the folder for recordings".to_string());
     }
 
     Ok(canonical)
@@ -527,7 +451,7 @@ pub async fn save_audio_memo(
     state: State<'_, AppState>,
 ) -> Result<PickImageResult, String> {
     // Validate filename pattern, reject symlinks, confirm path is inside temp dir.
-    let path = validate_audio_temp_path(&temp_path)?;
+    let path = validate_audio_temp_path(&temp_path, &memo_dir()?)?;
 
     let bytes = tokio::fs::read(&path)
         .await
@@ -592,7 +516,7 @@ pub(crate) fn save_audio_memo_impl(
 /// 48 kHz) and returns `bucket_count` floats, so the IPC payload is tiny.
 #[tauri::command]
 pub fn get_recording_levels(
-    samples_state: State<'_, AudioSamplesState>,
+    recorder: State<'_, Recorder>,
     bucket_count: usize,
 ) -> Result<Vec<f32>, String> {
     if bucket_count == 0 || bucket_count > 256 {
@@ -602,10 +526,11 @@ pub fn get_recording_levels(
     // making the animation feel sluggish, and small enough that we don't
     // hold the samples lock for long.
     const WINDOW_SAMPLES: usize = 4_800;
-    let samples = samples_state
-        .0
-        .lock()
-        .map_err(|_| "samples lock poisoned".to_string())?;
+    let recording = recorder.lock();
+    let Some((_, capture)) = recording.as_ref() else {
+        return Ok(Vec::new());
+    };
+    let samples = capture.samples();
     if samples.is_empty() {
         return Ok(Vec::new());
     }
@@ -638,7 +563,7 @@ pub fn get_recording_levels(
 /// file reads through this command.
 #[tauri::command]
 pub async fn read_audio_memo_bytes(temp_path: String) -> Result<Vec<u8>, String> {
-    let path = validate_audio_temp_path(&temp_path)?;
+    let path = validate_audio_temp_path(&temp_path, &memo_dir()?)?;
     let bytes = tokio::fs::read(&path)
         .await
         .map_err(|e| format!("read temp WAV: {e}"))?;
@@ -651,7 +576,7 @@ pub async fn read_audio_memo_bytes(temp_path: String) -> Result<Vec<u8>, String>
 /// twice is safe.
 #[tauri::command]
 pub async fn discard_audio_memo(temp_path: String) -> Result<(), String> {
-    let path = validate_audio_temp_path(&temp_path)?;
+    let path = validate_audio_temp_path(&temp_path, &memo_dir()?)?;
     match tokio::fs::remove_file(&path).await {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -733,6 +658,59 @@ mod tests {
             )
             .expect("media row not found");
         assert_eq!(row, "audio/wav");
+    }
+
+    // ── the microphone slot ─────────────────────────────────────────────────
+
+    /// Stands in for a stream that delivers its last sample while it closes.
+    struct FakeStream {
+        samples: Samples,
+        slot: Arc<MicrophoneSlot>,
+        refused: Arc<AtomicBool>,
+    }
+
+    impl Drop for FakeStream {
+        fn drop(&mut self) {
+            let refused = self.slot.reserve().is_none();
+            self.refused.store(refused, Ordering::SeqCst);
+            self.samples.lock().unwrap().push(3);
+        }
+    }
+
+    #[test]
+    fn microphone_is_refused_until_the_samples_are_handed_over() {
+        let slot = Arc::new(MicrophoneSlot::default());
+        let refused = Arc::new(AtomicBool::new(false));
+        let guard = slot.reserve().unwrap();
+        assert!(slot.reserve().is_none(), "taken before the device opens");
+
+        let (fake_slot, fake_refused) = (Arc::clone(&slot), Arc::clone(&refused));
+        let capture = Capture::start_with(guard, move |samples| {
+            samples.lock().unwrap().extend([1, 2]);
+            let stream = FakeStream {
+                samples,
+                slot: fake_slot,
+                refused: fake_refused,
+            };
+            Ok((stream, 48_000))
+        })
+        .unwrap();
+        assert_eq!(capture.drain(), [1, 2]);
+        assert!(slot.reserve().is_none());
+
+        assert_eq!(capture.stop(), [3]);
+        assert!(refused.load(Ordering::SeqCst), "free before the hand-over");
+        assert!(slot.reserve().is_some());
+    }
+
+    #[test]
+    fn failed_start_frees_the_microphone() {
+        let slot = MicrophoneSlot::default();
+        let start = Capture::start_with(slot.reserve().unwrap(), |_| {
+            Err::<((), u32), _>("no device".to_string())
+        });
+        assert_eq!(start.err().as_deref(), Some("no device"));
+        assert!(slot.reserve().is_some());
     }
 
     // ── is_valid_audio_temp_filename ────────────────────────────────────────
@@ -818,7 +796,22 @@ mod tests {
         assert!(validate_wav_header(&bytes).is_err());
     }
 
-    // ── validate_audio_temp_path — symlink rejection ────────────────────────
+    // ── validate_audio_temp_path ────────────────────────────────────────────
+
+    #[test]
+    fn audio_temp_path_must_be_inside_the_memo_folder() {
+        let root = tempfile::TempDir::new().unwrap();
+        let memo_dir = root.path().join("memos");
+        std::fs::create_dir(&memo_dir).unwrap();
+        let name = "memlore_memo_550e8400-e29b-41d4-a716-446655440000.wav";
+        for path in [memo_dir.join(name), root.path().join(name)] {
+            std::fs::write(path, b"dummy").unwrap();
+        }
+        let check = |path: PathBuf| validate_audio_temp_path(path.to_str().unwrap(), &memo_dir);
+        assert!(check(memo_dir.join(name)).is_ok());
+        assert!(check(root.path().join(name)).is_err());
+        assert!(check(memo_dir.join("..").join(name)).is_err());
+    }
 
     #[test]
     #[cfg(unix)]
@@ -835,7 +828,7 @@ mod tests {
         // Clean up any previous stale link from a prior test run.
         let _ = std::fs::remove_file(&link);
         std::os::unix::fs::symlink(&real_file, &link).unwrap();
-        let result = validate_audio_temp_path(link.to_str().unwrap());
+        let result = validate_audio_temp_path(link.to_str().unwrap(), &temp_root);
         let _ = std::fs::remove_file(&link);
         assert!(result.is_err(), "symlink inside temp dir must be rejected");
         assert!(result.unwrap_err().contains("symlink"));

@@ -36,6 +36,30 @@ export function feedUrl(os: FeedOs): string {
   return `https://memlore.app/updates/${os}/latest.json`
 }
 
+export type LinuxFormat = 'appimage' | 'deb'
+export type LinuxArch = 'x64' | 'arm64'
+
+/**
+ * End of each Linux asset name, equal to `FEED_KEYS.linux` in
+ * `scripts/update-feed.ts`. A table, never a substitution: arm64 is `aarch64`
+ * in the AppImage name and `arm64` in the .deb name.
+ */
+const LINUX_ASSET_SUFFIX: Record<LinuxFormat, Record<LinuxArch, string>> = {
+  appimage: { x64: 'amd64.AppImage', arm64: 'aarch64.AppImage' },
+  deb: { x64: 'amd64.deb', arm64: 'arm64.deb' },
+}
+
+/** The download URL of a Linux bundle, or null when `version` is not safe to put in a URL. */
+export function linuxAssetUrl(
+  version: unknown,
+  format: LinuxFormat,
+  arch: LinuxArch,
+): string | null {
+  if (!isValidVersion(version)) return null
+  const suffix = LINUX_ASSET_SUFFIX[format][arch]
+  return `${RELEASES_URL}/download/v${version}/Memlore_${version}_${suffix}`
+}
+
 /** The version of any Tauri update feed, or null when it is not safe to put in a URL. */
 export function versionFromFeed(json: unknown): string | null {
   const version = (json as { version?: unknown } | null)?.version

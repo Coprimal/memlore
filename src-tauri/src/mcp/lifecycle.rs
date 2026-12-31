@@ -104,6 +104,62 @@ pub fn spawn_maybe_start_mcp_on_unlock<R: tauri::Runtime>(app: &tauri::AppHandle
     });
 }
 
+/// Whether an MCP client can start `appimage` after this app has quit: a file,
+/// in no AppImage's mount, whose path can be copied as text. For display only.
+/// What may be deleted is decided by `uninstall::is_safe_appimage_path`.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+fn can_be_shown(appimage: &std::path::Path) -> bool {
+    use crate::child_env::in_mount;
+
+    appimage.is_absolute()
+        && appimage
+            .to_str()
+            .is_some_and(|path| !path.contains(char::is_control))
+        && !in_mount(appimage)
+        && appimage
+            .canonicalize()
+            .is_ok_and(|real| real.is_file() && !in_mount(&real))
+}
+
+/// Whether `appdir` is itself a mount, as in `uninstall::appimage_from_vars`.
+/// The folder of an extracted AppImage is not, and there `$APPIMAGE` can be the
+/// one of the terminal that started it.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+fn is_mount(appdir: &std::path::Path) -> bool {
+    appdir.canonicalize().is_ok_and(|real| {
+        real.file_name()
+            .is_some_and(|name| crate::child_env::in_mount(name.as_ref()))
+    })
+}
+
+/// The AppImage file this process runs from. `None` for a `.deb`, a dev run and
+/// an extracted AppImage.
+#[cfg(target_os = "linux")]
+fn own_appimage() -> Option<std::path::PathBuf> {
+    use tauri::utils::{config::BundleType, platform::bundle_type};
+
+    // Every program started from an AppImage inherits its `$APPIMAGE`.
+    if bundle_type() != Some(BundleType::AppImage) || !crate::child_env::in_appimage() {
+        return None;
+    }
+    if !is_mount(std::env::var_os("APPDIR")?.as_ref()) {
+        return None;
+    }
+    let file = std::path::PathBuf::from(std::env::var_os("APPIMAGE")?);
+    can_be_shown(&file).then_some(file)
+}
+
+/// The program this process runs from: the running executable, never a hardcoded
+/// `/Applications/…` path. An AppImage's executable is in a mount that is gone
+/// once the app quits, so there it is the AppImage file.
+fn connect_program() -> std::io::Result<std::path::PathBuf> {
+    #[cfg(target_os = "linux")]
+    if let Some(file) = own_appimage() {
+        return Ok(file);
+    }
+    std::env::current_exe()
+}
+
 /// The program an MCP client starts: this executable or, in the packaged
 /// Windows build, its App Execution Alias. The packaged executable is in a
 /// folder that other programs may not start from and that is renamed by every
@@ -137,7 +193,7 @@ pub fn mcp_status_snapshot(manager: &McpServerManager) -> McpStatus {
         binary_path: client_binary_path(
             crate::commands::packaging::is_packaged(),
             std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
-            std::env::current_exe().ok(),
+            connect_program().ok(),
         )
         .map(|p| p.display().to_string())
         .unwrap_or_default(),
@@ -346,6 +402,44 @@ mod tests {
             )
         );
         assert_eq!(path(true, None), None, "no path beats one that cannot run");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_lasting_appimage_path_is_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"x").unwrap();
+            path
+        };
+        let link_to = |name: &str, target: &std::path::Path| {
+            let link = dir.path().join(name);
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            link
+        };
+        let appimage = file("My Apps/Memlore.AppImage");
+        let mounted = file(".mount_MemlorAbC/usr/bin/memlore");
+
+        for (what, path, shown) in [
+            ("a file", appimage.clone(), true),
+            ("a link to it", link_to("ok", &appimage), true),
+            // Exists: tests run in the folder of the crate.
+            ("a relative path", PathBuf::from("Cargo.toml"), false),
+            ("a file in a mount", mounted.clone(), false),
+            ("a link into a mount", link_to("bad", &mounted), false),
+            ("a missing file", dir.path().join("gone.AppImage"), false),
+            ("a folder", dir.path().to_path_buf(), false),
+            ("a control character", file("a\nb.AppImage"), false),
+        ] {
+            assert_eq!(can_be_shown(&path), shown, "{what}: {path:?}");
+        }
+
+        assert!(is_mount(&dir.path().join(".mount_MemlorAbC")));
+        for extracted in ["My Apps", ".mount_MemlorAbC/usr", "gone", ""] {
+            assert!(!is_mount(&dir.path().join(extracted)), "{extracted:?}");
+        }
     }
 
     #[tokio::test]

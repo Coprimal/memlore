@@ -239,7 +239,7 @@
     "default_journal_hint": "Used when an MCP client creates an entry without naming a journal.",
     "default_journal_none": "Ask each time",
     "config_snippet": "MCP config",
-    "config_snippet_hint": "Paste this into your MCP client.",
+    "config_snippet_hint": "Paste this into any MCP client that starts local (stdio) servers. In Claude Code, run claude mcp add <name> -- <command> <args> with the values below.",
     "copy": "Copy",
     "copied": "Copied"
   },
@@ -514,6 +514,42 @@
         "display_name": "Gemma 4 12B (QAT Q4_0)",
         "when_to_choose": "Highest quality; needs a 16 GB machine for the weights + KV cache."
       }
+    }
+  },
+  "speech": {
+    "title": "Speech to text",
+    "privacy": "Speech is turned into text on this computer. No audio is sent to a speech service.",
+    "limits": "It understands one language at a time. Vietnamese mixed with English comes out poorly.",
+    "language": "Spoken language",
+    "not_chosen": "Not chosen yet",
+    "not_installed": "Not downloaded on this computer",
+    "unavailable": "No speech languages are available here.",
+    "choose": "Choose language",
+    "packs": "Downloaded language packs",
+    "modal_title": "Choose the language you speak",
+    "search": "Search languages",
+    "loading": "Loading languages",
+    "no_match": "No language matches your search.",
+    "installed": "Installed",
+    "pack_others": "also adds {{languages}}",
+    "source": "Models from {{name}} on Hugging Face.",
+    "download": "Download",
+    "downloading": "Downloading… {{percent}}%",
+    "cancel": "Cancel",
+    "retry": "Retry",
+    "done": "Done",
+    "delete": "Delete",
+    "delete_title": "Delete this language pack?",
+    "delete_description": "{{languages}}: the pack will be deleted from this computer. You can download it again later.",
+    "delete_description_chosen": "{{languages}}: this pack serves the language you chose. Speech to text will need to download it again.",
+    "error": {
+      "download": "The download failed. Check your internet connection and free disk space, then try again.",
+      "damaged": "The downloaded file was damaged. Try again.",
+      "storage": "Couldn't change the files on this computer. Check free disk space and folder permissions, then try again.",
+      "in_use": "This language pack is in use. Wait until the transcription or dictation has ended, then delete it.",
+      "downloading": "This language pack is being downloaded. Cancel the download first.",
+      "save": "Couldn't save the language.",
+      "unknown": "Something went wrong. Try again."
     }
   },
   "emotion": {

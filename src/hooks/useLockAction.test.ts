@@ -12,6 +12,16 @@ vi.mock('../lib/tauri', async () => {
   return { ...actual, lockEncryption: vi.fn() }
 })
 
+const dictation = vi.hoisted(() => ({ active: false, notify: () => {} }))
+vi.mock('../lib/dictation', () => ({
+  finishActiveDictation: () => false,
+  isDictationActive: () => dictation.active,
+  subscribeDictation: (subscriber: () => void) => {
+    dictation.notify = subscriber
+    return () => {}
+  },
+}))
+
 const lockEncryptionMock = vi.mocked(tauri.lockEncryption)
 
 function seedSettings(partial: Partial<ReturnType<typeof useSettingsStore.getState>>) {
@@ -82,6 +92,18 @@ describe('useLockAction.lockBlockedReason', () => {
     seedSettings({ encryptionMode: 'password' })
     seedTabs([makeTab({ id: 'tab-1', dirty: true })], 'tab-1')
     const { result } = renderHook(() => useLockAction())
+    expect(result.current.lockBlockedReason).toBe('saving')
+  })
+
+  it('is null while dictating, and "saving" again once the dictation ends', () => {
+    seedSettings({ encryptionMode: 'password' })
+    seedTabs([makeTab({ id: 'tab-1', dirty: true })], 'tab-1')
+    dictation.active = true
+    const { result } = renderHook(() => useLockAction())
+    expect(result.current.lockBlockedReason).toBeNull()
+
+    dictation.active = false
+    act(() => dictation.notify())
     expect(result.current.lockBlockedReason).toBe('saving')
   })
 

@@ -108,10 +108,14 @@ export function FirstTimeSetupWizard({ onSetupComplete, onCancel, sessionId }: P
       <RecoveryPassphraseConfirmScreen
         challengeIndices={stage.challengeIndices}
         error={stage.error}
-        onSubmit={(answers, password) =>
+        onSubmit={(answers, password, passwordOnly) =>
           // `?? 'password'` is load-bearing: a crash-resumed setup skips the
           // picker, and password-only is the one method that always works.
-          submitConfirmation(answers, password, unlockMethod ?? 'password')
+          submitConfirmation(
+            answers,
+            password,
+            passwordOnly ? 'password' : (unlockMethod ?? 'password'),
+          )
         }
         onCancel={handleCancel}
       />

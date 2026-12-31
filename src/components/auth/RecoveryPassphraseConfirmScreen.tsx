@@ -5,12 +5,19 @@ import { Callout } from '../common/Callout'
 import { PasswordInput } from '../common/PasswordInput'
 import { AuthPageCard } from '../common/AuthPageCard'
 import { cn } from '../../lib/cn'
+import { osTraits, unlockLabelKeys } from '../../lib/platform'
 import { recoveryPhraseWordLabelKey } from '../../lib/recoveryPhraseWordLabel'
+
+// Starts the backend error when the words and the password were right but the OS
+// unlock could not be set up. `OS_UNLOCK_SETUP_FAILED` in `commands/crypto.rs`.
+const OS_UNLOCK_SETUP_FAILED = 'OS_UNLOCK_SETUP_FAILED'
+const UNLOCK_LABELS = unlockLabelKeys(osTraits.unlockKind)
 
 interface Props {
   challengeIndices: number[]
   error?: string
-  onSubmit: (answers: string[], password: string) => Promise<void>
+  /** `passwordOnly`: finish without the OS unlock picked earlier. */
+  onSubmit: (answers: string[], password: string, passwordOnly: boolean) => Promise<void>
   onCancel: () => void
 }
 
@@ -36,10 +43,13 @@ export function RecoveryPassphraseConfirmScreen({
   const allFilled = answers.every((a) => a.length > 0) && password.length > 0
   const canSubmit = allFilled && !isSubmitting
 
+  const osUnlockFailed = error?.startsWith(OS_UNLOCK_SETUP_FAILED) ?? false
+
   // I6: Map backend error string to a discriminated i18n key.
   // "incorrect password" → wrong_password; anything else → mismatch_error.
   const errorMsg = (() => {
     if (!error) return null
+    if (osUnlockFailed) return t(UNLOCK_LABELS.setupFailed)
     const lower = error.toLowerCase()
     if (lower.includes('password') && !lower.includes('mnemonic')) {
       return t('recovery.wrong_password')
@@ -52,19 +62,26 @@ export function RecoveryPassphraseConfirmScreen({
     return t(key, { ordinal })
   }
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
+  const submit = async (passwordOnly: boolean) => {
     if (!canSubmit) return
     setIsSubmitting(true)
     try {
-      await onSubmit(answers, password)
-    } catch {
+      await onSubmit(answers, password, passwordOnly)
+    } catch (err) {
       // Error surfaces via the `error` prop from the hook — clear password
       // so the user must re-type it (security: don't leave it visible in the field).
-      setPassword('')
+      // Kept when only the OS unlock failed: it was right, and the next step needs it.
+      if (!(err instanceof Error && err.message.startsWith(OS_UNLOCK_SETUP_FAILED))) {
+        setPassword('')
+      }
     } finally {
       setIsSubmitting(false)
     }
+  }
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault()
+    void submit(false)
   }
 
   return (
@@ -77,10 +94,21 @@ export function RecoveryPassphraseConfirmScreen({
         <p className="text-fg-muted text-sm leading-relaxed">{t('recovery.confirm_body')}</p>
       </div>
 
-      {/* Backend error — discriminated: wrong password vs wrong mnemonic words */}
+      {/* Backend error — discriminated: OS unlock vs wrong password vs wrong mnemonic words */}
       {errorMsg && (
-        <Callout tone="danger" className="mb-4">
-          {errorMsg}
+        <Callout tone={osUnlockFailed ? 'warning' : 'danger'} role="alert" className="mb-4">
+          <p>{errorMsg}</p>
+          {osUnlockFailed && (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="mt-3"
+              onClick={() => void submit(true)}
+              disabled={!canSubmit}
+            >
+              {t('recovery.continue_password_only')}
+            </Button>
+          )}
         </Callout>
       )}
 
