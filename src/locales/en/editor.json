@@ -529,6 +529,7 @@
     "heic_open_failed": "The photo could not be opened",
     "video_unplayable": "This video can't play here",
     "video_unplayable_hint": "The video is kept unchanged. The .deb version of Memlore uses the system's codecs and plays more formats than the AppImage.",
+    "video_unplayable_hint_system": "The video is kept unchanged. It may be damaged, or this system has no codec for it.",
     "not_found": "Media not found"
   },
   "metadata_suggestion": {

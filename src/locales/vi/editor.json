@@ -529,6 +529,7 @@
     "heic_open_failed": "Không mở được ảnh này",
     "video_unplayable": "Không phát được video này ở đây",
     "video_unplayable_hint": "Video vẫn được giữ nguyên. Bản .deb của Memlore dùng codec của hệ thống và phát được nhiều định dạng hơn bản AppImage.",
+    "video_unplayable_hint_system": "Video vẫn được giữ nguyên. Có thể tệp bị hỏng, hoặc hệ thống này không có codec cho nó.",
     "not_found": "Không tìm thấy phương tiện"
   },
   "metadata_suggestion": {
