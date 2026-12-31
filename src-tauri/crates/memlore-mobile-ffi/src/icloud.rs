@@ -124,12 +124,14 @@ impl MemloreEngine {
     /// than a sync folder is `NotASyncFolder`. Once the folder is prepared,
     /// the bookmark is forgotten whenever the connect does not leave a
     /// connection or an onboarding behind (`NoCloudVault`, any error). A
-    /// refusal before that (a running sync, `Locked`) keeps it, and keeps a
+    /// refusal before that (a running sync, `Locked`, `SyncBusy` while an
+    /// account action runs) keeps it, and keeps a
     /// staged pick unpromoted, so a retry can still connect. The staged
     /// pick is promoted here ([`FolderAccess::prepare_connect`]), under the
     /// sync guard. A connection (or a join with the phrase) clears
     /// `NeedsFolder`. Needs first launch or an unlocked vault.
     pub fn icloud_connect(&self) -> Result<ConnectOutcomeFfi, MemloreError> {
+        let _call = self.begin_account_call()?;
         let guard = SyncInProgressGuard::try_acquire()
             .ok_or_else(|| io(SYNC_IN_PROGRESS_ERR.to_string()))?;
         let local_mode = self.connect_mode()?;

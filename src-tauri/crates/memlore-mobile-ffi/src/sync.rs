@@ -7,9 +7,9 @@
 //! Every exported call returns at once: the cycle runs as a task on the FFI
 //! runtime, off the caller's queue, and reports through [`SyncObserver`].
 //!
-//! Cancel safety (plan task 5.6, ADR 13): `lock()`, `delete_vault` and
-//! `drive_disconnect` abort the task, which drops the cycle's future at its
-//! next await point. Every await of `run_sync_cycle` is cloud I/O (or a
+//! Cancel safety (plan task 5.6, ADR 13): `lock()`, `delete_vault`,
+//! `drive_disconnect` and the account actions (`account.rs`) abort the task,
+//! which drops the cycle's future at its next await point. Every await of `run_sync_cycle` is cloud I/O (or a
 //! `tokio::fs` call, which finishes on its blocking thread anyway), and no
 //! DB transaction or mutex guard spans one (the engine denies
 //! `clippy::await_holding_lock`), so a drop has the effect of an I/O error
@@ -55,6 +55,7 @@ use memlore_engine::sync::{SyncSummary, SyncTrigger};
 use memlore_engine::{AppState, EncryptionKeyState};
 use zeroize::Zeroizing;
 
+use crate::account::read_pending_rotation;
 use crate::drive::MobileConnectHooks;
 use crate::keystore::DriveTokenStore;
 use tokio::task::JoinHandle;
@@ -187,6 +188,9 @@ pub enum SyncBlockedFfi {
     /// The iCloud Drive folder is gone or unreachable: choose it again.
     /// Cleared by a later sync that finds it, or by a disconnect.
     NeedsFolder,
+    /// A key rotation of this phone is unfinished: resume it. `is_revoke`:
+    /// that needs the recovery phrase too.
+    RotationPending { is_revoke: bool },
 }
 
 /// The sync state Settings and the list show.
@@ -207,7 +211,8 @@ pub struct SyncStatusFfi {
 /// task's thread (or a runtime thread after a cancel), never from the
 /// caller's queue; an implementation must not call back into the engine
 /// synchronously. Every sync ends with an `on_status` whose `running` is
-/// `false`.
+/// `false`; an account action that did not end in a lock sends one too, on a
+/// runtime thread.
 #[uniffi::export(with_foreign)]
 pub trait SyncObserver: Send + Sync {
     /// `step` is the desktop progress key (`pushing-entries`,
@@ -234,10 +239,14 @@ struct SyncRun {
 pub(crate) struct SyncReport {
     observer: Mutex<Option<Arc<dyn SyncObserver>>>,
     run: Mutex<SyncRun>,
+    /// An account task that works on this phone's rotation is running
+    /// (`account.rs`). Here and not read from its slot, which `lock()` and a
+    /// password change hold while they send a status.
+    pub(crate) rotation_running: AtomicBool,
 }
 
 impl SyncReport {
-    fn observer(&self) -> Option<Arc<dyn SyncObserver>> {
+    pub(crate) fn observer(&self) -> Option<Arc<dyn SyncObserver>> {
         self.observer
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -246,6 +255,10 @@ impl SyncReport {
 
     fn update(&self, f: impl FnOnce(&mut SyncRun)) {
         f(&mut self.run.lock().unwrap_or_else(|p| p.into_inner()));
+    }
+
+    pub(crate) fn rotation_running(&self) -> bool {
+        self.rotation_running.load(Ordering::SeqCst)
     }
 
     /// Set or clear `NeedsFolder` (`icloud.rs`).
@@ -264,12 +277,23 @@ impl SyncReport {
             .as_deref()
             == Some("1");
         // A missing folder comes first: nothing else (a re-pair included)
-        // can run until it is chosen again.
-        let blocked = match get_force_re_pair_status_inner(conn)? {
-            _ if needs_folder => Some(SyncBlockedFfi::NeedsFolder),
-            Some(reason) => Some(SyncBlockedFfi::NeedsRePair { reason }),
-            None if scope_upgrade => Some(SyncBlockedFfi::NeedsReconnect),
-            None => fenced.then_some(SyncBlockedFfi::Fenced),
+        // can run until it is chosen again. Then this phone's own unfinished
+        // rotation: killed between the cloud publish and the local finalize,
+        // it looks like a peer's and raises the re-pair flag too. While an
+        // account task works on that rotation, it (and its flag) blocks
+        // nothing the user could act on.
+        let blocked = if needs_folder {
+            Some(SyncBlockedFfi::NeedsFolder)
+        } else if let Some(rotation) = read_pending_rotation(conn)? {
+            (!self.rotation_running()).then_some(SyncBlockedFfi::RotationPending {
+                is_revoke: rotation.is_revoke,
+            })
+        } else if let Some(reason) = get_force_re_pair_status_inner(conn)? {
+            Some(SyncBlockedFfi::NeedsRePair { reason })
+        } else if scope_upgrade {
+            Some(SyncBlockedFfi::NeedsReconnect)
+        } else {
+            fenced.then_some(SyncBlockedFfi::Fenced)
         };
         Ok(SyncStatusFfi {
             phase,
@@ -597,7 +621,7 @@ impl MemloreEngine {
     /// the Drive token are untouched. Called when the app goes to the
     /// background without locking yet (ADR §13); the next foreground tick
     /// starts a fresh cycle. Running media fetches are aborted too: they
-    /// return `MediaUnavailable`.
+    /// return `MediaUnavailable`. An account action (a key rotation) goes on.
     pub fn sync_cancel(&self) {
         drop(self.cancel_sync_and_wait());
     }
@@ -1389,6 +1413,7 @@ pub(crate) mod test_support {
     use memlore_engine::sync::cloud_config::configured_cloud_provider;
     use memlore_engine::sync::connect::{complete_cloud_connect, GdriveConnectOutcome};
     use memlore_engine::sync::cycle::run_sync_cycle;
+    use memlore_engine::sync::force_re_pair::complete_force_re_pair_inner;
     use memlore_engine::sync::gdrive_provider::GDriveSession;
     use memlore_engine::sync::guard::{is_sync_in_progress, SyncInProgressGuard};
     use memlore_engine::sync::media_sync::{fetch_media, fetch_media_thumbnail};
@@ -1703,6 +1728,11 @@ pub(crate) mod test_support {
 
         /// One sync cycle, holding the single-sync guard.
         pub(crate) fn sync(&self) -> SyncSummary {
+            self.try_sync().unwrap()
+        }
+
+        /// [`Self::sync`] that may be refused.
+        pub(crate) fn try_sync(&self) -> Result<SyncSummary, String> {
             let _guard = SyncInProgressGuard::try_acquire().expect("a sync holds the guard");
             rt().block_on(run_sync_cycle(
                 &self.state,
@@ -1710,7 +1740,23 @@ pub(crate) mod test_support {
                 SyncTrigger::Manual,
                 &self.hooks(),
             ))
-            .unwrap()
+        }
+
+        /// The desktop's forced re-pair with the phrase.
+        pub(crate) fn re_pair(&self, phrase: &str, password: &str) -> Result<(), String> {
+            let provider =
+                configured_cloud_provider(&self.state.lock().unwrap(), self.credentials.as_ref())
+                    .unwrap()
+                    .expect("no cloud provider");
+            rt().block_on(complete_force_re_pair_inner(
+                &self.state,
+                &self.key_state,
+                &provider,
+                phrase,
+                password,
+                Some(&boot_file::boot_path(&self.db_path)),
+                &self.vault,
+            ))
         }
 
         /// The decrypted original and thumbnail of a pulled media row, as the

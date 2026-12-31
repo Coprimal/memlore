@@ -767,6 +767,8 @@ struct SyncBlockedRecord: Record {
       kind = "needs_reconnect"
     case .needsFolder:
       kind = "needs_folder"
+    case .rotationPending:
+      kind = "rotation_pending"
     }
   }
 }
