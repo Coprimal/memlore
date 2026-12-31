@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowDown, Cloud, ImageIcon, Music } from 'lucide-react'
+import { ArrowDown, Cloud, ImageIcon, ImageOff, Loader2, Music } from 'lucide-react'
 import { getMediaStatus, resolveMedia, type MediaStatus } from '../../lib/tauri'
 import { AudioPlayer } from './AudioPlayer'
+import { Button } from '../common/Button'
+import { useOpenMediaExternally } from '../../hooks/useOpenMediaExternally'
 import { cn } from '../../lib/cn'
 import { formatBytes } from '../../lib/numbers'
+import { osTraits } from '../../lib/platform'
 import {
   clearEnsureFailureFor,
   ensureMediaCached,
+  HeicPreviewError,
   peekCachedMedia,
   peekCachedStatus,
   resolveCachedMedia,
@@ -117,6 +121,73 @@ function initialFromCache(mediaId: string, useThumbnail: boolean): InitialState 
   return { status, fullSrc: null }
 }
 
+/** The name the app gives a photo when it stores it: it says nothing to the user. */
+const GENERATED_NAME = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.\w+$/i
+
+/** Bytes that arrive faster than this never show the spinner. */
+const SPINNER_AFTER_MS = 150
+
+/**
+ * WebKitGTK never loads some MP4 files with `preload="metadata"` (the element
+ * stays at `readyState` 0 and play does nothing); they load with "auto". The
+ * source is a local blob, so "auto" downloads nothing more.
+ */
+const VIDEO_PRELOAD = osTraits.os === 'linux' ? 'auto' : 'metadata'
+
+/**
+ * What the loading skeleton holds. Linux adds a spinner when loading takes a
+ * while: decoding a HEIC photo can last seconds.
+ */
+function SkeletonContent({ icon, iconSize }: { icon: boolean; iconSize: string }) {
+  const hasSpinner = osTraits.os === 'linux'
+  const [slow, setSlow] = useState(false)
+  useEffect(() => {
+    if (!hasSpinner) return
+    const timer = setTimeout(() => setSlow(true), SPINNER_AFTER_MS)
+    return () => clearTimeout(timer)
+  }, [hasSpinner])
+  if (!icon && !hasSpinner) return null
+  return (
+    <span className="flex h-full w-full flex-col items-center justify-center gap-1">
+      {icon && <ImageIcon className={cn('text-fg-muted/40', iconSize)} aria-hidden="true" />}
+      {hasSpinner && (
+        <Loader2
+          className={cn(
+            'text-fg-muted size-4 transition-opacity motion-safe:animate-spin motion-reduce:transition-none',
+            slow ? 'opacity-100' : 'opacity-0',
+          )}
+          aria-hidden="true"
+        />
+      )}
+    </span>
+  )
+}
+
+/** The action of the HEIC placeholder. */
+function OpenInViewer({ mediaId }: { mediaId: string }) {
+  const { t } = useTranslation('editor')
+  const { open, opening, failed } = useOpenMediaExternally(mediaId)
+  return (
+    <>
+      <Button
+        variant="secondary"
+        size="sm"
+        // In a narrow card the label wraps: the button grows with it.
+        className="mt-1 h-auto min-h-8 py-1"
+        disabled={opening}
+        onClick={() => void open()}
+      >
+        {t('media_attachment.heic_open')}
+      </Button>
+      {failed && (
+        <span role="alert" className="text-danger-text text-xs">
+          {t('media_attachment.heic_open_failed')}
+        </span>
+      )}
+    </>
+  )
+}
+
 /**
  * Renders a media attachment by resolving its `mediaId` to a blob URL.
  *
@@ -130,6 +201,7 @@ function initialFromCache(mediaId: string, useThumbnail: boolean): InitialState 
  * - **Cached locally** — renders `<img>` / `<video>` / `<audio>` with a blob URL.
  * - **Cloud-only** — shows a "Tap to download" placeholder; click downloads.
  * - **Error** — shows an error placeholder with `role="alert"`.
+ * - **No HEIC preview** (Linux) — a card in the shape of the photo, with its name.
  */
 export function MediaAttachment({
   mediaId,
@@ -262,6 +334,52 @@ export function MediaAttachment({
     }
   }, [mediaId, downloading])
 
+  if (error instanceof HeicPreviewError) {
+    const { fileName, width, height } = error.status
+    const name = [fileName, alt].find((n) => n && !GENERATED_NAME.test(n))
+    const message = t('media_attachment.heic_no_preview')
+    const isCompact = placeholderVariant === 'compact'
+    // A thumbnail is itself something to click, or has no room for a button.
+    const canOpen = !useThumbnail && !isCompact
+    const hasSize = !!(width && height)
+    // WebKitGTK does not let a box with a ratio grow to hold its content, so
+    // the inline card with a button takes its height from its content.
+    const sizedByContent = canOpen && placeholderVariant === 'inline'
+    // Without a size, the full view would make the card as narrow as its text.
+    const fallbackShape = placeholderVariant === 'fill' ? '4 / 3' : undefined
+    return (
+      <div
+        role={canOpen ? 'group' : 'img'}
+        aria-label={name ? `${name}: ${message}` : message}
+        style={{
+          aspectRatio: sizedByContent
+            ? undefined
+            : hasSize
+              ? `${width} / ${height}`
+              : fallbackShape,
+        }}
+        className={cn(
+          'flex max-w-full flex-col items-center justify-center gap-1 rounded-xl',
+          'border-border-default bg-panel-2 text-fg-secondary border text-center',
+          // With a button the card must show all of its content, the error
+          // line included: no clipping. The `min-h-50` of `fill` has room for it.
+          !canOpen && 'overflow-hidden',
+          placeholderVariant === 'fill' ? 'h-full min-h-50 w-full min-w-50' : 'w-148',
+          placeholderVariant === 'inline' && (sizedByContent || !hasSize) && 'min-h-40',
+          !isCompact && 'p-3',
+          className,
+        )}
+      >
+        <ImageOff className={cn('shrink-0', isCompact ? 'size-6' : 'size-8')} />
+        {!isCompact && name && (
+          <span className="text-fg max-w-full truncate text-sm font-medium">{name}</span>
+        )}
+        {!isCompact && <span className="text-xs">{message}</span>}
+        {canOpen && <OpenInViewer key={mediaId} mediaId={mediaId} />}
+      </div>
+    )
+  }
+
   if (error) {
     return (
       <div
@@ -330,11 +448,7 @@ export function MediaAttachment({
   if (!status) {
     return (
       <div role="status" aria-label={t('media_attachment.loading')} className={skeletonClass}>
-        {skeletonIcon && (
-          <span className="flex h-full w-full items-center justify-center">
-            <ImageIcon className={cn('text-fg-muted/40', skeletonIconSize)} aria-hidden="true" />
-          </span>
-        )}
+        <SkeletonContent icon={skeletonIcon} iconSize={skeletonIconSize} />
       </div>
     )
   }
@@ -356,8 +470,8 @@ export function MediaAttachment({
     }
     if (isVideo) {
       // Video: <video> mounts at full opacity with a `bg-panel-2` fill,
-      // and the first frame paints on top once `preload="metadata"` is
-      // ready. `style={skeletonStyle}` reserves the aspect-correct box
+      // and the first frame paints on top once the preload (`VIDEO_PRELOAD`)
+      // is ready. `style={skeletonStyle}` reserves the aspect-correct box
       // up front (only when dims are known). No opacity transition: it
       // would zero the bg-color too and re-introduce the blank-gap bug
       // we are fixing — instead the placeholder is visible during
@@ -390,7 +504,7 @@ export function MediaAttachment({
         //      mediaCache.ts). Render `<img>` so the JPEG actually decodes.
         //   2. No thumbnail available → `fullSrc` points to the full video
         //      bytes blob (MIME `video/mp4`). Render `<video>` and let the
-        //      browser fetch frame 0 via `preload="metadata"`.
+        //      browser fetch frame 0 (`VIDEO_PRELOAD`).
         const hasJpegPoster = useThumbnail && !!status.thumbnailPath
         if (hasJpegPoster) {
           return (
@@ -407,7 +521,7 @@ export function MediaAttachment({
             src={fullSrc}
             muted
             playsInline
-            preload="metadata"
+            preload={VIDEO_PRELOAD}
             aria-label={alt || 'Video preview'}
             style={skeletonStyle}
             className={cn('pointer-events-none', sharedVideoClass)}
@@ -420,7 +534,7 @@ export function MediaAttachment({
             src={fullSrc}
             controls
             autoPlay={videoAutoPlay}
-            preload="metadata"
+            preload={VIDEO_PRELOAD}
             aria-label={alt || undefined}
             style={skeletonStyle}
             className={sharedVideoClass}
@@ -479,11 +593,7 @@ export function MediaAttachment({
         style={skeletonStyle}
         className={skeletonClass}
       >
-        {showIcon && (
-          <span className="flex h-full w-full items-center justify-center">
-            <ImageIcon className={cn('text-fg-muted/40', skeletonIconSize)} aria-hidden="true" />
-          </span>
-        )}
+        <SkeletonContent icon={showIcon} iconSize={skeletonIconSize} />
       </div>
     )
   }

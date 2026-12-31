@@ -97,6 +97,7 @@ run-ds-validate.sh
 !/docs/download-stats-setup.md
 *.mp3
 *.mp4
+!src-tauri/tests/fixtures/*.mp4
 *.wav
 node_modules
 

@@ -6,6 +6,7 @@ use tauri::{Emitter, Listener, Manager};
 
 pub mod ai;
 mod app_identity;
+mod child_env;
 pub mod commands;
 #[cfg(target_os = "macos")]
 pub mod macos;
@@ -86,6 +87,9 @@ pub fn run() {
         mcp::bridge::run();
         return;
     }
+
+    #[cfg(target_os = "linux")]
+    child_env::set_gstreamer_env();
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -471,6 +475,22 @@ pub fn run() {
                 });
             });
 
+            // Delete the HEIC previews of photos that are gone. Off the unlock
+            // path: it checks one row per preview.
+            if let Ok(cache_dir) = app.path().app_cache_dir() {
+                commands::heic_preview::set_preview_dir(&cache_dir);
+            }
+            let previews_app_handle = app.handle().clone();
+            app.handle().listen("app:unlocked", move |_event| {
+                let app = previews_app_handle.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    commands::heic_preview::sweep_after_unlock(
+                        &app.state::<AppState>(),
+                        commands::import::is_vault_on_disk,
+                    );
+                });
+            });
+
             if cfg!(debug_assertions) {
                 app.handle().plugin(
                     tauri_plugin_log::Builder::default()
@@ -495,6 +515,8 @@ pub fn run() {
             let reminder_scheduler =
                 reminders::scheduler::ReminderScheduler::start(app.handle().clone());
             app.manage(reminder_scheduler);
+
+            video_backend::warm_up(&data_dir);
 
             // Start the background video-compression queue. Videos are
             // inserted immediately and transcoded off the UI path by this
@@ -522,6 +544,7 @@ pub fn run() {
                 // Control and the Window menu.
                 let _ = main.set_title(&app_name);
             }
+            commands::linux_desktop::kill_web_process_on_destroy(app.handle());
 
             // Phase 6 v2: idle-eviction tasks for the on-device embedder
             // and summary LLM are gone. Remote providers don't keep
@@ -815,6 +838,8 @@ pub fn run() {
             commands::media::get_media_status,
             commands::media::read_media_bytes,
             commands::media::read_media_thumbnail_bytes,
+            commands::heic_preview::read_display_media_bytes,
+            commands::media::open_media_externally,
             commands::media::export_media_to_path,
             commands::media::list_media_for_entry,
             commands::media::delete_media,
@@ -828,6 +853,9 @@ pub fn run() {
             commands::media::debug_retry_failed_uploads,
             // Video compression
             commands::compression::get_video_transcode_availability,
+            commands::compression::get_openh264_status,
+            commands::compression::download_openh264,
+            commands::compression::remove_openh264,
             // Streaks
             commands::streaks::get_streak,
             commands::streaks::recalculate_streak,
@@ -882,6 +910,9 @@ pub fn run() {
             commands::seed_demo::seed_demo_status,
             // Window chrome
             commands::window_chrome::set_titlebar_row_height,
+            // Linux: in place of two Tauri plugins
+            commands::linux_desktop::show_linux_notification,
+            commands::linux_desktop::enable_linux_autostart,
             // Location Aliases
             commands::location::create_location_alias,
             commands::location::list_location_aliases,
@@ -1116,6 +1147,9 @@ pub fn run() {
                 {
                     queue.stop();
                 }
+                video_backend::stop_for_quit();
+                // `AppHandle::exit` ends the loop with the windows still open.
+                commands::linux_desktop::kill_web_process_for_quit(app);
             }
         });
 }

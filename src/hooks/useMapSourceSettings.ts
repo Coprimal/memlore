@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { BasemapStatusKind } from '../lib/tauri'
+import { osTraits } from '../lib/platform'
 import { getMapkitToken, getSetting, setSetting } from '../lib/tauri'
 
 /** Persisted `map_tile_source` values. */
@@ -10,7 +11,7 @@ export interface MapSourceSettings {
   source: MapTileSource | null
   maptilerKey: string
   isLoading: boolean
-  /** True when the compile-time MapKit JWT is present. UI-level token gate. */
+  /** True when this OS offers MapKit (`osTraits.mapkit`) and the compile-time JWT is present. */
   mapkitAvailable: boolean
   setSource: (source: MapTileSource) => Promise<void>
   setMaptilerKey: (key: string) => Promise<void>
@@ -106,7 +107,9 @@ export function useMapSourceSettings(): MapSourceSettings {
         const [rawSource, rawKey, mapkit] = await Promise.all([
           getSetting('map_tile_source'),
           getSetting('maptiler_api_key'),
-          getMapkitToken().catch(() => ({ available: false as const })),
+          osTraits.mapkit
+            ? getMapkitToken().catch(() => ({ available: false as const }))
+            : { available: false as const },
         ])
         if (cancelled) return
         const nextSource = parseSource(rawSource)

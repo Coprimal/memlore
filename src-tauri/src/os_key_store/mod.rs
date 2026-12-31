@@ -6,13 +6,15 @@
 //! `is_available()` and keep the engine orchestration; a backend only
 //! stores, retrieves and removes the 32-byte os_kek.
 //!
-//! The Linux plan adds `linux.rs` (Secret Service); the Windows plan adds
-//! `windows.rs` (Windows Hello). Contract: the "Seam contract" → "OsKeyStore"
+//! Linux uses `linux.rs` (Secret Service); the Windows plan adds `windows.rs`
+//! (Windows Hello). Contract: the "Seam contract" → "OsKeyStore"
 //! section of `docs/plans/2026-12-03-desktop-cross-platform-foundation/README.md`.
 
 use memlore_engine::vault::OsKekError;
 use zeroize::Zeroizing;
 
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 
@@ -24,8 +26,8 @@ pub(crate) enum OsKeyStoreKind {
     /// `'touch_id'`: `MacKeychain`.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     TouchId,
-    /// `'system_keyring'`: Secret Service (Linux plan).
-    #[allow(dead_code)] // seam for the Linux/Windows plans
+    /// `'system_keyring'`: `SecretServiceStore`.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     SystemKeyring,
     /// `'windows_hello'`: Windows Hello (Windows plan).
     #[allow(dead_code)] // seam for the Linux/Windows plans
@@ -82,12 +84,22 @@ pub(crate) trait OsKeyStore: Send + Sync {
 }
 
 /// The OS key store of the build OS, or `None` where there is none yet.
+///
+/// Linux test builds have none either: some tests run whole commands (recovery
+/// wipes the os_kek), and the Secret Service lets any process delete the item,
+/// so a plain `cargo test` on a developer's desktop would remove their real
+/// key. The tests in `linux.rs` build their own store on a throwaway bus.
 pub(crate) fn backend() -> Option<&'static dyn OsKeyStore> {
     #[cfg(target_os = "macos")]
     {
         Some(&macos::MacKeychain)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(target_os = "linux", not(test)))]
+    {
+        static STORE: linux::SecretServiceStore = linux::SecretServiceStore::new();
+        Some(&STORE)
+    }
+    #[cfg(not(any(target_os = "macos", all(target_os = "linux", not(test)))))]
     {
         None
     }

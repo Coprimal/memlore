@@ -88,7 +88,8 @@
       "app_path_hint": "Xóa {{path}} sau khi Memlore thoát.",
       "app_not_removable_macos": "Ứng dụng không thể tự xóa từ vị trí này. Hãy tự chuyển Memlore vào Thùng rác sau khi nó thoát.",
       "app_not_removable_windows": "Dữ liệu của bạn sẽ bị xóa. Hãy gỡ ứng dụng trong Settings → Apps → Installed apps.",
-      "app_not_removable_linux": "Dữ liệu của bạn sẽ bị xóa. Hãy gỡ ứng dụng bằng trình quản lý gói của bạn.",
+      "app_not_removable_linux": "Dữ liệu của bạn sẽ bị xóa. Hãy gỡ ứng dụng bằng trình quản lý gói của bạn, hoặc xóa tệp AppImage.",
+      "app_package_manager_hint": "Dữ liệu của bạn sẽ bị xóa. Sau đó hãy gỡ ứng dụng bằng lệnh này:",
       "app_not_removable_other": "Dữ liệu của bạn sẽ bị xóa. Nền tảng này không hỗ trợ tự gỡ ứng dụng.",
       "cloud_note": "Dữ liệu đã đồng bộ lên Google Drive hoặc iCloud vẫn được giữ nguyên — các thiết bị khác vẫn hoạt động. Hãy ngắt đồng bộ trước nếu bạn muốn xóa cả phần đó.",
       "skipped_label": "SẼ KHÔNG bị xóa — nằm ngoài phạm vi Memlore được phép xóa",
@@ -1282,7 +1283,13 @@
       "hint_system": "Mở khóa bằng hệ điều hành thay vì nhập mật khẩu.",
       "aria": "Mở khóa sinh trắc học",
       "failed": "Cập nhật mở khóa sinh trắc học thất bại",
-      "unavailable": "Mở khóa sinh trắc học không có sẵn trên thiết bị này."
+      "unavailable": "Mở khóa sinh trắc học không có sẵn trên thiết bị này.",
+      "title_keyring": "Mở khóa bằng keyring hệ thống",
+      "failed_keyring": "Không thể cập nhật mở khóa bằng keyring hệ thống. Hãy kiểm tra keyring đã mở khóa rồi thử lại.",
+      "unavailable_keyring": "Không tìm thấy keyring hệ thống. Hãy dùng mật khẩu của bạn.",
+      "confirm_title_keyring": "Bật mở khóa bằng keyring hệ thống?",
+      "confirm_body_keyring": "Memlore lưu một khóa trong keyring hệ thống để mở nhật ký của bạn. Mật khẩu của bạn vẫn dùng được.",
+      "confirm_enable_keyring": "Bật"
     },
     "devices": {
       "title": "Thiết bị đã kết nối",
@@ -1464,6 +1471,23 @@
       "custom": "Tuỳ chỉnh",
       "off": "Tắt",
       "standard": "Tiêu chuẩn"
+    },
+    "openh264": {
+      "attribution": "OpenH264 Video Codec provided by Cisco Systems, Inc.",
+      "consent_hint": "Máy tính này không có bộ mã hóa H.264. Memlore có thể tải một bộ từ Cisco để nén video mới và tạo ảnh xem trước cho chúng. Cho đến lúc đó, video được giữ nguyên.",
+      "download": "Tải xuống",
+      "error": {
+        "network": "Tải xuống thất bại. Hãy kiểm tra kết nối mạng rồi thử lại.",
+        "remove": "Memlore không gỡ được bộ mã hóa. Hãy thử lại.",
+        "storage": "Memlore không lưu được bộ mã hóa. Hãy kiểm tra dung lượng đĩa trống rồi thử lại.",
+        "unusable": "Bộ mã hóa trên máy tính này bị hỏng hoặc không tải được. Hãy tải lại hoặc gỡ bỏ.",
+        "verification": "Tệp tải về không đúng với tệp Memlore cần nên đã bị loại bỏ."
+      },
+      "installed_hint": "Giúp Memlore nén video H.264 và tạo ảnh xem trước cho chúng. Video HEVC được giữ nguyên.",
+      "remove": "Gỡ bỏ",
+      "retry": "Thử lại",
+      "source": "Từ Cisco, phiên bản {{version}} (dung lượng tải: {{size}}).",
+      "title": "Bộ mã hóa video H.264"
     },
     "photo_desc": {
       "aggressive": "Đổi kích thước về 1600 px và mã hóa lại ở chất lượng JPEG 75. Tệp nhỏ hơn, nén thấy rõ hơn một chút — phù hợp khi băng thông đồng bộ hạn chế.",

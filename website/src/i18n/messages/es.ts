@@ -141,12 +141,26 @@ const es: Messages = {
       textWeb: 'macOS y la web, por ahora. Sigue cómo crece Memlore.',
       textMac:
         'Empezamos por macOS y nos tomamos el tiempo de hacerlo bien. Sigue cómo crece Memlore.',
+      textLinux: 'macOS, Linux y la web, por ahora. Sigue cómo crece Memlore.',
       web: 'Web',
       download: 'Descargar',
       comingSoon: 'Próximamente',
       planned: 'Previsto',
       downloadAria: 'Descargar desde GitHub',
       openAria: 'Abrir la app web',
+      linux: {
+        title: 'Instalar en Linux',
+        text: 'Memlore necesita glibc 2.35 o posterior (Ubuntu 22.04 o posterior), en x86_64 o arm64. El `.deb` usa el WebKitGTK 4.1 de tu sistema, que apt instala si falta. El AppImage trae el suyo. Hasta ahora la app se ha probado en Ubuntu 26.04 (arm64). Otras versiones, x86_64 y otras distribuciones deberían funcionar, pero no se han probado.',
+        appimage:
+          'AppImage: haz ejecutable el archivo con `chmod +x Memlore_*.AppImage` y ábrelo. Si no arranca, instala `libfuse2` (`libfuse2t64` en Ubuntu 24.04 y posteriores) o el paquete FUSE 2 de tu distribución. GNOME puede mostrar un icono genérico en el dock.',
+        deb: 'Paquete Debian: instálalo con `sudo apt install ./Memlore_*.deb`. A diferencia de `dpkg -i`, apt también instala los paquetes recomendados para la IA en el dispositivo y las fotos HEIC.',
+        ai: 'La IA en el dispositivo (llama-server) necesita el paquete `libgomp1`. Con el AppImage, instálalo tú. En arm64 también necesita glibc 2.38 o posterior (Ubuntu 24.04 o posterior).',
+        heic: 'Las fotos HEIC (iPhone) necesitan libheif y su decodificador HEVC para la vista previa: `libheif-plugin-libde265` en Ubuntu 24.04 y posteriores, `libheif1` en Ubuntu 22.04. Con el AppImage, instálalo tú. Si falta, la foto aparece como una tarjeta "Sin vista previa" y el archivo queda intacto. Reinicia Memlore después de instalarlo.',
+        video:
+          'Vídeo: con el `.deb`, el paquete opcional `gstreamer1.0-libav` añade decodificadores de H.264 y HEVC, aunque es posible que algunos vídeos sigan sin reproducirse. Reinicia Memlore después de instalarlo, porque solo busca los paquetes de códecs una vez en cada arranque. El AppImage solo usa sus propios códecs: reproduce VP9/WebM, pero nunca H.264 ni HEVC.',
+        keyring:
+          'Desbloquear con el llavero del sistema (Secret Service, por ejemplo GNOME Keyring) es opcional y está desactivado por defecto. Mientras tu llavero está desbloqueado, las apps que se ejecutan con tu cuenta pueden leer la clave que Memlore guarda en él. Tu contraseña siempre funciona.',
+      },
     },
     footer: {
       titleLead: 'Los días corrientes',
@@ -167,6 +181,7 @@ const es: Messages = {
       meta: 'Sin cuenta · Cifrado en tu dispositivo',
       metaWeb: 'macOS y web, por ahora',
       metaMac: 'macOS, por ahora',
+      metaLinux: 'macOS, Linux y web, por ahora',
     },
     spec: {
       label: 'Qué es Memlore',

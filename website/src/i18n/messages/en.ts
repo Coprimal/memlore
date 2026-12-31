@@ -137,12 +137,26 @@ export const en = {
       textWeb: 'macOS and the web today. Follow along as Memlore grows.',
       textMac:
         'We’re starting with macOS and taking the time to make it feel right. Follow along as Memlore grows.',
+      textLinux: 'macOS, Linux, and the web today. Follow along as Memlore grows.',
       web: 'Web',
       download: 'Download',
       comingSoon: 'Coming soon',
       planned: 'Planned',
       downloadAria: 'Download from GitHub',
       openAria: 'Open the web app',
+      linux: {
+        title: 'Install on Linux',
+        text: 'Memlore needs glibc 2.35 or newer (Ubuntu 22.04 or newer), on x86_64 or arm64. The `.deb` uses your system’s WebKitGTK 4.1, which apt installs if it is missing. The AppImage brings its own. So far the app has been tested on Ubuntu 26.04 (arm64). Other versions, x86_64, and other distributions should work but are untested.',
+        appimage:
+          'AppImage: make the file executable with `chmod +x Memlore_*.AppImage`, then open it. If it does not start, install `libfuse2` (`libfuse2t64` on Ubuntu 24.04 and newer), or your distribution’s FUSE 2 package. GNOME may show a generic icon for it in the dock.',
+        deb: 'Debian package: install it with `sudo apt install ./Memlore_*.deb`. Unlike `dpkg -i`, apt also brings the recommended packages for on-device AI and HEIC photos.',
+        ai: 'On-device AI (llama-server) needs the package `libgomp1`. With the AppImage, install it yourself. On arm64 it also needs glibc 2.38 or newer (Ubuntu 24.04 or newer).',
+        heic: 'HEIC photos (iPhone) need libheif and its HEVC decoder for a preview: `libheif-plugin-libde265` on Ubuntu 24.04 and newer, `libheif1` on Ubuntu 22.04. With the AppImage, install it yourself. Without it, the photo shows a "No preview" card and the file stays untouched. Restart Memlore after installing it.',
+        video:
+          'Video: with the `.deb`, the optional package `gstreamer1.0-libav` adds decoders for H.264 and HEVC, though some videos may still not play. Restart Memlore after installing it, because it looks for codec packages only once per start. The AppImage uses only its own codecs: it plays VP9/WebM, but never H.264 or HEVC.',
+        keyring:
+          'Unlocking with the system keyring (Secret Service, for example GNOME Keyring) is optional and off by default. While your keyring is unlocked, apps running under your account can read the key Memlore stores there. Your password always works.',
+      },
     },
     footer: {
       titleLead: 'The ordinary days',
@@ -163,6 +177,7 @@ export const en = {
       meta: 'No account · Encrypted on your device',
       metaWeb: 'macOS and web today',
       metaMac: 'macOS today',
+      metaLinux: 'macOS, Linux, and web today',
     },
     spec: {
       label: 'What Memlore is',

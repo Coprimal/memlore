@@ -176,6 +176,41 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
   "NSString",
 ] }
 
+# Secret Service client for `os_key_store::linux`: D-Bus only, no libsecret.
+# Stay on 5.x while the tree is on zbus 5, and on `rt-async-io`: `rt-tokio` would
+# switch the shared zbus to tokio for the notification, dialog and opener crates.
+# The direct zbus builds the connection that is handed to it.
+[target.'cfg(target_os = "linux")'.dependencies]
+secret-service = { version = "5.2", features = ["rt-async-io-crypto-rust"] }
+zbus = { version = "5", default-features = false, features = ["async-io"] }
+# Video posters and transcoding (`video_backend::linux`) through the system
+# GStreamer, which WebKitGTK already needs; nothing is linked statically. Stay on
+# 0.21: it is the release built on glib 0.18, the one gtk 0.18 (Tauri) links, and
+# a second glib-sys cannot be in the tree. `v1_20`: Ubuntu 22.04 has 1.20.
+gstreamer = { version = "0.21", features = ["v1_20"] }
+gstreamer-app = { version = "0.21", features = ["v1_20"] }
+gstreamer-video = { version = "0.21", features = ["v1_20"] }
+gstreamer-pbutils = { version = "0.21", features = ["v1_20"] }
+# Cisco's OpenH264 library, downloaded on the user's request where the system has
+# no H.264 codec (`video_backend::openh264`). `default-features = false` is
+# mandatory: the default feature `source` compiles the codec into the binary.
+# Both are pinned exactly, because their bindings and their list of accepted
+# hashes belong to the Cisco version in the catalog: change them together.
+openh264 = { version = "=0.9.10", default-features = false, features = ["libloading"] }
+openh264-sys2 = { version = "=0.9.10", default-features = false, features = ["libloading"] }
+# Unpacks that download. The default backend is pure Rust.
+bzip2 = "0.6"
+# Loads the system's libheif at run time for HEIC previews
+# (`commands::heic_preview`), so the app starts without it. Same version as the
+# `openh264` crate uses.
+libloading = "0.8"
+# Ends WebKit's web process at quit (`commands::linux_desktop`). Same versions
+# as Tauri and wry use; `v2_34` has `terminate_web_process`, and Tauri turns on
+# `v2_40` anyway.
+# Bump them together with Tauri: a second copy cannot be in the tree.
+gtk = "0.18"
+webkit2gtk = { version = "2", features = ["v2_34"] }
+
 # Used by the CLI-provider subprocess runtime: `killpg(pgid, SIGTERM)` so
 # we reap grandchildren (e.g. `node` spawned by `claude`) on cancel.
 # `tokio::process::Child::start_kill` only kills the direct PID.

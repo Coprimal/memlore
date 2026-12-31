@@ -39,6 +39,7 @@ import {
 } from '../../lib/aiProviderStatus'
 import { RestoredScroll } from '../common/RestoredScroll'
 import { cn } from '../../lib/cn'
+import { mcpLabelKeys, osTraits } from '../../lib/platform'
 import { errMsg } from '../../lib/errMsg'
 import {
   getEmbeddingStatusLabel,
@@ -1818,7 +1819,9 @@ function FeaturesTab({
           <Modal onClose={() => setMcpConfirmOpen(false)}>
             <Modal.Header>{t('mcp.privacy_title')}</Modal.Header>
             <Modal.Body fitContent>
-              <p className="text-fg-secondary text-sm leading-relaxed">{t('mcp.privacy_body')}</p>
+              <p className="text-fg-secondary text-sm leading-relaxed">
+                {t(mcpLabelKeys(osTraits.os).privacyBody)}
+              </p>
             </Modal.Body>
             <Modal.Footer>
               <Button variant="ghost" size="sm" onClick={() => setMcpConfirmOpen(false)}>
@@ -2277,7 +2280,11 @@ function FeatureToggle({
   const [open, setOpen] = useState(false)
   const hasSubSettings = children != null
   const title = t(`feature.${feature}.title`)
-  const description = t(`feature.${feature}.description`)
+  const description = t(
+    feature === 'mcp_server'
+      ? mcpLabelKeys(osTraits.os).description
+      : `feature.${feature}.description`,
+  )
   const fullDescription = isHighUsageRisk(feature)
     ? `${description} ${t(`usage_warning.${feature}`, {
         defaultValue: getFeatureUsageMeta(feature).callPattern,

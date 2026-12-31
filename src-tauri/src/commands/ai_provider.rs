@@ -3300,6 +3300,7 @@ async fn check_codex_health(model: &str) -> CliHealth {
 ///   (Codex spawns helpers) also die with the parent.
 fn probe_command(binary: &std::path::Path) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(binary);
+    crate::child_env::use_host_env(cmd.as_std_mut());
     cmd.env("PATH", crate::ai::providers::cli::runtime::augmented_path());
     cmd.stdin(std::process::Stdio::null());
     cmd.kill_on_drop(true);

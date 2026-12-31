@@ -88,7 +88,8 @@
       "app_path_hint": "Removes {{path}} once Memlore quits.",
       "app_not_removable_macos": "The application cannot delete itself from this location. Move Memlore to the Trash manually after it quits.",
       "app_not_removable_windows": "Your data will be erased. Remove the application itself from Settings → Apps → Installed apps.",
-      "app_not_removable_linux": "Your data will be erased. Remove the application itself with your package manager.",
+      "app_not_removable_linux": "Your data will be erased. Remove the application itself with your package manager, or delete the AppImage file.",
+      "app_package_manager_hint": "Your data will be erased. Then remove the application itself with this command:",
       "app_not_removable_other": "Your data will be erased. Removing the application itself is not supported on this platform.",
       "cloud_note": "Data synced to Google Drive or iCloud is left untouched — other devices keep working. Disconnect sync first if you want it gone too.",
       "skipped_label": "Will NOT be deleted — outside the area Memlore is allowed to erase",
@@ -1285,7 +1286,13 @@
       "hint_system": "Unlock with your OS instead of typing your password.",
       "aria": "Biometric unlock",
       "failed": "Failed to update biometric unlock",
-      "unavailable": "Biometric unlock is not available on this device."
+      "unavailable": "Biometric unlock is not available on this device.",
+      "title_keyring": "System keyring unlock",
+      "failed_keyring": "Could not update system keyring unlock. Check that your keyring is unlocked, then try again.",
+      "unavailable_keyring": "No system keyring found. Use your password.",
+      "confirm_title_keyring": "Turn on system keyring unlock?",
+      "confirm_body_keyring": "Memlore stores a key in your system keyring to open your journal. Your password keeps working.",
+      "confirm_enable_keyring": "Turn on"
     },
     "devices": {
       "title": "Connected devices",
@@ -1487,6 +1494,23 @@
       "custom": "Set your own maximum edge below; it maps to the nearest H.264 preset."
     },
     "video_unavailable_note": "Video compression isn't available on this computer. Videos are kept as they are.",
+    "openh264": {
+      "title": "H.264 video codec",
+      "consent_hint": "This computer has no H.264 codec. Memlore can download one from Cisco to compress new videos and make previews for them. Until then, videos are kept as they are.",
+      "installed_hint": "Lets Memlore compress H.264 videos and make previews for them. HEVC videos stay as they are.",
+      "source": "From Cisco, version {{version}} ({{size}} download).",
+      "attribution": "OpenH264 Video Codec provided by Cisco Systems, Inc.",
+      "download": "Download",
+      "retry": "Retry",
+      "remove": "Remove",
+      "error": {
+        "network": "The download failed. Check your internet connection and try again.",
+        "verification": "The downloaded file isn't the one Memlore expects, so it was discarded.",
+        "storage": "Memlore couldn't save the codec. Check the free disk space and try again.",
+        "unusable": "The codec on this computer is damaged or can't be loaded. Download it again or remove it.",
+        "remove": "Memlore couldn't remove the codec. Try again."
+      }
+    },
     "custom_video_title": "Custom video size",
     "custom_video_hint": "Lower max edge gives smaller files but lower resolution.",
     "video_max_edge_hint": "Mapped to the nearest H.264 preset (480p, 540p, 720p, 1080p)."

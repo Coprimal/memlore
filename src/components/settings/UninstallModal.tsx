@@ -140,6 +140,15 @@ export function UninstallModal({ onClose }: UninstallModalProps) {
                   disabled={locked}
                 />
               </div>
+            ) : preview.packageManagerHint != null ? (
+              <div>
+                <p className="text-fg-muted text-sm">
+                  {t('general.uninstall.app_package_manager_hint')}
+                </p>
+                <code className="text-fg mt-1 block font-mono text-xs wrap-break-word select-text">
+                  {preview.packageManagerHint}
+                </code>
+              </div>
             ) : (
               <p className="text-fg-muted text-sm">{t(notRemovableKey(preview.platform))}</p>
             )}
