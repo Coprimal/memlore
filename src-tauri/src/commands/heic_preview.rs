@@ -21,8 +21,8 @@ use std::time::Duration;
 use rusqlite::Connection;
 use tauri::{AppHandle, Manager, Runtime};
 
-use crate::commands::media::{read_media_bytes, read_media_thumbnail_bytes};
-use crate::{db, AppState};
+use crate::commands::media::{media_bytes, media_thumbnail_bytes};
+use crate::{db, AppState, EncryptionKeyState};
 
 /// `<app cache dir>/heic-previews`. Set once at startup.
 static HEIC_PREVIEW_DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -54,6 +54,17 @@ pub async fn read_display_media_bytes<R: Runtime>(
     app: AppHandle<R>,
     media_id: String,
     thumbnail: bool,
+) -> Result<tauri::ipc::Response, String> {
+    display_media_bytes(app, media_id, thumbnail)
+        .await
+        .map(tauri::ipc::Response::new)
+}
+
+/// The bytes of [`read_display_media_bytes`].
+async fn display_media_bytes<R: Runtime>(
+    app: AppHandle<R>,
+    media_id: String,
+    thumbnail: bool,
 ) -> Result<Vec<u8>, String> {
     if !is_media_id(&media_id) {
         return Err("Invalid media id".to_string());
@@ -64,10 +75,11 @@ pub async fn read_display_media_bytes<R: Runtime>(
             .await
             .map_err(String::from);
     }
+    let (state, key_state) = (app.state::<AppState>(), app.state::<EncryptionKeyState>());
     if thumbnail {
-        read_media_thumbnail_bytes(app.state(), app.state(), media_id)
+        media_thumbnail_bytes(&state, &key_state, &media_id)
     } else {
-        read_media_bytes(app.state(), app.state(), media_id)
+        media_bytes(&state, &key_state, &media_id)
     }
 }
 
@@ -851,7 +863,7 @@ mod tests {
     use crate::commands::import::is_vault_on_disk;
     use crate::commands::media::delete_media;
     use crate::test_support::mock_app::mock_app_with_state;
-    use crate::{EncryptionKeyState, StartupMode};
+    use crate::StartupMode;
     use std::time::SystemTime;
     use tauri::test::MockRuntime;
     use tauri::App;
@@ -924,7 +936,7 @@ mod tests {
             "urn:uuid:67e55044-10b1-426f-9247-bb680e5fe0c8",
             "67e55044-10b1-426f-9247-bb680e5fe0/8",
         ] {
-            let result = read_display_media_bytes(app.handle().clone(), id.into(), false).await;
+            let result = display_media_bytes(app.handle().clone(), id.into(), false).await;
             assert_eq!(result, Err("Invalid media id".to_string()), "{id}");
         }
     }
@@ -935,8 +947,13 @@ mod tests {
         db::set_encryption_mode(&conn, db::EncryptionMode::Password).unwrap();
         let app = app_with(conn);
 
-        let original = read_media_bytes(app.state(), app.state(), id.clone()).unwrap_err();
-        let display = read_display_media_bytes(app.handle().clone(), id.clone(), false).await;
+        let original = media_bytes(
+            &app.state::<AppState>(),
+            &app.state::<EncryptionKeyState>(),
+            &id,
+        )
+        .unwrap_err();
+        let display = display_media_bytes(app.handle().clone(), id.clone(), false).await;
 
         assert_eq!(display, Err(original));
         assert!(files_of(preview_dir(), &id).is_empty());
@@ -1035,8 +1052,7 @@ mod tests {
         async fn heic_fixture_decodes_to_capped_jpeg() {
             let (conn, id) = vault_with(&fixture());
             let app = app_with(conn);
-            let read =
-                |thumbnail| read_display_media_bytes(app.handle().clone(), id.clone(), thumbnail);
+            let read = |thumbnail| display_media_bytes(app.handle().clone(), id.clone(), thumbnail);
 
             // As the editor and a cover do it.
             let (full, thumbnail) = tokio::join!(read(false), read(true));
@@ -1086,7 +1102,7 @@ mod tests {
             let (conn, id) = vault_with(photo.path());
             let app = app_with(conn);
 
-            let result = read_display_media_bytes(app.handle().clone(), id.clone(), false).await;
+            let result = display_media_bytes(app.handle().clone(), id.clone(), false).await;
 
             assert_eq!(result, Err("heic_too_large".to_string()));
             assert!(files_of(preview_dir(), &id).is_empty());
@@ -1205,7 +1221,7 @@ mod tests {
             let app = app_with(conn);
 
             // Without libheif the error is another one.
-            read_display_media_bytes(app.handle().clone(), id.clone(), false)
+            display_media_bytes(app.handle().clone(), id.clone(), false)
                 .await
                 .unwrap_err();
 

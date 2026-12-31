@@ -66,10 +66,8 @@ export function FileViewerModal({ media, onClose }: FileViewerModalProps) {
           return
         }
 
-        const bytesArr = await readMediaBytes(media.id)
+        const bytes = await readMediaBytes(media.id)
         if (cancelled) return
-
-        const bytes = new Uint8Array(bytesArr)
 
         if (kind === 'pdf') {
           const blob = new Blob([bytes], { type: 'application/pdf' })

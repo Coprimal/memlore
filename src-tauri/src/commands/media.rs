@@ -1338,19 +1338,45 @@ pub fn get_media_status(
 /// Read a locally-cached media file and return its raw bytes.
 /// Used by the frontend to construct a blob URL without going through the
 /// asset protocol (which requires scope allowlisting that varies by platform).
-#[tauri::command]
+///
+/// Raw bytes, not JSON: a `Vec<u8>` would reach the webview as an array of
+/// numbers, several times the size of the file. `(async)`: a video can be large,
+/// and a plain command would read it on the main thread.
+#[tauri::command(async)]
 pub fn read_media_bytes(
     state: State<'_, AppState>,
     key_state: State<'_, crate::EncryptionKeyState>,
     media_id: String,
+) -> Result<tauri::ipc::Response, String> {
+    media_bytes(&state, &key_state, &media_id).map(tauri::ipc::Response::new)
+}
+
+/// The bytes of [`read_media_bytes`]. The database is free again while the file
+/// is read.
+pub(crate) fn media_bytes(
+    state: &AppState,
+    key_state: &EncryptionKeyState,
+    media_id: &str,
 ) -> Result<Vec<u8>, String> {
+    let media = unlocked_media(state, key_state, media_id)?;
+    read_original(&media)
+}
+
+fn unlocked_media(
+    state: &AppState,
+    key_state: &EncryptionKeyState,
+    media_id: &str,
+) -> Result<Media, String> {
     let conn = state.lock().map_err(|e| e.to_string())?;
-    require_media_unlocked(&conn, &key_state)?;
-    let media = crate::db::get_media(&conn, &media_id)
+    require_media_unlocked(&conn, key_state)?;
+    crate::db::get_media(&conn, media_id)
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("Media not found: {media_id}"))?;
+        .ok_or_else(|| format!("Media not found: {media_id}"))
+}
+
+fn read_original(media: &Media) -> Result<Vec<u8>, String> {
     if media.storage_path.is_empty() || !Path::new(&media.storage_path).exists() {
-        return Err(format!("Media file not cached locally: {media_id}"));
+        return Err(format!("Media file not cached locally: {}", media.id));
     }
     std::fs::read(&media.storage_path).map_err(|e| e.to_string())
 }
@@ -1362,17 +1388,22 @@ pub fn read_media_bytes(
 ///
 /// Fallback is silent: if `thumbnail_path` is set but the file is gone,
 /// the command falls back to `storage_path` rather than erroring.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn read_media_thumbnail_bytes(
     state: State<'_, AppState>,
     key_state: State<'_, crate::EncryptionKeyState>,
     media_id: String,
+) -> Result<tauri::ipc::Response, String> {
+    media_thumbnail_bytes(&state, &key_state, &media_id).map(tauri::ipc::Response::new)
+}
+
+/// The bytes of [`read_media_thumbnail_bytes`].
+pub(crate) fn media_thumbnail_bytes(
+    state: &AppState,
+    key_state: &EncryptionKeyState,
+    media_id: &str,
 ) -> Result<Vec<u8>, String> {
-    let conn = state.lock().map_err(|e| e.to_string())?;
-    require_media_unlocked(&conn, &key_state)?;
-    let media = crate::db::get_media(&conn, &media_id)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("Media not found: {media_id}"))?;
+    let media = unlocked_media(state, key_state, media_id)?;
 
     // Try the thumbnail file first.
     if let Some(ref thumb_path) = media.thumbnail_path {
@@ -1385,10 +1416,7 @@ pub fn read_media_thumbnail_bytes(
     }
 
     // Fall back to the full media file.
-    if media.storage_path.is_empty() || !Path::new(&media.storage_path).exists() {
-        return Err(format!("Media file not cached locally: {media_id}"));
-    }
-    std::fs::read(&media.storage_path).map_err(|e| e.to_string())
+    read_original(&media)
 }
 
 /// The row of a HEIC photo that another program may open. The lock check comes
