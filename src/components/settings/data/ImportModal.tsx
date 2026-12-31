@@ -11,7 +11,7 @@ import {
   type ClassifiedWarning,
   type FidelityBucket,
 } from '../../../hooks/useAppleJournalImport'
-import { emitJournalsChanged } from '../../../hooks/useJournals'
+import { refreshJournalsAfterImport } from '../../../hooks/useJournals'
 import {
   APPLE_JOURNAL_IMPORT_REPORT_FILENAME,
   importData,
@@ -236,8 +236,7 @@ export function ImportModal() {
         mode,
         needsJournal ? journalId : undefined,
       )
-      // The archive may bring its own journals.
-      emitJournalsChanged()
+      await refreshJournalsAfterImport()
       setSummary(result)
       setPhase('success')
     } catch (err) {

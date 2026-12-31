@@ -1,6 +1,9 @@
 use crate::db::seeds;
 use rusqlite::{Connection, Result};
 
+/// Name of the journal every new vault starts with.
+pub(crate) const STARTER_JOURNAL_NAME: &str = "My Journal";
+
 /// Run all schema migrations. Creates tables, FTS5 virtual table, triggers,
 /// and inserts a default journal if none exists. Safe to call multiple times
 /// (uses CREATE TABLE IF NOT EXISTS throughout).
@@ -1098,7 +1101,7 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         conn.execute(
             "INSERT INTO journals (id, name, color, created_at, updated_at, sort_order, is_initial_placeholder)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",
-            rusqlite::params![id, "My Journal", "#4F46E5", now, now, 0],
+            rusqlite::params![id, STARTER_JOURNAL_NAME, "#4F46E5", now, now, 0],
         )?;
     }
 

@@ -13,6 +13,9 @@
 //!   are deleted before the import runs. Journals are preserved and will be
 //!   upserted from the archive's `journals.json` if present.
 //!
+//! Both modes remove the empty journal a new vault starts with, when nobody used
+//! it and the archive brings another one (`db::untouched_starter_journal`).
+//!
 //! The frontend wraps Replace-all in a "type DELETE to confirm" modal
 //! (see `src/components/settings/data/ImportModal.tsx`); the backend does
 //! not re-verify that gate — it trusts the caller.
@@ -636,6 +639,10 @@ fn import_memlore_zip(
         .unchecked_transaction()
         .map_err(|e| format!("begin transaction: {e}"))?;
 
+    // Before the wipe: a journal that had entries was used.
+    let starter_journal =
+        db::untouched_starter_journal(&tx).map_err(|e| format!("find starter journal: {e}"))?;
+
     if mode == ImportMode::ReplaceAll {
         db::hard_wipe_user_data(&tx).map_err(|e| format!("wipe user data: {e}"))?;
     }
@@ -781,6 +788,20 @@ fn import_memlore_zip(
         if idx % 10 == 0 {
             let pct = 20 + (70 * (idx + 1) / total) as u8;
             emit_progress(app, pct.min(95), "writing");
+        }
+    }
+
+    // The archive's journals take the place of the empty one a new vault starts
+    // with. Not when the archive holds that same journal, or an entry fell back
+    // to it.
+    if let Some(starter) = starter_journal {
+        let replaced = !journals.is_empty() && journals.iter().all(|j| j.id != starter);
+        let unpurged = db::count_unpurged_entries_in_journal(&tx, &starter)
+            .map_err(|e| format!("count starter journal entries: {e}"))?;
+        if replaced && unpurged == 0 {
+            // No entries, so no media files to unlink.
+            db::delete_journal_in_tx(&tx, &starter)
+                .map_err(|e| format!("remove starter journal: {e}"))?;
         }
     }
 
@@ -5955,6 +5976,18 @@ mod tests {
     /// A Memlore ZIP with one entry and one attachment, as a hostile archive
     /// would carry it.
     fn write_crafted_zip(zip: &Path, id: &str, file_name: &str, sha256: Option<&str>, blob: &[u8]) {
+        write_crafted_zip_with_journals(zip, "[]", id, file_name, sha256, blob);
+    }
+
+    /// `journals` is the text of `journals.json`; the entry names none of them.
+    fn write_crafted_zip_with_journals(
+        zip: &Path,
+        journals: &str,
+        id: &str,
+        file_name: &str,
+        sha256: Option<&str>,
+        blob: &[u8],
+    ) {
         use std::io::Write as _;
         let entry = serde_json::json!({
             "id": "crafted-entry", "journal_id": "any", "entry_date": 1_700_000_500,
@@ -5969,7 +6002,7 @@ mod tests {
         let mut zw = zip::ZipWriter::new(fs::File::create(zip).unwrap());
         for (name, bytes) in [
             ("manifest.json", manifest as &[u8]),
-            ("journals.json", b"[]"),
+            ("journals.json", journals.as_bytes()),
             ("tags.json", b"[]"),
             ("entries.jsonl", entry.as_bytes()),
             (&format!("media/{id}.{ext}"), blob),
@@ -6458,6 +6491,209 @@ mod tests {
             assert_eq!(file_names(root.path()).len(), 1);
             assert_eq!(db::count_media(&conn).unwrap(), 1);
         }
+    }
+
+    /// A backup of a vault with one entry. Returns the id of its journal.
+    fn write_backup_zip(zip: &Path, whole_vault: bool) -> String {
+        let source = make_state();
+        seed_entry(&source, &make_key_state(), "old", "old body", 1_700_000_000);
+        let journal_id = default_journal_id(&source);
+        let scope = if whole_vault {
+            ExportScope::All
+        } else {
+            ExportScope::Journal {
+                journal_id: journal_id.clone(),
+            }
+        };
+        export_zip(&source, zip, scope);
+        journal_id
+    }
+
+    fn live_journal_ids(state: &AppState) -> Vec<String> {
+        let journals = db::list_journals_unfiltered(&state.lock().unwrap()).unwrap();
+        journals.into_iter().map(|j| j.id).collect()
+    }
+
+    #[test]
+    fn backup_import_removes_the_untouched_starter_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        for mode in [ImportMode::MergeNewer, ImportMode::ReplaceAll] {
+            // With and without the full snapshot that only "replace all" reads.
+            for whole_vault in [true, false] {
+                for onboarded in [true, false] {
+                    let case = format!("{mode:?}, {whole_vault}, {onboarded}");
+                    let zip = dir.path().join("backup.zip");
+                    let imported = write_backup_zip(&zip, whole_vault);
+                    let state = make_state();
+                    if onboarded {
+                        // The onboarding step saves the journal, also unchanged.
+                        let starter = default_journal_id(&state);
+                        let conn = state.lock().unwrap();
+                        db::update_journal(&conn, &starter, "My Journal", Some("#10B981")).unwrap();
+                    }
+
+                    let summary = import_zip(&state, dir.path(), &zip, mode);
+
+                    assert!(summary.errors.is_empty(), "{case}: {:?}", summary.errors);
+                    assert_eq!(summary.imported, 1, "{case}");
+                    assert_eq!(live_journal_ids(&state), [imported], "{case}");
+                }
+            }
+        }
+    }
+
+    /// The removal is a normal journal delete: a tombstone that waits for sync.
+    #[test]
+    fn removed_starter_journal_leaves_a_pending_tombstone() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = dir.path().join("backup.zip");
+        let imported = write_backup_zip(&zip, true);
+        let state = make_state();
+        let starter = default_journal_id(&state);
+        let before = db::get_journal(&state.lock().unwrap(), &starter)
+            .unwrap()
+            .unwrap();
+
+        import_zip(&state, dir.path(), &zip, ImportMode::MergeNewer);
+
+        let conn = state.lock().unwrap();
+        let row = db::get_journal(&conn, &starter).unwrap().unwrap();
+        assert!(row.is_deleted);
+        assert!(row.updated_at > before.updated_at);
+        let mut pending = db::list_pending_journal_ids(&conn).unwrap();
+        pending.sort();
+        let mut expected = vec![starter.clone(), imported];
+        expected.sort();
+        assert_eq!(pending, expected);
+        let published = db::list_local_journal_summaries_for_push(&conn).unwrap();
+        assert!(published
+            .iter()
+            .any(|j| j.journal_id == starter && j.is_deleted));
+    }
+
+    #[test]
+    fn backup_import_keeps_a_starter_journal_that_was_used() {
+        type Use = fn(&Connection, &str);
+        fn add_entry(conn: &Connection, journal_id: &str) -> String {
+            let params = db::CreateEntryParams {
+                journal_id,
+                title: None,
+                content_text: Some("mine"),
+                preview_text: None,
+                entry_date: 1_700_000_900,
+            };
+            db::create_entry(conn, params).unwrap().id
+        }
+        let uses: [(&str, Use); 12] = [
+            ("entry", |conn, id| {
+                add_entry(conn, id);
+            }),
+            ("trashed entry", |conn, id| {
+                let entry = add_entry(conn, id);
+                db::trash_entry(conn, &entry, now_unix()).unwrap();
+            }),
+            ("purged entry", |conn, id| {
+                let entry = add_entry(conn, id);
+                db::soft_delete_entry(conn, &entry).unwrap();
+            }),
+            ("renamed", |conn, id| {
+                db::update_journal(conn, id, "Diary", None).unwrap();
+            }),
+            ("changed after onboarding", |conn, id| {
+                db::update_journal(conn, id, "My Journal", Some("#10B981")).unwrap();
+                db::update_journal(conn, id, "My Journal", Some("#4F46E5")).unwrap();
+            }),
+            ("locked", |conn, id| {
+                db::set_journal_locked(conn, id, true).unwrap();
+            }),
+            ("auto tag", |conn, id| {
+                let tag = db::upsert_tag_by_name(conn, "daily", None).unwrap();
+                db::set_journal_auto_tags(conn, id, &[tag]).unwrap();
+            }),
+            ("named in a setting", |conn, id| {
+                let key = crate::ai::provider::settings_keys::MCP_DEFAULT_JOURNAL_ID;
+                db::set_setting(conn, key, id).unwrap();
+            }),
+            ("second journal", |conn, _| {
+                db::create_journal(conn, "Work", None).unwrap();
+            }),
+            // Its tombstone would delete what another device wrote in it.
+            ("synced", |conn, id| {
+                db::mark_journal_synced(conn, id, 1).unwrap();
+            }),
+            ("synced, then pending again", |conn, id| {
+                db::mark_journal_synced(conn, id, 1).unwrap();
+                db::reset_all_journal_sync_state_to_pending(conn).unwrap();
+            }),
+            // Other devices may know the journal although its own push never
+            // got an answer.
+            ("only the metadata was pushed", |conn, _| {
+                db::set_surface_push_hash(conn, "metadata", "hash").unwrap();
+            }),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        // An archive without a full snapshot, so both modes keep the journals.
+        let zip = dir.path().join("backup.zip");
+        let imported = write_backup_zip(&zip, false);
+        for (case, use_it) in uses {
+            for mode in [ImportMode::MergeNewer, ImportMode::ReplaceAll] {
+                let state = make_state();
+                let starter = default_journal_id(&state);
+                use_it(&state.lock().unwrap(), &starter);
+
+                import_zip(&state, dir.path(), &zip, mode);
+
+                let live = live_journal_ids(&state);
+                assert!(live.contains(&starter), "{case}, {mode:?}");
+                assert!(live.contains(&imported), "{case}, {mode:?}");
+            }
+        }
+    }
+
+    /// The archive brings a journal, but its entry names one that is missing
+    /// there and lands in the starter: removing that would delete the entry.
+    #[test]
+    fn backup_import_keeps_a_starter_journal_that_received_an_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = dir.path().join("backup.zip");
+        // Sorted after the starter, which is therefore the fallback journal.
+        let journals = r##"[{"id":"other","name":"Other","color":"#4F46E5","created_at":1,"updated_at":1,"sort_order":1,"is_deleted":false}]"##;
+        write_crafted_zip_with_journals(&zip, journals, "media-1", "a.jpg", None, b"blob");
+        for mode in [ImportMode::MergeNewer, ImportMode::ReplaceAll] {
+            let state = make_state();
+            let starter = default_journal_id(&state);
+
+            import_zip(&state, dir.path(), &zip, mode);
+
+            let live = live_journal_ids(&state);
+            assert!(live.contains(&starter), "{mode:?}: {live:?}");
+            assert!(live.contains(&"other".to_string()), "{mode:?}: {live:?}");
+            let conn = state.lock().unwrap();
+            let entry = db::get_entry(&conn, "crafted-entry").unwrap().unwrap();
+            assert_eq!(entry.journal_id, starter, "{mode:?}");
+            assert!(!entry.is_deleted, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn backup_import_keeps_the_starter_journal_when_none_replaces_it() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // No journal in the archive: its entry falls back to the starter.
+        let zip = dir.path().join("no-journal.zip");
+        write_crafted_zip(&zip, "media-1", "a.jpg", None, b"blob");
+        let state = make_state();
+        let starter = default_journal_id(&state);
+        import_zip(&state, dir.path(), &zip, ImportMode::MergeNewer);
+        assert_eq!(live_journal_ids(&state), [starter]);
+
+        // The archive is a backup of this same empty vault.
+        let state = make_state();
+        let starter = default_journal_id(&state);
+        let zip = dir.path().join("same-vault.zip");
+        export_zip(&state, &zip, ExportScope::All);
+        import_zip(&state, dir.path(), &zip, ImportMode::MergeNewer);
+        assert_eq!(live_journal_ids(&state), [starter]);
     }
 
     fn export_zip(state: &AppState, zip: &Path, scope: ExportScope) {

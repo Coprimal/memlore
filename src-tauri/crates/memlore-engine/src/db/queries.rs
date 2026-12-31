@@ -486,17 +486,64 @@ pub fn set_journal_auto_tags_in_tx(
 /// per-entry `purge_entry_impl` cleanup prevents. Cloud blobs are swept
 /// by the sync engine's `reconcile_own_media_files` prune once the rows are gone.
 pub fn delete_journal(conn: &Connection, id: &str) -> Result<Vec<(String, Option<String>)>> {
-    let now = now_unix();
     let tx = conn.unchecked_transaction()?;
-    let media_paths = cascade_journal_entries_delete(&tx, id, now)?;
+    let media_paths = delete_journal_in_tx(&tx, id)?;
+    tx.commit()?;
+    Ok(media_paths)
+}
+
+/// [`delete_journal`] without its own transaction: the CALLER holds one, and
+/// unlinks the returned media files only after it commits.
+pub fn delete_journal_in_tx(tx: &Connection, id: &str) -> Result<Vec<(String, Option<String>)>> {
+    let now = now_unix();
+    let media_paths = cascade_journal_entries_delete(tx, id, now)?;
     // Soft-delete the journal itself.
     tx.execute(
         "UPDATE journals SET is_deleted = 1, updated_at = MAX(updated_at + 1, ?1) WHERE id = ?2",
         rusqlite::params![now, id],
     )?;
-    mark_journal_pending(&tx, id)?;
-    tx.commit()?;
+    mark_journal_pending(tx, id)?;
     Ok(media_paths)
+}
+
+/// The journal vault creation made (`schema::migrate`), while nobody has used
+/// it: a backup import may then remove it. `None` when in any doubt.
+///
+/// Onboarding clears `is_initial_placeholder` and picks a colour even when the
+/// user changes nothing, so the flag alone does not find it. Instead it must be
+/// the only journal row this vault ever had (a deleted or hidden one counts),
+/// with the default name and no entry row in any state. Every other change of a
+/// journal raises its `local_version`: 1 is the new vault, 2 the save of the
+/// onboarding step, more is the user's own change.
+///
+/// Never one that was synced: its tombstone would also delete the entries
+/// another device wrote in it ([`cascade_journal_entries_delete`]). Its own
+/// `synced_version` is not enough: that stays 0 when the upload arrived but its
+/// answer was lost, so a vault that has published its `metadata.json`, which
+/// lists pending journals too, also counts. A reconnect or a sync reset clears
+/// that row until the next push.
+pub fn untouched_starter_journal(conn: &Connection) -> Result<Option<String>> {
+    conn.query_row(
+        "SELECT j.id FROM journals j
+         LEFT JOIN journal_sync_state s ON s.journal_id = j.id
+         WHERE (SELECT COUNT(*) FROM journals) = 1
+           AND j.name = ?1
+           AND COALESCE(j.sort_order, 0) = 0
+           AND COALESCE(j.is_deleted, 0) = 0
+           AND COALESCE(j.is_locked, 0) = 0
+           AND COALESCE(j.is_invisible, 0) = 0
+           AND j.vault_id IS NULL
+           AND COALESCE(s.synced_version, 0) = 0
+           AND s.last_synced_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM sync_push_state WHERE surface = 'metadata')
+           AND COALESCE(s.local_version, 1) = CASE j.is_initial_placeholder WHEN 1 THEN 1 ELSE 2 END
+           AND NOT EXISTS (SELECT 1 FROM entries e WHERE e.journal_id = j.id)
+           AND NOT EXISTS (SELECT 1 FROM journal_auto_tags t WHERE t.journal_id = j.id)
+           AND NOT EXISTS (SELECT 1 FROM settings WHERE instr(value, j.id) > 0)",
+        [super::schema::STARTER_JOURNAL_NAME],
+        |row| row.get(0),
+    )
+    .optional()
 }
 
 /// Tombstone every entry in `journal_id`, drop their media rows and cascade
