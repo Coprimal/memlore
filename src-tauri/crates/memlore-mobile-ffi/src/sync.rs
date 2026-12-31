@@ -1493,7 +1493,7 @@ mod tests {
             std::fs::create_dir_all(&media_root).unwrap();
             let env = ImportEnv {
                 media_root: &media_root,
-                progress: None,
+                control: Default::default(),
                 lost_import_dir: None,
                 transcode_videos: false,
             };

@@ -238,17 +238,6 @@ pub fn list_journals(conn: &Connection, active_vault_id: Option<&str>) -> Result
     rows.collect()
 }
 
-/// List every non-deleted journal, including all vault-owned invisible ones.
-/// Internal/export paths only — never expose to session-scoped UI without a
-/// vault filter.
-pub fn list_journals_unfiltered(conn: &Connection) -> Result<Vec<Journal>> {
-    let mut stmt = conn.prepare(&format!(
-        "SELECT {JOURNAL_COLUMNS} FROM journals WHERE is_deleted = 0 ORDER BY sort_order ASC, created_at ASC"
-    ))?;
-    let rows = stmt.query_map([], row_to_journal)?;
-    rows.collect()
-}
-
 pub fn update_journal(
     conn: &Connection,
     id: &str,
@@ -677,17 +666,37 @@ pub struct ImportedJournalRow<'a> {
     pub sort_order: i64,
 }
 
+/// Which entries of an archive's journal an import may put into that journal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum JournalTakes {
+    AllEntries,
+    /// It is locked or invisible here, and so is an entry in it. A row that is
+    /// here already stays in its own journal.
+    NewEntries,
+    /// It is also deleted here: its new entries are left out. Elsewhere they
+    /// would show what the user has hidden.
+    Nothing,
+}
+
 /// Merge a journal of an archive into this vault, and queue it for sync when
-/// that changed it. Returns whether the import may put entries into it.
+/// that changed it. Returns which entries the import may put into it.
 ///
-/// - Locked or invisible, deleted or not: not touched, takes no entry.
+/// - Locked or invisible: not touched, not queued and, when deleted, not
+///   brought back.
 /// - Name, colour and place follow the last writer; equal stamps keep the row's.
 /// - A deleted one comes back, whatever the stamps, stamped as
 ///   [`restore_entry`] does to beat the tombstone that peers hold.
-pub fn merge_imported_journal(conn: &Connection, j: ImportedJournalRow<'_>) -> Result<bool> {
+pub fn merge_imported_journal(
+    conn: &Connection,
+    j: ImportedJournalRow<'_>,
+) -> Result<JournalTakes> {
     let row = get_journal(conn, j.id)?;
-    if row.as_ref().is_some_and(|r| r.is_locked || r.is_invisible) {
-        return Ok(false);
+    if let Some(row) = row.as_ref().filter(|r| r.is_locked || r.is_invisible) {
+        return Ok(if row.is_deleted {
+            JournalTakes::Nothing
+        } else {
+            JournalTakes::NewEntries
+        });
     }
     let archive_wins = row.as_ref().is_none_or(|r| j.updated_at > r.updated_at);
     let revived_at = row
@@ -713,7 +722,7 @@ pub fn merge_imported_journal(conn: &Connection, j: ImportedJournalRow<'_>) -> R
     if (archive_wins || revived_at.is_some()) && is_safe_id(j.id) {
         mark_journal_pending(conn, j.id)?;
     }
-    Ok(true)
+    Ok(JournalTakes::AllEntries)
 }
 
 /// Insert a journal with a caller-supplied id, or update the existing row if
@@ -1258,6 +1267,104 @@ pub fn list_all_entries(conn: &Connection) -> Result<Vec<Entry>> {
     ))?;
     let rows = stmt.query_map([], row_to_entry)?;
     rows.collect()
+}
+
+/// An entry that an export may hold, before its text is read.
+#[derive(Debug, Clone)]
+pub struct ExportableEntry {
+    pub id: String,
+    pub journal_id: String,
+    pub entry_date: i64,
+}
+
+/// The live entries whose text an open session can show: what an export for a
+/// reader may hold. Newest first; with `only`, that entry or nothing.
+///
+/// Stricter than the paged lists in two ways. The entry's journal must be
+/// visible for this vault on its own flags too, because an exported entry names
+/// its journal. And only `Revealed` gives locked entries: `Covered` shows that
+/// they are there, not what they say.
+pub fn list_readable_entries(
+    conn: &Connection,
+    view: LockedView,
+    active_vault_id: Option<&str>,
+    only: Option<&str>,
+) -> Result<Vec<ExportableEntry>> {
+    let mut predicate = exportable_entry_predicate(active_vault_id);
+    match view {
+        LockedView::Hidden | LockedView::Covered => {
+            predicate += " AND ";
+            predicate += locked_entry_exclusion_predicate();
+        }
+        LockedView::Revealed => {}
+    }
+    list_exportable_entries(conn, &predicate, "e.entry_date DESC, e.id DESC", only)
+}
+
+/// The live entries of a desktop export, locked ones too: all but those that
+/// are invisible or in an invisible journal, whatever vault is open. A deleted
+/// journal still hides its entries, and one that is not here at all hides
+/// nothing, both as in the lists. Newest first; with `only`, that entry or
+/// nothing.
+pub fn list_backup_entries(conn: &Connection, only: Option<&str>) -> Result<Vec<ExportableEntry>> {
+    let predicate = format!(
+        "e.is_deleted = 0 AND {}",
+        invisible_entry_exclusion_predicate()
+    );
+    list_exportable_entries(conn, &predicate, "e.entry_date DESC", only)
+}
+
+/// `predicate` is about `entries e LEFT JOIN journals j`.
+fn list_exportable_entries(
+    conn: &Connection,
+    predicate: &str,
+    order: &str,
+    only: Option<&str>,
+) -> Result<Vec<ExportableEntry>> {
+    let only_this = if only.is_some() { " AND e.id = ?1" } else { "" };
+    let mut stmt = conn.prepare(&format!(
+        "SELECT e.id, e.journal_id, e.entry_date FROM entries e \
+         LEFT JOIN journals j ON j.id = e.journal_id \
+         WHERE {predicate}{only_this} ORDER BY {order}"
+    ))?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(only), |row| {
+        Ok(ExportableEntry {
+            id: row.get(0)?,
+            journal_id: row.get(1)?,
+            entry_date: row.get(2)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// How many entries [`list_readable_entries`] leaves out only because they are
+/// locked. Never counts one of a vault that is not open.
+pub fn count_unreadable_locked_entries(
+    conn: &Connection,
+    active_vault_id: Option<&str>,
+) -> Result<u64> {
+    conn.query_row(
+        &format!(
+            "SELECT COUNT(*) FROM entries e \
+             JOIN journals j ON j.id = e.journal_id \
+             WHERE {} AND NOT ({})",
+            exportable_entry_predicate(active_vault_id),
+            locked_entry_exclusion_predicate()
+        ),
+        [],
+        |row| row.get::<_, i64>(0).map(|n| n as u64),
+    )
+}
+
+/// Live, and with its journal visible while this vault is open; the lock is not
+/// looked at. For `entries e LEFT JOIN journals j`; no journal, no entry.
+fn exportable_entry_predicate(active_vault_id: Option<&str>) -> String {
+    format!(
+        "e.is_deleted = 0 AND {} \
+         AND j.id IN (SELECT id FROM journals WHERE 1 = 1{})",
+        invisible_entry_visibility_predicate(active_vault_id),
+        invisible_journal_filter(active_vault_id)
+    )
 }
 
 /// List every entry in the DB, including soft-deleted ones. Used by the
@@ -3163,6 +3270,16 @@ pub fn list_tags_with_locked_view(
             color: row.get(2)?,
         })
     })?;
+    rows.collect()
+}
+
+/// The ids of the tags on at least one live entry, whatever its lock or vault.
+pub fn list_tag_ids_in_use(conn: &Connection) -> Result<std::collections::HashSet<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT et.tag_id FROM entry_tags et \
+         JOIN entries e ON e.id = et.entry_id WHERE e.is_deleted = 0",
+    )?;
+    let rows = stmt.query_map([], |row| row.get(0))?;
     rows.collect()
 }
 

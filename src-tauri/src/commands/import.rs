@@ -13,6 +13,7 @@ use crate::commands::compression::{CompressionJob, CompressionQueue};
 use crate::commands::import_media_rescue::old_import_dir;
 use crate::ops::export::TransferProgress;
 use crate::ops::import::{AppleJournalImportPreview, ImportEnv, VideoToCompress};
+use crate::ops::transfer::TransferControl;
 use crate::video_backend::{transcode_availability, TranscodeAvailability};
 use crate::{AppState, EncryptionKeyState};
 
@@ -126,7 +127,11 @@ pub async fn import_data<R: Runtime>(
         let (summary, videos) = crate::ops::import::import_data_inner_with_options(
             ImportEnv {
                 media_root: &media_root,
-                progress: Some(&progress),
+                // In one transaction and without a stop: all or nothing.
+                control: TransferControl {
+                    progress: Some(&progress),
+                    cancel: None,
+                },
                 lost_import_dir: Some(&old_import_dir()),
                 // Only the Apple Journal import compresses videos, and the first
                 // check can take seconds on Linux.

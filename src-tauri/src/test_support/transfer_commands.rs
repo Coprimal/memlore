@@ -24,7 +24,10 @@ use crate::commands::import::{
     ImportSummary,
 };
 use crate::commands::recovery_sheet::{decode_recovery_qr_file, render_recovery_sheet};
+use crate::commands::sync::DesktopCredentialStore;
 use crate::db::{self, AppleImportedMediaParams, SyncEntryRow};
+use crate::ops::export::{export_selection_after_catchup_guard, ExportJob, ExportSelection};
+use crate::ops::transfer::TransferControl;
 use crate::{AppState, EncryptionKeyState};
 
 const JOURNAL_COLOUR: &str = "a0000000-0000-4000-8000-000000000001";
@@ -939,6 +942,38 @@ async fn golden_archive_without_its_snapshot_fills_an_empty_vault() {
     }
     zip.finish().unwrap();
 
+    assert_fills_an_empty_vault(&archive).await;
+}
+
+/// A phone's export, made in steps, with the media compressed or stored.
+#[tokio::test]
+async fn readable_export_fills_an_empty_vault() {
+    let source = Vault::golden();
+    let out = tempfile::tempdir().unwrap();
+    let archive = out.path().join("phone.memlore.zip");
+    let state = source.app.state::<AppState>();
+    let job = ExportJob {
+        vault: &*state,
+        control: TransferControl::default(),
+        media_file: None,
+        app_version: "0.0.0-test",
+    };
+    let selection = ExportSelection::Readable {
+        view: db::LockedView::Revealed,
+        vault: None,
+    };
+
+    let summary = export_selection_after_catchup_guard(
+        job,
+        &archive,
+        &selection,
+        false,
+        &DesktopCredentialStore,
+    )
+    .unwrap();
+
+    assert_eq!((summary.media_count, summary.media_skipped), (4, 0));
+    assert!(!member_names(&archive).contains("full_snapshot.json"));
     assert_fills_an_empty_vault(&archive).await;
 }
 

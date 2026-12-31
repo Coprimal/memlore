@@ -15,3 +15,4 @@ pub mod media;
 pub mod recovery_sheet;
 pub mod second_lock;
 pub mod tags;
+pub mod transfer;
