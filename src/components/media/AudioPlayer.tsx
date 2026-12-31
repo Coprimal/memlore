@@ -3,6 +3,7 @@ import { Pause, Play } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '../../lib/cn'
 import { DEFAULT_ACCENT_HEX } from '../../lib/accentPresets'
+import { osTraits } from '../../lib/platform'
 import { useUiStore } from '../../stores/uiStore'
 
 const SPEEDS = [0.5, 1, 1.5, 2] as const
@@ -10,6 +11,13 @@ type Speed = (typeof SPEEDS)[number]
 const SESSION_KEY = 'audioPlayerSpeed'
 
 const BAR_COUNT = 44
+
+/**
+ * WebKitGTK can leave a media element at `readyState` 0 with
+ * `preload="metadata"`, and play then does nothing (see `VIDEO_PRELOAD` in
+ * `MediaAttachment.tsx`). The source is a local blob: "auto" downloads nothing.
+ */
+const AUDIO_PRELOAD = osTraits.os === 'linux' ? 'auto' : 'metadata'
 
 interface AudioPlayerProps {
   src: string
@@ -310,7 +318,7 @@ export function AudioPlayer({ src, alt, variant = 'inline', className }: AudioPl
       </div>
 
       {/* Hidden native element — we drive it entirely through the transport. */}
-      <audio ref={audioRef} src={src} preload="metadata" aria-label={alt || 'Voice memo'} />
+      <audio ref={audioRef} src={src} preload={AUDIO_PRELOAD} aria-label={alt || 'Voice memo'} />
 
       {errored && (
         <div role="alert" className="text-danger-text text-sm">
