@@ -10,6 +10,7 @@ import React, {
 import { createPortal } from 'react-dom'
 import { cn } from '../../lib/cn'
 import { playExitGhost } from '../../lib/exitGhost'
+import { holdEditorsBehind } from '../../lib/modalKeys'
 import { useOverlayHostBox, type OverlayHostBox } from '../../lib/overlayHost'
 
 // ─── Focusable element selector ───────────────────────────────────────────────
@@ -239,6 +240,7 @@ function ModalRoot({
     const previouslyFocused = document.activeElement as HTMLElement | null
 
     const dialog = dialogRef.current
+    let releaseEditors: ReturnType<typeof holdEditorsBehind> | undefined
     if (dialog) {
       const firstFocusable = Array.from(
         dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
@@ -252,6 +254,8 @@ function ModalRoot({
       // scroll chain even into the portaled fixed dialog, which can shift
       // <html>'s scrollTop and clip the TitleBar. See globals.css.
       firstFocusable?.focus({ preventScroll: true })
+      // After the focus moved, or WebKit drops the caret that typing returns to.
+      releaseEditors = holdEditorsBehind(dialog)
     }
 
     return () => {
@@ -260,7 +264,7 @@ function ModalRoot({
       // an element that's now outside the viewport (e.g. after the user
       // scrolled an inner panel while the modal was open) triggers a
       // viewport shift on close.
-      previouslyFocused?.focus({ preventScroll: true })
+      releaseEditors?.(previouslyFocused)
     }
   }, [])
 
