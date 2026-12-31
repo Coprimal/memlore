@@ -112,6 +112,23 @@ describe('dictation', () => {
     expect([lines(editor)[0], from, to]).toEqual(['Hello one world', 1, 6])
   })
 
+  it('keeps the caret of the browser while a dialog has the focus', async () => {
+    const { editor } = mount('Hello')
+    const button = document.createElement('button')
+    document.body.append(editor.view.dom, button)
+    const send = await dictate(editor, 6)
+    button.focus()
+    // Browsers leave it in the text; jsdom moves it to the button.
+    document.getSelection()!.collapse(editor.view.dom.querySelector('p')!.firstChild, 5)
+    send({ kind: 'commit', text: 'one' })
+
+    // Where WebKit types when the dialog is gone and nothing has the focus.
+    const { anchorNode, anchorOffset } = document.getSelection()!
+    expect(editor.view.posAtDOM(anchorNode!, anchorOffset)).toBe(10)
+    expect(document.activeElement).toBe(button)
+    button.remove()
+  })
+
   it.each([
     [
       'an undo',
