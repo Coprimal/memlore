@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useCallback, useRef } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useState, useCallback, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useCapabilities } from '../../hooks/useCapabilities'
 import { isWeb } from '../../lib/platform'
@@ -46,6 +46,7 @@ import { bumpSaveGeneration, isLatestSaveGenerationForEntry } from '../../lib/sa
 import type { RestoreEntryVersionDetail } from '../../lib/versionEvents'
 import { setPendingRestore, getPendingRestore } from '../../lib/pendingRestore'
 import { registerEditorFlush } from '../../lib/editorFlush'
+import { finishActiveDictation } from '../../lib/dictation'
 import { autosaveDelay } from '../../lib/autosaveDelay'
 import { toast } from '../../lib/toast'
 import { consumeTitleFocus } from '../../lib/newEntry'
@@ -412,6 +413,41 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
   // second pass would call `setPendingChatDraftHtml(null)` and erase
   // the value the first pass just stored.
   const consumedChatDraftForEntryRef = useRef<{ entryId: string; html: string | null } | null>(null)
+
+  // A trashed entry (stale tab / persisted selection) opens read-only until
+  // restored; the backend rejects writes to it anyway. Any deleted row stays
+  // read-only, including a purged tombstone (`is_deleted`, no `trashed_at`),
+  // which cannot be restored.
+  const isReadOnlyDeleted = entry?.is_deleted === true || trashedLocally
+  const editable = writes && !isReadOnlyDeleted
+
+  // Dictation ends with its reason in the layout phase: the footer's control can
+  // unmount in the same commit, and its own cleanup (passive) only says "left".
+  useLayoutEffect(() => {
+    if (!editable) finishActiveDictation('read_only')
+  }, [editable])
+
+  // In the cleanup, so that it also runs when the lock closes the entry or the
+  // panel. The stores tell a real change from an ordinary unmount.
+  useLayoutEffect(
+    () => () => {
+      const secondLockEngaged =
+        lockedView === 'revealed' && useSecondLockStore.getState().lockedView() !== 'revealed'
+      const vaultChanged = useInvisibleLockStore.getState().activeVaultId !== activeVaultId
+      if (secondLockEngaged || vaultChanged) finishActiveDictation('privacy')
+    },
+    [lockedView, activeVaultId],
+  )
+
+  // Keep this before the entry-load effect and with the same dependencies: that
+  // effect's cleanup then stores the last phrase, while the refs still hold the
+  // old doc and entry id.
+  useEffect(
+    () => () => {
+      finishActiveDictation('left')
+    },
+    [entryId, activeVaultId, updateActiveTab],
+  )
 
   // Load entry and Yjs doc when entryId changes
   useEffect(() => {
@@ -952,6 +988,19 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
     }, delay)
   }, [triggerAutoSave, versions])
 
+  // A dictation keeps the callback it started with, so this one is stable and
+  // reads the latest handler. Never for a doc that is not the open entry's.
+  const handleEditorUpdateRef = useRef(handleEditorUpdate)
+  useEffect(() => {
+    handleEditorUpdateRef.current = handleEditorUpdate
+  }, [handleEditorUpdate])
+  const handleDictationPhrase = useCallback(() => {
+    const owner = docOwnerRef.current
+    if (owner && owner.doc === docRef.current && owner.entryId === entryIdRef.current) {
+      handleEditorUpdateRef.current()
+    }
+  }, [])
+
   // Web only: another tab saved this entry's draft (the read session's reload emits
   // `memlore:entries-changed` with `{ entryId }`, review C2). Its Yjs state is merged into the open
   // doc (CRDT), never swapped in. With local unsaved edits the merged doc is re-saved through the
@@ -1112,6 +1161,7 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
   useEffect(
     () =>
       registerEditorFlush(async () => {
+        finishActiveDictation('closing')
         const owedDoc = () => {
           const owner = docOwnerRef.current
           return hasUnpersistedEditsRef.current &&
@@ -1629,14 +1679,8 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
     )
   }
 
-  // A trashed entry (stale tab / persisted selection) opens read-only until
-  // restored; the backend rejects writes to it anyway. Any deleted row stays
-  // read-only, including a purged tombstone (`is_deleted`, no `trashed_at`),
-  // which cannot be restored.
-  const isReadOnlyDeleted = entry.is_deleted || trashedLocally
   const showTrashBanner = isEntryInTrash(entry) || (trashedLocally && !entry.is_deleted)
   const showDeletedNotice = entry.is_deleted && (!trash || !isEntryInTrash(entry))
-  const editable = writes && !isReadOnlyDeleted
 
   // Layout: EditorHeader (metadata pills) stays fixed; titleSlot pins the
   // entry title above the scrollable ProseMirror canvas (640px column).
@@ -1677,6 +1721,7 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
         mathExtensions={mathExtensions}
         editable={editable}
         onUpdate={handleEditorUpdate}
+        onDictationPhrase={handleDictationPhrase}
         onApplyTemplate={handleApplyTemplate}
         initialTemplate={pendingTemplate}
         initialChatDraftHtml={pendingChatDraftHtml}

@@ -45,6 +45,7 @@ import Placeholder from '@tiptap/extension-placeholder'
 import { buildSharedExtensions } from './sharedExtensions'
 import * as Y from 'yjs'
 import { EditorHeader } from './EditorHeader'
+import { DictationBar } from './DictationControl'
 import { EditorFooter } from './EditorFooter'
 import { EntryLocationRow } from './EntryLocationRow'
 import { EditorBubbleMenu } from './BubbleMenu'
@@ -205,6 +206,8 @@ interface EditorProps {
   onGeneratedImage?: (result: GenerateImageResult) => void
   /** Pre-loaded math extensions — must be ready before Yjs binds when math is on. */
   mathExtensions?: Extension[]
+  /** Dictation put its last phrase in the entry without an `onUpdate`: save it. */
+  onDictationPhrase?: () => void
 }
 
 export function Editor({
@@ -236,6 +239,7 @@ export function Editor({
   proseVoiceDisabledReason,
   onGeneratedImage,
   mathExtensions = [],
+  onDictationPhrase,
 }: EditorProps) {
   const { t } = useTranslation('editor')
   const mathEnabled = useEditorMathEnabled()
@@ -1278,6 +1282,7 @@ export function Editor({
             onClose={() => setMathEdit(null)}
           />
         )}
+        {editable && editor && entry && <DictationBar editor={editor} />}
         {editable && editor && entry && (
           <EditorFooter
             entry={entry}
@@ -1286,6 +1291,7 @@ export function Editor({
             mathEnabled={mathEnabled && mathExtensions.length > 0}
             onInsertInlineMath={() => setMathEdit({ mode: 'insert-inline', latex: '' })}
             onInsertBlockMath={() => setMathEdit({ mode: 'insert-block', latex: '' })}
+            onDictationPhrase={onDictationPhrase}
             onToggleFavorite={onToggleFavorite ?? (() => {})}
             highlightsEnabled={highlightsEnabled}
             goDeeperEnabled={goDeeperEnabled}

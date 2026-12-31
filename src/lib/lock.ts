@@ -1,3 +1,5 @@
+import { isDictationActive } from './dictation'
+import { finishDictationAndSave } from './editorFlush'
 import * as tauri from './tauri'
 import { useChatComposerAttachmentsStore } from '../stores/chatComposerAttachmentsStore'
 import { useChatComposerDraftStore } from '../stores/chatComposerDraftStore'
@@ -22,7 +24,8 @@ export function lockBlockedReason(): LockBlockedReason | null {
   if (!canLockNow) return 'no-password'
   const { tabs, activeTabId } = useTabStore.getState()
   const activeTab = tabs.find((t) => t.id === activeTabId)
-  if (activeTab?.dirty === true) return 'saving'
+  // Each dictated phrase makes the tab dirty. `lockApp` ends the dictation and stores it.
+  if (activeTab?.dirty === true && !isDictationActive()) return 'saving'
   return null
 }
 
@@ -31,6 +34,8 @@ export function canLock(): boolean {
 }
 
 export async function lockApp(): Promise<void> {
+  // Nothing can be stored once the key is gone.
+  await finishDictationAndSave('app_lock')
   try {
     await tauri.lockEncryption()
   } catch (error) {

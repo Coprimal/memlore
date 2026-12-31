@@ -6,7 +6,8 @@
 //!
 //! The app never persists the mnemonic beyond two short-lived windows —
 //! `pending_first_time_setup.mnemonic` during onboarding and
-//! `ROTATION_NEW_RECOVERY_MNEMONIC_STASH` during a rotation (both cleared on
+//! `ROTATION_NEW_RECOVERY_MNEMONIC_STASH` during a rotation, and for a phrase
+//! reset until the user confirms the new words (both cleared on
 //! confirmation; see the `pending_first_time_setup` table in `db/schema.rs`). `render_recovery_sheet` therefore
 //! takes the mnemonic as a plain argument — the caller (the reveal screen,
 //! which already holds it in memory for that one screen) supplies it. There

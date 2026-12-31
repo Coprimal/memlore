@@ -675,6 +675,22 @@ do_test() {
     export DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/memlore-test-bus
     filter="$1"
     set -- test --locked --workspace --manifest-path src-tauri/Cargo.toml
+    # Build first, and once more when that fails: with 8 GB and one compiler
+    # per core the kernel sometimes kills rustc on the big test crates
+    # (signal 9). What was built stays, so the second build needs less memory.
+    # The failed build is shown indented, or its "warning: build failed" line
+    # would fail the zero-warnings rule below; a build that works is shown as
+    # it is, warnings included.
+    err="$(mktemp)"
+    if cargo "$@" --no-run 2>"$err"; then
+      cat "$err" >&2
+      rm -f "$err"
+    else
+      echo "==> the test build failed; its output, then one more build:"
+      sed "s/^/  | /" "$err"
+      rm -f "$err"
+      cargo "$@" --no-run || exit 101
+    fi
     [ -z "$filter" ] || set -- "$@" "$filter"
     cargo "$@"
   ' "$filter" || rc=$?
