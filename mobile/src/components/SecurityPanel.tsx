@@ -6,6 +6,8 @@ import type { AutoLockSeconds, BiometricKind } from '@/modules/memlore-core';
 import { ActionButton } from '@/src/components/ActionButton';
 import { ErrorText, errorMessage } from '@/src/components/ErrorText';
 import { PasswordSheet } from '@/src/components/PasswordSheet';
+import { ResetPhraseSheet } from '@/src/components/ResetPhraseSheet';
+import { RotateKeysSheet } from '@/src/components/RotateKeysSheet';
 import { Card } from '@/src/components/ui/Card';
 import { CardSection } from '@/src/components/ui/CardSection';
 import { ClaySwitch } from '@/src/components/ui/ClaySwitch';
@@ -14,7 +16,10 @@ import { ListRow } from '@/src/components/ui/ListRow';
 import { PillGroup } from '@/src/components/ui/PillGroup';
 import { SectionHeader } from '@/src/components/ui/SectionHeader';
 import { Spinner } from '@/src/components/ui/Spinner';
+import { useAccount } from '@/src/hooks/useAccount';
+import { useCloudConnected } from '@/src/hooks/useCloudConnected';
 import { useDelayed } from '@/src/hooks/useDelayed';
+import { useRotationResume } from '@/src/hooks/useRotationResume';
 import { useSync } from '@/src/hooks/useSync';
 import type { useVault } from '@/src/hooks/useVault';
 import { type AuthKey, t } from '@/src/i18n';
@@ -40,11 +45,22 @@ export function biometricName(kind: BiometricKind): string {
 }
 
 /**
- * Face ID/Touch ID, the auto-lock interval and the password change. Rendered in the Settings tab,
- * behind the unlocked guard, so a lock unmounts it.
+ * Face ID/Touch ID, the auto-lock interval, the password change and, with a cloud connected, new
+ * keys and a new recovery phrase. Rendered in the Settings tab, behind the unlocked guard, so a
+ * lock unmounts it.
  */
 export function SecurityPanel({ vault }: { vault: Vault }) {
+  const account = useAccount();
+  const rotationResume = useRotationResume();
+  const connected = useCloudConnected();
   const [changing, setChanging] = useState(false);
+  const [keySheet, setKeySheet] = useState<'rotate' | 'reset' | null>(null);
+
+  /** An unfinished key change comes first: its sheet opens instead. */
+  function openKeySheet(sheet: 'rotate' | 'reset') {
+    if (account.pendingRotation !== null) rotationResume.show();
+    else setKeySheet(sheet);
+  }
 
   /** Undefined closes the sheet; a string stays in it as the error. */
   async function changePassword(next: string, current: string): Promise<string | undefined> {
@@ -97,6 +113,32 @@ export function SecurityPanel({ vault }: { vault: Vault }) {
             hint={t('settings:security.password.hint')}
             onPress={() => setChanging(true)}
           />
+          <ListRow
+            testID="rotate-keys"
+            symbol="key"
+            // The hue of this card's other rows.
+            hue="violet"
+            label={t('settings:security.rotate.modal_title')}
+            hint={t('mobile.account.rotate_row_hint')}
+            disabled={connected !== true}
+            onPress={() => openKeySheet('rotate')}
+          />
+          <ListRow
+            testID="reset-phrase"
+            symbol="list.number"
+            hue="violet"
+            label={t('settings:security.reset.confirm')}
+            hint={t('mobile.account.reset_row_hint')}
+            disabled={connected !== true}
+            onPress={() => openKeySheet('reset')}
+          />
+          {connected === false ? (
+            <CardSection
+              testID="account-needs-sync"
+              afterRow
+              body={t('mobile.account.needs_sync')}
+            />
+          ) : null}
         </Card>
         {/* While the sheet is open, it shows the error. */}
         <ErrorText message={changing ? null : errorMessage(vault.error)} />
@@ -118,6 +160,8 @@ export function SecurityPanel({ vault }: { vault: Vault }) {
         // Once the sheet has gone: an alert raised over it would leave with it.
         onDismissed={() => offerBiometricAgain(vault)}
       />
+      <RotateKeysSheet visible={keySheet === 'rotate'} onClose={() => setKeySheet(null)} />
+      <ResetPhraseSheet visible={keySheet === 'reset'} onClose={() => setKeySheet(null)} />
     </View>
   );
 }

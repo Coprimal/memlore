@@ -8,13 +8,12 @@ import { ActionButton } from '@/src/components/ActionButton';
 import { errorMessage } from '@/src/components/ErrorText';
 import { FormError, FormScreen } from '@/src/components/FormScreen';
 import { PasswordInput } from '@/src/components/PasswordInput';
+import { PhraseCard } from '@/src/components/PhraseCard';
 import { RecoverSheet } from '@/src/components/RecoverSheet';
 import { biometricName } from '@/src/components/SecurityPanel';
 import { BrandHeader } from '@/src/components/ui/BrandHeader';
-import { Card } from '@/src/components/ui/Card';
 import { FormCard } from '@/src/components/ui/FormCard';
 import { NoticeBox } from '@/src/components/ui/NoticeBox';
-import { useScreenPrivacy } from '@/src/hooks/useScreenPrivacy';
 import { useTheme } from '@/src/hooks/useTheme';
 import { useVault, type Vault } from '@/src/hooks/useVault';
 import { t } from '@/src/i18n';
@@ -184,27 +183,13 @@ function CreateVault({ vault }: { vault: Vault }) {
 }
 
 function RecoveryPhrase({ vault }: { vault: Vault }) {
-  // Hidden while the app is inactive or the screen is recorded, mirrored or
-  // AirPlayed (decision 6). Never selectable, so it cannot be copied.
-  const { visible } = useScreenPrivacy();
-  const phrase = vault.recoveryPhrase ?? '';
-
   return (
     <>
       <Text accessibilityRole="header" style={styles.title}>
         {t('recovery.intro_title')}
       </Text>
       <Text style={styles.body}>{t('recovery.intro_body')}</Text>
-      <Card style={styles.phraseCard}>
-        <Text
-          testID="recovery-phrase"
-          accessibilityLabel={t('recovery.words_aria')}
-          style={styles.phrase}
-        >
-          {/* One dot per letter keeps the box the same size, so nothing jumps. */}
-          {visible ? phrase : phrase.replace(/\S/g, '•')}
-        </Text>
-      </Card>
+      <PhraseCard testID="recovery-phrase" phrase={vault.recoveryPhrase ?? ''} />
       <ActionButton
         testID="phrase-saved-button"
         size="lg"
@@ -292,16 +277,6 @@ const styles = StyleSheet.create((theme) => ({
   body: {
     ...theme.type.label,
     color: theme.colors.fgSecondary,
-  },
-  phraseCard: {
-    paddingTop: theme.space(4) + theme.textDrop.md * 2,
-    paddingBottom: theme.space(4),
-    paddingHorizontal: theme.layout.card,
-  },
-  phrase: {
-    ...theme.type.body,
-    lineHeight: theme.space(8),
-    color: theme.colors.fg,
   },
   error: {
     ...theme.type.label,

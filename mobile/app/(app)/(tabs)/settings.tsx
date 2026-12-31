@@ -12,11 +12,12 @@ import { Card } from '@/src/components/ui/Card';
 import { ListRow } from '@/src/components/ui/ListRow';
 import { ScreenHeader } from '@/src/components/ui/ScreenHeader';
 import { SectionHeader } from '@/src/components/ui/SectionHeader';
+import { useCloudConnected } from '@/src/hooks/useCloudConnected';
 import { useVault } from '@/src/hooks/useVault';
 import { t } from '@/src/i18n';
 
 /**
- * Appearance, Security (Face ID, auto-lock), Sync (Google Drive or iCloud Drive), Second lock, Invisible lock,
+ * Appearance, Security (Face ID, auto-lock), the devices, Sync (Google Drive or iCloud Drive), Second lock, Invisible lock,
  * the library (Tags, Templates, Recently deleted), About, the manual Lock and, last, deleting the vault.
  */
 export default function SettingsScreen() {
@@ -31,6 +32,7 @@ export default function SettingsScreen() {
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <AppearancePanel />
         <SecurityPanel vault={vault} />
+        <DevicesRow />
         <SyncPanel />
         <SecondLockPanel />
         <InvisibleVaultPanel />
@@ -90,6 +92,28 @@ export default function SettingsScreen() {
   );
 }
 
+/** Opens the devices, which only a connected vault has. */
+function DevicesRow() {
+  const router = useRouter();
+  // Null until read.
+  const connected = useCloudConnected();
+
+  return (
+    <Card style={styles.devices}>
+      <ListRow
+        testID="devices-row"
+        symbol="laptopcomputer.and.iphone"
+        label={t('settings:security.devices.title')}
+        hint={
+          connected === false ? t('mobile.account.needs_sync') : t('mobile.account.devices_row_hint')
+        }
+        disabled={connected !== true}
+        onPress={() => router.push('/devices')}
+      />
+    </Card>
+  );
+}
+
 const styles = StyleSheet.create((theme, rt) => ({
   screen: {
     flex: 1,
@@ -98,6 +122,10 @@ const styles = StyleSheet.create((theme, rt) => ({
   content: {
     paddingBottom: theme.tabBarRoom(rt.insets.bottom),
     paddingHorizontal: theme.layout.gutter,
+  },
+  // Close under the Security card, whose section it belongs to.
+  devices: {
+    marginTop: theme.layout.gap,
   },
   about: {
     marginTop: theme.space(7),
