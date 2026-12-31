@@ -2929,7 +2929,39 @@ div.assetGrid {{ }}
         );
     }
 
-    #[cfg(unix)]
+    /// A link to a folder: a symlink, or on Windows a directory junction, which
+    /// needs no privilege.
+    fn link_dir(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .status()
+            .unwrap()
+            .success());
+    }
+
+    /// Security: on Windows, opening such a name talks to a device.
+    #[cfg(windows)]
+    #[test]
+    fn scan_refuses_windows_device_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = "../Resources/NUL.jpg";
+        write_single_entry(tmp.path(), "2024-04-09_device.html", "Device", &[src]);
+
+        let scan = scan_apple_journal_folder(tmp.path()).expect("scan continues");
+
+        let item = entry(&scan, "2024-04-09_device.html");
+        assert!(item.media_refs.iter().all(|r| r.src != src));
+        assert_eq!(
+            error_kinds(&scan),
+            [AppleJournalErrorKind::ReservedDeviceName]
+        );
+    }
+
     #[test]
     fn scan_rejects_directory_symlink_outside_root() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2953,7 +2985,7 @@ div.assetGrid {{ }}
             ),
         )
         .unwrap();
-        std::os::unix::fs::symlink(&outside, export.join("Resources")).unwrap();
+        link_dir(&outside, &export.join("Resources"));
 
         let scan = scan_apple_journal_folder(&export).expect("scan continues");
         assert!(
