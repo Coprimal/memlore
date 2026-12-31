@@ -220,6 +220,8 @@ export function MediaNodeView({
           onMouseLeave={() => setHovered(false)}
         >
           <MediaAttachment
+            // ProseMirror reuses this view for the next clip when one is deleted.
+            key={mediaId}
             mediaId={mediaId}
             alt={alt}
             skeletonIcon
