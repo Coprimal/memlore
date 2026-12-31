@@ -1586,6 +1586,114 @@ fn validate_export_dest_path(dest_path: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// For the commands that write what the page gives them to a path it names:
+/// they must not create a program, a script or another app's settings. Network
+/// shares pass, as before (docs/LATER.md, "Export to a path the page names"),
+/// except the private folders a share can lead back to.
+#[cfg(windows)]
+pub(super) fn check_windows_page_export(dest: &str, extensions: &[&str]) -> Result<(), String> {
+    check_windows_page_file_name(dest, extensions)?;
+    let check = |path: &str, folders: &WindowsUserFolders| {
+        if is_windows_share_path(path) {
+            check_windows_share(path, folders)
+        } else {
+            check_windows_folder(path, folders)
+        }
+    };
+    check(dest, &windows_user_folders(|p| Some(p.to_owned()))?)?;
+
+    let path = Path::new(dest);
+    // A link would lead the write somewhere the checks do not see.
+    if std::fs::symlink_metadata(path).is_ok_and(|meta| !meta.is_file()) {
+        return Err(format!(
+            "INVALID_DEST_PATH: destination exists but is not a regular file: {dest}"
+        ));
+    }
+    // Junctions and short names, as in `validate_export_dest_path`.
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(format!(
+            "INVALID_DEST_PATH: destination has no folder: {dest}"
+        ));
+    };
+    match std::fs::canonicalize(parent) {
+        Ok(real) => {
+            let real = real.join(name).to_string_lossy().into_owned();
+            let real = match real.strip_prefix(r"\\?\UNC\") {
+                Some(share) => format!(r"\\{share}"),
+                None => real.trim_start_matches(r"\\?\").to_owned(),
+            };
+            check(
+                &real,
+                &windows_user_folders(|p| std::fs::canonicalize(p).ok())?,
+            )
+        }
+        // Not every file server or RAM disk can name the real folder. One that
+        // is not there would be created, past the checks.
+        Err(_) if parent.is_dir() => Ok(()),
+        Err(e) => Err(format!(
+            "INVALID_DEST_PATH: cannot resolve the destination's folder: {e}"
+        )),
+    }
+}
+
+/// [`check_windows_folder`] for a file on a share. `\\localhost\Users\…` and
+/// `\\localhost\C$\…` are this computer's own folders; on another share a folder
+/// may be called `Windows`.
+#[cfg(any(windows, test))]
+fn check_windows_share(path: &str, folders: &WindowsUserFolders) -> Result<(), String> {
+    let refuse = |why: &str| Err(format!("INVALID_DEST_PATH: destination {why}: {path}"));
+    let clean = path.replace('/', "\\");
+    if clean.contains(':') {
+        return refuse("has a character Windows does not allow in file names");
+    }
+    if clean
+        .split('\\')
+        .any(|part| !matches!(part, "" | ".") && part.trim_end_matches(['.', ' ']).is_empty())
+    {
+        return refuse("must not contain `..`");
+    }
+    let names = windows_names(path);
+    let Some((share, inside)) = names.split_first() else {
+        return refuse("names no folder");
+    };
+    // The administrative shares: `C$` is a whole drive, `ADMIN$` is `Windows`.
+    if share == "admin$" {
+        return refuse("is inside a protected system path");
+    }
+    if share.len() == 2 && share.ends_with('$') {
+        check_windows_folder(&format!(r"C:\{}", inside.join("\\")), folders)?;
+    }
+    // Where in the user's folders the share starts is not known.
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    if (0..names.len()).any(|start| is_private_windows_path(&names[start..], folders)) {
+        return refuse("is inside a protected home directory path");
+    }
+    Ok(())
+}
+
+/// `\\server\share\…`, not the device and verbatim forms `\\.\` and `\\?\`.
+#[cfg(any(windows, test))]
+fn is_windows_share_path(path: &str) -> bool {
+    path.replace('/', "\\")
+        .strip_prefix(r"\\")
+        .is_some_and(|rest| !rest.starts_with(['?', '.', '\\']))
+}
+
+#[cfg(any(windows, test))]
+fn check_windows_page_file_name(dest: &str, extensions: &[&str]) -> Result<(), String> {
+    let names = windows_names(dest);
+    let name = names.last().map_or("", String::as_str);
+    let extension = name.rsplit_once('.').map_or("", |(_, ext)| ext);
+    // `a.cmd:b.txt` writes to a data stream of `a.cmd`.
+    if name.contains(':') || !extensions.contains(&extension) {
+        return Err(format!(
+            "INVALID_DEST_PATH: destination must end in {}: {dest}",
+            extensions.join(", ")
+        ));
+    }
+    Ok(())
+}
+
 /// The user folders [`check_windows_folder`] protects, as cleaned-up names.
 #[cfg(any(windows, test))]
 struct WindowsUserFolders {
@@ -1702,6 +1810,16 @@ fn check_windows_folder(dest_path: &str, folders: &WindowsUserFolders) -> Result
     ) {
         return refuse("is inside a protected system path");
     }
+    if is_private_windows_path(&names, folders) {
+        return refuse("is inside a protected home directory path");
+    }
+    Ok(())
+}
+
+/// Startup folders, and the credentials and settings of a user's profile.
+/// `names` are lower case, without trailing dots and spaces.
+#[cfg(any(windows, test))]
+fn is_private_windows_path(names: &[&str], folders: &WindowsUserFolders) -> bool {
     let denied: [&[&str]; 5] = [
         &["start menu", "programs", "startup"],
         &["appdata", "roaming", "microsoft", "credentials"],
@@ -1713,30 +1831,26 @@ fn check_windows_folder(dest_path: &str, folders: &WindowsUserFolders) -> Result
         .iter()
         .any(|dirs| names.windows(dirs.len()).any(|w| w == *dirs))
     {
-        return refuse("is inside a protected home directory path");
+        return true;
     }
 
     // Where Memlore and other apps keep programs, credentials and settings, and
     // where `resolve_binary` looks for the CLIs: AppData, Scoop and the dot
     // folders (`.local`, `.bun`, `.claude`, …) of a profile.
     let below = |root: &[String]| {
-        (names.len() >= root.len() && root.iter().zip(&names).all(|(r, n)| r == n))
+        (names.len() >= root.len() && root.iter().zip(names).all(|(r, n)| r == n))
             .then(|| &names[root.len()..])
     };
     let in_profile = below(&folders.profile)
         // Any other user's profile, also through the `Users` share.
         .or_else(|| (names.first() == Some(&"users")).then(|| names.get(2..).unwrap_or(&[])));
-    let private = in_profile
+    in_profile
         .and_then(|rest| rest.first())
         .is_some_and(|name| name.starts_with('.') || matches!(*name, "appdata" | "scoop"))
         || folders.app_data.iter().any(|root| below(root).is_some())
         || names
             .windows(2)
-            .any(|w| w[0] == "appdata" && matches!(w[1], "local" | "locallow" | "roaming"));
-    if private {
-        return refuse("is inside a protected home directory path");
-    }
-    Ok(())
+            .any(|w| w[0] == "appdata" && matches!(w[1], "local" | "locallow" | "roaming"))
 }
 
 /// [`check_windows_folder`] for `std::fs::canonicalize`'s output, a verbatim
@@ -4316,6 +4430,97 @@ mod tests {
             ("report.exe", "exe"),
         ] {
             let err = saved_as(dest, stored).expect_err(dest);
+            assert!(err.starts_with("INVALID_DEST_PATH:"), "{dest}: {err}");
+        }
+    }
+
+    /// Security: the page supplies both the bytes and the path, so on Windows
+    /// the name must not make them a program or a script.
+    #[test]
+    fn windows_page_export_writes_no_programs() {
+        let check = |dest: &str| check_windows_page_file_name(dest, &["txt", "json"]);
+        for ok in [
+            r"C:\Users\x\Documents\report.txt",
+            "c:/Users/x/stats.v2.JSON",
+            r"\\server\share\report.txt",
+            r"C:\Users\x\report.txt. ",
+        ] {
+            assert_eq!(check(ok), Ok(()), "{ok}");
+        }
+        for refused in [
+            r"C:\Users\x\go\bin\codex.cmd",
+            r"C:\Users\x\go\bin\codex.txt.exe",
+            r"C:\Users\x\go\bin\codex.exe. .",
+            r"C:\Users\x\codex.cmd:a.txt",
+            r"C:\Users\x\codex",
+            r"C:\Users\x\txt",
+            r"\\server\share\codex.js",
+            "",
+        ] {
+            let err = check(refused).expect_err(refused);
+            assert!(err.starts_with("INVALID_DEST_PATH:"), "{refused}: {err}");
+        }
+        for (path, share) in [
+            (r"\\server\share\a.txt", true),
+            ("//server/share/a.txt", true),
+            (r"\\?\C:\a.txt", false),
+            (r"\\?\UNC\server\share\a.txt", false),
+            (r"\\.\C:\a.txt", false),
+            (r"C:\a.txt", false),
+        ] {
+            assert_eq!(is_windows_share_path(path), share, "{path}");
+        }
+
+        let folders = windows_folders();
+        for ok in [
+            r"\\nas\backup\a.json",
+            r"\\nas\Windows\a.json",
+            r"\\nas\backup\ProgramData\a.json",
+            "//nas/home/x/a.json",
+            r"\\nas\data$\Windows\a.json",
+        ] {
+            assert_eq!(check_windows_share(ok, &folders), Ok(()), "{ok}");
+        }
+        for refused in [
+            r"\\localhost\Users\x\.claude.json",
+            r"\\localhost\C$\Users\x\.claude.json",
+            r"\\localhost\Users\x\.claude\settings.json",
+            r"\\127.0.0.1\c$\Windows\a.json",
+            r"\\localhost\ADMIN$\a.json",
+            r"\\corp\backup\Users\x\.claude.json",
+            "//localhost/Users/x/AppData/Roaming/Claude/a.json",
+            r"\\localhost\Users\x\Documents\..\.claude.json",
+            r"\\localhost\share\a.txt:b.json",
+        ] {
+            let err = check_windows_share(refused, &folders).expect_err(refused);
+            assert!(err.starts_with("INVALID_DEST_PATH:"), "{refused}: {err}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_page_export_resolves_links_and_shares() {
+        let dir = home_tempdir();
+        let plain = dir.path().join("a.json");
+        let plain = plain.to_str().unwrap();
+        check_windows_page_export(plain, &["json"]).unwrap();
+        let link = dir.path().join("link");
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(std::env::var_os("LOCALAPPDATA").unwrap())
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let profile = std::env::var("USERPROFILE").unwrap();
+        for dest in [
+            link.join("a.json").to_string_lossy().into_owned(),
+            link.to_string_lossy().into_owned() + ".json\\..\\a.json",
+            format!(r"{profile}\.claude.json"),
+            format!(r"\\localhost\C$\{}\.claude.json", &profile[3..]),
+            r"\\localhost\memlore-no-such-share\new\a.json".to_string(),
+        ] {
+            let err = check_windows_page_export(&dest, &["json"]).expect_err(&dest);
             assert!(err.starts_with("INVALID_DEST_PATH:"), "{dest}: {err}");
         }
     }
