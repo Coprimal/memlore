@@ -10,19 +10,9 @@ import React, {
 import { createPortal } from 'react-dom'
 import { cn } from '../../lib/cn'
 import { playExitGhost } from '../../lib/exitGhost'
-import { holdEditorsBehind, isTabKey } from '../../lib/modalKeys'
+import { focusableIn } from '../../lib/overlayFocus'
+import { useOverlayFocus } from '../../hooks/useOverlayFocus'
 import { useOverlayHostBox, type OverlayHostBox } from '../../lib/overlayHost'
-
-// ─── Focusable element selector ───────────────────────────────────────────────
-
-const FOCUSABLE_SELECTOR = [
-  'a[href]',
-  'button:not([disabled])',
-  'input:not([disabled])',
-  'select:not([disabled])',
-  'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ')
 
 // ─── Modal context — auto-wires aria-labelledby ───────────────────────────────
 
@@ -182,62 +172,9 @@ function ModalRoot({
   // Explicit labelledBy prop wins; fall back to auto-wired context id
   const ariaLabelledBy = labelledBy ?? headerId
 
-  // Focus trap — filters to only visible, non-hidden elements
   const handleKeyDown = useCallback(
     (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (!disableEsc) {
-          onClose()
-        }
-        return
-      }
-
-      if (isTabKey(e)) {
-        const dialog = dialogRef.current
-        if (!dialog) return
-
-        const focusableElements = Array.from(
-          dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-        ).filter(
-          (el) =>
-            !el.closest('[aria-hidden="true"]') &&
-            // Exclude display:none / visibility:hidden elements
-            getComputedStyle(el).display !== 'none' &&
-            getComputedStyle(el).visibility !== 'hidden',
-        )
-
-        if (focusableElements.length === 0) return
-
-        const first = focusableElements[0]
-        const last = focusableElements[focusableElements.length - 1]
-
-        // After a click on a button WebKit focuses nothing, and Tab goes on from
-        // there: bring the focus back only if that lands on the page behind.
-        if (document.activeElement === document.body) {
-          const target = e.shiftKey ? last : first
-          setTimeout(() => {
-            const scrims = document.querySelectorAll('[data-modal-scrim]')
-            const isTopmost = scrims[scrims.length - 1] === scrimRef.current
-            const page = document.getElementById('root')
-            if (isTopmost && page?.contains(document.activeElement)) {
-              target.focus({ preventScroll: true })
-            }
-          })
-          return
-        }
-
-        if (e.shiftKey) {
-          if (document.activeElement === first) {
-            e.preventDefault()
-            last.focus({ preventScroll: true })
-          }
-        } else {
-          if (document.activeElement === last) {
-            e.preventDefault()
-            first.focus({ preventScroll: true })
-          }
-        }
-      }
+      if (e.key === 'Escape' && !disableEsc) onClose()
     },
     [disableEsc, onClose],
   )
@@ -249,39 +186,7 @@ function ModalRoot({
     }
   }, [handleKeyDown])
 
-  // Set initial focus + restore focus to previously-focused element on unmount
-  useEffect(() => {
-    // Snapshot before focus shift so we restore to the pre-modal active element
-    const previouslyFocused = document.activeElement as HTMLElement | null
-
-    const dialog = dialogRef.current
-    let releaseEditors: ReturnType<typeof holdEditorsBehind> | undefined
-    if (dialog) {
-      const firstFocusable = Array.from(
-        dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-      ).find(
-        (el) =>
-          !el.closest('[aria-hidden="true"]') &&
-          getComputedStyle(el).display !== 'none' &&
-          getComputedStyle(el).visibility !== 'hidden',
-      )
-      // `preventScroll`: WKWebView's focus algorithm walks the ancestor
-      // scroll chain even into the portaled fixed dialog, which can shift
-      // <html>'s scrollTop and clip the TitleBar. See globals.css.
-      firstFocusable?.focus({ preventScroll: true })
-      // After the focus moved, or WebKit drops the caret that typing returns to.
-      releaseEditors = holdEditorsBehind(dialog)
-    }
-
-    return () => {
-      // Restore focus to the element that was active before modal opened.
-      // `preventScroll` is critical here — without it, restoring focus to
-      // an element that's now outside the viewport (e.g. after the user
-      // scrolled an inner panel while the modal was open) triggers a
-      // viewport shift on close.
-      releaseEditors?.(previouslyFocused)
-    }
-  }, [])
+  useOverlayFocus(dialogRef, { initialFocus: (dialog) => focusableIn(dialog)[0] })
 
   const handleScrimClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
