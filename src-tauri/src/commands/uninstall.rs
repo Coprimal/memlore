@@ -596,6 +596,16 @@ pub(crate) fn write_store_marker(app_data: &Path, family: &str) -> std::io::Resu
     std::fs::write(app_data.join(STORE_MARKER), family)
 }
 
+/// For a packaged build that cannot read its family name: a marker without one
+/// keeps the data too. An older marker stays as it is.
+#[cfg(any(windows, test))]
+pub(crate) fn write_unnamed_store_marker(app_data: &Path) -> std::io::Result<()> {
+    match std::fs::File::create_new(app_data.join(STORE_MARKER)) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// Does an installed Microsoft Store build share the vault in `app_data`?
 ///
 /// Fails closed: with a marker present, only a confirmed "not installed" answer
@@ -1912,6 +1922,13 @@ mod tests {
         // As the Store build writes it: understood, so a stale one lets go.
         write_store_marker(tmp.path(), FAMILY).unwrap();
         assert!(!store_build_uses_vault(tmp.path(), absent));
+        // A Store build that cannot read its name: keeps an older marker, and
+        // without one leaves a marker that keeps the data.
+        write_unnamed_store_marker(tmp.path()).unwrap();
+        assert!(!store_build_uses_vault(tmp.path(), absent));
+        std::fs::remove_file(&marker).unwrap();
+        write_unnamed_store_marker(tmp.path()).unwrap();
+        assert!(store_build_uses_vault(tmp.path(), absent));
 
         for malformed in ["", "Memlore", "Memlore_short", "a b_8wekyb3d8bbwe", "\0"] {
             std::fs::write(&marker, malformed).unwrap();

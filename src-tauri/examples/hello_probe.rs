@@ -46,8 +46,8 @@ mod probe {
     pub fn main() {
         let mode = std::env::args().nth(1).unwrap_or_default();
         say(&format!(
-            "== hello_probe {mode} packaged={} family={}",
-            package::is_packaged(),
+            "== hello_probe {mode} package={:?} family={}",
+            package::context(),
             package::package_family_name().unwrap_or_else(|| "none".into())
         ));
         say(&format!("supported: {:?}", hello::is_supported()));
