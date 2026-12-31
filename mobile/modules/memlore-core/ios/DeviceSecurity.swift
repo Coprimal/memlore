@@ -44,6 +44,9 @@ final class DeviceSecurity {
     var acked = false
   }
 
+  /// The started instance, for `engineFoundLocked`.
+  private static weak var current: DeviceSecurity?
+
   private let sendEvent: (String, [String: Any?]) -> Void
   /// Queues the engine's `lock()`; `done` runs on the main thread after it.
   private let lockVault: (@escaping @MainActor () -> Void) -> Void
@@ -89,6 +92,7 @@ final class DeviceSecurity {
   }
 
   func start() {
+    Self.current = self
     observe(UIApplication.willResignActiveNotification) { $0.willResignActive() }
     observe(UIApplication.didEnterBackgroundNotification) { $0.didEnterBackground() }
     observe(UIApplication.willEnterForegroundNotification) { $0.willEnterForeground() }
@@ -97,6 +101,7 @@ final class DeviceSecurity {
   }
 
   func stop() {
+    if Self.current === self { Self.current = nil }
     observers.forEach(NotificationCenter.default.removeObserver)
     observers = []
     // A reload during the wait: lock now if it was due (fail closed).
@@ -104,6 +109,28 @@ final class DeviceSecurity {
     shieldTimeout?.cancel()
     shieldTimeout = nil
     hideShield()
+  }
+
+  /// The engine answered `Locked` to a call that expected an open vault. When
+  /// the flag still says unlocked, the engine locked itself (an account call
+  /// that ended on the keys from before a rotation, perhaps after its caller
+  /// gave up) and JS does not know: the rest is an auto-lock. The shield goes
+  /// up, the engine's full `lock()` runs and JS gets `onAutoLock`, so nothing
+  /// of the journal stays on screen. Nothing when a lock already cleared the
+  /// flag: that lock told JS itself.
+  static func engineFoundLocked() {
+    guard vaultUnlocked else { return }
+    vaultUnlocked = false
+    current?.lockAfterEngine()
+  }
+
+  private func lockAfterEngine() {
+    autoLockPending = true
+    showShield()
+    lockVault {}
+    sendEvent("onAutoLock", [:])
+    // Inactive or in the background: `didBecomeActive` starts the timeout.
+    if UIApplication.shared.applicationState == .active { startShieldTimeout() }
   }
 
   /// JS has swapped to the lock screen after `onAutoLock`.
@@ -235,6 +262,11 @@ final class DeviceSecurity {
       hideShield()
       return
     }
+    startShieldTimeout()
+  }
+
+  /// The shield comes off after `shieldSafetyTimeout` when JS never answers.
+  private func startShieldTimeout() {
     let timeout = DispatchWorkItem { [weak self] in
       MainActor.assumeIsolated { self?.releasePrivacyShield() }
     }

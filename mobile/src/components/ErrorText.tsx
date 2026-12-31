@@ -6,8 +6,8 @@ import { t } from '@/src/i18n';
 export function errorMessage(error: VaultError | null): string | null {
   if (error === 'wrong_password') return t('lock.invalid_password');
   if (error === 'biometric_disabled') return t('mobile.biometric_disabled');
-  if (error === 'failed') return t('mobile.error');
-  return null;
+  // Every other key reads as the general failure until it has its own text.
+  return error === null ? null : t('mobile.error');
 }
 
 export function ErrorText({ message }: { message: string | null }) {

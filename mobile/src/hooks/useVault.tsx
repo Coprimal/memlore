@@ -23,9 +23,31 @@ export type VaultStatus =
 
 /**
  * What the screen shows under the form: a wrong password, Face ID/Touch ID
- * that cannot be used now, or anything else.
+ * that cannot be used now, one of the account errors, or anything else.
  */
-export type VaultError = 'wrong_password' | 'biometric_disabled' | 'failed';
+export type VaultError =
+  | 'wrong_password'
+  | 'biometric_disabled'
+  /** The recovery phrase is another vault's. */
+  | 'wrong_phrase'
+  /** This phone cannot check a recovery phrase now. */
+  | 'no_recovery_slot'
+  /** Not even the phrase opens this vault. */
+  | 'boot_file_unrepairable'
+  /** A sync or an account action is running and nothing changed: try again. */
+  | 'sync_busy'
+  /** An unfinished key rotation comes first. */
+  | 'rotation_pending'
+  /** A password that is too short, or words that are no recovery phrase. */
+  | 'invalid_input'
+  | 'failed';
+
+/**
+ * How a call ended, for a caller that awaits it (`error` of its last render is
+ * stale by then). A null `error` is a failure to show nothing for: the vault
+ * locked, a prompt was cancelled, or another call was still running.
+ */
+export type VaultResult = { ok: true } | { ok: false; error: VaultError | null };
 
 /** Face ID/Touch ID on this device and for this vault. */
 export interface VaultBiometric {
@@ -61,6 +83,10 @@ const KNOWN_CODES: Record<MemloreErrorCode, true> = {
   ERR_MEDIA_TOO_LARGE: true,
   ERR_MEDIA_UNAVAILABLE: true,
   ERR_MEDIA_NOT_PREVIEWABLE: true,
+  ERR_NO_RECOVERY_SLOT: true,
+  ERR_BOOT_FILE_UNREPAIRABLE: true,
+  ERR_SYNC_BUSY: true,
+  ERR_ROTATION_PENDING: true,
 };
 const ERROR_CODES = Object.keys(KNOWN_CODES) as MemloreErrorCode[];
 
@@ -84,6 +110,30 @@ const MANUAL_LOCK_FLUSH_MS = 2000;
 export function errorCode(e: unknown): MemloreErrorCode | null {
   if (typeof e !== 'object' || e === null || !('code' in e)) return null;
   return ERROR_CODES.find((code) => code === e.code) ?? null;
+}
+
+/** The error to show for a code; `ERR_LOCKED` and a cancel are the caller's. */
+export function vaultError(code: MemloreErrorCode | null): VaultError {
+  switch (code) {
+    case 'ERR_WRONG_PASSWORD':
+      return 'wrong_password';
+    case 'ERR_BIOMETRIC_DISABLED':
+      return 'biometric_disabled';
+    case 'ERR_WRONG_PHRASE':
+      return 'wrong_phrase';
+    case 'ERR_NO_RECOVERY_SLOT':
+      return 'no_recovery_slot';
+    case 'ERR_BOOT_FILE_UNREPAIRABLE':
+      return 'boot_file_unrepairable';
+    case 'ERR_SYNC_BUSY':
+      return 'sync_busy';
+    case 'ERR_ROTATION_PENDING':
+      return 'rotation_pending';
+    case 'ERR_FORMAT':
+      return 'invalid_input';
+    default:
+      return 'failed';
+  }
 }
 
 /**
@@ -118,6 +168,9 @@ function useVaultState() {
   // auto-lock on the phrase screen keeps it, and the next unlock shows it again.
   const [recoveryPhrase, setRecoveryPhrase] = useState<string | null>(null);
   const [biometric, setBiometric] = useState<VaultBiometric>(NO_BIOMETRIC);
+  // A password change or a recovery turned Face ID/Touch ID off: the app offers
+  // to turn it on again, until the user answered or the vault locks.
+  const [offerBiometric, setOfferBiometric] = useState(false);
   // Read from the vault after each unlock; null while locked.
   const [autoLockSeconds, setAutoLockValue] = useState<AutoLockSeconds | null>(null);
   const [appActive, setAppActive] = useState(AppState.currentState === 'active');
@@ -237,6 +290,7 @@ function useVaultState() {
     clearPendingRestore();
     setError(null);
     setAutoLockValue(null);
+    setOfferBiometric(false);
     setStatus('locked');
   }
 
@@ -283,17 +337,21 @@ function useVaultState() {
 
   /**
    * Face ID/Touch ID state. Never fails: a failed read keeps the last state
-   * (a stale button then gets ERR_BIOMETRIC_DISABLED and refreshes again).
+   * (a stale button then gets ERR_BIOMETRIC_DISABLED and refreshes again) and
+   * resolves null.
    */
-  async function refreshBiometric() {
+  async function refreshBiometric(): Promise<VaultBiometric | null> {
     try {
       const [device, enabled] = await Promise.all([
         MemloreCore.biometricStatus(),
         MemloreCore.isBiometricUnlockEnabled(),
       ]);
-      setBiometric({ available: device.available, kind: device.kind, enabled });
+      const next = { available: device.available, kind: device.kind, enabled };
+      setBiometric(next);
+      return next;
     } catch {
       // Keeps the last state; the password always works.
+      return null;
     }
   }
 
@@ -313,15 +371,27 @@ function useVaultState() {
    */
   async function run(
     action: () => Promise<void>,
-    setPending: (pending: boolean) => void = setBusy,
+    setPending?: (pending: boolean) => void,
   ): Promise<boolean> {
-    if (inFlight.current) return false;
+    // Its screens check their own input: a refusal of it is no message of theirs.
+    const toError = (code: MemloreErrorCode | null) =>
+      code === 'ERR_FORMAT' ? 'failed' : vaultError(code);
+    return (await runForResult(action, setPending, toError)).ok;
+  }
+
+  /** `run`, for a caller that needs to know what went wrong. */
+  async function runForResult(
+    action: () => Promise<void>,
+    setPending: (pending: boolean) => void = setBusy,
+    toError: (code: MemloreErrorCode | null) => VaultError = vaultError,
+  ): Promise<VaultResult> {
+    if (inFlight.current) return { ok: false, error: null };
     inFlight.current = true;
     setPending(true);
     setError(null);
     try {
       await action();
-      return true;
+      return { ok: true };
     } catch (e) {
       const code = errorCode(e);
       if (code === 'ERR_LOCKED') {
@@ -329,20 +399,17 @@ function useVaultState() {
         // No prompt: the auto-lock that did it arms its own, and an unlock
         // that hit this must not retry itself in a loop.
         showLocked();
-      } else if (code === 'ERR_BIOMETRIC_CANCELLED') {
-        // Not an error either: the prompt was dismissed; nothing changed.
-      } else if (code === 'ERR_BIOMETRIC_DISABLED') {
-        // The engine's message is English; the screen shows a translated one.
-        // The refresh hides the button once Face ID is off.
-        setError('biometric_disabled');
-        void refreshBiometric();
-      } else if (code === 'ERR_WRONG_PASSWORD') {
-        setError('wrong_password');
-        warning();
-      } else {
-        setError('failed');
+        return { ok: false, error: null };
       }
-      return false;
+      // Not an error either: the prompt was dismissed; nothing changed.
+      if (code === 'ERR_BIOMETRIC_CANCELLED') return { ok: false, error: null };
+      // The engine's message is English; the screen shows a translated one.
+      const failure = toError(code);
+      setError(failure);
+      // The refresh hides the button once Face ID is off.
+      if (failure === 'biometric_disabled') void refreshBiometric();
+      if (failure === 'wrong_password') warning();
+      return { ok: false, error: failure };
     } finally {
       inFlight.current = false;
       setPending(false);
@@ -430,6 +497,42 @@ function useVaultState() {
       enterUnlocked();
     }, setBiometricPrompting);
 
+  /** After a call that turned Face ID/Touch ID off: offers it again if it was on. */
+  async function offerBiometricAgain(wasEnabled: boolean) {
+    const now = await refreshBiometric();
+    if (wasEnabled && now !== null && now.available && !now.enabled) setOfferBiometric(true);
+  }
+
+  /** The vault stays unlocked and the recovery phrase stays the same; Face ID goes off. */
+  const changePassword = (current: string, next: string) =>
+    runForResult(async () => {
+      const wasEnabled = biometric.enabled;
+      await MemloreCore.changePassword(current, next);
+      await offerBiometricAgain(wasEnabled);
+    });
+
+  /**
+   * Forgot password: sets `newPassword` with the 24 words, from the lock or the
+   * `boot_file_corrupt` screen. The vault is unlocked afterwards; Face ID goes off.
+   */
+  const recover = (phrase: string, newPassword: string) =>
+    runForResult(async () => {
+      const wasEnabled = biometric.enabled;
+      await MemloreCore.recoverWithPhrase(phrase, newPassword);
+      enterUnlocked();
+      await offerBiometricAgain(wasEnabled);
+    });
+
+  /** The user answered the offer to turn Face ID/Touch ID on again. */
+  function dismissBiometricOffer() {
+    setOfferBiometric(false);
+  }
+
+  /** A sheet that showed `error` closed: the screen under it shows `error` too. */
+  function clearError() {
+    setError(null);
+  }
+
   /**
    * A manual lock: the open editor's saves first (bounded), then the lock
    * screen without a prompt (the button prompts).
@@ -490,6 +593,8 @@ function useVaultState() {
     biometricPrompting,
     recoveryPhrase,
     biometric,
+    /** Face ID/Touch ID went off with the password: offer it, then `dismissBiometricOffer`. */
+    offerBiometric,
     autoLockSeconds,
     createVault,
     markOnboarded,
@@ -499,6 +604,10 @@ function useVaultState() {
     confirmPhraseSaved,
     unlock,
     unlockWithBiometric,
+    changePassword,
+    recover,
+    dismissBiometricOffer,
+    clearError,
     lock,
     enableBiometric,
     disableBiometric,

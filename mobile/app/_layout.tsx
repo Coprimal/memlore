@@ -9,6 +9,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { UnistylesRuntime } from 'react-native-unistyles';
 
 import { SkinCover } from '@/src/components/ui/SkinCover';
+import { AccountProvider } from '@/src/hooks/useAccount';
 import { SyncProvider } from '@/src/hooks/useSync';
 import { useTheme } from '@/src/hooks/useTheme';
 import { useVault, VaultProvider } from '@/src/hooks/useVault';
@@ -20,7 +21,10 @@ export default function RootLayout() {
       <VaultProvider>
         {/* Outside the unlocked guard: onboarding signs in to Drive at first launch. */}
         <SyncProvider>
-          <RootStack />
+          {/* Here too: a lock must not take it away from a key change that is still running. */}
+          <AccountProvider>
+            <RootStack />
+          </AccountProvider>
         </SyncProvider>
       </VaultProvider>
       <SkinCover />

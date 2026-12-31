@@ -15,6 +15,17 @@ private let openQueue = mediaQueue(name: "app.memlore.mobile.media.open", limit:
 /// Serial: `MediaIngest` wipes the whole staging folder after each run.
 private let ingestQueue = mediaQueue(name: "app.memlore.mobile.media.ingest", limit: 1)
 
+/// The account calls that wait for the cloud (up to three minutes): never on
+/// `engineQueue`, where `lock()` has to get through to end them. Serial. Its
+/// blocks never wait for `engineQueue` (`onAccountQueue`), so `engineQueue` may
+/// wait for them (`waitForAccountCalls`).
+private let accountQueue = DispatchQueue(
+  label: "app.memlore.mobile.account", qos: .userInitiated)
+
+/// How long an unlock waits for the account calls. A lock before it has ended
+/// them already, except one that iCloud blocks or that shows a Face ID prompt.
+private let accountCallsTimeout: DispatchTimeInterval = .seconds(10)
+
 private func mediaQueue(name: String, limit: Int) -> OperationQueue {
   let queue = OperationQueue()
   queue.name = name
@@ -186,6 +197,22 @@ private func toException(_ error: Error) -> Exception {
     return Exception(
       name: "MemloreMediaUnavailable", description: "This media is not available right now",
       code: "ERR_MEDIA_UNAVAILABLE")
+  case MemloreError.NoRecoverySlot:
+    return Exception(
+      name: "MemloreNoRecoverySlot", description: "This phone has no recovery slot now",
+      code: "ERR_NO_RECOVERY_SLOT")
+  case MemloreError.BootFileUnrepairable:
+    return Exception(
+      name: "MemloreBootFileUnrepairable", description: "The boot file cannot be repaired",
+      code: "ERR_BOOT_FILE_UNREPAIRABLE")
+  case MemloreError.SyncBusy:
+    return Exception(
+      name: "MemloreSyncBusy", description: "A sync or an account action is running",
+      code: "ERR_SYNC_BUSY")
+  case MemloreError.RotationPending:
+    return Exception(
+      name: "MemloreRotationPending", description: "A key rotation is not finished",
+      code: "ERR_ROTATION_PENDING")
   case MediaError.notPreviewable:
     return Exception(
       name: "MemloreMediaNotPreviewable", description: "This type of file cannot be opened here",
@@ -223,6 +250,50 @@ private func onMediaQueue(
         promise.reject(toException(error))
       }
     }
+  }
+}
+
+/// Runs `body` with the shared engine on `accountQueue`; it settles `promise`
+/// itself unless it throws. Call on `engineQueue`: the engine reference is taken
+/// here, before the hop. Taken on `accountQueue` with `engineQueue.sync`, as
+/// `onMediaQueue` does, a queued call and an unlock in `waitForAccountCalls`
+/// would wait for each other.
+///
+/// The engine can have locked itself in a call that failed (a resume that ends
+/// on the keys from before the rotation): `lockIfEngineLocked` follows it,
+/// queued before the rejection.
+private func onAccountQueue(
+  _ promise: Promise, _ body: @escaping (MemloreEngine) throws -> Void
+) {
+  let engine: MemloreEngine
+  do {
+    engine = try EngineHolder.shared.get()
+  } catch {
+    promise.reject(toException(error))
+    return
+  }
+  accountQueue.async {
+    do {
+      try body(engine)
+    } catch {
+      engineQueue.async { lockIfEngineLocked(engine) }
+      promise.reject(toException(error))
+    }
+  }
+}
+
+/// Call on `engineQueue` before every engine call that opens a vault (unlock,
+/// Face ID, recovery, create, onboarding): `resumeRotation` can lock the engine
+/// on `accountQueue`, and the Face ID prompt after a rotation ends with a write
+/// of the boot file there. Neither may run beside an unlock (see
+/// `autoLockVault`). Waits for every account call queued before; when one does
+/// not end in time it throws `SyncBusy` and the vault stays as it is, so
+/// `engineQueue` is never held for good.
+private func waitForAccountCalls() throws {
+  let idle = DispatchSemaphore(value: 0)
+  accountQueue.async { idle.signal() }
+  guard idle.wait(timeout: .now() + accountCallsTimeout) == .success else {
+    throw MemloreError.SyncBusy
   }
 }
 
@@ -284,7 +355,7 @@ private func refreshAutoLockCache(_ engine: MemloreEngine) {
 /// Mirrors the engine's lock state for `DeviceSecurity` (and the sync timer,
 /// which follows it). Call on `engineQueue` right after the engine call
 /// succeeded: the main thread runs these in engine-queue order, so the flag
-/// ends in the engine's state. An unlock (password, Face ID, create,
+/// ends in the engine's state. An unlock (password, Face ID, recovery, create,
 /// onboarding) also kicks the scheduler here, before the timer starts; a lock
 /// or a vault delete wipes the staged media.
 private func markVault(unlocked: Bool) {
@@ -295,6 +366,30 @@ private func markVault(unlocked: Bool) {
   }
   DispatchQueue.main.async {
     MainActor.assumeIsolated { DeviceSecurity.vaultUnlocked = unlocked }
+  }
+}
+
+/// The engine answered `Locked` where an open vault was expected. Call on
+/// `engineQueue`. Main decides: after a lock that already cleared the flag
+/// this changes nothing, else it is an auto-lock
+/// (`DeviceSecurity.engineFoundLocked`).
+private func markEngineLocked() {
+  MediaIngest.wipeStaging()
+  DispatchQueue.main.async {
+    MainActor.assumeIsolated { DeviceSecurity.engineFoundLocked() }
+  }
+}
+
+/// After a failed account call: the engine can have locked itself in it (a
+/// resume that ends on the keys from before the rotation). Asks the engine.
+/// Call on `engineQueue`.
+private func lockIfEngineLocked(_ engine: MemloreEngine) {
+  do {
+    _ = try engine.autoLockSeconds()
+  } catch MemloreError.Locked {
+    markEngineLocked()
+  } catch {
+    // Unknown: keep the flag, as `markVaultIfLocked` does.
   }
 }
 
@@ -390,7 +485,9 @@ private func syncTickVault() {
     do {
       _ = try EngineHolder.shared.get().syncTick()
     } catch MemloreError.Locked {
-      // The vault locked between the timer and this tick: nothing to do.
+      // A lock raced the timer, or the engine locked itself (an account call
+      // that ended after its caller gave up).
+      markEngineLocked()
     } catch {
       NSLog("[MemloreCore] sync tick failed: \(error)")
     }
@@ -753,6 +850,7 @@ struct DriveStatusRecord: Record {
 struct SyncBlockedRecord: Record {
   @Field var kind: String = "fenced"
   @Field var reason: String? = nil
+  @Field var isRevoke: Bool? = nil
 
   init() {}
 
@@ -767,9 +865,44 @@ struct SyncBlockedRecord: Record {
       kind = "needs_reconnect"
     case .needsFolder:
       kind = "needs_folder"
-    case .rotationPending:
+    case .rotationPending(let revoke):
       kind = "rotation_pending"
+      isRevoke = revoke
     }
+  }
+}
+
+/// `PendingRotation` in `index.ts`.
+struct PendingRotationRecord: Record {
+  @Field var isRevoke: Bool = false
+
+  init() {}
+
+  init(_ rotation: PendingRotationFfi) {
+    isRevoke = rotation.isRevoke
+  }
+}
+
+/// `Device` in `index.ts`.
+struct DeviceRecord: Record {
+  @Field var id: String = ""
+  @Field var name: String = ""
+  /// Unix milliseconds.
+  @Field var createdAtMs: Double = 0
+  /// Unix milliseconds.
+  @Field var lastSeenMs: Double = 0
+  @Field var isCurrent: Bool = false
+  @Field var isRevoked: Bool = false
+
+  init() {}
+
+  init(_ device: DeviceFfi) {
+    id = device.id
+    name = device.name
+    createdAtMs = Double(device.createdAtMs)
+    lastSeenMs = Double(device.lastSeenMs)
+    isCurrent = device.isCurrent
+    isRevoked = device.isRevoked
   }
 }
 
@@ -836,8 +969,9 @@ private final class SyncEventForwarder: SyncObserver, @unchecked Sendable {
 /// After a failed `deleteVault`: a wrong password changed nothing, but a
 /// failure past the password check (the vault could not be closed) has
 /// already cleared the keys. Asks the engine rather than guessing, so the
-/// auto-lock flag never reads "locked" while the vault is open.
-private func markVaultAfterFailedDelete(_ engine: MemloreEngine) {
+/// auto-lock flag never reads "locked" while the vault is open. Call on
+/// `engineQueue`.
+private func markVaultIfLocked(_ engine: MemloreEngine) {
   do {
     _ = try engine.autoLockSeconds()
   } catch MemloreError.Locked {
@@ -932,6 +1066,7 @@ public class MemloreCoreModule: Module {
 
     AsyncFunction("createVault") { (password: String) throws -> String in
       try withEngine { engine in
+        try waitForAccountCalls()
         try EngineHolder.shared.protectVault()
         let phrase = try engine.createVault(password: password)
         refreshAutoLockCache(engine)
@@ -942,6 +1077,7 @@ public class MemloreCoreModule: Module {
 
     AsyncFunction("unlock") { (password: String) throws in
       try withEngine { engine in
+        try waitForAccountCalls()
         try engine.unlock(password: password)
         refreshAutoLockCache(engine)
         markVault(unlocked: true)
@@ -1008,6 +1144,7 @@ public class MemloreCoreModule: Module {
 
     AsyncFunction("unlockWithBiometric") { () throws in
       try withEngine { engine in
+        try waitForAccountCalls()
         try engine.unlockWithBiometric()
         refreshAutoLockCache(engine)
         markVault(unlocked: true)
@@ -1461,6 +1598,7 @@ public class MemloreCoreModule: Module {
     AsyncFunction("onboardComplete") {
       (sessionId: String, phrase: String, password: String) throws in
       try withEngine { engine in
+        try waitForAccountCalls()
         try EngineHolder.shared.protectVault()
         try engine.onboardComplete(sessionId: sessionId, phrase: phrase, password: password)
         refreshAutoLockCache(engine)
@@ -1472,8 +1610,11 @@ public class MemloreCoreModule: Module {
       try withEngine { engine in try engine.rePair(phrase: phrase, password: password) }
     }.runOnQueue(engineQueue)
 
-    AsyncFunction("recheckRePair") { () throws -> Bool in
-      try withEngine { engine in try engine.recheckRePair() }
+    // Asks the cloud: on `accountQueue`, so reads and a lock do not wait.
+    AsyncFunction("recheckRePair") { (promise: Promise) in
+      onAccountQueue(promise) { engine in
+        promise.resolve(try engine.recheckRePair())
+      }
     }.runOnQueue(engineQueue)
 
     AsyncFunction("syncNow") { (manual: Bool) throws -> Bool in
@@ -1492,6 +1633,95 @@ public class MemloreCoreModule: Module {
       try withEngine { engine in try SyncStatusRecord(engine.syncStatus()) }
     }.runOnQueue(engineQueue)
 
+    // Account management. Never log a password, a phrase, or a device's name or
+    // id. These are local: they run on `engineQueue` like every other call.
+    AsyncFunction("changePassword") { (currentPassword: String, newPassword: String) throws in
+      try withEngine { engine in
+        try engine.changePassword(currentPassword: currentPassword, newPassword: newPassword)
+      }
+    }.runOnQueue(engineQueue)
+
+    // Leaves the vault unlocked, like `unlock`.
+    AsyncFunction("recoverWithPhrase") { (phrase: String, newPassword: String) throws in
+      try withEngine { engine in
+        try waitForAccountCalls()
+        try engine.recoverWithPhrase(phrase: phrase, newPassword: newPassword)
+        refreshAutoLockCache(engine)
+        markVault(unlocked: true)
+      }
+    }.runOnQueue(engineQueue)
+
+    AsyncFunction("pendingRotation") { () throws -> PendingRotationRecord? in
+      try withEngine { engine in
+        try engine.pendingRotation().map { PendingRotationRecord($0) }
+      }
+    }.runOnQueue(engineQueue)
+
+    AsyncFunction("beginPhraseReset") { (password: String) throws -> String in
+      try withEngine { engine in try engine.beginPhraseReset(password: password) }
+    }.runOnQueue(engineQueue)
+
+    AsyncFunction("cancelPhraseReset") { () throws in
+      try withEngine { engine in try engine.cancelPhraseReset() }
+    }.runOnQueue(engineQueue)
+
+    AsyncFunction("listDevices") { () throws -> [DeviceRecord] in
+      try withEngine { engine in try engine.listDevices().map { DeviceRecord($0) } }
+    }.runOnQueue(engineQueue)
+
+    AsyncFunction("renameThisDevice") { (name: String) throws in
+      try withEngine { engine in try engine.renameThisDevice(name: name) }
+    }.runOnQueue(engineQueue)
+
+    // These wait for the cloud: `engineQueue` only hands them to
+    // `accountQueue`. The rotations go on for a while in the background.
+    AsyncFunction("rotateKeys") { (password: String, phrase: String, promise: Promise) in
+      onAccountQueue(promise) { engine in
+        try AccountTask.run { try engine.rotateKeys(password: password, phrase: phrase) }
+        promise.resolve()
+      }
+    }.runOnQueue(engineQueue)
+
+    AsyncFunction("resetRecoveryPhrase") { (password: String, promise: Promise) in
+      onAccountQueue(promise) { engine in
+        try AccountTask.run { try engine.resetRecoveryPhrase(password: password) }
+        promise.resolve()
+      }
+    }.runOnQueue(engineQueue)
+
+    AsyncFunction("revokeDevice") {
+      (deviceId: String, password: String, phrase: String, promise: Promise) in
+      onAccountQueue(promise) { engine in
+        try AccountTask.run {
+          try engine.revokeDevice(deviceId: deviceId, password: password, phrase: phrase)
+        }
+        promise.resolve()
+      }
+    }.runOnQueue(engineQueue)
+
+    AsyncFunction("resumeRotation") { (password: String, phrase: String?, promise: Promise) in
+      onAccountQueue(promise) { engine in
+        let resumed = try AccountTask.run {
+          try engine.resumeRotation(password: password, phrase: phrase)
+        }
+        promise.resolve(resumed)
+      }
+    }.runOnQueue(engineQueue)
+
+    AsyncFunction("refreshDevices") { (promise: Promise) in
+      onAccountQueue(promise) { engine in
+        let devices = try engine.refreshDevices().map { DeviceRecord($0) }
+        promise.resolve(devices)
+      }
+    }.runOnQueue(engineQueue)
+
+    AsyncFunction("removeDevice") { (deviceId: String, promise: Promise) in
+      onAccountQueue(promise) { engine in
+        try engine.removeDevice(deviceId: deviceId)
+        promise.resolve()
+      }
+    }.runOnQueue(engineQueue)
+
     // Back to first launch on success. The next `createVault` or
     // `onboardComplete` re-applies the vault folder's protection first.
     AsyncFunction("deleteVault") { (password: String) throws in
@@ -1499,7 +1729,7 @@ public class MemloreCoreModule: Module {
         do {
           try engine.deleteVault(password: password)
         } catch {
-          markVaultAfterFailedDelete(engine)
+          markVaultIfLocked(engine)
           throw error
         }
         markVault(unlocked: false)
