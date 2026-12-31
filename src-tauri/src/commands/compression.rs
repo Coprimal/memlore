@@ -2,7 +2,7 @@
 //!
 //! Videos are inserted immediately (original copied in, `media` row created with
 //! `awaiting_compression = 1` so the ORIGINAL is held out of cloud upload), then
-//! this worker transcodes them off the UI path via macOS AVFoundation, swaps the
+//! this worker transcodes them off the UI path via `crate::video_backend`, swaps the
 //! smaller `.mp4` in, clears the hold, and emits `media:compressed` so the editor
 //! re-resolves the swapped file. Mirrors `SyncScheduler`'s worker shape (a
 //! detached tokio task + a cancel flag); jobs arrive over an unbounded channel.
@@ -138,6 +138,7 @@ impl CompressionQueue {
     /// (`import_media_rescue`). Returns immediately; the loop runs until
     /// `stop()` or the channel closes.
     pub fn start<R: Runtime>(app: AppHandle<R>, data_dir: &Path) -> Arc<Self> {
+        crate::video_backend::prepare_temp_dir(data_dir);
         let (queue, rx) = Self::new(data_dir.join(CRASH_MARKER_FILE));
         let app_for_task = app.clone();
         let jobs = Arc::clone(&queue.jobs);
@@ -439,10 +440,39 @@ pub(crate) fn commit_compression_swap(
 
 /// Whether this machine can transcode videos: `"available"`,
 /// `"needs_codec_download"` or `"unavailable"`. Global (no per-source check)
-/// and returns at once: the backend's answer is a constant or cached.
-#[tauri::command]
+/// and cached. `(async)` keeps it off the main thread: on Linux the first call
+/// scans the GStreamer plugins, which can take seconds.
+#[tauri::command(async)]
 pub fn get_video_transcode_availability() -> crate::video_backend::TranscodeAvailability {
     crate::video_backend::transcode_availability()
+}
+
+/// Frontend event with the progress of [`download_openh264`], a whole percent.
+pub const OPENH264_PROGRESS_EVENT: &str = "openh264:download-progress";
+
+/// Cisco's OpenH264 library on this computer, or `null` where Memlore does not
+/// offer it (every OS but Linux).
+#[tauri::command(async)]
+pub fn get_openh264_status() -> Option<crate::video_backend::CodecDownload> {
+    crate::video_backend::codec_download_status()
+}
+
+/// Downloads the library from Cisco. Only ever called from the button in
+/// Settings, which is the user's consent. An error is a short code.
+#[tauri::command]
+pub async fn download_openh264<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
+    crate::video_backend::download_codec(|percent| {
+        let _ = app.emit(OPENH264_PROGRESS_EVENT, percent);
+    })
+    .await
+    .map_err(String::from)
+}
+
+#[tauri::command]
+pub async fn remove_openh264() -> Result<(), String> {
+    crate::video_backend::remove_codec()
+        .await
+        .map_err(String::from)
 }
 
 #[cfg(test)]

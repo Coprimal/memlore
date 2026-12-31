@@ -203,6 +203,8 @@ pub fn start_recording(
             return Err("Recording already in progress".to_string());
         }
     }
+    // Now, not after the user has spoken.
+    memo_dir()?;
 
     let host = cpal::default_host();
     let device = host
@@ -419,7 +421,7 @@ pub fn stop_recording(
     let duration_seconds = samples.len() as f64 / sample_rate as f64;
 
     // Write WAV to a temp file.
-    let temp_dir = std::env::temp_dir();
+    let temp_dir = memo_dir()?;
     let temp_name = format!("memlore_memo_{}.wav", uuid::Uuid::new_v4());
     let temp_path = temp_dir.join(&temp_name);
 
@@ -434,6 +436,12 @@ pub fn stop_recording(
 // ---------------------------------------------------------------------------
 // Path-validation helpers for save_audio_memo
 // ---------------------------------------------------------------------------
+
+/// Where a recorded memo waits, unencrypted, until it is attached or discarded.
+fn memo_dir() -> Result<PathBuf, String> {
+    crate::video_backend::temp_dir()
+        .ok_or_else(|| "No private folder for the recording".to_string())
+}
 
 /// Returns true only for filenames matching the exact pattern the app writes:
 /// `memlore_memo_<UUID>.wav` where UUID is 8-4-4-4-12 lowercase hex.
@@ -472,9 +480,9 @@ pub(crate) fn validate_wav_header(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Validates that `temp_path` is a safe, non-symlink WAV temp file inside the
-/// system temp directory. Returns the canonicalized path on success.
-fn validate_audio_temp_path(temp_path: &str) -> Result<PathBuf, String> {
+/// Validates that `temp_path` is a safe, non-symlink WAV temp file inside `dir`
+/// ([`memo_dir`]). Returns the canonicalized path on success.
+fn validate_audio_temp_path(temp_path: &str, dir: &Path) -> Result<PathBuf, String> {
     let path = PathBuf::from(temp_path);
 
     // 1. Filename must match the app's own naming convention.
@@ -500,11 +508,9 @@ fn validate_audio_temp_path(temp_path: &str) -> Result<PathBuf, String> {
     let canonical = path
         .canonicalize()
         .map_err(|e| format!("Cannot resolve temp_path: {e}"))?;
-    let temp_root = std::env::temp_dir()
-        .canonicalize()
-        .unwrap_or_else(|_| std::env::temp_dir());
+    let temp_root = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
     if !canonical.starts_with(&temp_root) {
-        return Err("temp_path must be inside the system temp directory".to_string());
+        return Err("temp_path must be inside the folder for recordings".to_string());
     }
 
     Ok(canonical)
@@ -527,7 +533,7 @@ pub async fn save_audio_memo(
     state: State<'_, AppState>,
 ) -> Result<PickImageResult, String> {
     // Validate filename pattern, reject symlinks, confirm path is inside temp dir.
-    let path = validate_audio_temp_path(&temp_path)?;
+    let path = validate_audio_temp_path(&temp_path, &memo_dir()?)?;
 
     let bytes = tokio::fs::read(&path)
         .await
@@ -638,7 +644,7 @@ pub fn get_recording_levels(
 /// file reads through this command.
 #[tauri::command]
 pub async fn read_audio_memo_bytes(temp_path: String) -> Result<Vec<u8>, String> {
-    let path = validate_audio_temp_path(&temp_path)?;
+    let path = validate_audio_temp_path(&temp_path, &memo_dir()?)?;
     let bytes = tokio::fs::read(&path)
         .await
         .map_err(|e| format!("read temp WAV: {e}"))?;
@@ -651,7 +657,7 @@ pub async fn read_audio_memo_bytes(temp_path: String) -> Result<Vec<u8>, String>
 /// twice is safe.
 #[tauri::command]
 pub async fn discard_audio_memo(temp_path: String) -> Result<(), String> {
-    let path = validate_audio_temp_path(&temp_path)?;
+    let path = validate_audio_temp_path(&temp_path, &memo_dir()?)?;
     match tokio::fs::remove_file(&path).await {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -818,7 +824,22 @@ mod tests {
         assert!(validate_wav_header(&bytes).is_err());
     }
 
-    // ── validate_audio_temp_path — symlink rejection ────────────────────────
+    // ── validate_audio_temp_path ────────────────────────────────────────────
+
+    #[test]
+    fn audio_temp_path_must_be_inside_the_memo_folder() {
+        let root = tempfile::TempDir::new().unwrap();
+        let memo_dir = root.path().join("memos");
+        std::fs::create_dir(&memo_dir).unwrap();
+        let name = "memlore_memo_550e8400-e29b-41d4-a716-446655440000.wav";
+        for path in [memo_dir.join(name), root.path().join(name)] {
+            std::fs::write(path, b"dummy").unwrap();
+        }
+        let check = |path: PathBuf| validate_audio_temp_path(path.to_str().unwrap(), &memo_dir);
+        assert!(check(memo_dir.join(name)).is_ok());
+        assert!(check(root.path().join(name)).is_err());
+        assert!(check(memo_dir.join("..").join(name)).is_err());
+    }
 
     #[test]
     #[cfg(unix)]
@@ -835,7 +856,7 @@ mod tests {
         // Clean up any previous stale link from a prior test run.
         let _ = std::fs::remove_file(&link);
         std::os::unix::fs::symlink(&real_file, &link).unwrap();
-        let result = validate_audio_temp_path(link.to_str().unwrap());
+        let result = validate_audio_temp_path(link.to_str().unwrap(), &temp_root);
         let _ = std::fs::remove_file(&link);
         assert!(result.is_err(), "symlink inside temp dir must be rejected");
         assert!(result.unwrap_err().contains("symlink"));

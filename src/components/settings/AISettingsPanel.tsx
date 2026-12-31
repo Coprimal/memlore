@@ -39,6 +39,7 @@ import {
 } from '../../lib/aiProviderStatus'
 import { RestoredScroll } from '../common/RestoredScroll'
 import { cn } from '../../lib/cn'
+import { mcpLabelKeys, osTraits } from '../../lib/platform'
 import { errMsg } from '../../lib/errMsg'
 import {
   getEmbeddingStatusLabel,
@@ -92,6 +93,7 @@ import { ResponseLanguagePicker } from './ResponseLanguagePicker'
 import { SettingsRow } from './SettingsRow'
 import { SETTINGS_SURFACE_CARD } from './SettingsSurfaceCard'
 import { SettingsTabList } from './SettingsTabList'
+import { SpeechSettings } from './SpeechSettings'
 import { Toggle } from './Toggle'
 import { useTabSlideDirection } from './useTabSlideDirection'
 
@@ -102,7 +104,8 @@ import { useTabSlideDirection } from './useTabSlideDirection'
  *   1. General   — AI response language
  *   2. Providers — Connected/Available provider lists + per-provider modal
  *   3. Models    — every provider+model slot: chat, image, and embedding
- *                  (the embedding card also carries the index controls)
+ *                  (the embedding card also carries the index controls),
+ *                  and on-device speech to text
  *   4. Features  — per-feature toggles gated on slot readiness
  *   5. Memory & Persona — memory provider + settings, and the persona group
  *
@@ -276,6 +279,7 @@ function ReadOnlyAISettingsPanel() {
 
 function FullAISettingsPanel() {
   const { t } = useTranslation('ai')
+  const { speechToText } = useCapabilities()
   const {
     settings,
     refresh,
@@ -661,6 +665,12 @@ function FullAISettingsPanel() {
                       ) : null
                     }
                   />
+                  {/* Needs no provider: the recognizer runs in the app. */}
+                  {speechToText && (
+                    <SettingCard title={t('speech.title')}>
+                      <SpeechSettings />
+                    </SettingCard>
+                  )}
                 </div>
               )}
 
@@ -1818,7 +1828,9 @@ function FeaturesTab({
           <Modal onClose={() => setMcpConfirmOpen(false)}>
             <Modal.Header>{t('mcp.privacy_title')}</Modal.Header>
             <Modal.Body fitContent>
-              <p className="text-fg-secondary text-sm leading-relaxed">{t('mcp.privacy_body')}</p>
+              <p className="text-fg-secondary text-sm leading-relaxed">
+                {t(mcpLabelKeys(osTraits.os).privacyBody)}
+              </p>
             </Modal.Body>
             <Modal.Footer>
               <Button variant="ghost" size="sm" onClick={() => setMcpConfirmOpen(false)}>
@@ -2277,7 +2289,11 @@ function FeatureToggle({
   const [open, setOpen] = useState(false)
   const hasSubSettings = children != null
   const title = t(`feature.${feature}.title`)
-  const description = t(`feature.${feature}.description`)
+  const description = t(
+    feature === 'mcp_server'
+      ? mcpLabelKeys(osTraits.os).description
+      : `feature.${feature}.description`,
+  )
   const fullDescription = isHighUsageRisk(feature)
     ? `${description} ${t(`usage_warning.${feature}`, {
         defaultValue: getFeatureUsageMeta(feature).callPattern,

@@ -818,7 +818,8 @@ pub async fn confirm_first_time_setup(
         session_id.as_deref(),
         unlock_method.as_deref(),
         &DesktopVaultHooks,
-    )?;
+    )
+    .map_err(mark_os_unlock_failure)?;
 
     // Best-effort Drive publish: if connected, upload V2 keyring now.
     // Failure is non-fatal — the dirty flag will cause a retry on next sync.
@@ -841,6 +842,28 @@ pub async fn confirm_first_time_setup(
     }
 
     Ok(())
+}
+
+/// Starts the error of `confirm_first_time_setup` when the os_kek step failed.
+/// That step runs after the words and the password were accepted and before
+/// anything is written, so the same setup can be resubmitted password-only.
+/// Matched in `RecoveryPassphraseConfirmScreen.tsx`.
+const OS_UNLOCK_SETUP_FAILED: &str = "OS_UNLOCK_SETUP_FAILED";
+
+/// How the errors of the engine's `resolve_unlock_method_with_os_kek` start
+/// (`only_os_kek_failures_are_marked`).
+const OS_KEK_FAILURES: [&str; 3] = [
+    "os_kek unlock is not available",
+    "failed to generate os_kek",
+    "failed to wrap master under os_kek",
+];
+
+fn mark_os_unlock_failure(error: String) -> String {
+    if OS_KEK_FAILURES.iter().any(|start| error.starts_with(start)) {
+        format!("{OS_UNLOCK_SETUP_FAILED}: {error}")
+    } else {
+        error
+    }
 }
 
 /// Test shim: the engine's `confirm_first_time_setup_inner` with the
@@ -3756,6 +3779,54 @@ mod tests {
             result.unwrap_err().contains("incorrect password"),
             "error must mention incorrect password"
         );
+    }
+
+    /// The confirm screen offers to finish password-only on this marker, and says
+    /// "wrong words" or "wrong password" without it.
+    #[test]
+    fn only_os_kek_failures_are_marked() {
+        use memlore_engine::vault::biometric::FakeKeystoreHooks;
+
+        let password = "correct-pass12";
+        let confirm = |word: Option<&str>, typed: &str| {
+            let conn = setup();
+            let handle =
+                begin_first_time_setup_inner(&conn, password, "Device", KdfParams::FAST).unwrap();
+            let mut answers: Vec<String> = handle
+                .challenge_indices
+                .iter()
+                .map(|&i| handle.mnemonic[i].clone())
+                .collect();
+            if let Some(word) = word {
+                answers[0] = word.to_string();
+            }
+            let hooks = FakeKeystoreHooks::default();
+            hooks
+                .fail_generate
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            memlore_engine::vault::setup::confirm_first_time_setup_inner(
+                conn,
+                &EncryptionKeyState::new(),
+                &handle.setup_id,
+                &answers,
+                typed,
+                std::path::Path::new("/tmp/unused.db"),
+                None,
+                None,
+                Some("both"),
+                &hooks,
+            )
+            .map(drop)
+            .map_err(mark_os_unlock_failure)
+            .unwrap_err()
+        };
+
+        assert!(confirm(None, password).starts_with(OS_UNLOCK_SETUP_FAILED));
+        assert!(!confirm(Some("not-a-word"), password).contains(OS_UNLOCK_SETUP_FAILED));
+        assert!(!confirm(None, "wrong-password12").contains(OS_UNLOCK_SETUP_FAILED));
+        // Another failure that only mentions the os_kek is not this one.
+        let later = "Failed to write boot file: no os_kek_wrapped_master".to_string();
+        assert_eq!(mark_os_unlock_failure(later.clone()), later);
     }
 
     /// `confirm_first_time_setup_inner` rejects stale setup_id.
@@ -6779,9 +6850,9 @@ mod tests {
 
     /// Task 5(b): an os_kek-unavailable platform exposes password only — an
     /// explicit request for os_kek must be a clear, loud error, never a
-    /// silent downgrade. Test builds have no OS key store on any OS, macOS
-    /// included, so they are such a platform; the first assert keeps this from
-    /// ever writing to a real one.
+    /// silent downgrade. Test builds have no OS key store on any OS, macOS and
+    /// Linux included, so they are such a platform; the first assert keeps this
+    /// from ever writing to a real one.
     #[test]
     fn phase3_os_kek_unavailable_platform_rejects_explicit_os_kek_request() {
         assert!(!crate::commands::keychain::is_os_kek_available());

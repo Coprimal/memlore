@@ -9,6 +9,7 @@ function snapshot(
     genChatModel: null,
     embedProvider: null,
     embedModel: null,
+    speechPackId: null,
     mapSource: null,
     customFontFamily: null,
     ...overrides,

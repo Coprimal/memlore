@@ -31,6 +31,7 @@
 //! names the app owns. A temp target must sit directly in the system temp dir
 //! and match one of the app's own file-name shapes. A bundle target must be a
 //! `*.app` named after the product and must not be an App Translocation mount.
+//! On Linux the bundle is the AppImage file, behind [`is_safe_appimage_path`].
 //!
 //! # Reporting
 //!
@@ -42,12 +43,16 @@
 //!
 //! Cloud data (Google Drive appdata, the iCloud/local sync folder) is shared
 //! with the user's other devices and is never touched here — Settings → Sync
-//! owns that. On Windows and Linux the application binary is left in place:
-//! removing it correctly means the NSIS/MSI uninstaller or the package manager.
+//! owns that. On Windows, and on Linux for a `.deb` install, the application
+//! binary is left in place: removing it correctly means the NSIS/MSI
+//! uninstaller or the package manager.
 
 use serde::Serialize;
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
+use tauri::utils::config::BundleType;
+use tauri::utils::platform::bundle_type;
 use tauri::{AppHandle, Manager};
 
 /// Bundle directory name on macOS. Matches `productName` in `tauri.conf.json`.
@@ -88,6 +93,9 @@ pub struct UninstallPreview {
     pub app_removable: bool,
     /// `"macos"` | `"windows"` | `"linux"` | `"other"`.
     pub platform: &'static str,
+    /// The command that removes the application itself, when a package manager
+    /// owns it (a `.deb` install).
+    pub package_manager_hint: Option<String>,
 }
 
 /// Accepted and rejected candidates from one filtering pass.
@@ -206,11 +214,93 @@ pub(crate) fn is_safe_bundle_path(p: &Path) -> bool {
 /// `find(is .app).filter(is_safe)` and NOT `filter(...).find(...)`: the first
 /// `.app` ancestor is the only candidate, and if it fails the safety rules the
 /// answer is `None`, never "keep walking up to some outer bundle".
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub(crate) fn bundle_root_from_exe(exe: &Path) -> Option<PathBuf> {
     exe.ancestors()
         .find(|a| a.extension().is_some_and(|e| e == "app"))
         .filter(|a| is_safe_bundle_path(a))
         .map(Path::to_path_buf)
+}
+
+/// Positive allow-list for an AppImage file: absolute, inside `home`, named
+/// `*.AppImage`, and never inside an AppImage mount (`/tmp/.mount_*`). Both
+/// sides are resolved first, so a symlink that leaves `home` is refused, and so
+/// is anything that does not resolve.
+pub(crate) fn is_safe_appimage_path(p: &Path, home: &Path) -> bool {
+    if !is_normalized_absolute(p) || !is_normalized_absolute(home) {
+        return false;
+    }
+    let (Ok(real), Ok(real_home)) = (p.canonicalize(), home.canonicalize()) else {
+        return false;
+    };
+    // `home` at the filesystem root would make every path "inside" it.
+    if real_home.parent().is_none() || !real.starts_with(&real_home) {
+        return false;
+    }
+    [p, real.as_path()].iter().all(|q| {
+        q.extension().is_some_and(|e| e == "AppImage")
+            && !q
+                .components()
+                .any(|c| c.as_os_str().to_string_lossy().starts_with(".mount_"))
+    })
+}
+
+/// The AppImage file this process runs from, given `$APPIMAGE` and `$APPDIR`.
+///
+/// A child of any AppImage inherits both variables, so `exe` must really live
+/// in `$APPDIR`: a terminal that is itself an AppImage must never get its own
+/// file deleted by a Memlore started from it. `$APPDIR` must also be a
+/// `.mount_*` dir, as the AppImage runtime names it, not just any ancestor of
+/// `exe`; an extracted AppImage (`--appimage-extract-and-run`) is refused.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn appimage_from_vars(
+    appimage: Option<OsString>,
+    appdir: Option<OsString>,
+    exe: &Path,
+    home: &Path,
+) -> Option<PathBuf> {
+    let file = PathBuf::from(appimage?);
+    let mount = PathBuf::from(appdir?).canonicalize().ok()?;
+    let is_mount = mount
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().starts_with(".mount_"));
+    if !is_mount || !exe.starts_with(&mount) {
+        return None;
+    }
+    // Not a symlink: `rm` would take the link and leave the application.
+    let is_file = file.symlink_metadata().is_ok_and(|m| m.is_file());
+    (is_file && is_safe_appimage_path(&file, home)).then_some(file)
+}
+
+/// The application itself, when this install can delete it: the `.app` bundle,
+/// or on Linux the AppImage file. `None` for a `.deb` (the package manager owns
+/// it) and for a dev run.
+fn removable_app(home: &Path) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    #[cfg(target_os = "linux")]
+    {
+        if bundle_type() != Some(BundleType::AppImage) {
+            return None;
+        }
+        let var = |name| std::env::var_os(name);
+        appimage_from_vars(var("APPIMAGE"), var("APPDIR"), &exe, home)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = home;
+        bundle_root_from_exe(&exe)
+    }
+}
+
+/// `sudo apt remove <package>` for a `.deb` install. The package name is the
+/// bundler's: `productName` in kebab case (`memlore`, `memlore-dev`).
+fn package_manager_hint(app: &AppHandle) -> Option<String> {
+    if bundle_type() != Some(BundleType::Deb) {
+        return None;
+    }
+    let product = app.config().product_name.as_deref()?;
+    let package = product.to_lowercase().replace(' ', "-");
+    Some(format!("sudo apt remove {package}"))
 }
 
 /// Split `candidates` into safe-and-present versus present-but-refused.
@@ -232,9 +322,21 @@ pub(crate) fn plan_targets(
         }
         if is_safe_data_path(p, home, identifier) || is_safe_temp_path(p, temp, identifier) {
             plan.accepted.push(p.clone());
+        } else if cfg!(target_os = "linux")
+            && plan
+                .accepted
+                .iter()
+                .any(|a| !a.is_symlink() && p.starts_with(a))
+        {
+            // Goes with its parent: on Linux the log dir is `<data dir>/logs`,
+            // and the dialog must not list it as kept. A linked parent takes
+            // nothing with it: the reaper removes only the link.
+            continue;
         } else {
             // Exists, came from our own candidate list, but the allow-list said
             // no — e.g. an XDG dir pointed outside $HOME. The user must be told.
+            // TODO(later): delete `<XDG dir>/<identifier>` too (docs/LATER.md,
+            // "Linux plan — Phase 2 notes").
             plan.skipped.push(p.clone());
         }
     }
@@ -350,9 +452,7 @@ fn build_preview(app: &AppHandle) -> Result<UninstallPreview, String> {
     );
     let total_bytes = plan.accepted.iter().map(|p| path_size(p)).sum();
 
-    let bundle = std::env::current_exe()
-        .ok()
-        .and_then(|exe| bundle_root_from_exe(&exe));
+    let bundle = removable_app(&home);
     let app_removable = bundle
         .as_ref()
         .and_then(|b| b.parent())
@@ -373,6 +473,7 @@ fn build_preview(app: &AppHandle) -> Result<UninstallPreview, String> {
         app_path: bundle.map(|b| b.to_string_lossy().into_owned()),
         app_removable,
         platform: platform_id(),
+        package_manager_hint: package_manager_hint(app),
     })
 }
 
@@ -388,13 +489,25 @@ pub async fn uninstall_preview(app: AppHandle) -> Result<UninstallPreview, Strin
         .map_err(|e| format!("uninstall: preview task failed: {e}"))?
 }
 
+/// A system program, without the library path an AppImage sets for itself: with
+/// it, host tools such as `sleep` can fail to start, and the reaper would give
+/// up or misread whether the app has exited.
+#[cfg(unix)]
+fn system_command(program: &str) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(target_os = "linux")]
+    cmd.env_remove("LD_LIBRARY_PATH");
+    cmd
+}
+
 /// `ps -o lstart=` for `pid`, used to defeat PID reuse in the reaper loop.
 /// Empty string when unavailable — the loop then falls back to liveness only.
 #[cfg(unix)]
 fn process_start_stamp(pid: u32) -> String {
     // Absolute path: a planted `ps` earlier on PATH could otherwise spoof the
     // liveness check the reaper depends on.
-    std::process::Command::new("/bin/ps")
+    system_command("/bin/ps")
         .args(["-o", "lstart=", "-p", &pid.to_string()])
         .output()
         .ok()
@@ -583,7 +696,7 @@ fn spawn_reaper(targets: &[PathBuf], log_path: &Path) -> Result<(), String> {
         // `sh -c SCRIPT sh LOG TARGET...` — the second `sh` becomes `$0`, the
         // log becomes `$1`, and every target lands in `"$@"` after the shift.
         // No target is ever interpolated into shell source.
-        let mut cmd = std::process::Command::new("/bin/sh");
+        let mut cmd = system_command("/bin/sh");
         cmd.arg("-c").arg(script).arg("sh").arg(log_path);
         for t in targets {
             cmd.arg(t);
@@ -697,10 +810,7 @@ fn run_uninstall(app: &AppHandle, remove_app_bundle: bool) -> Result<(), String>
     let mut targets = plan.accepted;
 
     if remove_app_bundle {
-        if let Some(bundle) = std::env::current_exe()
-            .ok()
-            .and_then(|exe| bundle_root_from_exe(&exe))
-        {
+        if let Some(bundle) = removable_app(&home) {
             // Last, so a failed bundle delete cannot strand the data.
             targets.push(bundle);
         }
@@ -738,7 +848,7 @@ fn run_uninstall(app: &AppHandle, remove_app_bundle: bool) -> Result<(), String>
 /// Erase Memlore from this machine and quit.
 ///
 /// `remove_app_bundle` is honoured only when the running executable resolves to
-/// a genuine, writable `.app` bundle — see [`bundle_root_from_exe`]. A native
+/// a genuine `.app` bundle or AppImage file — see [`removable_app`]. A native
 /// OS confirmation is required regardless of what the caller passes; there is
 /// no undo.
 ///
@@ -777,6 +887,7 @@ mod tests {
             "/Users/tester/Library/Saved Application State/app.memlore.savedState",
             "/Users/tester/Library/Preferences/app.memlore.plist",
             "/Users/tester/.config/app.memlore",
+            "/Users/tester/.cache/app.memlore",
             "/Users/tester/.local/share/app.memlore",
         ] {
             assert!(
@@ -970,6 +1081,149 @@ mod tests {
         );
     }
 
+    // ── is_safe_appimage_path / appimage_from_vars ───────────────────────────
+
+    /// A temp tree with `home/Apps/Memlore….AppImage` and a mount dir holding the
+    /// running binary; returns (tree, root, home, AppImage, mount, binary).
+    #[cfg(unix)]
+    fn appimage_tree() -> (
+        tempfile::TempDir,
+        PathBuf,
+        PathBuf,
+        PathBuf,
+        PathBuf,
+        PathBuf,
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let home = root.join("home");
+        let file = home.join("Apps").join("Memlore_1.0.0_amd64.AppImage");
+        let mount = root.join(".mount_MemlorAbC123");
+        let exe = mount.join("usr").join("bin").join("memlore");
+        write_file(&file);
+        write_file(&exe);
+        (tmp, root, home, file, mount, exe)
+    }
+
+    #[cfg(unix)]
+    fn write_file(p: &Path) {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, b"x").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn accepts_an_appimage_in_home_and_nothing_else() {
+        let (_tmp, root, home, file, _mount, _exe) = appimage_tree();
+        assert!(is_safe_appimage_path(&file, &home));
+
+        for (what, p) in [
+            ("outside home", root.join("opt/Memlore.AppImage")),
+            ("a sibling home", root.join("home2/Memlore.AppImage")),
+            ("a mount", root.join(".mount_abc/Memlore.AppImage")),
+            (
+                "a mount below home",
+                home.join(".mount_abc/Memlore.AppImage"),
+            ),
+            ("another name", home.join("Apps/notes.txt")),
+            ("a bare suffix", home.join("Apps/.AppImage")),
+        ] {
+            write_file(&p);
+            assert!(!is_safe_appimage_path(&p, &home), "must reject {what}");
+        }
+        for (what, p) in [
+            (
+                "a real mount path",
+                PathBuf::from("/tmp/.mount_x/a.AppImage"),
+            ),
+            ("a missing file", home.join("Apps/Gone.AppImage")),
+            ("a relative path", PathBuf::from("Apps/Memlore.AppImage")),
+            (
+                "a dotdot path",
+                home.join("Apps/../../opt/Memlore.AppImage"),
+            ),
+            ("home itself", home.clone()),
+        ] {
+            assert!(!is_safe_appimage_path(&p, &home), "must reject {what}");
+        }
+        assert!(
+            !is_safe_appimage_path(&file, Path::new("/")),
+            "a home at the filesystem root admits nothing"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_an_appimage_reached_through_a_symlink_out_of_home() {
+        use std::os::unix::fs::symlink;
+        let (_tmp, root, home, file, _mount, _exe) = appimage_tree();
+        let outside = root.join("opt");
+        write_file(&outside.join("Memlore.AppImage"));
+        write_file(&home.join("Apps/notes.txt"));
+
+        symlink(outside.join("Memlore.AppImage"), home.join("a.AppImage")).unwrap();
+        symlink(&outside, home.join("linked")).unwrap();
+        symlink(home.join("Apps/notes.txt"), home.join("b.AppImage")).unwrap();
+        for p in ["a.AppImage", "linked/Memlore.AppImage", "b.AppImage"] {
+            assert!(
+                !is_safe_appimage_path(&home.join(p), &home),
+                "must reject {p}"
+            );
+        }
+
+        // A home that is itself a link still admits its own files.
+        let home_link = root.join("home-link");
+        symlink(&home, &home_link).unwrap();
+        assert!(is_safe_appimage_path(&file, &home_link));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn appimage_is_taken_only_from_the_process_own_mount() {
+        let (_tmp, root, home, file, mount, exe) = appimage_tree();
+        let os = |p: &Path| Some(p.as_os_str().to_owned());
+
+        assert_eq!(
+            appimage_from_vars(os(&file), os(&mount), &exe, &home),
+            Some(file.clone())
+        );
+
+        // Started from a terminal that is itself an AppImage: both variables
+        // are that terminal's, and its file must survive.
+        let other = home.join("Terminal.AppImage");
+        let other_mount = root.join(".mount_Termin");
+        write_file(&other);
+        std::fs::create_dir_all(&other_mount).unwrap();
+        assert_eq!(
+            appimage_from_vars(os(&other), os(&other_mount), &exe, &home),
+            None
+        );
+
+        // `root` stands for `APPDIR=/tmp`: it holds the binary, but it is not
+        // an AppImage mount.
+        for appdir in [
+            None,
+            Some(OsString::new()),
+            os(Path::new("/")),
+            os(&root),
+            os(&mount.join("usr")),
+        ] {
+            for f in [&file, &other] {
+                assert_eq!(
+                    appimage_from_vars(os(f), appdir.clone(), &exe, &home),
+                    None,
+                    "must reject APPDIR={appdir:?}"
+                );
+            }
+        }
+        assert_eq!(appimage_from_vars(None, os(&mount), &exe, &home), None);
+
+        // A link is refused even inside home: only the link would be deleted.
+        let link = home.join("link.AppImage");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert_eq!(appimage_from_vars(os(&link), os(&mount), &exe, &home), None);
+    }
+
     // ── plan_targets ─────────────────────────────────────────────────────────
 
     #[test]
@@ -1008,6 +1262,41 @@ mod tests {
 
         assert!(plan.accepted.is_empty(), "must never delete outside $HOME");
         assert_eq!(plan.skipped, vec![outside], "but must surface it");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn plan_does_not_report_the_log_dir_inside_the_data_dir_as_surviving() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_home = tmp.path().join("home");
+        let data = fake_home.join(".local").join("share").join(ID);
+        let logs = data.join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+
+        let plan = plan_targets(&[data.clone(), logs], &fake_home, &temp(), ID);
+
+        assert_eq!(plan.accepted, vec![data]);
+        assert!(plan.skipped.is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn plan_reports_the_log_dir_when_the_data_dir_is_a_symlink() {
+        // `rm -rf` on the link leaves the vault it points to.
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_home = tmp.path().join("home");
+        let share = fake_home.join(".local").join("share");
+        let real = tmp.path().join("big-disk").join("memlore");
+        std::fs::create_dir_all(real.join("logs")).unwrap();
+        std::fs::create_dir_all(&share).unwrap();
+        let data = share.join(ID);
+        std::os::unix::fs::symlink(&real, &data).unwrap();
+        let logs = data.join("logs");
+
+        let plan = plan_targets(&[data.clone(), logs.clone()], &fake_home, &temp(), ID);
+
+        assert_eq!(plan.accepted, vec![data]);
+        assert_eq!(plan.skipped, vec![logs]);
     }
 
     // ── reaper rendering ─────────────────────────────────────────────────────

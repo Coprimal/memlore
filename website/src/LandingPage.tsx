@@ -69,6 +69,7 @@ import {
   introVideoEmbedUrl,
   introVideoEmbedUrlVi,
   licenseUrl,
+  linuxDownloadsLive,
   webAppLive,
   webAppUrl,
 } from './links'
@@ -84,7 +85,7 @@ import { logoSrc } from './logoDirection'
 import { NATURAL_EARTH_LAND_D } from './naturalEarthLand'
 import demoPoster from './demoPoster.webp'
 import { currentLocale, msg } from './i18n/messages'
-import { DownloadMatrix } from './DownloadMatrix'
+import { DownloadMatrix, LinuxInstall } from './DownloadMatrix'
 import type { Messages } from './i18n/messages/en'
 
 const aiIcons = {
@@ -1224,7 +1225,12 @@ const comparisonRows = [
   },
   {
     id: 'linux',
-    marks: { Memlore: 'planned', 'Day One': 'no', Journey: 'yes', 'Apple Journal': 'no' },
+    marks: {
+      Memlore: linuxDownloadsLive ? 'yes' : 'planned',
+      'Day One': 'no',
+      Journey: 'yes',
+      'Apple Journal': 'no',
+    },
   },
   {
     id: 'beta-free',
@@ -1409,7 +1415,11 @@ export default function LandingPage() {
           <LedgerRule area="r4" />
           <p className="hero-meta">
             {msg().landing.hero.meta} ·{' '}
-            {webAppLive ? msg().landing.hero.metaWeb : msg().landing.hero.metaMac}
+            {linuxDownloadsLive
+              ? msg().landing.hero.metaLinux
+              : webAppLive
+                ? msg().landing.hero.metaWeb
+                : msg().landing.hero.metaMac}
             <span className="hero-brew">
               Homebrew: <code>brew install --cask coprimal/tap/memlore</code>
             </span>
@@ -1780,10 +1790,22 @@ export default function LandingPage() {
         <section className="platform-section">
           <div>
             <h2>{msg().landing.platforms.title}</h2>
-            <p>{webAppLive ? msg().landing.platforms.textWeb : msg().landing.platforms.textMac}</p>
+            <p>
+              {linuxDownloadsLive
+                ? msg().landing.platforms.textLinux
+                : webAppLive
+                  ? msg().landing.platforms.textWeb
+                  : msg().landing.platforms.textMac}
+            </p>
           </div>
           <DownloadMatrix />
         </section>
+        {linuxDownloadsLive && (
+          <>
+            <LedgerRule />
+            <LinuxInstall />
+          </>
+        )}
         <LedgerRule />
         <section className="more-apps" id="more-apps" aria-labelledby="more-apps-title">
           <div className="more-apps__inner">

@@ -5,15 +5,17 @@ version = "0.0.0"
 description = "Memlore engine: database, sync, AI and import logic shared by the desktop and mobile apps"
 license = "AGPL-3.0-or-later"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.89"
 publish = false
 
 [features]
 # On-device embedding (`ai::on_device::{catalog,download}`,
 # `ai::providers::on_device_embed`). On by default, so the desktop graph is
 # unchanged; the mobile FFI builds with `--no-default-features`.
-default = ["fastembed"]
+default = ["fastembed", "speech"]
 fastembed = ["dep:fastembed"]
+# On-device speech-to-text (`ai::speech`). On by default, off in the mobile FFI.
+speech = ["dep:tinyasr"]
 # Turns on the test-only items (`cfg(any(test, feature = "test-support"))`) for
 # the desktop glue tests (`src-tauri/Cargo.toml` [dev-dependencies]). Never add
 # it to `default`; `src/lib.rs` refuses to compile it in a release build.
@@ -39,6 +41,8 @@ kamadak-exif = "0.5"
 reqwest = { version = "0.12", features = ["json", "stream", "blocking"] }
 # On-device embedding runtime (the approved opt-in, download-once path).
 fastembed = { version = "4", optional = true }
+# On-device speech-to-text runtime, vendored (vendor/tinyasr/VENDORED.md).
+tinyasr = { path = "../../vendor/tinyasr", optional = true }
 tokio-util = { version = "0.7", features = ["io"] }
 futures-util = "0.3"
 async-trait = "0.1"

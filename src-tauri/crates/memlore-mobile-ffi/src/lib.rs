@@ -519,8 +519,8 @@ impl MemloreEngine {
         .map_err(io)
     }
 
-    /// Turn Face ID unlock off: the boot file's wrap first, then the Keychain
-    /// item, then the setting. Idempotent. Needs an unlocked vault: while
+    /// Turn Face ID unlock off: the boot file's wrap first, then the setting,
+    /// then the Keychain item. Idempotent. Needs an unlocked vault: while
     /// locked the connection is the placeholder, so the setting would not
     /// reach the vault. `SyncBusy` while an account action runs.
     pub fn disable_biometric(&self) -> Result<(), MemloreError> {

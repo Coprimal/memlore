@@ -39,6 +39,7 @@ import {
   providerUsesSubprocess,
 } from '../../../types/ai'
 import { cn } from '../../../lib/cn'
+import { mcpLabelKeys, osTraits } from '../../../lib/platform'
 import { buildModelOptions } from '../../../lib/modelOptions'
 import {
   isFeatureEnabled,
@@ -1332,7 +1333,9 @@ export function AIStep({
               <div className="border-border-default bg-elevated flex items-center justify-between gap-3 rounded-xl border px-4 py-3">
                 <div className="min-w-0">
                   <p className="text-fg text-sm font-medium">{t('ai:feature.mcp_server.title')}</p>
-                  <p className="text-fg-muted text-xs">{t('ai:feature.mcp_server.description')}</p>
+                  <p className="text-fg-muted text-xs">
+                    {t(`ai:${mcpLabelKeys(osTraits.os).description}`)}
+                  </p>
                 </div>
                 <Toggle
                   checked={isFeatureEnabled(settings, 'mcp_server')}
@@ -1806,7 +1809,9 @@ export function AIStep({
         <Modal onClose={() => setMcpConfirmOpen(false)}>
           <Modal.Header>{t('ai:mcp.privacy_title')}</Modal.Header>
           <Modal.Body fitContent>
-            <p className="text-fg-secondary text-sm leading-relaxed">{t('ai:mcp.privacy_body')}</p>
+            <p className="text-fg-secondary text-sm leading-relaxed">
+              {t(`ai:${mcpLabelKeys(osTraits.os).privacyBody}`)}
+            </p>
           </Modal.Body>
           <Modal.Footer>
             <Button variant="ghost" size="sm" onClick={() => setMcpConfirmOpen(false)}>

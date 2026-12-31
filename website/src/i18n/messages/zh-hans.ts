@@ -137,12 +137,26 @@ const zhHans: Messages = {
       title: '支持多个平台',
       textWeb: '目前支持 macOS 和网页版。欢迎关注 Memlore 的成长。',
       textMac: '我们从 macOS 开始，花时间把体验打磨好。欢迎关注 Memlore 的成长。',
+      textLinux: '目前支持 macOS、Linux 和网页版。欢迎关注 Memlore 的成长。',
       web: '网页版',
       download: '下载',
       comingSoon: '即将推出',
       planned: '计划中',
       downloadAria: '从 GitHub 下载',
       openAria: '打开网页应用',
+      linux: {
+        title: '在 Linux 上安装',
+        text: 'Memlore 需要 glibc 2.35 或更高版本（Ubuntu 22.04 或更高版本），支持 x86_64 和 arm64。`.deb` 使用系统自带的 WebKitGTK 4.1，如果缺少，apt 会自动安装。AppImage 已内置。目前应用已在 Ubuntu 26.04（arm64）上测试过。其他版本、x86_64 和其他发行版应该可以运行，但尚未测试。',
+        appimage:
+          'AppImage：先用 `chmod +x Memlore_*.AppImage` 赋予执行权限，再打开它。如果无法启动，请安装 `libfuse2`（Ubuntu 24.04 及更高版本为 `libfuse2t64`），或你的发行版提供的 FUSE 2 软件包。GNOME 的 Dock 中可能会显示通用图标。',
+        deb: 'Debian 软件包：用 `sudo apt install ./Memlore_*.deb` 安装。与 `dpkg -i` 不同，apt 还会一并安装设备端 AI 和 HEIC 照片所需的推荐软件包。',
+        ai: '设备端 AI（llama-server）需要 `libgomp1` 软件包。使用 AppImage 时，请自行安装。在 arm64 上还需要 glibc 2.38 或更高版本（Ubuntu 24.04 或更高版本）。',
+        heic: 'HEIC 照片（iPhone）需要 libheif 及其 HEVC 解码器才能预览：Ubuntu 24.04 及更高版本为 `libheif-plugin-libde265`，Ubuntu 22.04 为 `libheif1`。使用 AppImage 时，请自行安装。如果缺少，照片会显示为一张 "无预览" 卡片，文件本身不受影响。安装后请重新启动 Memlore。',
+        video:
+          '视频：使用 `.deb` 时，可选软件包 `gstreamer1.0-libav` 会添加 H.264 和 HEVC 解码器，但仍可能有部分视频无法播放。安装后请重新启动 Memlore，因为它每次启动只查找一次编解码器软件包。AppImage 只使用自带的编解码器：可以播放 VP9/WebM，但始终无法播放 H.264 或 HEVC。',
+        keyring:
+          '使用系统密钥环（Secret Service，例如 GNOME Keyring）解锁是可选功能，默认关闭。密钥环处于解锁状态时，以你的账户运行的应用可以读取 Memlore 存放在其中的密钥。你的密码始终可用。',
+      },
     },
     footer: {
       titleLead: '平凡的日子，',
@@ -162,6 +176,7 @@ const zhHans: Messages = {
       meta: '无需账户 · 在你的设备上加密',
       metaWeb: '目前支持 macOS 和网页版',
       metaMac: '目前支持 macOS',
+      metaLinux: '目前支持 macOS、Linux 和网页版',
     },
     spec: {
       label: 'Memlore 是什么',

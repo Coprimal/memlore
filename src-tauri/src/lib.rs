@@ -6,6 +6,7 @@ use tauri::{Emitter, Listener, Manager};
 
 pub mod ai;
 mod app_identity;
+mod child_env;
 pub mod commands;
 #[cfg(target_os = "macos")]
 pub mod macos;
@@ -86,6 +87,11 @@ pub fn run() {
         mcp::bridge::run();
         return;
     }
+
+    commands::speech::silence_speech_panics();
+
+    #[cfg(target_os = "linux")]
+    child_env::set_gstreamer_env();
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -347,6 +353,13 @@ pub fn run() {
                 log::warn!("on-device-llm: stale .part sweep failed: {e}");
             }
             app.manage(llm_asset_manager);
+            // On-device speech-to-text: language packs and running transcriptions.
+            let speech_assets = std::sync::Arc::new(ai::speech_assets::SpeechAssetManager::new(
+                data_dir.join("speech"),
+            ));
+            app.manage(std::sync::Arc::clone(&speech_assets));
+            app.manage(commands::speech::SpeechJobs::default());
+            tauri::async_runtime::spawn_blocking(move || speech_assets.clean_up_at_start());
             // On-device LLM chat (Phase 3 Task 2 + Task 3): the `llama-server`
             // sidecar lifecycle manager. Held as `Arc<LlamaServerManager>` in
             // managed state (commands take `State<Arc<…>>`); production defaults
@@ -441,6 +454,9 @@ pub fn run() {
                 indexer
                     .swappable()
                     .swap(ai::embedder::stub_embedder_for_indexer());
+                lock_app_handle
+                    .state::<commands::speech::SpeechJobs>()
+                    .cancel_all();
                 // Do not stop the MCP server here. The socket must stay up
                 // so a client gets "Memlore is locked" instead of ECONNREFUSED.
             });
@@ -471,6 +487,22 @@ pub fn run() {
                 });
             });
 
+            // Delete the HEIC previews of photos that are gone. Off the unlock
+            // path: it checks one row per preview.
+            if let Ok(cache_dir) = app.path().app_cache_dir() {
+                commands::heic_preview::set_preview_dir(&cache_dir);
+            }
+            let previews_app_handle = app.handle().clone();
+            app.handle().listen("app:unlocked", move |_event| {
+                let app = previews_app_handle.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    commands::heic_preview::sweep_after_unlock(
+                        &app.state::<AppState>(),
+                        commands::import::is_vault_on_disk,
+                    );
+                });
+            });
+
             if cfg!(debug_assertions) {
                 app.handle().plugin(
                     tauri_plugin_log::Builder::default()
@@ -495,6 +527,8 @@ pub fn run() {
             let reminder_scheduler =
                 reminders::scheduler::ReminderScheduler::start(app.handle().clone());
             app.manage(reminder_scheduler);
+
+            video_backend::warm_up(&data_dir);
 
             // Start the background video-compression queue. Videos are
             // inserted immediately and transcoded off the UI path by this
@@ -522,6 +556,7 @@ pub fn run() {
                 // Control and the Window menu.
                 let _ = main.set_title(&app_name);
             }
+            commands::linux_desktop::kill_web_process_on_destroy(app.handle());
 
             // Phase 6 v2: idle-eviction tasks for the on-device embedder
             // and summary LLM are gone. Remote providers don't keep
@@ -815,6 +850,8 @@ pub fn run() {
             commands::media::get_media_status,
             commands::media::read_media_bytes,
             commands::media::read_media_thumbnail_bytes,
+            commands::heic_preview::read_display_media_bytes,
+            commands::media::open_media_externally,
             commands::media::export_media_to_path,
             commands::media::list_media_for_entry,
             commands::media::delete_media,
@@ -828,6 +865,9 @@ pub fn run() {
             commands::media::debug_retry_failed_uploads,
             // Video compression
             commands::compression::get_video_transcode_availability,
+            commands::compression::get_openh264_status,
+            commands::compression::download_openh264,
+            commands::compression::remove_openh264,
             // Streaks
             commands::streaks::get_streak,
             commands::streaks::recalculate_streak,
@@ -882,6 +922,9 @@ pub fn run() {
             commands::seed_demo::seed_demo_status,
             // Window chrome
             commands::window_chrome::set_titlebar_row_height,
+            // Linux: in place of two Tauri plugins
+            commands::linux_desktop::show_linux_notification,
+            commands::linux_desktop::enable_linux_autostart,
             // Location Aliases
             commands::location::create_location_alias,
             commands::location::list_location_aliases,
@@ -1012,6 +1055,13 @@ pub fn run() {
             commands::on_device_llm::get_on_device_llm_server_status,
             commands::on_device_llm::on_device_llm_binary_status,
             commands::on_device_llm::delete_on_device_llm_binary,
+            // On-device speech-to-text
+            commands::speech::list_speech_packs,
+            commands::speech::download_speech_pack,
+            commands::speech::cancel_speech_pack_download,
+            commands::speech::delete_speech_pack,
+            commands::speech::transcribe_media,
+            commands::speech::cancel_transcription,
             // Offline world PMTiles basemap (Phase 3 T11)
             commands::basemap::download_basemap,
             commands::basemap::cancel_basemap_download,
@@ -1116,6 +1166,12 @@ pub fn run() {
                 {
                     queue.stop();
                 }
+                if let Some(jobs) = app.try_state::<commands::speech::SpeechJobs>() {
+                    jobs.cancel_all();
+                }
+                video_backend::stop_for_quit();
+                // `AppHandle::exit` ends the loop with the windows still open.
+                commands::linux_desktop::kill_web_process_for_quit(app);
             }
         });
 }

@@ -6,13 +6,15 @@
 //! `is_available()` and keep the engine orchestration; a backend only
 //! stores, retrieves and removes the 32-byte os_kek.
 //!
-//! The Linux plan adds `linux.rs` (Secret Service); the Windows plan adds
-//! `windows.rs` (Windows Hello). Contract: the "Seam contract" → "OsKeyStore"
+//! Linux uses `linux.rs` (Secret Service); the Windows plan adds `windows.rs`
+//! (Windows Hello). Contract: the "Seam contract" → "OsKeyStore"
 //! section of `docs/plans/2026-12-03-desktop-cross-platform-foundation/README.md`.
 
 use memlore_engine::vault::OsKekError;
 use zeroize::Zeroizing;
 
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 
@@ -24,8 +26,8 @@ pub(crate) enum OsKeyStoreKind {
     /// `'touch_id'`: `MacKeychain`.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     TouchId,
-    /// `'system_keyring'`: Secret Service (Linux plan).
-    #[allow(dead_code)] // seam for the Linux/Windows plans
+    /// `'system_keyring'`: `SecretServiceStore`.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     SystemKeyring,
     /// `'windows_hello'`: Windows Hello (Windows plan).
     #[allow(dead_code)] // seam for the Linux/Windows plans
@@ -83,19 +85,26 @@ pub(crate) trait OsKeyStore: Send + Sync {
 
 /// The OS key store of the build OS, or `None` where there is none yet.
 ///
-/// macOS test builds have none either: some tests run whole commands (a
-/// password change or a recovery wipes the os_kek), and `cargo test` compiles
-/// with the production identifier, so a plain `cargo test` would send a query
-/// or a delete for the user's real Keychain item. `cfg(test)` covers this
-/// crate's inline tests only: an integration test under `src-tauri/tests/` or
-/// a doctest links the normal lib and reaches the real Keychain, so tests of
-/// account commands stay inline.
+/// Test builds have none on any OS: some tests run whole commands (a password
+/// change or a recovery wipes the os_kek). On macOS `cargo test` compiles with
+/// the production identifier, so a plain `cargo test` would send a query or a
+/// delete for the user's real Keychain item; on Linux the Secret Service lets
+/// any process delete the item, so it would remove a developer's real key.
+/// The tests in `linux.rs` build their own store on a throwaway bus.
+/// `cfg(test)` covers this crate's inline tests only: an integration test
+/// under `src-tauri/tests/` or a doctest links the normal lib and reaches the
+/// real store, so tests of account commands stay inline.
 pub(crate) fn backend() -> Option<&'static dyn OsKeyStore> {
     #[cfg(all(target_os = "macos", not(test)))]
     {
         Some(&macos::MacKeychain)
     }
-    #[cfg(not(all(target_os = "macos", not(test))))]
+    #[cfg(all(target_os = "linux", not(test)))]
+    {
+        static STORE: linux::SecretServiceStore = linux::SecretServiceStore::new();
+        Some(&STORE)
+    }
+    #[cfg(not(all(any(target_os = "macos", target_os = "linux"), not(test))))]
     {
         None
     }

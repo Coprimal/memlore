@@ -1016,6 +1016,8 @@ export const savePastedImage = async (
 
 export interface MediaStatus {
   mediaId: string
+  /** Only the desktop app sends it. */
+  fileName?: string
   cachedLocally: boolean
   hasCloudCopy: boolean
   localPath: string | null
@@ -1054,6 +1056,17 @@ export const exportMediaToPath = (mediaId: string, destPath: string): Promise<vo
  * for full resolution. */
 export const readMediaThumbnailBytes = (mediaId: string): Promise<number[]> =>
   invoke('read_media_thumbnail_bytes', { mediaId })
+
+/** Bytes the Linux webview can show: a JPEG preview for a HEIC photo, the
+ * stored bytes for anything else. Rejects with a `heic_…` code when there is no
+ * preview. Desktop only. */
+export const readDisplayMediaBytes = (mediaId: string, thumbnail: boolean): Promise<number[]> =>
+  invoke('read_display_media_bytes', { mediaId, thumbnail })
+
+/** Open a HEIC photo in the system's image viewer (Linux only). Rejects for any
+ * other media, and while the vault is locked. */
+export const openMediaExternally = (mediaId: string): Promise<void> =>
+  invoke('open_media_externally', { mediaId })
 
 export interface MediaRow {
   id: string
@@ -1268,6 +1281,27 @@ export type VideoTranscodeAvailability = 'available' | 'needs_codec_download' | 
 
 export const getVideoTranscodeAvailability = (): Promise<VideoTranscodeAvailability> =>
   invoke('get_video_transcode_availability')
+
+/** Cisco's OpenH264 library (`video_backend::CodecDownload`). Linux only. */
+export interface Openh264Status {
+  state: 'not_installed' | 'downloading' | 'installed' | 'failed'
+  /** With `failed`. */
+  reason?: 'network' | 'verification' | 'storage' | 'unusable'
+  version: string
+  download_bytes: number
+}
+
+export const getOpenh264Status = (): Promise<Openh264Status | null> => invoke('get_openh264_status')
+export const downloadOpenh264 = (): Promise<void> => invoke('download_openh264')
+export const removeOpenh264 = (): Promise<void> => invoke('remove_openh264')
+
+/** Linux only: in place of the notification plugin, whose notifications vanish
+ * at once there. */
+export const showLinuxNotification = (title: string, body: string): Promise<void> =>
+  invoke('show_linux_notification', { title, body })
+/** Linux only: in place of the autostart plugin's `enable`, which breaks on a
+ * path with a space. */
+export const enableLinuxAutostart = (): Promise<void> => invoke('enable_linux_autostart')
 
 // Google Drive (Chunk 4)
 export interface GDriveStatus {
@@ -2630,6 +2664,74 @@ export const onDeviceLlmBinaryStatus = (): Promise<OnDeviceLlmBinaryStatusPayloa
  *  stopped first. Never rejects. */
 export const deleteOnDeviceLlmBinary = (): Promise<void> => invoke('delete_on_device_llm_binary')
 
+// ─── On-device speech-to-text ───────────────────────────────────────────────
+
+/** Download state of a speech language pack (Rust `DownloadState`). */
+export type SpeechPackStateWire =
+  | { status: 'not_downloaded' }
+  | { status: 'downloading'; progress: number }
+  | { status: 'ready' }
+  | { status: 'error'; code: string }
+
+export interface SpeechPackWire {
+  id: string
+  /** The model's own language codes, e.g. `vi`, `ar-EG`. */
+  languages: string[]
+  /** Bytes still to download, with the files that all packs share when those are
+   *  missing. 0 once the pack is ready. */
+  downloadBytes: number
+  /** Size on disk once installed. */
+  installedBytes: number
+  state: SpeechPackStateWire
+}
+
+export interface SpeechPackListWire {
+  packs: SpeechPackWire[]
+  /** Every language once, with the pack that serves it now: an installed one, else
+   *  the one to download. */
+  languages: { code: string; packId: string }[]
+}
+
+/** Event: the download state of a pack changed. */
+export const SPEECH_PACK_STATE_EVENT = 'speech:pack-state'
+export interface SpeechPackStateEvent {
+  id: string
+  state: SpeechPackStateWire
+}
+
+/** Event: progress of a `transcribeMedia` job. */
+export const SPEECH_TRANSCRIBE_PROGRESS_EVENT = 'speech:transcribe-progress'
+export interface SpeechTranscribeProgressEvent {
+  jobId: string
+  /** Part of the recording that was read, 0 to 1. */
+  progress: number
+}
+
+export const listSpeechPacks = (): Promise<SpeechPackListWire> => invoke('list_speech_packs')
+
+/** Resolves once the download has started; `SPEECH_PACK_STATE_EVENT` tells the rest. */
+export const downloadSpeechPack = (id: string): Promise<void> =>
+  invoke('download_speech_pack', { id })
+
+export const cancelSpeechPackDownload = (id: string): Promise<void> =>
+  invoke('cancel_speech_pack_download', { id })
+
+/** Rejects with `speech_pack_in_use` while a job uses the pack. */
+export const deleteSpeechPack = (id: string): Promise<void> => invoke('delete_speech_pack', { id })
+
+/** Turn a stored voice memo (WAV, cached on this device) into paragraphs of plain
+ *  text. The caller makes `jobId`, so that it can cancel and tell events apart.
+ *  Rejects with a `speech_*` code. */
+export const transcribeMedia = (
+  jobId: string,
+  mediaId: string,
+  language: string,
+): Promise<string[]> => invoke('transcribe_media', { jobId, mediaId, language })
+
+/** The pending `transcribeMedia` then rejects with `speech_cancelled`. */
+export const cancelTranscription = (jobId: string): Promise<void> =>
+  invoke('cancel_transcription', { jobId })
+
 // ─── AI feature toggles + privacy receipt (Phase 6 v2 R3) ───────────────────
 
 /** Comprehensive AI settings snapshot for the Settings panel. */
@@ -2677,8 +2779,8 @@ export const setEmotionSuggestionLanguage = (language: string): Promise<void> =>
 export const setMcpDefaultJournal = (journalId: string | null): Promise<void> =>
   invoke('set_mcp_default_journal', { journalId })
 
-/** MCP Unix-socket snapshot. `binaryPath` is `std::env::current_exe()`
- *  on the backend — never a hardcoded `/Applications/…` path. */
+/** MCP Unix-socket snapshot. `binaryPath` is the running executable, or the
+ *  AppImage file on Linux — never a hardcoded `/Applications/…` path. */
 export interface McpStatus {
   running: boolean
   socketPath: string
@@ -3024,11 +3126,15 @@ export interface UninstallPreview {
   skipped: string[]
   /** Total on-disk size of `paths`. */
   totalBytes: number
-  /** The application bundle, when this platform + install can remove it. */
+  /** The application itself (`.app` bundle or AppImage file), when this
+   *  platform + install can remove it. */
   appPath: string | null
   /** `true` only when `appPath` is present and its parent is writable. */
   appRemovable: boolean
   platform: 'macos' | 'windows' | 'linux' | 'other'
+  /** The command that removes the application itself, when a package manager
+   *  owns it (a Linux `.deb` install). */
+  packageManagerHint?: string | null
 }
 
 /** Read-only: exactly what an uninstall would erase. */

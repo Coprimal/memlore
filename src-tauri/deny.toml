@@ -23,6 +23,7 @@ allow = [
   "BSL-1.0",
   "OpenSSL",
   "CDLA-Permissive-2.0",
+  "bzip2-1.0.6", # permissive (BSD style): libbz2-rs-sys, Linux only, unpacks the OpenH264 download
   "AGPL-3.0-or-later", # the project's own crates (normally skipped: publish = false + private ignore); not in the mobile profile
 ]
 confidence-threshold = 0.9
