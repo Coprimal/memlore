@@ -22,7 +22,7 @@ import { t } from '@/src/i18n';
 import { success, warning } from '@/src/lib/haptics';
 import { FADE_IN } from '@/src/theme/motion';
 
-type Step = 'explain' | 'words' | 'done';
+type Step = 'explain' | 'words' | 'confirm' | 'done';
 
 /** Why the new words were not given; null when there is nothing to say. */
 function beginMessage(error: AccountError): string | null {
@@ -43,9 +43,11 @@ function beginMessage(error: AccountError): string | null {
 }
 
 /**
- * New words for the vault, in three steps: what it means and the password, the 24 new words, done.
- * Nothing changes before the last button of the second one. The password is asked once and, like the
- * words, lives only in this sheet's state: both are cleared when it is hidden, and are never logged.
+ * New words for the vault, in four steps: what it means and the password, the 24 new words, the
+ * password again, done. Nothing changes before the button of the third one. The password is
+ * forgotten as soon as the words are given and asked again for the change itself, so the words on
+ * screen are never one tap away from being the vault's. Password and words live only in this sheet's
+ * state, are cleared when it is hidden, and are never logged.
  *
  * A vault lock takes the sheet away but does not cancel the reset: started again, it shows the
  * same words.
@@ -56,7 +58,6 @@ export function ResetPhraseSheet({ visible, onClose }: { visible: boolean; onClo
   const account = useAccount();
   const resume = useRotationResume();
   const [step, setStep] = useState<Step>('explain');
-  // TODO(later): held while the new words show; see docs/LATER.md, "Keys and devices UI, left as it is".
   const [password, setPassword] = useState('');
   const [words, setWords] = useState('');
   const [saved, setSaved] = useState(false);
@@ -109,7 +110,7 @@ export function ResetPhraseSheet({ visible, onClose }: { visible: boolean; onClo
 
   function cancel() {
     if (running.current) return;
-    if (step !== 'words') {
+    if (step === 'explain' || step === 'done') {
       onClose();
       return;
     }
@@ -159,6 +160,8 @@ export function ResetPhraseSheet({ visible, onClose }: { visible: boolean; onClo
       const result = await account.beginReset(password);
       if (result.ok) {
         uncertain.current = false;
+        // Asked again for the change itself.
+        setPassword('');
         setWords(result.value);
         setStep('words');
         return;
@@ -176,6 +179,10 @@ export function ResetPhraseSheet({ visible, onClose }: { visible: boolean; onClo
   }
 
   async function submit() {
+    if (password.length === 0) {
+      setError(t('mobile.account.current_required'));
+      return;
+    }
     await run(async () => {
       const result = await account.submitReset(password);
       if (result.ok) {
@@ -194,6 +201,12 @@ export function ResetPhraseSheet({ visible, onClose }: { visible: boolean; onClo
       // Not started: another account call of the app was running.
       if (result.error === 'busy') {
         setError(t('mobile.account.sync_busy'));
+        return;
+      }
+      if (result.error === 'wrong_password') {
+        warning();
+        setPassword('');
+        setError(t('editor:second_lock_prompt.error_incorrect'));
         return;
       }
       // `invalid_input`: the engine holds no new words any more, as after a reset that timed out
@@ -267,16 +280,57 @@ export function ResetPhraseSheet({ visible, onClose }: { visible: boolean; onClo
             />
             <View style={styles.actions}>
               <ActionButton
-                testID="reset-submit"
+                testID="reset-continue"
                 size="lg"
-                label={t('settings:security.reset.confirm')}
-                disabled={busy || !saved}
-                onPress={() => void submit()}
+                label={t('onboard.continue')}
+                disabled={!saved}
+                onPress={() => {
+                  setError(null);
+                  setStep('confirm');
+                }}
               />
-              {slow ? <NoticeBox tone="warning" text={t('mobile.account.keep_open')} /> : null}
-              <FormError message={error} />
             </View>
           </Card>
+        </>
+      );
+      break;
+    case 'confirm':
+      title = t('settings:security.reset.confirm');
+      body = (
+        <>
+          <Text style={styles.text}>{t('mobile.account.reset_confirm_password')}</Text>
+          <FormCard>
+            <PasswordInput
+              testID="reset-confirm-password"
+              placeholder={t('settings:security.reset.password_placeholder')}
+              value={password}
+              // Read-only while the call runs.
+              onChangeText={(text) => {
+                if (!busy) setPassword(text);
+              }}
+              onSubmitEditing={() => void submit()}
+            />
+            <ActionButton
+              testID="reset-submit"
+              size="lg"
+              label={t('settings:security.reset.confirm')}
+              disabled={busy}
+              onPress={() => void submit()}
+            />
+            {slow ? <NoticeBox tone="warning" text={t('mobile.account.keep_open')} /> : null}
+            <FormError message={error} />
+          </FormCard>
+          <ActionButton
+            testID="reset-back-to-words"
+            variant="ghost"
+            label={t('mobile.account.reset_back_to_words')}
+            disabled={busy}
+            onPress={() => {
+              setPassword('');
+              setError(null);
+              setStep('words');
+            }}
+          />
         </>
       );
       break;
@@ -320,7 +374,11 @@ export function ResetPhraseSheet({ visible, onClose }: { visible: boolean; onClo
     >
       {/* What follows in the sheet fades in; the first step comes with it. */}
       <LayoutAnimationConfig skipEntering>
-        <StepScroll key={step} form={step === 'explain'} follow={slow || error !== null}>
+        <StepScroll
+          key={step}
+          form={step === 'explain' || step === 'confirm'}
+          follow={slow || error !== null}
+        >
           <Animated.View entering={FADE_IN}>
             <View style={styles.stack}>{body}</View>
           </Animated.View>
