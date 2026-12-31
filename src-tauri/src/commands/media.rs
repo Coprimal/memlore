@@ -972,6 +972,22 @@ pub async fn pick_files_to_attach(
     Ok(out)
 }
 
+/// The extension a pasted image is stored under; the media type follows from it.
+/// HEIC goes by its content: under `.png` only macOS could show it.
+fn pasted_image_ext(mime: &str, bytes: &[u8]) -> &'static str {
+    // An AVIF can start like a HEIC.
+    if mime != "image/avif" && bytes.get(..12).is_some_and(has_heif_header) {
+        return "heic";
+    }
+    match mime {
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/bmp" => "bmp",
+        _ => "png", // default — pasted data is usually PNG
+    }
+}
+
 /// Save an image supplied directly as bytes (e.g., from a clipboard paste),
 /// generate a thumbnail, and insert a media row. The frontend's paste handler
 /// routes through this so the media pipeline is identical to the file-picker
@@ -993,15 +1009,7 @@ pub async fn save_pasted_image(
         .map_err(|e| e.to_string())?
         .join("media");
 
-    let ext = match mime.as_str() {
-        "image/jpeg" => "jpg",
-        "image/png" => "png",
-        "image/gif" => "gif",
-        "image/webp" => "webp",
-        "image/bmp" => "bmp",
-        _ => "png", // default — pasted data is usually PNG
-    };
-
+    let ext = pasted_image_ext(&mime, &bytes);
     let mode = insertion_mode.as_deref().unwrap_or("inline");
     validate_insertion_mode(mode)?;
 
@@ -2228,6 +2236,18 @@ mod tests {
         .unwrap();
         let media = external_photo(&conn, key_state, &id)?;
         external_photo_path(&media.storage_path, media_dir)
+    }
+
+    #[test]
+    fn a_pasted_heic_is_not_stored_as_png() {
+        for mime in ["image/heic", "image/png", ""] {
+            assert_eq!(pasted_image_ext(mime, HEIC_HEAD), "heic", "{mime}");
+        }
+        assert_eq!(pasted_image_ext("image/jpeg", b"\xFF\xD8\xFF"), "jpg");
+        assert_eq!(
+            pasted_image_ext("image/png", b"\x89PNG\r\n\x1a\n0000"),
+            "png"
+        );
     }
 
     #[test]
