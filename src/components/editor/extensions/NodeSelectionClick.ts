@@ -14,6 +14,14 @@ const isVideoPress = (event: MouseEvent) =>
   event.button === 0 && !event.shiftKey && event.target instanceof HTMLVideoElement
 
 /**
+ * A press on a button or slider in a photo, video or audio clip, also on the icon in the
+ * button. TipTap hides only the button itself from ProseMirror, which then selected a
+ * voice memo at a click on the icon of its Play, and the next letter replaced the memo.
+ */
+const isControlPress = (event: MouseEvent) =>
+  !!(event.target as Element).closest('.media-node button, .media-node input')
+
+/**
  * WebKit takes the selection around a selected video or audio clip for a caret
  * in an empty line right after it. A click on that line then changes nothing and
  * fires no `selectionchange`, so the clip stayed selected and the next typed
@@ -35,6 +43,19 @@ export function dropNodeSelectionOnClick(view: EditorView, event: MouseEvent): v
   const $end = doc.resolve(selection.to)
   const text = Selection.findFrom($end, 1, true) ?? Selection.findFrom($end, -1, true)
   if (text) view.dispatch(tr.setSelection(TextSelection.create(doc, text.$head.end())))
+}
+
+/**
+ * A letter typed with a photo, video or audio clip selected goes to the start of the next
+ * text, and a space goes nowhere: neither replaces the clip.
+ */
+function typeAfterSelectedMedia(view: EditorView, text: string): boolean {
+  const { selection, tr, doc } = view.state
+  if (!(selection instanceof NodeSelection)) return false
+  if (!['image', 'video', 'audio'].includes(selection.node.type.name)) return false
+  const next = Selection.findFrom(doc.resolve(selection.to), 1, true)
+  if (next && text.trim()) view.dispatch(tr.setSelection(next).insertText(text).scrollIntoView())
+  return true
 }
 
 /**
@@ -77,7 +98,18 @@ export const NodeSelectionClick = Extension.create({
     let press: MouseEvent | null = null
     return [
       new Plugin({
+        // Not a prop: TipTap hides a press on a button from those. WebKitGTK focuses the
+        // button, and an input method then has no caret to type at.
+        view: (view) => {
+          const { dom } = view
+          const onPress = (event: MouseEvent) => {
+            if (event.button === 0 && isControlPress(event)) giveFocusBackOnRelease(view)
+          }
+          dom.addEventListener('mousedown', onPress, true)
+          return { destroy: () => dom.removeEventListener('mousedown', onPress, true) }
+        },
         props: {
+          handleTextInput: (view, _from, _to, text) => typeAfterSelectedMedia(view, text),
           handleClickOn: (view, _pos, node, _nodePos, event) => {
             if (event.button === 0 && node.isAtom) focusInPlace(view)
             return false
@@ -85,6 +117,7 @@ export const NodeSelectionClick = Extension.create({
           handleDOMEvents: {
             mousedown: (view, event) => {
               press = event
+              if (isControlPress(event)) return true
               dropNodeSelectionOnClick(view, event)
               if (!isVideoPress(event)) return false
               giveFocusBackOnRelease(view)

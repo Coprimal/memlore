@@ -121,3 +121,55 @@ describe('a press on a video', () => {
     expect(document.activeElement).not.toBe(dom)
   })
 })
+
+// WebKitGTK: Play on a voice memo, then a letter, and the letter replaced the memo.
+describe('a photo, video or audio clip and typed text', () => {
+  let editor: Editor
+  afterEach(() => {
+    editor.destroy()
+    document.body.innerHTML = ''
+  })
+
+  // <p>Hello</p>(0-7) <clip/>(7-8) <p>World</p>(8-15)
+  const setUp = (clip: string) => {
+    editor = new Editor({
+      element: document.body,
+      extensions: [...buildSharedExtensions(), NodeSelectionClick],
+      content: `<p>Hello</p><${clip} src="x"></${clip}><p>World</p>`,
+      editorProps: { handleScrollToSelection: () => true }, // jsdom has no layout
+    })
+    editor.view.dom.tabIndex = 0 // jsdom focuses no contenteditable
+  }
+
+  it.each(['icon', 'button', 'slider'])('keeps the caret at a press on the %s', (part) => {
+    setUp('audio')
+    const { view } = editor
+    vi.spyOn(view, 'posAtCoords').mockReturnValue({ pos: 7, inside: 7 })
+    editor.commands.setTextSelection(3)
+    const memo = view.nodeDOM(7) as HTMLElement
+    memo.className = 'media-node'
+    memo.innerHTML = '<button><svg></svg></button><input type="range">'
+    const target = memo.querySelector({ icon: 'svg', button: 'button', slider: 'input' }[part]!)!
+    for (const type of ['mousedown', 'mouseup', 'click']) {
+      target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }))
+    }
+    expect(editor.state.selection.toJSON()).toEqual({ type: 'text', anchor: 3, head: 3 })
+    expect(document.activeElement).toBe(view.dom)
+  })
+
+  it.each([
+    { clip: 'img', key: 'q', text: 'qWorld' },
+    { clip: 'video', key: 'q', text: 'qWorld' },
+    { clip: 'audio', key: 'q', text: 'qWorld' },
+    { clip: 'video', key: ' ', text: 'World' },
+  ])('$key does not replace a selected $clip', ({ clip, key, text }) => {
+    setUp(clip)
+    editor.commands.setNodeSelection(7)
+    const charCode = key.charCodeAt(0)
+    const press = new KeyboardEvent('keypress', { key, charCode, bubbles: true, cancelable: true })
+    editor.view.dom.dispatchEvent(press)
+    expect(press.defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toContain(`<${clip}`)
+    expect(editor.state.doc.lastChild!.textContent).toBe(text)
+  })
+})
