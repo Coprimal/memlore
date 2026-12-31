@@ -24,7 +24,6 @@
     "lock_app": "Khoá ứng dụng",
     "lock_app_with_shortcut": "Khoá ứng dụng ({{shortcut}})",
     "lock_app_disabled": "Đặt mật khẩu trong Cài đặt để bật khoá ứng dụng",
-    "lock_app_saving": "Đang lưu… ứng dụng sẽ khoá sau khi lưu xong",
     "unlock_second_lock": "Mở khóa phụ",
     "lock_second_lock": "Khóa khóa phụ",
     "unlock_second_lock_description": "Nhập mật khẩu khóa phụ để hiện các mục và nhật ký đã khóa trong phiên này.",
