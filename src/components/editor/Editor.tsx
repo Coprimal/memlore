@@ -396,6 +396,7 @@ export function Editor({
   >([])
   const [editorScrollTarget, setEditorScrollTarget] = useState<HTMLDivElement | null>(null)
   const editorScrollRestoreRef = useRef<HTMLDivElement | null>(null)
+  const pressedInEntryRef = useRef(false)
   const tabId = useTabStore((s) => s.activeTabId)
   useRestoredScroll(
     editorScrollRestoreRef,
@@ -1186,8 +1187,13 @@ export function Editor({
           data-testid="editor-canvas"
           data-editor-scroll-container
           className="min-h-0 flex-1 overflow-y-auto [&_.ProseMirror]:min-h-full [&_.ProseMirror]:outline-none"
+          onMouseDown={(e) => {
+            pressedInEntryRef.current = !!(e.target as HTMLElement).closest('.ProseMirror')
+          }}
           onClick={(e) => {
-            if (!editor || !editable) return
+            // A drag from the entry (the slider of a video, a text selection) that ends
+            // beside the text also ends in a click here.
+            if (!editor || !editable || pressedInEntryRef.current) return
             const target = e.target as HTMLElement
             if (target.closest('.ProseMirror')) return
             if (target.closest('input, textarea, [contenteditable]')) return

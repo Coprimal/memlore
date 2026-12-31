@@ -1,7 +1,7 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Editor } from '@tiptap/core'
 import { buildSharedExtensions } from '../sharedExtensions'
-import { dropNodeSelectionOnClick } from './NodeSelectionClick'
+import { dropNodeSelectionOnClick, NodeSelectionClick } from './NodeSelectionClick'
 
 // WebKit: Play on a video, a click on the empty line after it, a letter: the
 // video was replaced, because the click did not take the selection off it.
@@ -33,4 +33,28 @@ describe('dropNodeSelectionOnClick', () => {
     dropNodeSelectionOnClick(view, { target: view.nodeDOM(at), button, shiftKey } as never)
     expect(selection.rangeCount).toBe(dropped ? 0 : 1)
   })
+})
+
+// WebKit: a cancelled `mouseup` leaves the slider of the native controls held, so it
+// follows the mouse and takes every later click.
+it('selects a clicked video and leaves the whole click to its controls', () => {
+  const editor = new Editor({
+    element: document.body,
+    extensions: [...buildSharedExtensions(), NodeSelectionClick],
+    content: '<p>Hello</p><video src="x"></video><p></p>',
+  })
+  const { view } = editor
+  // jsdom has no layout.
+  vi.spyOn(view, 'posAtCoords').mockReturnValue({ pos: 7, inside: 7 })
+  const video = view.nodeDOM(7) as HTMLVideoElement
+  video.className = 'media-node' // from the node view, which needs React
+  for (let i = 0; i < 2; i++) {
+    for (const type of ['mousedown', 'mouseup', 'click']) {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true })
+      video.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(false)
+    }
+    expect(editor.state.selection.toJSON()).toEqual({ type: 'node', anchor: 7 })
+  }
+  editor.destroy()
 })
