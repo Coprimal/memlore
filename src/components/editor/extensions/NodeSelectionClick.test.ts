@@ -42,16 +42,16 @@ describe('a press on a video', () => {
     document.body.innerHTML = ''
   })
 
-  // <p>Hello</p>(0-7) <img/>(7-8) <video/>(8-9) <p></p>(9-11)
+  // <p>Hello</p>(0-7) <video/>(7-8) <img/>(8-9) <p>World</p>(9-16)
   const setUp = () => {
     editor = new Editor({
       element: document.body,
       extensions: [...buildSharedExtensions(), NodeSelectionClick],
-      content: '<p>Hello</p><img src="x"><video src="x"></video><p></p>',
+      content: '<p>Hello</p><video src="x"></video><img src="x"><p>World</p>',
     })
     // jsdom has no layout.
-    vi.spyOn(editor.view, 'posAtCoords').mockReturnValue({ pos: 8, inside: 8 })
-    const video = editor.view.nodeDOM(8) as HTMLVideoElement
+    vi.spyOn(editor.view, 'posAtCoords').mockReturnValue({ pos: 7, inside: 7 })
+    const video = editor.view.nodeDOM(7) as HTMLVideoElement
     video.className = 'media-node' // from the node view, which needs React
     return (type: string, clientX = 0, clientY = 0) => {
       const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY })
@@ -67,7 +67,7 @@ describe('a press on a video', () => {
     for (const type of ['mousedown', 'mouseup', 'click', 'mousedown', 'mouseup', 'click']) {
       expect(fire(type, 4, 4).defaultPrevented).toBe(false)
     }
-    expect(editor.state.selection.toJSON()).toEqual({ type: 'node', anchor: 8 })
+    expect(editor.state.selection.toJSON()).toEqual({ type: 'node', anchor: 7 })
   })
 
   // Backspace after moving the slider deleted the video.
@@ -82,15 +82,31 @@ describe('a press on a video', () => {
     fire('mouseup', x, y)
     fire('click', x, y)
     expect(editor.state.selection.toJSON()).toEqual(
-      selected ? { type: 'node', anchor: 8 } : { type: 'text', anchor: 3, head: 3 },
+      selected ? { type: 'node', anchor: 7 } : { type: 'text', anchor: 3, head: 3 },
     )
   })
 
-  // The slider released elsewhere: the photo looked unselected, and the next insert replaced it.
-  it('takes the selection off another photo or video', () => {
+  // The slider released elsewhere: the photo looked unselected, and the next insert
+  // replaced it. At the start of the text after it, Backspace deleted it.
+  it('takes the selection off another photo or video, which Backspace then keeps', () => {
     const fire = setUp()
-    editor.commands.setNodeSelection(7)
+    editor.commands.setNodeSelection(8)
     fire('mousedown')
-    expect(editor.state.selection.toJSON()).toEqual({ type: 'text', anchor: 10, head: 10 })
+    expect(editor.state.selection.toJSON()).toEqual({ type: 'text', anchor: 15, head: 15 })
+    editor.commands.keyboardShortcut('Backspace')
+    expect(editor.getHTML()).toContain('<img')
+  })
+
+  // Backspace went to WebKit instead, which deleted every photo and video above the caret.
+  it('gives the entry the focus back when a slider is released elsewhere', () => {
+    const fire = setUp()
+    const { dom } = editor.view
+    dom.tabIndex = 0 // jsdom focuses no contenteditable
+    fire('mousedown')
+    const video = editor.view.nodeDOM(7) as HTMLVideoElement
+    video.tabIndex = 0
+    video.focus()
+    document.body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+    expect(document.activeElement).toBe(dom)
   })
 })
