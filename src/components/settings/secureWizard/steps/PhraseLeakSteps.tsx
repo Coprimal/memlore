@@ -41,7 +41,7 @@ export function PhraseLeakSteps({ render }: SecureWizardStepProps) {
         return
       }
       if (!result.mnemonic) {
-        // The vault changed but the only copy of the new words is unavailable.
+        // The vault changed but the command returned no words to show.
         // Keep this as an in-wizard hard warning, never a transient toast.
         setStepStatus('error', RESET_NO_PHRASE_ERROR)
         return
@@ -52,7 +52,7 @@ export function PhraseLeakSteps({ render }: SecureWizardStepProps) {
 
       // Advance on a separate tick without closing. The App-level reveal modal
       // owns the screen now; the shell interlock hides this wizard until the
-      // user confirms the only surviving mnemonic.
+      // user confirms the new mnemonic.
       window.setTimeout(() => {
         useSecureWizardStore.getState().choose('next')
       }, 0)

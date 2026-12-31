@@ -286,10 +286,10 @@ export function useAuth() {
   )
 
   // Reset the recovery phrase (Flow G): mint a NEW master key AND a NEW 24-word
-  // phrase together, forward-only. The returned mnemonic is the ONLY surviving
-  // copy — the backend clears the rotation stash in the same transaction that
-  // finalises the reset, so `getPendingRotationRecovery` can never return it.
-  // The caller must reveal `mnemonic` right away (there is no relaunch re-reveal).
+  // phrase together, forward-only. The caller reveals the returned `mnemonic`
+  // right away. The backend also keeps it until `confirmRotationRecoverySaved`,
+  // so a quit or crash before the user saved it is covered by
+  // `getPendingRotationRecovery` at the next unlock or after a resume.
   const resetRecoveryPhrase = useCallback(
     async (
       currentPassword: string,

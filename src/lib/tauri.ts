@@ -1421,10 +1421,10 @@ export const rotateMasterKey = (currentPassword: string, recoveryMnemonic: strin
 
 /**
  * Reset the recovery phrase (Flow G): mint a NEW master key AND a NEW 24-word
- * phrase together, forward-only. Returns the new mnemonic — this is the ONLY
- * surviving copy, because the backend clears the rotation stash in the same
- * transaction that finalises the reset, so `getPendingRotationRecovery` can
- * never hand it back. The caller MUST surface the returned words immediately.
+ * phrase together, forward-only. Returns the new mnemonic: the caller MUST
+ * surface the returned words immediately. The backend also keeps them until
+ * `confirmRotationRecoverySaved`, so `getPendingRotationRecovery` hands them
+ * back after a quit, a crash or a resumed reset.
  */
 export const resetRecoveryPhrase = (currentPassword: string): Promise<string> =>
   invoke('reset_recovery_phrase', { currentPassword })
