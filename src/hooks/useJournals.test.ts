@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { renderHook, waitFor, act } from '@testing-library/react'
-import { useJournals } from './useJournals'
+import { refreshJournalsAfterImport, useJournals } from './useJournals'
 import { useJournalStore } from '../stores/journalStore'
+import { getEntryListFilter, useUiStore } from '../stores/uiStore'
 import type { Journal } from '../types/journal'
 
 vi.mock('../lib/tauri', () => ({
@@ -112,5 +113,25 @@ describe('useJournals', () => {
     })
 
     expect(useJournalStore.getState().activeJournalId).toBe('j1')
+  })
+})
+
+describe('refreshJournalsAfterImport', () => {
+  it('moves off a journal the import removed and keeps the other selections', async () => {
+    const imported = makeJournal({ id: 'imported' })
+    useJournalStore.setState({
+      journals: [makeJournal({ id: 'starter' })],
+      activeJournalId: 'starter',
+    })
+    useUiStore.getState().setEntryListJournalId('all', 'starter')
+    useUiStore.getState().setEntryListJournalId('onthisday', 'imported')
+    vi.mocked(tauri.listJournals).mockResolvedValue([imported])
+
+    await refreshJournalsAfterImport()
+
+    expect(useJournalStore.getState().journals).toEqual([imported])
+    expect(useJournalStore.getState().activeJournalId).toBe('imported')
+    expect(getEntryListFilter(useUiStore.getState(), 'all').journalId).toBeNull()
+    expect(getEntryListFilter(useUiStore.getState(), 'onthisday').journalId).toBe('imported')
   })
 })
