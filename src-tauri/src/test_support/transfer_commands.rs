@@ -942,9 +942,9 @@ async fn golden_archive_without_its_snapshot_fills_an_empty_vault() {
     assert_fills_an_empty_vault(&archive).await;
 }
 
-/// Today an entry is recognised by its date and text, not its id, so the older
-/// copy has both. The archive replaces its title, its mood and its heading,
-/// which the text does not show.
+/// The older copy has the id, the date and the text of the archive's entry. The
+/// archive replaces its title, its mood and its heading, which the text does
+/// not show.
 #[tokio::test]
 async fn golden_archive_adds_skips_and_overwrites_entries_of_one_date_and_text() {
     let vault = Vault::empty();
@@ -981,11 +981,8 @@ async fn golden_archive_adds_skips_and_overwrites_entries_of_one_date_and_text()
     assert_eq!((summary.imported, summary.skipped_duplicates), (4, 1));
     assert_eq!(summary.errors, Vec::<String>::new());
     vault.assert_holds_the_exported_entries();
-    // Whether the overwritten one is queued is left to M7 Phase 3.
-    let pending = vault.pending_entries();
-    let new = id_set(&[ENTRY_RICH, ENTRY_FILES, ENTRY_PHOTO_ONLY]);
-    assert!(new.is_subset(&pending), "{pending:?}");
-    assert!(!pending.contains(ENTRY_LOCKED));
+    let changed = [ENTRY_RICH, ENTRY_FILES, ENTRY_PHOTO_ONLY, ENTRY_VIETNAMESE];
+    assert_eq!(vault.pending_entries(), id_set(&changed));
 }
 
 #[test]

@@ -818,10 +818,17 @@ mod tests {
     };
     use super::*;
     use crate::drive::ConnectOutcomeFfi;
+    use base64::Engine as _;
     use memlore_core::keyring_types::{DeviceSlotV2, KeyringMetaV2};
     use memlore_core::sync_control::SyncControlV1;
     use memlore_engine::db;
+    use memlore_engine::ops::export::{
+        export_data_inner, write_markdown_zip, ExportFormat, ExportScope, TransferProgress,
+    };
+    use memlore_engine::ops::import::{import_data_inner, ImportEnv, ImportFormat, ImportMode};
+    use memlore_engine::sync::entry_sync::yjs_lineages_disjoint;
     use memlore_engine::sync::force_re_pair::get_force_re_pair_status_inner;
+    use memlore_engine::yjs_doc::{build_entry_yjs, extract_entry_text, extract_structure_dump};
 
     /// Title, texts and the Yjs document (as XML) of an entry row.
     fn stored(conn: &rusqlite::Connection, id: &str) -> (Option<String>, Option<String>, String) {
@@ -1396,6 +1403,398 @@ mod tests {
             "the observer was not told"
         );
     }
+
+    // ─── Imports on the phone, read on a peer ────────────────────────────
+
+    /// A connected phone vault and a desktop that joined it, both synced.
+    struct Pair {
+        phone: Arc<MemloreEngine>,
+        desktop: DesktopRole,
+        dir: tempfile::TempDir,
+        _cloud: tempfile::TempDir,
+        _serial: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Pair {
+        fn new() -> Self {
+            let serial = serial();
+            let cloud = tempfile::TempDir::new().unwrap();
+            let dir = tempfile::TempDir::new().unwrap();
+            let phone = engine_at(dir.path(), Arc::default());
+            let phrase = phone.create_vault("password12".to_string()).unwrap();
+            connect_folder(&phone, cloud.path(), "import-phone").unwrap();
+            assert_eq!(sync_and_wait(&phone).phase, SyncPhaseFfi::Synced);
+            let desktop = DesktopRole::join(cloud.path(), &phrase, "password34");
+            let pair = Self {
+                phone,
+                desktop,
+                dir,
+                _cloud: cloud,
+                _serial: serial,
+            };
+            pair.sync();
+            pair
+        }
+
+        /// The phone syncs, then the desktop, then both again: what one of
+        /// them changes while it pulls must not differ in the end.
+        fn sync(&self) {
+            for _ in 0..2 {
+                let status = sync_and_wait(&self.phone);
+                assert_eq!(status.phase, SyncPhaseFfi::Synced, "{status:?}");
+                let summary = self.desktop.sync();
+                assert!(summary.errors.is_empty(), "{:?}", summary.errors);
+            }
+        }
+
+        /// A new entry of the phone, on both devices.
+        fn shared_entry(&self, title: &str, text: &str) -> String {
+            let id = self.phone.create_entry(title.to_string(), None).unwrap();
+            crate::tests::write_text(&self.phone, &id, text);
+            self.sync();
+            assert_eq!(self.on_both(&id).0["title"], title);
+            id
+        }
+
+        /// The row and the body of an entry, the same on both.
+        fn on_both(&self, id: &str) -> (serde_json::Value, String) {
+            let [phone, desktop] = [&self.phone.state, &self.desktop.state].map(|state| {
+                let conn = state.lock().unwrap();
+                let row = db::get_entry(&conn, id).unwrap().expect("no such entry");
+                serde_json::to_value(row).unwrap()
+            });
+            assert_eq!(phone, desktop, "the phone (left) and the peer differ");
+            (desktop, self.body_on_both(id))
+        }
+
+        /// The body alone: `DesktopRole::edit_entry` stores the text of its
+        /// edit, not of the whole body, in the desktop's row.
+        fn body_on_both(&self, id: &str) -> String {
+            let [phone, desktop] = [&self.phone.state, &self.desktop.state].map(|state| {
+                let yjs = db::get_entry_content(&state.lock().unwrap(), id).unwrap();
+                extract_structure_dump(&yjs.expect("no document")).unwrap()
+            });
+            assert_eq!(phone, desktop, "the phone (left) and the peer differ");
+            desktop
+        }
+
+        /// The live entries of the desktop.
+        fn desktop_ids(&self) -> Vec<String> {
+            let rows = db::list_all_entries(&self.desktop.state.lock().unwrap()).unwrap();
+            let mut ids: Vec<String> = rows.into_iter().map(|row| row.id).collect();
+            ids.sort();
+            ids
+        }
+
+        /// Merges an archive into the phone's vault: (imported, skipped).
+        fn import(&self, archive: &Path, format: ImportFormat) -> (u64, u64) {
+            // As the desktop's import command does.
+            let media_root = self.phone.media_dir();
+            std::fs::create_dir_all(&media_root).unwrap();
+            let env = ImportEnv {
+                media_root: &media_root,
+                progress: None,
+                lost_import_dir: None,
+                transcode_videos: false,
+            };
+            let (summary, _) = import_data_inner(
+                env,
+                &self.phone.state,
+                &self.phone.key_state,
+                archive.to_string_lossy().into_owned(),
+                format,
+                ImportMode::MergeNewer,
+                None,
+            )
+            .unwrap();
+            assert!(summary.errors.is_empty(), "{:?}", summary.errors);
+            (summary.imported, summary.skipped_duplicates)
+        }
+
+        /// A zip of text files.
+        fn archive(&self, files: &[(&str, serde_json::Value)]) -> PathBuf {
+            struct Quiet;
+            impl TransferProgress for Quiet {
+                fn report(&self, _percent: u8, _phase: &'static str) {}
+            }
+            let path = self.dir.path().join("archive.zip");
+            let files: Vec<_> = files
+                .iter()
+                .map(|(name, content)| (name.to_string(), content.to_string()))
+                .collect();
+            let count = files.len() as u64;
+            let dest = path.to_string_lossy().into_owned();
+            assert_eq!(write_markdown_zip(&Quiet, dest, files).unwrap(), count);
+            path
+        }
+
+        /// A Memlore archive with a copy of the entry `id` that is one second
+        /// newer and has another title and document.
+        fn newer_copy(&self, id: &str, title: &str, yjs: &[u8]) -> PathBuf {
+            let (row, journal) = {
+                let conn = self.phone.state.lock().unwrap();
+                let row = db::get_entry(&conn, id).unwrap().unwrap();
+                let journal = db::get_journal(&conn, &row.journal_id).unwrap().unwrap();
+                (row, journal)
+            };
+            let (text, preview) = extract_entry_text(yjs).unwrap();
+            let mut entry = serde_json::to_value(&row).unwrap();
+            entry["title"] = title.into();
+            entry["content_text"] = text.into();
+            entry["preview_text"] = preview.into();
+            entry["yjs_doc_b64"] = base64::engine::general_purpose::STANDARD.encode(yjs).into();
+            entry["updated_at"] = (row.updated_at + 1).into();
+            self.archive(&[
+                ("manifest.json", serde_json::json!({ "schema_version": 2 })),
+                ("journals.json", serde_json::json!([journal])),
+                ("entries.jsonl", entry),
+            ])
+        }
+
+        /// The file of an attachment on the phone and what the desktop gets
+        /// of it from the cloud, which must be the same.
+        fn media_bytes(&self, id: &str) -> Vec<u8> {
+            let row = |state: &memlore_engine::AppState| {
+                db::get_media(&state.lock().unwrap(), id)
+                    .unwrap()
+                    .expect("no media row")
+            };
+            let (phone, desktop) = (row(&self.phone.state), row(&self.desktop.state));
+            assert_eq!(phone.entry_id, desktop.entry_id);
+            assert_eq!(
+                (&phone.file_name, &phone.file_type, &phone.insertion_mode),
+                (
+                    &desktop.file_name,
+                    &desktop.file_type,
+                    &desktop.insertion_mode
+                )
+            );
+            let bytes = self.desktop.fetch_original(&desktop);
+            assert_eq!(bytes, std::fs::read(&phone.storage_path).unwrap());
+            bytes
+        }
+    }
+
+    /// The archive an older build wrote, imported into a connected phone
+    /// without entries: the peer gets its entries, journals, tags and the
+    /// bytes of its four attachments.
+    #[test]
+    fn imported_golden_archive_reaches_the_peer_with_its_media() {
+        let pair = Pair::new();
+        let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../memlore-engine/tests/fixtures/transfer/golden-v2.memlore.zip");
+        assert_eq!(pair.import(&archive, ImportFormat::MemloreZip), (5, 0));
+        pair.sync();
+
+        let expected = [
+            (1, Some("Along the river"), "Walks", 2, 1),
+            (2, Some("With files"), "Notes", 1, 2),
+            (3, Some("Locked"), "Notes", 0, 0),
+            (6, None, "Walks", 0, 1),
+            (7, Some("Một ngày ở Đà Lạt 🌸"), "Walks", 0, 0),
+        ];
+        let id = |n: u32| format!("e0000000-0000-4000-8000-00000000000{n}");
+        assert_eq!(pair.desktop_ids(), expected.map(|(n, ..)| id(n)));
+        for (n, title, journal, tags, media) in expected {
+            let (row, body) = pair.on_both(&id(n));
+            assert_eq!(row["title"].as_str(), title);
+            assert_eq!(row["media_count"], media);
+            assert!(!body.is_empty());
+            let conn = pair.desktop.state.lock().unwrap();
+            let at = db::get_journal(&conn, row["journal_id"].as_str().unwrap()).unwrap();
+            assert_eq!(at.expect("no journal").name, journal);
+            assert_eq!(db::get_tags_for_entry(&conn, &id(n)).unwrap().len(), tags);
+        }
+        for n in 1..=4 {
+            let bytes = pair.media_bytes(&format!("c0000000-0000-4000-8000-00000000000{n}"));
+            assert!(!bytes.is_empty());
+        }
+    }
+
+    /// A newer copy of an entry both devices hold, whether its document is an
+    /// edit of theirs or was built apart (merging that one would show the old
+    /// text beside the new one): the peer ends with the archive's title and body, once.
+    /// What the peer writes next comes back to the phone.
+    #[test]
+    fn imported_newer_copy_replaces_the_entry_once_on_the_peer() {
+        for same_history in [true, false] {
+            let pair = Pair::new();
+            let id = pair.shared_entry("Old title", "Old body");
+            // Only a peer that published the entry itself merges.
+            pair.desktop.edit_entry(&id, "Peer note");
+            assert!(pair.desktop.sync().errors.is_empty());
+            pair.sync();
+            let published =
+                db::get_entry_local_version(&pair.desktop.state.lock().unwrap(), &id).unwrap();
+            assert!(published.is_some());
+            let old = db::get_entry_content(&pair.phone.state.lock().unwrap(), &id)
+                .unwrap()
+                .unwrap();
+            let newer = if same_history {
+                crate::tests::typed(&old, "New body")
+            } else {
+                build_entry_yjs(&["New body"], &[]).0
+            };
+            assert_eq!(yjs_lineages_disjoint(&old, &newer).unwrap(), !same_history);
+            let archive = pair.newer_copy(&id, "New title", &newer);
+            assert_eq!(pair.import(&archive, ImportFormat::MemloreZip), (1, 0));
+            pair.sync();
+
+            assert_eq!(pair.desktop_ids(), [id.as_str()]);
+            let (row, body) = pair.on_both(&id);
+            assert_eq!(row["title"], "New title");
+            assert_eq!(Some(&body), extract_structure_dump(&newer).as_ref());
+            assert_eq!(body.matches("New body").count(), 1);
+            for text in ["Old body", "Peer note"] {
+                assert_eq!(body.matches(text).count(), usize::from(same_history));
+            }
+
+            pair.desktop.edit_entry(&id, "Peer edit");
+            assert!(pair.desktop.sync().errors.is_empty());
+            pair.sync();
+            let edit = extract_structure_dump(&build_entry_yjs(&["Peer edit"], &[]).0);
+            assert_eq!(
+                pair.body_on_both(&id),
+                format!("{body}{}", edit.unwrap()),
+                "same history: {same_history}"
+            );
+        }
+    }
+
+    /// An entry with a photo that the peer moved to the Trash, or deleted for
+    /// good, comes back on both devices with the photo when the phone imports
+    /// an archive made before.
+    #[test]
+    fn import_brings_back_an_entry_the_peer_trashed_or_purged() {
+        use memlore_engine::ops::entries::{purge_entry_impl, soft_delete_entry_impl};
+        for purged in [false, true] {
+            let pair = Pair::new();
+            let id = pair.phone.create_entry("Kept".to_string(), None).unwrap();
+            let source = pair.dir.path().join("source.png");
+            std::fs::write(&source, crate::media::tests::png()).unwrap();
+            let source = source.to_string_lossy().into_owned();
+            let photo = pair
+                .phone
+                .attach_media_file(id.clone(), source, "png".to_string(), None, None)
+                .unwrap()
+                .id;
+            crate::media::tests::save_body_with_media(&pair.phone, &id, &[(&photo, "image")]);
+            pair.sync();
+            let (before, body) = pair.on_both(&id);
+            let original = pair.media_bytes(&photo);
+            let archive = pair.dir.path().join("backup.memlore.zip");
+            export_data_inner(
+                None,
+                &pair.phone.state,
+                &pair.phone.key_state,
+                archive.to_string_lossy().into_owned(),
+                ExportFormat::MemloreJson,
+                ExportScope::All,
+                "0.0.0-test",
+            )
+            .unwrap();
+
+            {
+                let conn = pair.desktop.state.lock().unwrap();
+                soft_delete_entry_impl(&conn, &id).unwrap();
+                if purged {
+                    purge_entry_impl(&conn, &id, db::LockedView::Hidden, None).unwrap();
+                }
+            }
+            assert!(pair.desktop.sync().errors.is_empty());
+            pair.sync();
+            for state in [&pair.phone.state, &pair.desktop.state] {
+                let conn = state.lock().unwrap();
+                assert!(db::get_entry(&conn, &id).unwrap().unwrap().is_deleted);
+                let photo = db::get_media(&conn, &photo).unwrap();
+                assert_eq!(photo.is_none(), purged, "the photo goes with a purge only");
+            }
+
+            assert_eq!(pair.import(&archive, ImportFormat::MemloreZip), (1, 0));
+            pair.sync();
+            assert_eq!(pair.desktop_ids(), [id.as_str()], "purged: {purged}");
+            let (mut after, body_after) = pair.on_both(&id);
+            assert_eq!(body_after, body);
+            assert!(after["updated_at"].as_i64() > before["updated_at"].as_i64());
+            after["updated_at"] = before["updated_at"].clone();
+            assert_eq!(after, before, "purged: {purged}");
+            assert_eq!(pair.media_bytes(&photo), original);
+        }
+    }
+
+    /// A Day One export imported again after its text changed. Its ids are
+    /// not made by the app, so two unrelated documents under one of them make
+    /// a peer that published the entry keep its own as "… (copy from another
+    /// device)": the peer must see one entry with the new text only.
+    #[test]
+    fn imported_changed_day_one_archive_updates_the_one_entry_of_the_peer() {
+        const ID: &str = "0123456789ABCDEF0123456789ABCDEF";
+        let pair = Pair::new();
+        let day_one = |text: &str, modified: &str| {
+            let entry = serde_json::json!({
+                "uuid": ID,
+                "text": text,
+                "creationDate": "2024-01-15T10:30:00Z",
+                "modifiedDate": modified,
+            });
+            pair.archive(&[("Journal.json", serde_json::json!({ "entries": [entry] }))])
+        };
+        let first = day_one("# Lake\n\nFirst words", "2024-01-15T10:30:00Z");
+        assert_eq!(pair.import(&first, ImportFormat::DayOneZip), (1, 0));
+        pair.sync();
+        pair.desktop.edit_entry(ID, "Peer note");
+        assert!(pair.desktop.sync().errors.is_empty());
+        pair.sync();
+        let body = pair.body_on_both(ID);
+        assert!(body.contains("First words") && body.contains("Peer note"));
+
+        // One second after the peer's edit, or the import skips the entry.
+        let modified: String = {
+            let conn = pair.phone.state.lock().unwrap();
+            let edited = db::get_entry(&conn, ID).unwrap().unwrap().updated_at;
+            conn.query_row(
+                "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', ?1, 'unixepoch')",
+                [edited + 1],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        let changed = day_one("# Lake\n\nRewritten", &modified);
+        assert_eq!(pair.import(&changed, ImportFormat::DayOneZip), (1, 0));
+        pair.sync();
+
+        assert_eq!(pair.desktop_ids(), [ID], "the peer kept a copy");
+        let (row, body) = pair.on_both(ID);
+        assert_eq!(row["title"], "Lake");
+        assert_eq!(row["content_text"], "Rewritten");
+        let rewritten = build_entry_yjs(&["Rewritten"], &[]).0;
+        assert_eq!(Some(body), extract_structure_dump(&rewritten));
+    }
+
+    /// A newer copy of a locked entry changes it on neither device.
+    #[test]
+    fn imported_newer_copy_leaves_a_locked_entry_alone_on_both() {
+        use memlore_engine::ops::second_lock::{
+            set_entry_locked_impl, set_second_lock_password_impl,
+        };
+        let pair = Pair::new();
+        let id = pair.shared_entry("Private", "Locked body");
+        {
+            let conn = pair.phone.state.lock().unwrap();
+            set_second_lock_password_impl(&conn, "phone-second-pw").unwrap();
+            set_entry_locked_impl(&conn, &id, true).unwrap();
+        }
+        pair.sync();
+        let before = pair.on_both(&id);
+        assert_eq!(before.0["is_locked"], true);
+
+        let (newer, ..) = build_entry_yjs(&["From the archive"], &[]);
+        let archive = pair.newer_copy(&id, "Replaced", &newer);
+        assert_eq!(pair.import(&archive, ImportFormat::MemloreZip), (0, 1));
+        pair.sync();
+        assert_eq!(pair.desktop_ids(), [id.as_str()]);
+        assert_eq!(pair.on_both(&id), before);
+    }
 }
 
 /// Shared by the drive, onboarding and lock tests: engines on disk, the
@@ -1762,6 +2161,18 @@ pub(crate) mod test_support {
         /// The decrypted original and thumbnail of a pulled media row, as the
         /// desktop's `resolve_media` and `resolve_media_thumbnail` fetch them.
         pub(crate) fn fetch_media(&self, media: &db::Media) -> (Vec<u8>, Vec<u8>) {
+            (
+                self.fetch_original(media),
+                self.fetch_cloud_file(media, true),
+            )
+        }
+
+        /// The original alone: an imported photo has no thumbnail.
+        pub(crate) fn fetch_original(&self, media: &db::Media) -> Vec<u8> {
+            self.fetch_cloud_file(media, false)
+        }
+
+        fn fetch_cloud_file(&self, media: &db::Media, thumbnail: bool) -> Vec<u8> {
             let provider =
                 configured_cloud_provider(&self.state.lock().unwrap(), self.credentials.as_ref())
                     .unwrap()
@@ -1770,16 +2181,16 @@ pub(crate) mod test_support {
             let cloud_path = media.cloud_path.as_deref().expect("no cloud copy");
             let device = validate_cloud_path(cloud_path, &media.id).unwrap();
             let cache = tempfile::TempDir::new().unwrap();
-            let (full, thumb) = (cache.path().join("full"), cache.path().join("thumb"));
+            let file = cache.path().join("file");
             rt().block_on(async {
-                fetch_media(&provider, &keys, &media.id, device, &full)
-                    .await
-                    .unwrap();
-                fetch_media_thumbnail(&provider, &keys, &media.id, device, &thumb)
-                    .await
-                    .unwrap();
-            });
-            (std::fs::read(full).unwrap(), std::fs::read(thumb).unwrap())
+                if thumbnail {
+                    fetch_media_thumbnail(&provider, &keys, &media.id, device, &file).await
+                } else {
+                    fetch_media(&provider, &keys, &media.id, device, &file).await
+                }
+            })
+            .unwrap();
+            std::fs::read(file).unwrap()
         }
 
         /// Rotate the vault keys and publish the new keyring, keeping the

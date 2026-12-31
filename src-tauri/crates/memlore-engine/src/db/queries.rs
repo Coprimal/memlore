@@ -667,10 +667,60 @@ pub(crate) fn cascade_entry_content_delete(
         .collect())
 }
 
+/// A journal as an archive holds it, under the id it has here.
+pub struct ImportedJournalRow<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub color: Option<&'a str>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub sort_order: i64,
+}
+
+/// Merge a journal of an archive into this vault, and queue it for sync when
+/// that changed it. Returns whether the import may put entries into it.
+///
+/// - Locked or invisible, deleted or not: not touched, takes no entry.
+/// - Name, colour and place follow the last writer; equal stamps keep the row's.
+/// - A deleted one comes back, whatever the stamps, stamped as
+///   [`restore_entry`] does to beat the tombstone that peers hold.
+pub fn merge_imported_journal(conn: &Connection, j: ImportedJournalRow<'_>) -> Result<bool> {
+    let row = get_journal(conn, j.id)?;
+    if row.as_ref().is_some_and(|r| r.is_locked || r.is_invisible) {
+        return Ok(false);
+    }
+    let archive_wins = row.as_ref().is_none_or(|r| j.updated_at > r.updated_at);
+    let revived_at = row
+        .filter(|r| r.is_deleted)
+        .map(|r| now_unix().max(r.updated_at.saturating_add(2)));
+    if archive_wins {
+        upsert_journal(
+            conn,
+            j.id,
+            j.name,
+            j.color,
+            j.created_at,
+            j.updated_at,
+            j.sort_order,
+        )?;
+    }
+    if let Some(revived_at) = revived_at {
+        conn.execute(
+            "UPDATE journals SET is_deleted = 0, updated_at = ?1 WHERE id = ?2",
+            rusqlite::params![revived_at, j.id],
+        )?;
+    }
+    if (archive_wins || revived_at.is_some()) && is_safe_id(j.id) {
+        mark_journal_pending(conn, j.id)?;
+    }
+    Ok(true)
+}
+
 /// Insert a journal with a caller-supplied id, or update the existing row if
 /// one already exists with that id. Used by the Import pipeline (E3) so that
 /// cross-entry references from `entries.journal_id` remain valid after a
-/// round-trip through the `.memlore.zip` format.
+/// round-trip through the `.memlore.zip` format. Whatever the stamps and flags:
+/// a merge import goes through [`merge_imported_journal`].
 #[allow(clippy::too_many_arguments)]
 pub fn upsert_journal(
     conn: &Connection,
@@ -2645,6 +2695,17 @@ pub fn restore_entry(conn: &Connection, id: &str, now: i64) -> Result<()> {
     if affected == 0 {
         return Err(rusqlite::Error::QueryReturnedNoRows);
     }
+    Ok(())
+}
+
+/// Bring a trashed or purged entry back as it is, into `journal_id`. For an
+/// import, which stamps it as [`restore_entry`] does and queues it.
+pub fn revive_entry(conn: &Connection, id: &str, journal_id: &str, updated_at: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE entries SET is_deleted = 0, trashed_at = NULL, journal_id = ?1, updated_at = ?2 \
+         WHERE id = ?3",
+        rusqlite::params![journal_id, updated_at, id],
+    )?;
     Ok(())
 }
 
@@ -8092,6 +8153,16 @@ pub fn backfill_entry_covers(conn: &Connection) -> Result<()> {
              LIMIT 1 \
          ) WHERE cover_media_id IS NULL",
         [],
+    )?;
+    Ok(())
+}
+
+/// Set the cover of `entry_id` without touching its stamp: the caller writes the
+/// row in the same transaction.
+pub fn set_entry_cover(conn: &Connection, entry_id: &str, media_id: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE entries SET cover_media_id = ?1 WHERE id = ?2",
+        [media_id, entry_id],
     )?;
     Ok(())
 }

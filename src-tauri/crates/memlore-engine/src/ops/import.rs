@@ -5,10 +5,13 @@
 //!
 //! Two modes are supported:
 //!
-//! - **MergeNewer** — imported entries are de-duplicated by
-//!   `(entry_date, sha256(content_text))`; when a match exists locally, the
-//!   row with the higher `updated_at` wins (last-writer-wins). Entries with
-//!   no local match are inserted as new rows.
+//! - **MergeNewer** — an imported entry matches the local row with its id,
+//!   else, when it has text, one with its date and text. The higher
+//!   `updated_at` wins (last-writer-wins), a trashed or deleted row comes back,
+//!   and a locked or invisible one is left alone (see [`entry_action`]).
+//!   Every changed row is queued for sync (see [`write_entry_row`]).
+//!   Entries with no local match are inserted as new rows. Apple Journal has
+//!   rules of its own.
 //! - **ReplaceAll** — all existing entries, tags, media, and entry-tag rows
 //!   are deleted before the import runs. Journals are preserved and will be
 //!   upserted from the archive's `journals.json` if present.
@@ -27,7 +30,12 @@ use zip::ZipArchive;
 
 use crate::db;
 use crate::ops::export::TransferProgress;
+use crate::sync::entry_sync::{merge_yjs_full_state_updates, yjs_lineages_disjoint};
 use crate::utils::time::now_unix;
+use crate::yjs_doc::{
+    check_entry_body, extract_entry_text, extract_inline_media_ids, extract_structure_dump,
+    replace_entry_body,
+};
 use crate::{AppState, EncryptionKeyState};
 
 /// Schema version we accept. Must match `export::SCHEMA_VERSION`.
@@ -260,13 +268,17 @@ struct ImportedEntry {
     #[serde(default)]
     longitude: Option<f64>,
     #[serde(default)]
-    is_favorite: bool,
+    is_favorite: Option<bool>,
     created_at: i64,
     updated_at: i64,
     #[serde(default)]
     tags: Vec<String>,
     #[serde(default)]
     media: Vec<ImportedMedia>,
+    /// Made from another app's export or a text file, which cannot say all that
+    /// a row holds: a detail missing here is not one the user removed.
+    #[serde(skip)]
+    partial: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -299,7 +311,7 @@ struct DayOneEntry {
     #[serde(rename = "modifiedDate", default)]
     modified_date: Option<String>,
     #[serde(rename = "isStarred", default)]
-    is_starred: bool,
+    is_starred: Option<bool>,
     #[serde(default)]
     tags: Vec<String>,
     #[serde(default)]
@@ -394,8 +406,14 @@ fn journey_photo_insertion_mode(
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-/// Deterministic dedup key for an entry. Normalised `content_text` so that a
-/// missing body and an empty body collide (both can never be user content).
+/// The `updated_at` of an archive, which nothing vouches for. One far ahead of
+/// the clock would win over every later edit on every device, so it is capped
+/// as that of a peer is.
+fn archived_stamp(updated_at: i64) -> i64 {
+    updated_at.clamp(0, now_unix() + crate::sync::engine::MAX_CLOCK_SKEW_SECS)
+}
+
+/// The text half of an entry's dedup key.
 fn content_hash(content_text: Option<&str>) -> String {
     let mut h = Sha256::new();
     h.update(content_text.unwrap_or("").as_bytes());
@@ -418,8 +436,16 @@ fn is_safe_component(s: &str) -> bool {
         && !s.contains("..")
 }
 
-/// Local cache key/value: dedup key → (existing_id, existing_updated_at, is_deleted).
-type DedupMap = std::collections::HashMap<(i64, String), (String, i64, bool)>;
+/// The ids of the rows that have text, by date and text. Several rows can share
+/// a key. Rows change while an import runs, so whoever matches one reads it
+/// again.
+type DedupMap = std::collections::HashMap<(i64, String), Vec<String>>;
+
+const MAX_ROWS_PER_DEDUP_KEY: usize = 64;
+
+fn has_text(content_text: Option<&str>) -> bool {
+    content_text.is_some_and(|text| !text.trim().is_empty())
+}
 
 fn build_dedup_map(conn: &rusqlite::Connection) -> Result<DedupMap, String> {
     // Include soft-deleted entries so a re-imported previously-deleted entry
@@ -430,21 +456,135 @@ fn build_dedup_map(conn: &rusqlite::Connection) -> Result<DedupMap, String> {
     let rows = db::list_all_entries_including_deleted(conn).map_err(|e| e.to_string())?;
     let mut map = DedupMap::new();
     for e in rows {
-        let key = (e.entry_date, content_hash(e.content_text.as_deref()));
-        map.insert(key, (e.id, e.updated_at, e.is_deleted));
+        if has_text(e.content_text.as_deref()) {
+            let key = (e.entry_date, content_hash(e.content_text.as_deref()));
+            let ids: &mut Vec<String> = map.entry(key).or_default();
+            // Every entry with this key reads each of them again: thousands of
+            // equal ones, from a crafted archive, would hold the import up.
+            if ids.len() < MAX_ROWS_PER_DEDUP_KEY {
+                ids.push(e.id);
+            }
+        }
     }
     Ok(map)
 }
 
-/// MergeNewer skips a live row whose `updated_at` is newer-or-equal. A
-/// tombstone is never skipped — journal/entry delete bumps `updated_at` to
-/// now, which would otherwise make every re-import report "skipped duplicates".
-fn skip_merge_duplicate(
-    existing_updated_at: i64,
-    imported_updated_at: i64,
-    is_deleted: bool,
-) -> bool {
-    !is_deleted && existing_updated_at >= imported_updated_at
+/// What an import does with one entry of its source.
+enum EntryAction {
+    Insert,
+    Skip,
+    /// The live row takes the newer copy.
+    Overwrite(MatchedRow),
+    /// The trashed or deleted row comes back with the imported copy.
+    Revive(MatchedRow),
+}
+
+struct MatchedRow {
+    id: String,
+    updated_at: i64,
+    cover_media_id: Option<String>,
+}
+
+/// Decides for `.memlore.zip`, Day One, Journey and text folders which row
+/// `imported` matches and what happens to it.
+///
+/// The row with the entry's id comes first: an entry edited since its export
+/// no longer has the date and text of that export. Else an entry with text
+/// matches a row by date and text, on its own date or, when no row has that,
+/// on `older_date`. An entry without text (photo-only) matches by id alone.
+/// Older builds stored an id that sync refuses as it was, so such a row comes
+/// before the one with the id of [`synced_id`].
+///
+/// `heal_missing_doc` lets the row with the entry's id take the copy whatever
+/// the stamps when it has no Yjs document: older builds stored Day One and
+/// Journey entries so.
+fn entry_action(
+    conn: &rusqlite::Connection,
+    dedup: &DedupMap,
+    imported: &ImportedEntry,
+    older_date: Option<i64>,
+    mode: ImportMode,
+    heal_missing_doc: bool,
+) -> Result<EntryAction, String> {
+    let mut same_id = db::get_entry(conn, &imported.id).map_err(|e| e.to_string())?;
+    if same_id.is_none() {
+        same_id = db::get_entry(conn, &synced_id(&imported.id)).map_err(|e| e.to_string())?;
+    }
+    let heal = heal_missing_doc && same_id.is_some();
+    let matched = match same_id {
+        Some(row) => Some(row),
+        None => match row_of_date_and_text(conn, dedup, imported, imported.entry_date)? {
+            Some(row) => Some(row),
+            None => match older_date {
+                Some(date) => row_of_date_and_text(conn, dedup, imported, date)?,
+                None => None,
+            },
+        },
+    };
+    let Some(row) = matched else {
+        return Ok(EntryAction::Insert);
+    };
+    if is_protected(&row) {
+        return Ok(EntryAction::Skip);
+    }
+    let matched = MatchedRow {
+        id: row.id,
+        updated_at: row.updated_at,
+        cover_media_id: row.cover_media_id,
+    };
+    // Before the stamps: a delete sets `updated_at` to now, which would
+    // otherwise make every re-import report "skipped duplicates".
+    if row.is_deleted {
+        return Ok(EntryAction::Revive(matched));
+    }
+    let doc_missing = heal
+        && db::get_entry_content(conn, &matched.id)
+            .map_err(|e| e.to_string())?
+            .is_none_or(|doc| doc.is_empty());
+    if !doc_missing && mode == ImportMode::MergeNewer && matched.updated_at >= imported.updated_at {
+        return Ok(EntryAction::Skip);
+    }
+    Ok(EntryAction::Overwrite(matched))
+}
+
+/// Locked or invisible, itself or through its journal: [`db::get_entry`] merges
+/// the journal's flags into the row's. No import may change such a row.
+fn is_protected(row: &db::Entry) -> bool {
+    row.is_locked || row.is_invisible
+}
+
+/// The row that holds the text of `imported` on `entry_date`: a live one that
+/// is not protected, else a trashed or deleted one that is not, else a
+/// protected one. Of several equal ones, the last changed.
+fn row_of_date_and_text(
+    conn: &rusqlite::Connection,
+    dedup: &DedupMap,
+    imported: &ImportedEntry,
+    entry_date: i64,
+) -> Result<Option<db::Entry>, String> {
+    let text = imported.content_text.as_deref();
+    if !has_text(text) {
+        return Ok(None);
+    }
+    let mut best: Option<db::Entry> = None;
+    for id in dedup
+        .get(&(entry_date, content_hash(text)))
+        .into_iter()
+        .flatten()
+    {
+        // An earlier entry of this import may have replaced the row's text.
+        let Some(row) = db::get_entry(conn, id)
+            .map_err(|e| e.to_string())?
+            .filter(|row| row.entry_date == entry_date && row.content_text.as_deref() == text)
+        else {
+            continue;
+        };
+        let rank = |r: &db::Entry| (!is_protected(r), !r.is_deleted, r.updated_at, r.id.clone());
+        if best.as_ref().is_none_or(|b| rank(&row) > rank(b)) {
+            best = Some(row);
+        }
+    }
+    Ok(best)
 }
 
 // ─── Public entry point ──────────────────────────────────────────────────────
@@ -623,8 +763,9 @@ fn import_memlore_zip(
             if line.is_empty() {
                 continue;
             }
-            let e: ImportedEntry = serde_json::from_str(line)
+            let mut e: ImportedEntry = serde_json::from_str(line)
                 .map_err(|err| format!("entries.jsonl line {} is invalid: {err}", idx + 1))?;
+            e.updated_at = archived_stamp(e.updated_at);
             out.push(e);
         }
         out
@@ -642,27 +783,36 @@ fn import_memlore_zip(
         db::hard_wipe_user_data(&tx).map_err(|e| format!("wipe user data: {e}"))?;
     }
 
-    // Upsert journals.
+    // The journal each one of the archive is here. `None`: a locked or invisible
+    // one, which takes no entry.
+    let mut journal_ids: std::collections::HashMap<&str, Option<String>> =
+        std::collections::HashMap::new();
     for j in &journals {
-        let is_new = db::get_journal(&tx, &j.id)
+        let known = db::get_journal(&tx, &j.id)
             .map_err(|e| format!("lookup journal {}: {e}", j.id))?
-            .is_none();
-        db::upsert_journal(
-            &tx,
-            &j.id,
-            &j.name,
-            j.color.as_deref(),
-            j.created_at,
-            j.updated_at,
-            j.sort_order,
-        )
-        .map_err(|e| format!("upsert journal {}: {e}", j.id))?;
-        // Like entries: only a journal this import created, with an id peers
-        // accept, is published.
-        if is_new && db::is_safe_id(&j.id) {
-            db::mark_journal_pending(&tx, &j.id)
-                .map_err(|e| format!("queue journal {} for sync: {e}", j.id))?;
-        }
+            .is_some();
+        // Older builds stored an id that sync refuses as it was.
+        let id = if known {
+            j.id.clone()
+        } else {
+            synced_id(&j.id)
+        };
+        let fields = db::ImportedJournalRow {
+            id: &id,
+            name: &j.name,
+            color: j.color.as_deref(),
+            created_at: j.created_at,
+            updated_at: archived_stamp(j.updated_at),
+            sort_order: j.sort_order,
+        };
+        let takes_entries = if mode == ImportMode::MergeNewer {
+            db::merge_imported_journal(&tx, fields)
+                .map_err(|e| format!("merge journal {}: {e}", j.id))?
+        } else {
+            replace_journal(&tx, fields)?;
+            true
+        };
+        journal_ids.insert(&j.id, takes_entries.then_some(id));
     }
 
     // Upsert tags by name so that the id we pick collides with any existing
@@ -681,7 +831,7 @@ fn import_memlore_zip(
         DedupMap::new()
     };
 
-    let default_journal_id = fallback_journal_id(&tx)?;
+    let default_journal_id = unlocked_journal_id(&tx)?;
     let mut files = ImportedFiles::new(media_root, &tx)?;
 
     let total = entries.len().max(1);
@@ -690,59 +840,39 @@ fn import_memlore_zip(
     let mut errors: Vec<String> = Vec::new();
 
     for (idx, imported_entry) in entries.iter().enumerate() {
-        // Choose an existing journal id — prefer the imported one if we
-        // upserted it, otherwise fall back to the default AND record a
-        // warning so the user can see the reassignment in the summary.
-        let journal_id = if journals.iter().any(|j| j.id == imported_entry.journal_id) {
-            imported_entry.journal_id.clone()
+        let action = if mode == ImportMode::MergeNewer {
+            entry_action(&tx, &dedup, imported_entry, None, mode, false)?
         } else {
-            errors.push(format!(
-                "entry {}: journal {} not in archive — placed in default journal",
-                imported_entry.id, imported_entry.journal_id
-            ));
-            default_journal_id.clone()
+            EntryAction::Insert
         };
-
-        // Dedup check (Merge mode only).
-        let dedup_key = (
-            imported_entry.entry_date,
-            content_hash(imported_entry.content_text.as_deref()),
-        );
-        if mode == ImportMode::MergeNewer {
-            if let Some((existing_id, existing_updated_at, is_deleted)) =
-                dedup.get(&dedup_key).cloned()
-            {
-                if skip_merge_duplicate(existing_updated_at, imported_entry.updated_at, is_deleted)
-                {
-                    skipped += 1;
-                    continue;
-                }
-                if let Err(e) = write_entry_row(
-                    &tx,
-                    &existing_id,
-                    &journal_id,
-                    imported_entry,
-                    /* update */ true,
-                ) {
-                    errors.push(format!("update entry {}: {e}", imported_entry.id));
-                } else {
-                    imported += 1;
-                }
+        let (chosen_id, verb, cover) = match action {
+            EntryAction::Skip => {
+                skipped += 1;
                 continue;
             }
-        }
+            EntryAction::Insert => (pick_insert_id(&tx, &imported_entry.id)?, "insert", None),
+            EntryAction::Overwrite(row) | EntryAction::Revive(row) => {
+                (row.id, "update", row.cover_media_id)
+            }
+        };
 
-        // Fresh insert — use the imported id when free so that referencing
-        // rows (media.entry_id) round-trip; otherwise generate a new uuid.
-        let chosen_id = pick_insert_id(&tx, &imported_entry.id)?;
-        if let Err(e) = write_entry_row(
-            &tx,
-            &chosen_id,
-            &journal_id,
-            imported_entry,
-            /* update */ false,
-        ) {
-            errors.push(format!("insert entry {}: {e}", imported_entry.id));
+        // Choose an existing journal id — prefer the imported one if we
+        // upserted it, otherwise fall back to the default AND record a
+        // warning so the user can see the reassignment in the summary. One that
+        // takes no entry gets no such line: it would tell of a hidden journal.
+        let journal_id = match journal_ids.get(imported_entry.journal_id.as_str()) {
+            Some(id) => id.as_ref().unwrap_or(&default_journal_id),
+            None => {
+                errors.push(format!(
+                    "entry {}: journal {} not in archive — placed in default journal",
+                    imported_entry.id, imported_entry.journal_id
+                ));
+                &default_journal_id
+            }
+        };
+
+        if let Err(e) = write_entry_row(&tx, &chosen_id, journal_id, imported_entry) {
+            errors.push(format!("{verb} entry {}: {e}", imported_entry.id));
             continue;
         }
         imported += 1;
@@ -777,6 +907,7 @@ fn import_memlore_zip(
                 ));
             }
         }
+        keep_cover(&tx, &chosen_id, cover)?;
 
         if idx % 10 == 0 {
             let pct = 20 + (70 * (idx + 1) / total) as u8;
@@ -938,6 +1069,59 @@ fn fallback_journal_id(conn: &rusqlite::Connection) -> Result<String, String> {
         .ok_or_else(|| "No journals exist — import has nowhere to write".to_string())
 }
 
+/// The default journal of every import but Apple Journal's: the first visible,
+/// unlocked one. When every visible journal is locked, the first of those, as
+/// before: the entry has to go somewhere, and there it is at least not shown.
+fn unlocked_journal_id(conn: &rusqlite::Connection) -> Result<String, String> {
+    let unlocked = db::list_journals(conn, None)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|j| !j.is_locked);
+    match unlocked {
+        Some(journal) => Ok(journal.id),
+        None => fallback_journal_id(conn),
+    }
+}
+
+/// The journal for the entries of a Day One, Journey or text import: the one the
+/// user picked, else [`unlocked_journal_id`]. Apple Journal keeps the choice of
+/// [`resolve_import_journal_id`].
+fn picked_or_unlocked_journal_id(
+    conn: &rusqlite::Connection,
+    requested: Option<&str>,
+) -> Result<String, String> {
+    match requested {
+        None => unlocked_journal_id(conn),
+        Some(_) => resolve_import_journal_id(conn, requested),
+    }
+}
+
+/// "Replace all" takes the archive's journal as it is. Only one this import
+/// created is published.
+fn replace_journal(
+    conn: &rusqlite::Connection,
+    j: db::ImportedJournalRow<'_>,
+) -> Result<(), String> {
+    let is_new = db::get_journal(conn, j.id)
+        .map_err(|e| format!("lookup journal {}: {e}", j.id))?
+        .is_none();
+    db::upsert_journal(
+        conn,
+        j.id,
+        j.name,
+        j.color,
+        j.created_at,
+        j.updated_at,
+        j.sort_order,
+    )
+    .map_err(|e| format!("upsert journal {}: {e}", j.id))?;
+    if is_new {
+        db::mark_journal_pending(conn, j.id)
+            .map_err(|e| format!("queue journal {} for sync: {e}", j.id))?;
+    }
+    Ok(())
+}
+
 /// When `requested` is `Some`, the journal must exist and be a visible import
 /// target (not soft-deleted, not invisible). `None` uses the first journal by
 /// sort order (existing fallback — already filtered the same way).
@@ -1031,7 +1215,7 @@ fn dayone_media_id(entry_uuid: &str, photo: &DayOnePhoto) -> String {
 }
 
 /// Stable media id for a Journey photo, scoped to the id the entry is
-/// actually stored under (`pick_insert_id`), so the same export imported on
+/// actually stored under, so the same export imported on
 /// two devices yields the same inline `data-media-id`s while a copy inserted
 /// under a fresh id never reuses the original's media rows.
 fn journey_media_id(chosen_entry_id: &str, photo_filename: &str) -> String {
@@ -1076,52 +1260,45 @@ fn copy_dayone_photos(
     }
 }
 
-/// Same-id re-import: heal rows that were stored without a Yjs blob (the
-/// pre-fix Journey/Day One path), otherwise last-writer-wins on `updated_at`.
-fn same_id_import_action(
-    conn: &rusqlite::Connection,
-    imported: &ImportedEntry,
-    mode: ImportMode,
-) -> Result<Option<SameIdAction>, String> {
-    let existing = match db::get_entry(conn, &imported.id).map_err(|e| e.to_string())? {
-        Some(row) => row,
-        None => return Ok(None),
-    };
-    let yjs_missing = db::get_entry_content(conn, &existing.id)
-        .map_err(|e| e.to_string())?
-        .map(|b| b.is_empty())
-        .unwrap_or(true);
-    if existing.is_locked || existing.is_invisible {
-        return Ok(Some(SameIdAction::Skip));
+/// Namespace of the ids that [`synced_id`] makes. Frozen: another value would
+/// add every such entry a second time when its archive is imported again.
+const IMPORT_ID_NAMESPACE: uuid::Uuid = uuid::uuid!("6f1b1c0e-5d0a-4c43-9a5e-2b7d3f8e9a41");
+
+/// The id under which a row or journal with the archive's id `archive_id` is
+/// stored. Peers refuse one that fails [`db::is_safe_id`], so it gets another,
+/// the same at every import of the archive. An empty id identifies nothing.
+fn synced_id(archive_id: &str) -> String {
+    if archive_id.is_empty() {
+        uuid::Uuid::new_v4().to_string()
+    } else if db::is_safe_id(archive_id) {
+        archive_id.to_string()
+    } else {
+        uuid::Uuid::new_v5(&IMPORT_ID_NAMESPACE, archive_id.as_bytes()).to_string()
     }
-    if existing.is_deleted || yjs_missing {
-        return Ok(Some(SameIdAction::Overwrite));
-    }
-    if mode == ImportMode::MergeNewer && existing.updated_at >= imported.updated_at {
-        return Ok(Some(SameIdAction::Skip));
-    }
-    Ok(Some(SameIdAction::Overwrite))
 }
 
-enum SameIdAction {
-    Skip,
-    Overwrite,
-}
-
+/// The id of a new row for the archive's entry `preferred`: its [`synced_id`],
+/// or a random one when another entry of the archive already took that.
 fn pick_insert_id(conn: &rusqlite::Connection, preferred: &str) -> Result<String, String> {
-    if !preferred.is_empty() && preferred.len() <= 64 {
-        let exists: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM entries WHERE id = ?1",
-                [preferred],
-                |r| r.get(0),
-            )
-            .map_err(|e| e.to_string())?;
-        if exists == 0 {
-            return Ok(preferred.to_string());
-        }
+    let id = synced_id(preferred);
+    if db::entry_exists(conn, &id).map_err(|e| e.to_string())? {
+        return Ok(uuid::Uuid::new_v4().to_string());
     }
-    Ok(uuid::Uuid::new_v4().to_string())
+    Ok(id)
+}
+
+/// Gives a row that took a copy its own `cover` back: a photo added to an entry
+/// replaces a video as its cover.
+fn keep_cover(
+    conn: &rusqlite::Connection,
+    entry_id: &str,
+    cover: Option<String>,
+) -> Result<(), String> {
+    match cover {
+        Some(cover) => db::set_entry_cover(conn, entry_id, &cover)
+            .map_err(|e| format!("keep the cover of entry {entry_id}: {e}")),
+        None => Ok(()),
+    }
 }
 
 fn upsert_tag_by_name(
@@ -1280,10 +1457,19 @@ fn same_bytes(a: impl std::io::Read, b: impl std::io::Read) -> std::io::Result<b
     }
 }
 
-/// Upsert an imported entry via `db::upsert_entry_from_sync`. `update_existing`
-/// is retained as a parameter for call-site clarity but the underlying helper
-/// is already an idempotent `INSERT … ON CONFLICT DO UPDATE`, so both branches
-/// resolve through the same code path.
+/// Write an imported entry to the row `id` and queue it for sync. What is there
+/// decides the stamp:
+///
+/// - nothing: the archive's;
+/// - a live row: above the row's, so that peers which hold it take the copy;
+/// - a trashed or deleted row: as [`db::restore_entry`] does, to beat the
+///   tombstone peers may hold.
+///
+/// What an archive does not carry (creation date, cover, language, whether the
+/// user set the date) stays as the row has it, and so do the details that a
+/// [`partial`](ImportedEntry::partial) entry lacks. A trashed or deleted row
+/// comes back as it is when [`keeps_own_body`] says so. On `Err` nothing was
+/// written.
 ///
 /// Phase 3: all fields are stored as plaintext — no encryption applied.
 fn write_entry_row(
@@ -1291,10 +1477,13 @@ fn write_entry_row(
     id: &str,
     journal_id: &str,
     e: &ImportedEntry,
-    update_existing: bool,
 ) -> Result<(), String> {
-    let _ = update_existing; // behaviour is upsert regardless
-    let is_new = !db::entry_exists(conn, id).map_err(|e| format!("lookup entry: {e}"))?;
+    let row = db::get_entry(conn, id).map_err(|e| format!("lookup entry: {e}"))?;
+    let updated_at = match &row {
+        None => e.updated_at,
+        Some(row) if row.is_deleted => now_unix().max(row.updated_at.saturating_add(2)),
+        Some(row) => e.updated_at.max(row.updated_at.saturating_add(1)),
+    };
 
     let yjs_doc = match e.yjs_doc_b64.as_deref() {
         None => None,
@@ -1303,36 +1492,73 @@ fn write_entry_row(
                 .map_err(|e| format!("decode yjs_doc_b64: {e}"))?,
         ),
     };
+    // Before any write: a body that cannot be written leaves the row as it is.
+    if let Some(doc) = yjs_doc.as_deref().filter(|doc| !doc.is_empty()) {
+        within_doc_cap(doc)?;
+        check_entry_body(doc)?;
+    }
+    let stored = db::get_entry_content(conn, id)
+        .map_err(|e| format!("lookup document: {e}"))?
+        .filter(|doc| !doc.is_empty());
+    if let Some(row) = row.as_ref().filter(|row| row.is_deleted) {
+        if keeps_own_body(row, stored.as_deref(), yjs_doc.as_deref(), e)? {
+            let own_journal = db::get_journal(conn, &row.journal_id)
+                .map_err(|e| format!("lookup journal: {e}"))?
+                .filter(|journal| !journal.is_deleted);
+            let journal_id = own_journal.as_ref().map_or(journal_id, |j| &j.id);
+            db::revive_entry(conn, id, journal_id, updated_at)
+                .map_err(|e| format!("revive entry: {e}"))?;
+            return queue_entry(conn, id);
+        }
+    }
+    let yjs_doc = match stored {
+        Some(stored) => Some(body_on_stored_lineage(&stored, yjs_doc.as_deref(), e)?),
+        None => yjs_doc,
+    };
+
+    // The row whose details fill in for those `e` lacks. A place or a weather is
+    // taken as a whole when the two differ: an address of the old place says
+    // nothing about the new one.
+    let kept = row.as_ref().filter(|_| e.partial);
+    let kept_place = kept.filter(|row| {
+        !differs(&e.latitude, &row.latitude)
+            && !differs(&e.longitude, &row.longitude)
+            && !differs(&e.location_label, &row.location_label)
+            && !differs(&e.location_address, &row.location_address)
+    });
+    let kept_weather = kept.filter(|row| {
+        !differs(&e.weather_summary, &row.weather_summary)
+            && !differs(&e.weather_icon, &row.weather_icon)
+    });
 
     db::upsert_entry_from_sync(
         conn,
         db::SyncEntryRow {
             id,
             journal_id,
-            title: e.title.as_deref(),
+            title: text_or(&e.title, kept.map(|r| &r.title)),
             preview_text: e.preview_text.as_deref(),
             content_text: e.content_text.as_deref(),
             entry_date: e.entry_date,
             created_at: e.created_at,
-            updated_at: e.updated_at,
-            latitude: e.latitude,
-            longitude: e.longitude,
-            location_label: e.location_label.as_deref(),
-            location_address: e.location_address.as_deref(),
-            weather_summary: e.weather_summary.as_deref(),
-            weather_icon: e.weather_icon.as_deref(),
-            emotion: e.emotion.as_deref(),
-            is_favorite: e.is_favorite,
+            updated_at,
+            latitude: e.latitude.or(kept_place.and_then(|r| r.latitude)),
+            longitude: e.longitude.or(kept_place.and_then(|r| r.longitude)),
+            location_label: text_or(&e.location_label, kept_place.map(|r| &r.location_label)),
+            location_address: text_or(&e.location_address, kept_place.map(|r| &r.location_address)),
+            weather_summary: text_or(&e.weather_summary, kept_weather.map(|r| &r.weather_summary)),
+            weather_icon: text_or(&e.weather_icon, kept_weather.map(|r| &r.weather_icon)),
+            emotion: text_or(&e.emotion, kept.map(|r| &r.emotion)),
+            is_favorite: e.is_favorite.unwrap_or(kept.is_some_and(|r| r.is_favorite)),
             is_deleted: false,
             is_locked: false,
             is_invisible: false,
             vault_id: None,
             yjs_doc: yjs_doc.as_deref(),
-            // Import format predates these fields — leave at defaults so
-            // the round-trip is lossless against what the export wrote.
-            cover_media_id: None,
-            entry_date_user_edited: false,
-            content_language: None,
+            // The import format predates these fields.
+            cover_media_id: row.as_ref().and_then(|r| r.cover_media_id.as_deref()),
+            entry_date_user_edited: row.as_ref().is_some_and(|r| r.entry_date_user_edited),
+            content_language: row.as_ref().and_then(|r| r.content_language.as_deref()),
             // Live on the wire → `upsert_entry_from_sync` writes
             // `is_deleted = 0, trashed_at = NULL`, so resurrecting a trashed
             // row through the dedup path also takes it out of Trash.
@@ -1340,15 +1566,131 @@ fn write_entry_row(
         },
     )
     .map_err(|e| format!("upsert entry: {e}"))?;
-    // The pull-path upsert never queues a push, so a new imported row must be
-    // queued here. An overwrite of an existing row stays local as before:
-    // its freshly built Yjs doc does not descend from peers' copies, so
-    // publishing it would duplicate text on merge (see docs/LATER.md). An id
-    // from the import file that peers would reject stays local too.
-    if is_new && db::is_safe_id(id) {
+    // The pull-path upsert never queues a push.
+    queue_entry(conn, id)
+}
+
+/// Queues a row for sync. One that an older build stored under an id peers
+/// refuse stays local.
+fn queue_entry(conn: &rusqlite::Connection, id: &str) -> Result<(), String> {
+    if db::is_safe_id(id) {
         db::mark_entry_pending(conn, id).map_err(|e| format!("queue entry for sync: {e}"))?;
     }
     Ok(())
+}
+
+/// Both say something, and not the same.
+fn differs<T: PartialEq>(imported: &Option<T>, stored: &Option<T>) -> bool {
+    matches!((imported, stored), (Some(a), Some(b)) if a != b)
+}
+
+fn text_or<'a>(imported: &'a Option<String>, kept: Option<&'a Option<String>>) -> Option<&'a str> {
+    imported
+        .as_deref()
+        .or(kept.and_then(|text| text.as_deref()))
+}
+
+fn within_doc_cap(doc: &[u8]) -> Result<(), String> {
+    use memlore_core::outbox::MAX_YJS_DOC_BYTES;
+    if doc.len() > MAX_YJS_DOC_BYTES {
+        return Err(format!("Yjs document exceeds {MAX_YJS_DOC_BYTES} bytes"));
+    }
+    Ok(())
+}
+
+/// Whether the trashed or deleted `row` comes back as it is: `imported` shows
+/// nothing, or nothing that the row's own document `stored` does not hold
+/// already. The trash stamped the row, so the stamps cannot tell which of the
+/// two bodies is newer.
+fn keeps_own_body(
+    row: &db::Entry,
+    stored: Option<&[u8]>,
+    imported: Option<&[u8]>,
+    e: &ImportedEntry,
+) -> Result<bool, String> {
+    if stored.is_none() && !has_text(row.content_text.as_deref()) {
+        return Ok(false);
+    }
+    let Some(imported) = imported.filter(|doc| !doc.is_empty()) else {
+        return Ok(true);
+    };
+    let is_blank = !has_text(e.content_text.as_deref())
+        && extract_entry_text(imported).is_none_or(|(text, _)| text.is_empty())
+        && extract_inline_media_ids(imported).is_some_and(|ids| ids.is_empty());
+    if is_blank {
+        return Ok(true);
+    }
+    // One that does not load takes the archive's, as in `body_on_stored_lineage`.
+    let Some(stored) = stored.filter(|doc| check_entry_body(doc).is_ok()) else {
+        return Ok(false);
+    };
+    let Some(merged) = merge_checked(stored, imported)? else {
+        return Ok(false);
+    };
+    // No dump says nothing about being equal.
+    let shown = extract_structure_dump(stored);
+    Ok(shown.is_some() && extract_structure_dump(&merged) == shown)
+}
+
+/// `stored` with `imported` merged in, or `None` when the result fails
+/// [`check_entry_body`]. Both must have passed it.
+///
+/// That check sees `imported` as it loads on its own, without the blocks whose
+/// parent it has only as a removed one. `stored` may hold a node under the same
+/// id, so what is merged is `imported` as loaded, not its bytes: those blocks
+/// would come back in that node, nested as deep as the archive likes.
+fn merge_checked(stored: &[u8], imported: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    let merge = |a: &[u8], b: &[u8]| merge_yjs_full_state_updates(a, b).map_err(|e| e.to_string());
+    let loaded = merge(yrs::Update::EMPTY_V1, imported)?;
+    let merged = merge(stored, &loaded)?;
+    Ok(check_entry_body(&merged).is_ok().then_some(merged))
+}
+
+/// The document that gives a row the body of `e` and still descends from the
+/// one the row has, `stored`. `imported` itself under the row's id would double
+/// the text on every peer that holds `stored`.
+///
+/// History that `imported` shares with `stored` (an archive of this vault) is
+/// merged in. When the document then shows anything else than `imported`, its
+/// body is replaced, on the merged document so that a peer with the edits of
+/// the archive ends with this body too.
+///
+/// A `stored` that fails [`check_entry_body`] has no body to descend from, and
+/// removing it could overflow the stack: `imported`, which passed the check,
+/// repairs the entry.
+fn body_on_stored_lineage(
+    stored: &[u8],
+    imported: Option<&[u8]>,
+    e: &ImportedEntry,
+) -> Result<Vec<u8>, String> {
+    let imported = match imported.filter(|doc| !doc.is_empty()) {
+        Some(doc) => doc,
+        None if has_text(e.content_text.as_deref()) => {
+            return Err("the entry has text but no document".into())
+        }
+        // A Yjs update without content.
+        None => &[0, 0],
+    };
+    if check_entry_body(stored).is_err() {
+        return Ok(imported.to_vec());
+    }
+    let base = if yjs_lineages_disjoint(stored, imported).map_err(|e| e.to_string())? {
+        stored.to_vec()
+    } else {
+        match merge_checked(stored, imported)? {
+            Some(merged) => merged,
+            None => return Ok(imported.to_vec()),
+        }
+    };
+    // No dump (too large, or no body at all) says nothing about being equal.
+    let wanted = extract_structure_dump(imported);
+    let doc = if wanted.is_some() && extract_structure_dump(&base) == wanted {
+        base
+    } else {
+        replace_entry_body(&base, imported)?
+    };
+    within_doc_cap(&doc)?;
+    Ok(doc)
 }
 
 fn copy_media_from_zip(
@@ -1670,7 +2012,7 @@ fn import_text_folder(
     } else {
         DedupMap::new()
     };
-    let default_journal = resolve_import_journal_id(&tx, journal_id)?;
+    let default_journal = picked_or_unlocked_journal_id(&tx, journal_id)?;
 
     let total = paths.len().max(1);
     let mut imported = 0u64;
@@ -1735,7 +2077,7 @@ fn import_text_folder(
             journal_id: default_journal.clone(),
             entry_date,
             title,
-            content_text: Some(content.clone()),
+            content_text: Some(content),
             yjs_doc_b64,
             preview_text: Some(preview_text),
             emotion: None,
@@ -1745,60 +2087,34 @@ fn import_text_folder(
             weather_icon: None,
             latitude: None,
             longitude: None,
-            is_favorite: false,
+            is_favorite: None,
             created_at: file_stamp,
-            updated_at: file_stamp,
+            updated_at: archived_stamp(file_stamp),
             tags: tags.clone(),
             media: Vec::new(),
+            partial: true,
         };
 
-        let key_dedup = (entry_date, content_hash(Some(&content)));
-        if mode == ImportMode::MergeNewer {
-            // A note without body text has the key of every other text-less
-            // entry of that day (a photo-only one too), so it matches nothing:
-            // adding a twin on a re-import is better than emptying an entry.
-            let existing = if content.trim().is_empty() {
-                None
-            } else {
-                // Builds up to v0.3.0 stored a date-only file at UTC midnight.
-                dedup.get(&key_dedup).or_else(|| {
-                    let utc_midnight = stated_date?.to_unix_utc();
-                    dedup.get(&(utc_midnight, key_dedup.1.clone()))
-                })
-            };
-            if let Some((existing_id, existing_updated_at, is_deleted)) = existing {
-                if skip_merge_duplicate(
-                    *existing_updated_at,
-                    imported_entry.updated_at,
-                    *is_deleted,
-                ) {
-                    skipped += 1;
-                    continue;
-                }
-                // An overwrite (e.g. resurrecting a trashed row) must beat the
-                // existing row's stamp under LWW, as the restore path does.
-                let overwrite = ImportedEntry {
-                    updated_at: file_stamp.max(*existing_updated_at + 1),
-                    ..imported_entry
-                };
-                if let Err(e) = write_entry_row(
-                    &tx,
-                    existing_id,
-                    &default_journal,
-                    &overwrite,
-                    /* update */ true,
-                ) {
-                    errors.push(format!("update {}: {e}", path.display()));
-                } else {
-                    imported += 1;
-                }
+        // A file has no id, so only its date and text can match. A note without
+        // body text matches nothing: adding a twin on a re-import is better
+        // than emptying an entry.
+        let action = if mode == ImportMode::MergeNewer {
+            // Builds up to v0.3.0 stored a date-only file at UTC midnight.
+            let utc_midnight = stated_date.map(ImportedDate::to_unix_utc);
+            entry_action(&tx, &dedup, &imported_entry, utc_midnight, mode, false)?
+        } else {
+            EntryAction::Insert
+        };
+        let (chosen_id, verb) = match action {
+            EntryAction::Skip => {
+                skipped += 1;
                 continue;
             }
-        }
-
-        let chosen_id = imported_entry.id.clone();
-        if let Err(e) = write_entry_row(&tx, &chosen_id, &default_journal, &imported_entry, false) {
-            errors.push(format!("insert {}: {e}", path.display()));
+            EntryAction::Insert => (imported_entry.id.clone(), "insert"),
+            EntryAction::Overwrite(row) | EntryAction::Revive(row) => (row.id, "update"),
+        };
+        if let Err(e) = write_entry_row(&tx, &chosen_id, &default_journal, &imported_entry) {
+            errors.push(format!("{verb} {}: {e}", path.display()));
             continue;
         }
         imported += 1;
@@ -1876,7 +2192,7 @@ fn import_dayone_zip(
         DedupMap::new()
     };
 
-    let default_journal = resolve_import_journal_id(&tx, journal_id)?;
+    let default_journal = picked_or_unlocked_journal_id(&tx, journal_id)?;
     let mut files = ImportedFiles::new(media_root, &tx)?;
     let mut tag_ids: std::collections::HashMap<String, String> = std::collections::HashMap::new();
 
@@ -1959,84 +2275,25 @@ fn import_dayone_zip(
             longitude: entry.location.as_ref().and_then(|l| l.longitude),
             is_favorite: entry.is_starred,
             created_at: entry_date,
-            updated_at,
+            updated_at: archived_stamp(updated_at),
             tags: entry.tags.clone(),
             media: Vec::new(),
+            partial: true,
         };
 
-        match same_id_import_action(&tx, &imported_entry, mode)? {
-            Some(SameIdAction::Skip) => {
+        let action = entry_action(&tx, &dedup, &imported_entry, None, mode, true)?;
+        let (chosen_id, verb, cover) = match action {
+            EntryAction::Skip => {
                 skipped += 1;
                 continue;
             }
-            Some(SameIdAction::Overwrite) => {
-                if let Err(e) = write_entry_row(
-                    &tx,
-                    &imported_entry.id,
-                    &default_journal,
-                    &imported_entry,
-                    true,
-                ) {
-                    errors.push(format!("update entry {}: {e}", imported_entry.id));
-                } else {
-                    copy_dayone_photos(
-                        &mut archive,
-                        &mut files,
-                        &tx,
-                        &imported_entry.id,
-                        &photo_media,
-                        &mut errors,
-                    );
-                    imported += 1;
-                }
-                continue;
+            EntryAction::Insert => (pick_insert_id(&tx, &imported_entry.id)?, "insert", None),
+            EntryAction::Overwrite(row) | EntryAction::Revive(row) => {
+                (row.id, "update", row.cover_media_id)
             }
-            None => {}
-        }
-
-        let dedup_key = (
-            entry_date,
-            content_hash(imported_entry.content_text.as_deref()),
-        );
-        // Photo-only entries have no text at all, so an empty body says nothing
-        // about whether two same-day entries are the same entry — the Day One
-        // uuid check above is the only duplicate signal left.
-        let has_content = !imported_entry
-            .content_text
-            .as_deref()
-            .unwrap_or("")
-            .is_empty();
-        if mode == ImportMode::MergeNewer && has_content {
-            if let Some((existing_id, existing_updated_at, is_deleted)) =
-                dedup.get(&dedup_key).cloned()
-            {
-                if skip_merge_duplicate(existing_updated_at, imported_entry.updated_at, is_deleted)
-                {
-                    skipped += 1;
-                    continue;
-                }
-                if let Err(e) =
-                    write_entry_row(&tx, &existing_id, &default_journal, &imported_entry, true)
-                {
-                    errors.push(format!("update entry {}: {e}", imported_entry.id));
-                } else {
-                    copy_dayone_photos(
-                        &mut archive,
-                        &mut files,
-                        &tx,
-                        &existing_id,
-                        &photo_media,
-                        &mut errors,
-                    );
-                    imported += 1;
-                }
-                continue;
-            }
-        }
-
-        let chosen_id = pick_insert_id(&tx, &imported_entry.id)?;
-        if let Err(e) = write_entry_row(&tx, &chosen_id, &default_journal, &imported_entry, false) {
-            errors.push(format!("insert entry {}: {e}", imported_entry.id));
+        };
+        if let Err(e) = write_entry_row(&tx, &chosen_id, &default_journal, &imported_entry) {
+            errors.push(format!("{verb} entry {}: {e}", imported_entry.id));
             continue;
         }
         imported += 1;
@@ -2066,6 +2323,7 @@ fn import_dayone_zip(
             &photo_media,
             &mut errors,
         );
+        keep_cover(&tx, &chosen_id, cover)?;
 
         if idx % 10 == 0 {
             let pct = 20 + (70 * (idx + 1) / total) as u8;
@@ -2138,7 +2396,7 @@ fn import_journey_zip(
         DedupMap::new()
     };
 
-    let default_journal = resolve_import_journal_id(&tx, journal_id)?;
+    let default_journal = picked_or_unlocked_journal_id(&tx, journal_id)?;
     let mut files = ImportedFiles::new(media_root, &tx)?;
     let mut tag_ids: std::collections::HashMap<String, String> = std::collections::HashMap::new();
 
@@ -2190,21 +2448,70 @@ fn import_journey_zip(
         let inline_names =
             crate::import_html::journey_inline_media_filenames(entry.text.as_deref().unwrap_or(""));
         let distinguish_inline = !inline_names.is_empty();
-        let source_id = entry.id.clone();
-        let preferred_id = source_id
+        let preferred_id = entry
+            .id
             .clone()
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        // Photo ids are derived from the id the entry will be inserted under;
-        // without a source id they stay random.
-        let chosen_id = pick_insert_id(&tx, &preferred_id)?;
+        let (yjs_doc_b64, content, preview_text) = match encode_import_yjs(&parsed.paragraphs, &[])
+        {
+            Ok(v) => v,
+            Err(e) => {
+                errors.push(format!("{json_name}: {e}"));
+                continue;
+            }
+        };
+
+        // Journey uses lat=0.0, lon=0.0 as sentinel for "no location".
+        let (lat, lon) = if entry.lat == 0.0 && entry.lon == 0.0 {
+            (None, None)
+        } else {
+            (Some(entry.lat), Some(entry.lon))
+        };
+
+        let mut imported_entry = ImportedEntry {
+            id: preferred_id,
+            journal_id: default_journal.clone(),
+            entry_date,
+            title: parsed.title,
+            content_text: Some(content),
+            yjs_doc_b64,
+            // Journey's `mood` field is a 1-5 numeric scale we no longer
+            // model — drop it. The user can re-tag in the new 3-state UI.
+            preview_text: Some(preview_text),
+            emotion: None,
+            location_label: None,
+            location_address: entry.address.clone(),
+            weather_summary: None,
+            weather_icon: None,
+            latitude: lat,
+            longitude: lon,
+            is_favorite: None,
+            created_at: entry_date,
+            updated_at: archived_stamp(entry_date),
+            tags: entry.tags.clone(),
+            media: Vec::new(),
+            partial: true,
+        };
+
+        let action = entry_action(&tx, &dedup, &imported_entry, None, mode, true)?;
+        let (chosen_id, verb, cover) = match action {
+            EntryAction::Skip => {
+                skipped += 1;
+                continue;
+            }
+            EntryAction::Insert => (pick_insert_id(&tx, &imported_entry.id)?, "insert", None),
+            EntryAction::Overwrite(row) | EntryAction::Revive(row) => {
+                (row.id, "update", row.cover_media_id)
+            }
+        };
+
+        // Photo ids are derived from the id the entry is stored under, so the
+        // body can only be built now that its row is known.
         let planned_photos: Vec<JourneyPlannedPhoto> = entry
             .photos
             .iter()
             .map(|photo_filename| {
-                let media_id = match source_id {
-                    Some(_) => journey_media_id(&chosen_id, photo_filename),
-                    None => uuid::Uuid::new_v4().to_string(),
-                };
+                let media_id = journey_media_id(&chosen_id, photo_filename);
                 let ext = Path::new(photo_filename)
                     .extension()
                     .and_then(|e| e.to_str())
@@ -2233,94 +2540,18 @@ fn import_journey_zip(
             .filter(|photo| photo.mode == "inline")
             .map(|photo| (photo.media_id.as_str(), "image"))
             .collect();
-        let (yjs_doc_b64, content, preview_text) =
+        if !inline_media.is_empty() {
             match encode_import_yjs(&parsed.paragraphs, &inline_media) {
-                Ok(v) => v,
+                Ok((doc, ..)) => imported_entry.yjs_doc_b64 = doc,
                 Err(e) => {
                     errors.push(format!("{json_name}: {e}"));
                     continue;
                 }
-            };
-
-        // Journey uses lat=0.0, lon=0.0 as sentinel for "no location".
-        let (lat, lon) = if entry.lat == 0.0 && entry.lon == 0.0 {
-            (None, None)
-        } else {
-            (Some(entry.lat), Some(entry.lon))
-        };
-
-        let imported_entry = ImportedEntry {
-            id: preferred_id,
-            journal_id: default_journal.clone(),
-            entry_date,
-            title: parsed.title,
-            content_text: Some(content),
-            yjs_doc_b64,
-            // Journey's `mood` field is a 1-5 numeric scale we no longer
-            // model — drop it. The user can re-tag in the new 3-state UI.
-            preview_text: Some(preview_text),
-            emotion: None,
-            location_label: None,
-            location_address: entry.address.clone(),
-            weather_summary: None,
-            weather_icon: None,
-            latitude: lat,
-            longitude: lon,
-            is_favorite: false,
-            created_at: entry_date,
-            updated_at: entry_date,
-            tags: entry.tags.clone(),
-            media: Vec::new(),
-        };
-
-        match same_id_import_action(&tx, &imported_entry, mode)? {
-            Some(SameIdAction::Skip) => {
-                skipped += 1;
-                continue;
-            }
-            Some(SameIdAction::Overwrite) => {
-                if let Err(e) = write_entry_row(
-                    &tx,
-                    &imported_entry.id,
-                    &default_journal,
-                    &imported_entry,
-                    true,
-                ) {
-                    errors.push(format!("update entry {}: {e}", imported_entry.id));
-                } else {
-                    imported += 1;
-                }
-                continue;
-            }
-            None => {}
-        }
-
-        let dedup_key = (
-            entry_date,
-            content_hash(imported_entry.content_text.as_deref()),
-        );
-        if mode == ImportMode::MergeNewer {
-            if let Some((existing_id, existing_updated_at, is_deleted)) =
-                dedup.get(&dedup_key).cloned()
-            {
-                if skip_merge_duplicate(existing_updated_at, imported_entry.updated_at, is_deleted)
-                {
-                    skipped += 1;
-                    continue;
-                }
-                if let Err(e) =
-                    write_entry_row(&tx, &existing_id, &default_journal, &imported_entry, true)
-                {
-                    errors.push(format!("update entry {}: {e}", imported_entry.id));
-                } else {
-                    imported += 1;
-                }
-                continue;
             }
         }
 
-        if let Err(e) = write_entry_row(&tx, &chosen_id, &default_journal, &imported_entry, false) {
-            errors.push(format!("insert entry {}: {e}", imported_entry.id));
+        if let Err(e) = write_entry_row(&tx, &chosen_id, &default_journal, &imported_entry) {
+            errors.push(format!("{verb} entry {}: {e}", imported_entry.id));
             continue;
         }
         imported += 1;
@@ -2372,6 +2603,7 @@ fn import_journey_zip(
                 ));
             }
         }
+        keep_cover(&tx, &chosen_id, cover)?;
 
         if idx % 10 == 0 {
             let pct = 20 + (70 * (idx + 1) / total) as u8;
@@ -5028,13 +5260,7 @@ mod tests {
         let entries = db::list_all_entries(&conn).unwrap();
         assert_eq!(entries.len(), 3);
         for e in &entries {
-            // Peers reject an unsafe id on every pull, so it stays local.
-            assert_eq!(
-                pending.contains(&e.id),
-                e.id != "x",
-                "queue state of imported entry {}",
-                e.id
-            );
+            assert!(pending.contains(&e.id), "entry {} not queued", e.id);
         }
         let src_journals = db::list_journals(&src.lock().unwrap(), None).unwrap();
         let pending_journals = db::list_pending_journal_ids(&conn).unwrap();
@@ -5046,8 +5272,7 @@ mod tests {
             );
         }
 
-        // A newer re-import overwrites the row locally but is not published:
-        // its fresh Yjs doc does not descend from peers' copies.
+        // A newer re-import overwrites the row and is published again.
         db::mark_entry_synced(&conn, "DAYONE0001", 1).unwrap();
         drop(conn);
         let newer = tmp.path().join("dayone-newer.zip");
@@ -5078,7 +5303,7 @@ mod tests {
                 .as_deref(),
             Some("Day One edited")
         );
-        assert!(!db::list_pending_entry_ids(&conn)
+        assert!(db::list_pending_entry_ids(&conn)
             .unwrap()
             .contains(&"DAYONE0001".to_string()));
     }
@@ -5559,10 +5784,12 @@ mod tests {
         let sks = make_key_state();
         // Seed source with one entry.
         seed_entry(&src, &sks, "import-title", "shared body", 1_700_000_000);
-        // Bump its updated_at to a known-new value via raw SQL.
+        // Bump its updated_at to a known-new value via raw SQL. Not further ahead
+        // than a peer's clock may be: that would be capped.
+        let newer = now_unix() + 3_600;
         {
             let conn = src.lock().unwrap();
-            conn.execute("UPDATE entries SET updated_at = 9_999_999_999", [])
+            conn.execute("UPDATE entries SET updated_at = ?1", [newer])
                 .unwrap();
         }
 
@@ -5591,7 +5818,7 @@ mod tests {
             assert_eq!(rows.len(), 1);
             (rows[0].id.clone(), rows[0].updated_at)
         };
-        assert!(existing_updated_before < 9_999_999_999);
+        assert!(existing_updated_before < newer);
 
         let summary = import_data_inner(
             None,
@@ -5611,7 +5838,7 @@ mod tests {
         assert_eq!(rows.len(), 1, "no ghost row created");
         assert_eq!(rows[0].id, existing_id_before, "same row id updated");
         assert_eq!(
-            rows[0].updated_at, 9_999_999_999,
+            rows[0].updated_at, newer,
             "updated_at bumped to imported value"
         );
     }
@@ -5683,6 +5910,1537 @@ mod tests {
             assert_eq!(rows[0].id, deleted_id, "same row id, not a ghost twin");
             assert_eq!(rows[0].trashed_at, None, "trashed={trashed}");
         }
+    }
+
+    // ─── Which row an imported entry matches ─────────────────────────────
+
+    /// 2024-01-15T10:30:00Z: the date and the stamp of every [`SourceEntry`].
+    const SOURCE_DATE: i64 = 1_705_314_600;
+    const SOURCE_TITLE: &str = "From the archive";
+    /// The formats whose entries carry an id. A text file has none.
+    const FORMATS_WITH_IDS: [ImportFormat; 3] = [
+        ImportFormat::MemloreZip,
+        ImportFormat::DayOneZip,
+        ImportFormat::JourneyZip,
+    ];
+
+    struct SourceEntry<'a> {
+        id: &'a str,
+        text: &'a str,
+        photo: bool,
+        tag: Option<&'a str>,
+        /// The document in a Memlore archive, instead of one made from `text`.
+        doc: Option<Vec<u8>>,
+        /// The stamp, instead of [`SOURCE_DATE`]. Journey takes it as its date
+        /// too; a text file has the one of the file.
+        updated_at: Option<i64>,
+    }
+
+    fn source_entry<'a>(id: &'a str, text: &'a str) -> SourceEntry<'a> {
+        SourceEntry {
+            id,
+            text,
+            photo: false,
+            tag: None,
+            doc: None,
+            updated_at: None,
+        }
+    }
+
+    /// Writes `entries` as `format` holds them. Returns what to import.
+    fn write_source(format: &ImportFormat, dir: &Path, entries: &[SourceEntry<'_>]) -> PathBuf {
+        use std::io::Write as _;
+        const ISO: &str = "2024-01-15T10:30:00Z";
+        if matches!(
+            format,
+            ImportFormat::MarkdownFolder | ImportFormat::PlainTextFolder
+        ) {
+            for e in entries {
+                let tag = e.tag.unwrap_or_default();
+                let (extension, text) = if *format == ImportFormat::PlainTextFolder {
+                    ("txt", e.text.to_string())
+                } else {
+                    let front = format!("title: {SOURCE_TITLE}\ndate: {ISO}\ntags: [{tag}]");
+                    ("md", format!("---\n{front}\n---\n{}\n", e.text))
+                };
+                let path = dir.join(format!("{}.{extension}", e.id));
+                fs::write(&path, text).unwrap();
+                fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_modified(
+                        std::time::UNIX_EPOCH + std::time::Duration::from_secs(SOURCE_DATE as u64),
+                    )
+                    .unwrap();
+            }
+            return dir.to_path_buf();
+        }
+        let mut members: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut photos: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut photo = |e: &SourceEntry<'_>, name: String| {
+            if e.photo {
+                photos.push((name, test_png_bytes(8, 6)));
+            }
+        };
+        match format {
+            ImportFormat::MemloreZip => {
+                let mut lines = String::new();
+                for e in entries {
+                    photo(e, format!("media/photo-{}.png", e.id));
+                    let media = serde_json::json!([{
+                        "id": format!("photo-{}", e.id), "file_name": "p.png",
+                        "mime_type": "image/png",
+                    }]);
+                    let doc = e
+                        .doc
+                        .clone()
+                        .unwrap_or_else(|| crate::yjs_doc::build_entry_yjs(&[e.text], &[]).0);
+                    let line = serde_json::json!({
+                        "id": e.id, "journal_id": "not-in-the-archive", "title": SOURCE_TITLE,
+                        "entry_date": SOURCE_DATE, "created_at": SOURCE_DATE,
+                        "updated_at": e.updated_at.unwrap_or(SOURCE_DATE), "content_text": e.text,
+                        "yjs_doc_b64": B64.encode(doc), "tags": Vec::from_iter(e.tag),
+                        "media": if e.photo { media } else { serde_json::json!([]) },
+                    });
+                    lines.push_str(&format!("{line}\n"));
+                }
+                for (name, text) in [
+                    ("manifest.json", r#"{"schema_version":2}"#),
+                    ("journals.json", "[]"),
+                    ("tags.json", "[]"),
+                    ("entries.jsonl", lines.as_str()),
+                ] {
+                    members.push((name.into(), text.into()));
+                }
+            }
+            ImportFormat::DayOneZip => {
+                let mut list = Vec::new();
+                for e in entries {
+                    photo(e, format!("photos/md5{}.png", e.id));
+                    let listed = serde_json::json!([{
+                        "identifier": e.id, "md5": format!("md5{}", e.id), "type": "png",
+                    }]);
+                    let modified = e.updated_at.unwrap_or(SOURCE_DATE);
+                    let modified = chrono::DateTime::from_timestamp(modified, 0).unwrap();
+                    let modified = modified.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+                    list.push(serde_json::json!({
+                        "uuid": e.id, "text": format!("# {SOURCE_TITLE}\n\n{}", e.text),
+                        "creationDate": ISO, "modifiedDate": modified, "tags": Vec::from_iter(e.tag),
+                        "photos": if e.photo { listed } else { serde_json::json!([]) },
+                    }));
+                }
+                let json = serde_json::json!({ "entries": list }).to_string();
+                members.push(("Journal.json".into(), json.into()));
+            }
+            ImportFormat::JourneyZip => {
+                for e in entries {
+                    photo(e, format!("photos/{}.png", e.id));
+                    let listed = vec![format!("{}.png", e.id)];
+                    let json = serde_json::json!({
+                        "id": e.id, "date_journal": e.updated_at.unwrap_or(SOURCE_DATE) * 1000,
+                        "title": SOURCE_TITLE,
+                        "text": e.text, "photos": if e.photo { listed } else { Vec::new() },
+                        "tags": Vec::from_iter(e.tag),
+                    });
+                    members.push((format!("{}.json", e.id), json.to_string().into()));
+                }
+            }
+            other => panic!("no fixture for {other:?}"),
+        }
+        let path = dir.join("source.zip");
+        let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        for (name, bytes) in members.into_iter().chain(photos) {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(&bytes).unwrap();
+        }
+        zip.finish().unwrap();
+        path
+    }
+
+    fn merge_source(
+        state: &AppState,
+        format: &ImportFormat,
+        entries: &[SourceEntry<'_>],
+    ) -> ImportSummary {
+        import_source(state, format, entries, ImportMode::MergeNewer)
+    }
+
+    fn import_source(
+        state: &AppState,
+        format: &ImportFormat,
+        entries: &[SourceEntry<'_>],
+        mode: ImportMode,
+    ) -> ImportSummary {
+        let dir = tempfile::tempdir().unwrap();
+        let src = write_source(format, dir.path(), entries);
+        import_data_inner(
+            None,
+            state,
+            &make_key_state(),
+            src.to_string_lossy().to_string(),
+            format.clone(),
+            mode,
+            None,
+        )
+        .unwrap()
+    }
+
+    /// Stores a row of [`SOURCE_DATE`] in the first journal, `age` seconds
+    /// older than the archive's copies.
+    fn store_row(state: &AppState, id: &str, text: &str, age: i64, with_doc: bool) {
+        let conn = state.lock().unwrap();
+        let journal_id = db::list_journals(&conn, None).unwrap()[0].id.clone();
+        let doc = with_doc.then(|| crate::yjs_doc::build_entry_yjs(&[text], &[]).0);
+        let row = ImportedEntry {
+            id: id.into(),
+            journal_id: journal_id.clone(),
+            entry_date: SOURCE_DATE,
+            title: Some("Kept".into()),
+            content_text: Some(text.into()),
+            yjs_doc_b64: doc.map(|d| B64.encode(d)),
+            preview_text: Some(text.into()),
+            emotion: None,
+            location_label: None,
+            location_address: None,
+            weather_summary: None,
+            weather_icon: None,
+            latitude: None,
+            longitude: None,
+            is_favorite: None,
+            created_at: SOURCE_DATE - age,
+            updated_at: SOURCE_DATE - age,
+            tags: Vec::new(),
+            media: Vec::new(),
+            partial: false,
+        };
+        write_entry_row(&conn, id, &journal_id, &row).unwrap();
+    }
+
+    /// Everything the vault stores of its entries, trash included.
+    fn stored_rows(state: &AppState) -> Vec<(serde_json::Value, Option<Vec<u8>>)> {
+        let conn = state.lock().unwrap();
+        let mut rows = db::list_all_entries_including_deleted(&conn).unwrap();
+        rows.sort_by(|a, b| a.id.cmp(&b.id));
+        rows.into_iter()
+            .map(|row| {
+                let doc = db::get_entry_content(&conn, &row.id).unwrap();
+                (serde_json::to_value(row).unwrap(), doc)
+            })
+            .collect()
+    }
+
+    /// A row that is locked or invisible, or sits in a journal that is, keeps
+    /// its flags, its text and its stamp when a newer copy is imported.
+    #[test]
+    fn a_newer_copy_of_a_protected_entry_changes_nothing() {
+        fn move_to_journal(conn: &Connection, protect: impl FnOnce(&str)) {
+            let journal = db::create_journal(conn, "Protected", None).unwrap().id;
+            conn.execute("UPDATE entries SET journal_id = ?1", [&journal])
+                .unwrap();
+            protect(&journal);
+        }
+        type Protect = fn(&Connection);
+        let protections: [(&str, Protect); 4] = [
+            ("locked entry", |conn| {
+                conn.execute("UPDATE entries SET is_locked = 1", [])
+                    .unwrap();
+            }),
+            ("invisible entry", |conn| {
+                conn.execute("UPDATE entries SET is_invisible = 1", [])
+                    .unwrap();
+            }),
+            ("locked journal", |conn| {
+                move_to_journal(conn, |id| db::set_journal_locked(conn, id, true).unwrap())
+            }),
+            ("invisible journal", |conn| {
+                let vault = db::insert_invisible_vault(conn, "verifier").unwrap().id;
+                move_to_journal(conn, |id| {
+                    db::set_journal_invisible(conn, id, true, Some(&vault)).unwrap()
+                })
+            }),
+        ];
+        let tagged = |id, text| SourceEntry {
+            photo: true,
+            tag: Some("Added"),
+            ..source_entry(id, text)
+        };
+        let same_text = tagged("ARCHIVE-ID", "Same text.");
+        let same_id = tagged("STORED-ID", "A newer text.");
+        // What hangs on the row, and what is queued.
+        let around = |state: &AppState| {
+            let conn = state.lock().unwrap();
+            let tags = db::get_tags_for_entry(&conn, "STORED-ID").unwrap();
+            let media = db::get_media_for_entry(&conn, "STORED-ID").unwrap();
+            let pending = db::list_pending_entry_ids(&conn).unwrap();
+            serde_json::to_value((tags, media, pending)).unwrap()
+        };
+        let mut cases = vec![(ImportFormat::MarkdownFolder, &same_text)];
+        for format in FORMATS_WITH_IDS {
+            cases.push((format.clone(), &same_text));
+            cases.push((format, &same_id));
+        }
+
+        let mut failed = Vec::new();
+        for (format, entry) in &cases {
+            for (protection, protect) in &protections {
+                let state = make_state();
+                store_row(&state, "STORED-ID", "Same text.", 100, true);
+                {
+                    let conn = state.lock().unwrap();
+                    let tag = db::upsert_tag_by_name(&conn, "Kept", None).unwrap();
+                    db::add_tag_to_entry(&conn, "STORED-ID", &tag).unwrap();
+                    protect(&conn);
+                    db::mark_entry_synced(&conn, "STORED-ID", 1).unwrap();
+                }
+                let before = (stored_rows(&state), around(&state));
+
+                let summary = merge_source(&state, format, std::slice::from_ref(*entry));
+
+                let counts = (summary.imported, summary.skipped_duplicates);
+                if (stored_rows(&state), around(&state)) != before
+                    || counts != (0, 1)
+                    || !summary.errors.is_empty()
+                    || !summary.warnings.is_empty()
+                {
+                    failed.push(format!(
+                        "{format:?}, {protection}, {}: {summary:?}",
+                        entry.id
+                    ));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    /// An entry without text says nothing about being the same as another one
+    /// of its date: only its id does.
+    #[test]
+    fn photo_only_entries_of_one_date_all_arrive() {
+        let photo_only = |id| SourceEntry {
+            photo: true,
+            ..source_entry(id, "")
+        };
+        let mut failed = Vec::new();
+        for format in FORMATS_WITH_IDS {
+            let state = make_state();
+            merge_source(&state, &format, &[photo_only("PHOTO-01")]);
+
+            let second = merge_source(
+                &state,
+                &format,
+                &[photo_only("PHOTO-01"), photo_only("PHOTO-02")],
+            );
+
+            let conn = state.lock().unwrap();
+            let mut held: Vec<_> = db::list_all_entries(&conn)
+                .unwrap()
+                .into_iter()
+                .map(|e| (e.id, e.media_count))
+                .collect();
+            held.sort();
+            let expected = [("PHOTO-01".to_string(), 1), ("PHOTO-02".to_string(), 1)];
+            if held != expected || (second.imported, second.skipped_duplicates) != (1, 1) {
+                failed.push(format!("{format:?}: {held:?}, {second:?}"));
+            }
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    /// The export holds the text from before the edit, so only the id tells
+    /// that it is the same entry. A Memlore row may have no document yet: its
+    /// newer text stays too.
+    #[test]
+    fn an_entry_edited_since_its_export_is_not_duplicated_by_that_export() {
+        let mut cases = FORMATS_WITH_IDS.map(|format| (format, true)).to_vec();
+        cases.push((ImportFormat::MemloreZip, false));
+        let mut failed = Vec::new();
+        for (format, with_doc) in cases {
+            let state = make_state();
+            store_row(&state, "EDITED-ID", "The edited text.", -100, with_doc);
+            let before = stored_rows(&state);
+
+            let exported = source_entry("EDITED-ID", "The text of the export.");
+            let summary = merge_source(&state, &format, &[exported]);
+
+            let counts = (summary.imported, summary.skipped_duplicates);
+            if stored_rows(&state) != before || counts != (0, 1) {
+                failed.push(format!("{format:?}, document {with_doc}: {summary:?}"));
+            }
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    /// Of several rows with the archive entry's date and text, the live one
+    /// that nothing protects takes the newer copy, else the trashed one.
+    #[test]
+    fn a_newer_copy_goes_to_the_live_unprotected_row_of_its_date_and_text() {
+        for format in [
+            ImportFormat::MemloreZip,
+            ImportFormat::DayOneZip,
+            ImportFormat::JourneyZip,
+            ImportFormat::MarkdownFolder,
+        ] {
+            for expected in ["LIVE-ROW", "TRASHED-ROW"] {
+                let state = make_state();
+                for (id, age) in [("LIVE-ROW", 300), ("LOCKED-ROW", 100), ("TRASHED-ROW", 200)] {
+                    store_row(&state, id, "Same text.", age, true);
+                }
+                {
+                    let conn = state.lock().unwrap();
+                    db::set_entry_locked(&conn, "LOCKED-ROW", true).unwrap();
+                    db::trash_entry(&conn, "TRASHED-ROW", SOURCE_DATE).unwrap();
+                    if expected != "LIVE-ROW" {
+                        db::set_entry_locked(&conn, "LIVE-ROW", true).unwrap();
+                    }
+                }
+
+                let summary =
+                    merge_source(&state, &format, &[source_entry("ARCHIVE-ID", "Same text.")]);
+
+                assert_eq!(summary.imported, 1, "{format:?}: {summary:?}");
+                let conn = state.lock().unwrap();
+                let rows = db::list_all_entries_including_deleted(&conn).unwrap();
+                assert_eq!(rows.len(), 3, "{format:?}");
+                let changed: Vec<_> = rows
+                    .iter()
+                    .filter(|e| e.title.as_deref() == Some(SOURCE_TITLE))
+                    .map(|e| (e.id.as_str(), e.is_deleted))
+                    .collect();
+                assert_eq!(changed, [(expected, false)], "{format:?}");
+            }
+        }
+    }
+
+    /// The first entry replaces a row's text by its id; the second one has the
+    /// text that row had before, and must not replace what was just imported.
+    #[test]
+    fn an_entry_does_not_match_a_text_that_this_import_replaced() {
+        for format in FORMATS_WITH_IDS {
+            let state = make_state();
+            store_row(&state, "FIRST-ID", "The old text.", 100, true);
+
+            let summary = merge_source(
+                &state,
+                &format,
+                &[
+                    source_entry("FIRST-ID", "The new text."),
+                    source_entry("SECOND-ID", "The old text."),
+                ],
+            );
+
+            assert_eq!(summary.imported, 2, "{format:?}: {summary:?}");
+            let conn = state.lock().unwrap();
+            let text = |id: &str| db::get_entry(&conn, id).unwrap()?.content_text;
+            assert_eq!(text("FIRST-ID").as_deref(), Some("The new text."));
+            assert_eq!(text("SECOND-ID").as_deref(), Some("The old text."));
+        }
+    }
+
+    // ─── The body of a row that takes a newer copy ───────────────────────
+
+    /// The row's new document replaces the old one where a peer still holds
+    /// that. A document of its own under the old id would show both texts there.
+    #[test]
+    fn a_newer_copy_shows_its_text_once_on_a_peer_that_holds_the_old_one() {
+        // A text file only matches a row that has its text.
+        let mut cases = vec![(ImportFormat::MarkdownFolder, "The old text.")];
+        cases.extend(FORMATS_WITH_IDS.map(|format| (format, "The new text.")));
+        let mut failed = Vec::new();
+        for (format, new_text) in &cases {
+            for trashed in [false, true] {
+                let state = make_state();
+                store_row(&state, "STORED-ID", "The old text.", 100, true);
+                if trashed {
+                    db::trash_entry(&state.lock().unwrap(), "STORED-ID", SOURCE_DATE).unwrap();
+                }
+                let (_, before) = stored_rows(&state).remove(0);
+
+                let summary = merge_source(&state, format, &[source_entry("STORED-ID", new_text)]);
+
+                let (_, after) = stored_rows(&state).remove(0);
+                let peer = crate::sync::entry_sync::merge_yjs_full_state_updates(
+                    &before.unwrap(),
+                    after.as_deref().unwrap(),
+                )
+                .unwrap();
+                let shown = [after.unwrap(), peer]
+                    .map(|doc| crate::yjs_doc::extract_entry_text(&doc).unwrap().0);
+                if summary.imported != 1 || shown != [*new_text, *new_text] {
+                    failed.push(format!(
+                        "{format:?}, trashed {trashed}: {shown:?}, {summary:?}"
+                    ));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    /// An archive of this vault shares history with the row. Its document wins
+    /// whether it descends from the stored one or both changed since, and a
+    /// peer that holds either of them ends with it.
+    #[test]
+    fn a_newer_copy_with_shared_history_wins_on_every_peer() {
+        use crate::sync::entry_sync::merge_yjs_full_state_updates;
+        use crate::yjs_doc::extract_structure_dump;
+        use yrs::updates::decoder::Decode;
+        use yrs::{
+            Doc, ReadTxn, StateVector, Transact, Update, XmlElementPrelim, XmlFragment,
+            XmlTextPrelim,
+        };
+
+        fn edited(
+            doc: &[u8],
+            edit: impl FnOnce(&yrs::XmlFragmentRef, &mut yrs::TransactionMut<'_>),
+        ) -> Vec<u8> {
+            let update = Update::decode_v1(doc).unwrap();
+            let doc = Doc::new();
+            let fragment = doc.get_or_insert_xml_fragment("default");
+            doc.transact_mut().apply_update(update).unwrap();
+            edit(&fragment, &mut doc.transact_mut());
+            let update = doc
+                .transact()
+                .encode_state_as_update_v1(&StateVector::default());
+            update
+        }
+        let add = |doc: &[u8], text: &str| {
+            edited(doc, |fragment, txn| {
+                let block = fragment.push_back(txn, XmlElementPrelim::empty("paragraph"));
+                block.push_back(txn, XmlTextPrelim::new(text));
+            })
+        };
+        let (base, ..) = crate::yjs_doc::build_entry_yjs(&["Shared."], &[("photo-1", "image")]);
+        let without_photo = edited(&base, |fragment, txn| fragment.remove(txn, 1));
+
+        for (case, stored, archived) in [
+            ("descends", base.clone(), add(&base, "Added.")),
+            ("both edited", add(&base, "Here."), add(&base, "There.")),
+            ("same text, photo removed here", without_photo, base.clone()),
+        ] {
+            let state = make_state();
+            store_row(&state, "STORED-ID", "Shared.", 100, true);
+            state
+                .lock()
+                .unwrap()
+                .execute("UPDATE entries SET yjs_doc = ?1", [&stored])
+                .unwrap();
+            let (text, _) = crate::yjs_doc::extract_entry_text(&archived).unwrap();
+            let copy = SourceEntry {
+                doc: Some(archived.clone()),
+                ..source_entry("STORED-ID", &text)
+            };
+
+            let summary = merge_source(&state, &ImportFormat::MemloreZip, &[copy]);
+
+            assert_eq!(summary.imported, 1, "{case}: {summary:?}");
+            let doc = stored_rows(&state).remove(0).1.unwrap();
+            let wanted = extract_structure_dump(&archived);
+            for (holder, doc) in [
+                ("here", doc.clone()),
+                (
+                    "peer with the stored one",
+                    merge_yjs_full_state_updates(&stored, &doc).unwrap(),
+                ),
+                (
+                    "peer with the archived one",
+                    merge_yjs_full_state_updates(&archived, &doc).unwrap(),
+                ),
+            ] {
+                assert_eq!(extract_structure_dump(&doc), wanted, "{case}, {holder}");
+            }
+        }
+    }
+
+    /// A body that cannot be written whole costs the archive's entry, not the
+    /// stored one, and the import goes on.
+    #[test]
+    fn a_copy_whose_body_cannot_be_written_leaves_the_row_and_is_reported() {
+        use yrs::{
+            Doc, MapPrelim, ReadTxn, StateVector, Transact, Xml, XmlElementPrelim, XmlFragment,
+        };
+
+        let uncopyable = {
+            let doc = Doc::new();
+            let fragment = doc.get_or_insert_xml_fragment("default");
+            let mut txn = doc.transact_mut();
+            let block = fragment.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+            block.insert_attribute(&mut txn, "data", MapPrelim::default());
+            txn.encode_state_as_update_v1(&StateVector::default())
+        };
+        let huge = "x".repeat(memlore_core::outbox::MAX_YJS_DOC_BYTES + 1);
+        let (oversized, ..) = crate::yjs_doc::build_entry_yjs(&[huge.as_str()], &[]);
+        for (case, doc) in [
+            ("uncopyable node", uncopyable),
+            ("oversized", oversized),
+            ("text without a document", Vec::new()),
+        ] {
+            let state = make_state();
+            store_row(&state, "STORED-ID", "The old text.", 100, true);
+            let before = stored_rows(&state);
+            let copy = SourceEntry {
+                doc: Some(doc),
+                ..source_entry("STORED-ID", "The new text.")
+            };
+
+            let summary = merge_source(
+                &state,
+                &ImportFormat::MemloreZip,
+                &[copy, source_entry("THE-NEXT-ONE", "Another text.")],
+            );
+
+            assert_eq!(summary.imported, 1, "{case}: {summary:?}");
+            let reported = |e: &String| e.starts_with("update entry STORED-ID: ");
+            assert_eq!(
+                summary.errors.iter().filter(|e| reported(e)).count(),
+                1,
+                "{case}: {summary:?}"
+            );
+            let after = stored_rows(&state);
+            assert_eq!(after.len(), 2, "{case}");
+            assert!(after.contains(&before[0]), "{case}: the row changed");
+        }
+    }
+
+    /// A document of `levels` nested quotes in `root`. yrs removes one with a call per
+    /// level, so keep it to a few thousand: far more overflow the stack.
+    fn nested_doc(root: &str, levels: usize) -> Vec<u8> {
+        use yrs::{Transact, XmlElementPrelim, XmlFragment};
+        let doc = yrs::Doc::with_client_id(1);
+        let fragment = doc.get_or_insert_xml_fragment(root);
+        {
+            let mut txn = doc.transact_mut();
+            let mut block = fragment.push_back(&mut txn, XmlElementPrelim::empty("blockquote"));
+            for _ in 1..levels {
+                block = block.push_back(&mut txn, XmlElementPrelim::empty("blockquote"));
+            }
+        }
+        encode_yjs(&doc)
+    }
+
+    /// A stored document that does not load, or that nests so deep that removing
+    /// its body could overflow the stack, is no body to descend from: the
+    /// archive's replaces it, which is how a broken entry is repaired. Such a
+    /// one in the archive replaces nothing.
+    #[test]
+    fn a_stored_document_that_does_not_load_is_replaced_by_the_archives() {
+        let broken = vec![0xff, 0x00, 0x13];
+        for (bad, archive_is_broken) in [
+            (broken.clone(), false),
+            (broken, true),
+            (nested_doc("default", 3_000), false),
+            (nested_doc("default", 3_000), true),
+        ] {
+            let state = make_state();
+            store_row(&state, "STORED-ID", "The old text.", 100, true);
+            state
+                .lock()
+                .unwrap()
+                .execute("UPDATE entries SET yjs_doc = ?1", [&bad])
+                .unwrap();
+            let before = stored_rows(&state);
+            let (doc, ..) = crate::yjs_doc::build_entry_yjs(&["The new text."], &[]);
+            let copy = SourceEntry {
+                doc: Some(if archive_is_broken {
+                    bad.clone()
+                } else {
+                    doc.clone()
+                }),
+                ..source_entry("STORED-ID", "The new text.")
+            };
+
+            let summary = merge_source(&state, &ImportFormat::MemloreZip, &[copy]);
+
+            let after = stored_rows(&state);
+            if archive_is_broken {
+                assert_eq!(summary.imported, 0, "{summary:?}");
+                let reported = |e: &&String| e.starts_with("update entry STORED-ID: ");
+                assert_eq!(summary.errors.iter().filter(reported).count(), 1);
+                assert!(after == before, "the row changed");
+            } else {
+                assert_eq!(summary.imported, 1, "{summary:?}");
+                assert!(after[0].1.as_ref() == Some(&doc), "not the archive's");
+            }
+        }
+    }
+
+    /// `doc`, which has no deletions, with one of client 1's block at `clock`.
+    fn deleting(mut doc: Vec<u8>, clock: u8) -> Vec<u8> {
+        assert_eq!(doc.pop(), Some(0), "no delete set");
+        // One client, 1, with one range: `clock`, length 1.
+        doc.extend([1, 1, 1, clock, 1]);
+        doc
+    }
+
+    /// What client 2 adds inside the one node of `parent`, which client 1 made,
+    /// without that node: `levels` nested quotes.
+    fn nested_in_a_missing_node(parent: &[u8], levels: usize) -> Vec<u8> {
+        use yrs::updates::decoder::Decode;
+        use yrs::{ReadTxn, StateVector, Transact, XmlElementPrelim, XmlFragment};
+        let doc = yrs::Doc::with_client_id(2);
+        let fragment = doc.get_or_insert_xml_fragment("default");
+        let mut txn = doc.transact_mut();
+        txn.apply_update(yrs::Update::decode_v1(parent).unwrap())
+            .unwrap();
+        let mut block = fragment.get(&txn, 0).unwrap().into_xml_element().unwrap();
+        for _ in 0..levels {
+            block = block.push_back(&mut txn, XmlElementPrelim::empty("blockquote"));
+        }
+        txn.encode_state_as_update_v1(&StateVector::from_iter([(1, 1)]))
+    }
+
+    /// A text that turns on another mark before each of its characters. Written
+    /// block by block, for yrs would take a time that grows with the square.
+    fn many_marks_doc(marks: u32) -> Vec<u8> {
+        use yrs::encoding::write::Write;
+        // One client with this many blocks, 1, from clock 0 on.
+        let mut doc = vec![1];
+        doc.write_var(1 + 2 * marks);
+        doc.extend([1, 0]);
+        // An XML text in the root.
+        doc.extend([7, 1]);
+        doc.write_string("default");
+        doc.write_u8(6);
+        for n in 0..marks {
+            match n {
+                // A mark as the first child of block 0.
+                0 => doc.extend([6, 0, 1, 0]),
+                // A mark after the last character.
+                _ => {
+                    doc.extend([6 | 0x80, 1]);
+                    doc.write_var(2 * n);
+                }
+            }
+            doc.write_string(&format!("m{n}"));
+            doc.write_string("true");
+            // A character after the mark.
+            doc.extend([4 | 0x80, 1]);
+            doc.write_var(2 * n + 1);
+            doc.write_string("a");
+        }
+        doc.push(0);
+        doc
+    }
+
+    /// `levels` elements inside each other, and the outermost one deleted, in
+    /// blocks of client 1 that come in three sections. The second one repeats
+    /// what the first one starts with, so yrs skips it. In a copy that yrs
+    /// encodes, all of them follow each other in one section: its ids shift, and
+    /// the elements lose their parents.
+    fn nested_across_sections(levels: u32) -> Vec<u8> {
+        use yrs::encoding::write::Write;
+        let removed = |doc: &mut Vec<u8>| {
+            doc.write_u8(0);
+            doc.write_var(levels);
+        };
+        let mut doc = vec![3];
+        // Two blocks of client 1 from clock 0 on: removed ones, and an element
+        // in the root `x`.
+        doc.extend([2, 1, 0]);
+        removed(&mut doc);
+        doc.extend([7, 1]);
+        doc.write_string("x");
+        doc.write_u8(3);
+        doc.write_string("a");
+        // The removed ones again.
+        doc.extend([1, 1, 0]);
+        removed(&mut doc);
+        // Elements, each in the block before it.
+        doc.write_var(levels);
+        doc.write_u8(1);
+        doc.write_var(levels + 1);
+        for n in 0..levels {
+            doc.extend([7, 0, 1]);
+            doc.write_var(levels + n);
+            doc.write_u8(3);
+            doc.write_string("a");
+        }
+        // One client, 1, with one deleted range: the first element.
+        doc.extend([1, 1, 1]);
+        doc.write_var(levels);
+        doc.write_u8(1);
+        doc
+    }
+
+    /// No path stores a document that the app could not handle later: an insert
+    /// refuses it as an overwrite does, and the rest of the import is done.
+    #[test]
+    fn an_insert_refuses_a_document_that_an_overwrite_would_refuse() {
+        use yrs::{Array, ArrayPrelim, Map, MapPrelim, Transact};
+
+        let huge = "x".repeat(memlore_core::outbox::MAX_YJS_DOC_BYTES + 1);
+        let nested_values = {
+            let doc = yrs::Doc::with_client_id(1);
+            let mut map = doc.get_or_insert_map("x");
+            for _ in 0..1_500 {
+                let mut txn = doc.transact_mut();
+                let array = map.insert(&mut txn, "k", ArrayPrelim::default());
+                map = array.push_back(&mut txn, MapPrelim::default());
+            }
+            encode_yjs(&doc)
+        };
+        let subdocument = {
+            let doc = yrs::Doc::with_client_id(1);
+            let map = doc.get_or_insert_map("x");
+            map.insert(&mut doc.transact_mut(), "k", yrs::Doc::new());
+            encode_yjs(&doc)
+        };
+        // One block of client 1 in the root `x`: content of kind 2, length 1. yrs
+        // reads one string more than that, and encodes the number it read.
+        let old_json = vec![1, 1, 1, 0, 2, 1, 1, b'x', 1, 1, b'1', 1, b'1', 0];
+        for (case, doc, reason) in [
+            ("nested too deep", nested_doc("default", 3_000), "nested"),
+            (
+                "nested too deep and deleted",
+                // yrs deletes with a call per level too, as soon as it loads this one.
+                deleting(nested_doc("default", 3_000), 0),
+                "nested",
+            ),
+            (
+                "nested too deep in another root",
+                deleting(nested_doc("x", 3_000), 0),
+                "nested",
+            ),
+            (
+                "nested too deep under a key of a root",
+                deleting(nested_values, 0),
+                "nested",
+            ),
+            (
+                "nested in a node it lacks",
+                nested_in_a_missing_node(&nested_doc("default", 1), 1),
+                "lacks",
+            ),
+            (
+                "deletes what it lacks",
+                deleting(nested_doc("default", 1), 99),
+                "lacks",
+            ),
+            (
+                "nested too deep across sections",
+                nested_across_sections(3_000),
+                "sections",
+            ),
+            ("a subdocument", subdocument, "kind of content"),
+            ("old JSON content", old_json, "kind of content"),
+            ("too many marks", many_marks_doc(3_000), "marks"),
+            ("not a document", vec![0xff, 0x00, 0x13], "decode"),
+            (
+                "oversized",
+                crate::yjs_doc::build_entry_yjs(&[huge.as_str()], &[]).0,
+                "exceeds",
+            ),
+        ] {
+            for mode in [ImportMode::MergeNewer, ImportMode::ReplaceAll] {
+                let state = make_state();
+                let refused = SourceEntry {
+                    doc: Some(doc.clone()),
+                    ..source_entry("THE-REFUSED-ONE", "Its text.")
+                };
+                let started = std::time::Instant::now();
+
+                let summary = import_source(
+                    &state,
+                    &ImportFormat::MemloreZip,
+                    &[refused, source_entry("THE-NEXT-ONE", "Another text.")],
+                    mode,
+                );
+
+                let took = started.elapsed();
+                assert!(took.as_secs() < 20, "{case}: took {took:?}");
+                assert_eq!(summary.imported, 1, "{case}: {summary:?}");
+                let reported = |e: &&String| {
+                    e.starts_with("insert entry THE-REFUSED-ONE: ") && e.contains(reason)
+                };
+                assert_eq!(
+                    summary.errors.iter().filter(reported).count(),
+                    1,
+                    "{case}: {summary:?}"
+                );
+                let conn = state.lock().unwrap();
+                assert_eq!(db::list_pending_entry_ids(&conn).unwrap(), ["THE-NEXT-ONE"]);
+                assert_eq!(db::list_all_entries(&conn).unwrap().len(), 1, "{case}");
+            }
+        }
+    }
+
+    /// On its own an archive's document drops the blocks whose parent it has
+    /// only as a removed one, so the check does not see them. The stored document
+    /// has a node under that id: they must not come back in it.
+    #[test]
+    fn a_merge_brings_back_nothing_that_the_check_did_not_see() {
+        let stored = nested_doc("default", 1);
+        let mut orphans = nested_in_a_missing_node(&stored, 3_000);
+        assert_eq!((orphans[0], orphans.pop()), (1, Some(0)));
+        orphans[0] = 2;
+        // One block of client 1, from clock 0 on: removed, length 1. No deletions.
+        orphans.extend([1, 1, 0, 0, 1, 0]);
+        check_entry_body(&orphans).unwrap();
+        let state = make_state();
+        store_row(&state, "STORED-ID", "The old text.", 100, true);
+        state
+            .lock()
+            .unwrap()
+            .execute("UPDATE entries SET yjs_doc = ?1", [&stored])
+            .unwrap();
+        let copy = SourceEntry {
+            doc: Some(orphans),
+            ..source_entry("STORED-ID", "The new text.")
+        };
+
+        let summary = merge_source(&state, &ImportFormat::MemloreZip, &[copy]);
+
+        assert_eq!(summary.imported, 1, "{summary:?}");
+        let written = stored_rows(&state).remove(0).1.unwrap();
+        let peer = merge_yjs_full_state_updates(&stored, &written).unwrap();
+        assert_eq!(check_entry_body(&peer), Ok(()));
+    }
+
+    // ─── What sync publishes of an import ────────────────────────────────
+
+    fn is_pending(conn: &Connection, id: &str) -> bool {
+        let pending = db::list_pending_entry_ids(conn).unwrap();
+        pending.iter().any(|p| p == id)
+    }
+
+    /// A row that takes the archive's copy or comes back with it beats what
+    /// peers hold of it, a tombstone too, and is pushed. What an archive does
+    /// not know of the row stays.
+    #[test]
+    fn an_overwrite_and_a_revival_are_stamped_above_the_row_and_queued() {
+        // A text file only matches a row that has its text.
+        let mut formats = vec![(ImportFormat::MarkdownFolder, "The old text.")];
+        formats.extend(FORMATS_WITH_IDS.map(|format| (format, "The new text.")));
+        let started = now_unix();
+        let mut failed = Vec::new();
+        for (format, new_text) in &formats {
+            let mut cases = vec!["older", "trashed", "purged"];
+            if matches!(format, ImportFormat::DayOneZip | ImportFormat::JourneyZip) {
+                cases.push("newer without a document");
+            }
+            for case in cases {
+                let state = make_state();
+                let healed = case == "newer without a document";
+                let age = if healed { -100 } else { 100 };
+                store_row(&state, "STORED-ID", "The old text.", age, !healed);
+                let before = {
+                    let conn = state.lock().unwrap();
+                    conn.execute(
+                        "UPDATE entries SET cover_media_id = 'the-cover', \
+                             content_language = 'vi', entry_date_user_edited = 1",
+                        [],
+                    )
+                    .unwrap();
+                    match case {
+                        // By a device whose clock is ahead.
+                        "trashed" => db::trash_entry(&conn, "STORED-ID", started + 9_000).unwrap(),
+                        "purged" => {
+                            db::trash_entry(&conn, "STORED-ID", SOURCE_DATE).unwrap();
+                            db::purge_entry_mark(&conn, "STORED-ID").unwrap();
+                        }
+                        _ => {}
+                    }
+                    db::mark_entry_synced(&conn, "STORED-ID", 1).unwrap();
+                    db::get_entry(&conn, "STORED-ID").unwrap().unwrap()
+                };
+
+                let summary = merge_source(&state, format, &[source_entry("STORED-ID", new_text)]);
+
+                let conn = state.lock().unwrap();
+                let after = db::get_entry(&conn, "STORED-ID").unwrap().unwrap();
+                let stamped = if before.is_deleted {
+                    after.updated_at >= started.max(before.updated_at + 2)
+                } else {
+                    after.updated_at == SOURCE_DATE.max(before.updated_at + 1)
+                };
+                let kept = |e: &db::Entry| {
+                    (
+                        e.created_at,
+                        e.cover_media_id.clone(),
+                        e.content_language.clone(),
+                        e.entry_date_user_edited,
+                    )
+                };
+                if summary.imported != 1
+                    || after.is_deleted
+                    || !stamped
+                    || kept(&after) != kept(&before)
+                    || !is_pending(&conn, "STORED-ID")
+                {
+                    failed.push(format!("{format:?}, {case}: {before:?} -> {after:?}"));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    /// Mood, favourite, place, weather and title of a row.
+    fn details(e: &db::Entry) -> serde_json::Value {
+        serde_json::json!([
+            [e.title, e.emotion, e.is_favorite],
+            [
+                e.latitude,
+                e.longitude,
+                e.location_label,
+                e.location_address
+            ],
+            [e.weather_summary, e.weather_icon],
+        ])
+    }
+
+    const SET_DETAILS: &str = "UPDATE entries SET emotion = 'good', is_favorite = 1, \
+         latitude = 1.5, longitude = 2.5, location_label = 'Home', location_address = '1 Street', \
+         weather_summary = 'Sunny', weather_icon = 'sun'";
+
+    /// What another app's export does not say is not a change: the row keeps it.
+    /// A Memlore archive says everything.
+    #[test]
+    fn a_copy_that_lacks_a_field_does_not_erase_the_rows() {
+        let place = serde_json::json!([1.5, 2.5, "Home", "1 Street"]);
+        let weather = serde_json::json!(["Sunny", "sun"]);
+        let mut failed = Vec::new();
+        for (format, title) in [
+            (ImportFormat::DayOneZip, SOURCE_TITLE),
+            (ImportFormat::JourneyZip, SOURCE_TITLE),
+            (ImportFormat::MarkdownFolder, SOURCE_TITLE),
+            (ImportFormat::PlainTextFolder, "Kept"),
+            (ImportFormat::MemloreZip, SOURCE_TITLE),
+        ] {
+            for trashed in [false, true] {
+                let state = make_state();
+                store_row(&state, "STORED-ID", "The text.", 100, true);
+                {
+                    let conn = state.lock().unwrap();
+                    conn.execute(SET_DETAILS, []).unwrap();
+                    if trashed {
+                        db::trash_entry(&conn, "STORED-ID", SOURCE_DATE).unwrap();
+                    }
+                }
+
+                let summary =
+                    merge_source(&state, &format, &[source_entry("STORED-ID", "The text.")]);
+
+                let conn = state.lock().unwrap();
+                let row = db::get_entry(&conn, "STORED-ID").unwrap().unwrap();
+                let wanted = if format == ImportFormat::MemloreZip {
+                    serde_json::json!([
+                        [title, null, false],
+                        [null, null, null, null],
+                        [null, null]
+                    ])
+                } else {
+                    serde_json::json!([[title, "good", true], place, weather])
+                };
+                if summary.imported != 1 || row.is_deleted || details(&row) != wanted {
+                    failed.push(format!("{format:?}, trashed {trashed}: {}", details(&row)));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    /// What Day One does say wins, and a place or a weather is never put
+    /// together from two different ones.
+    #[test]
+    fn a_day_one_copy_replaces_what_it_states() {
+        use std::io::Write as _;
+        for (stated, wanted) in [
+            (
+                serde_json::json!({
+                    "isStarred": false,
+                    "location": { "latitude": 9.0, "longitude": 8.0, "placeName": "Office" },
+                    "weather": { "conditionsDescription": "Rain" },
+                }),
+                serde_json::json!([
+                    ["Kept", "good", false],
+                    [9.0, 8.0, "Office", null],
+                    ["Rain", null]
+                ]),
+            ),
+            // The row's own place: its address is still that place's.
+            (
+                serde_json::json!({ "location": { "latitude": 1.5, "longitude": 2.5 } }),
+                serde_json::json!([
+                    ["Kept", "good", true],
+                    [1.5, 2.5, "Home", "1 Street"],
+                    ["Sunny", "sun"]
+                ]),
+            ),
+        ] {
+            let state = make_state();
+            store_row(&state, "STORED-ID", "The text.", 100, true);
+            state.lock().unwrap().execute(SET_DETAILS, []).unwrap();
+            let mut entry = serde_json::json!({
+                "uuid": "STORED-ID", "text": "The text.", "creationDate": "2024-01-15T10:30:00Z",
+            });
+            let fields = entry.as_object_mut().unwrap();
+            fields.extend(stated.as_object().unwrap().clone());
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("dayone.zip");
+            let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+            zip.start_file("Journal.json", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(
+                serde_json::json!({ "entries": [entry] })
+                    .to_string()
+                    .as_bytes(),
+            )
+            .unwrap();
+            zip.finish().unwrap();
+
+            import_data_inner(
+                None,
+                &state,
+                &make_key_state(),
+                path.to_string_lossy().to_string(),
+                ImportFormat::DayOneZip,
+                ImportMode::MergeNewer,
+                None,
+            )
+            .unwrap();
+
+            let conn = state.lock().unwrap();
+            let row = db::get_entry(&conn, "STORED-ID").unwrap().unwrap();
+            assert_eq!(details(&row), wanted);
+        }
+    }
+
+    /// A trash stamp says nothing about which text is newer, so an entry comes
+    /// back with its own body unless the archive's has something it lacks. It
+    /// still gains the archive's tags and media.
+    #[test]
+    fn a_trashed_entry_comes_back_with_its_own_newer_body() {
+        let with_paragraph = |doc: &[u8], text: &str| {
+            let doc = decode_yjs(doc);
+            append_paragraph(&doc, text);
+            encode_yjs(&doc)
+        };
+        let (exported, ..) = crate::yjs_doc::build_entry_yjs(&["Exported."], &[]);
+        let (blank, ..) = crate::yjs_doc::build_entry_yjs(&[""], &[]);
+        let edited = with_paragraph(&exported, "Edited.");
+        let newer = with_paragraph(&edited, "More.");
+        let own = "Exported.\nEdited.";
+        for (case, archived, archived_text, wanted) in [
+            ("edited since", exported, "Exported.", own),
+            ("no document", Vec::new(), "", own),
+            ("text without a document", Vec::new(), "Exported.", own),
+            ("blank", blank, "", own),
+            ("empty update", vec![0, 0], "", own),
+            (
+                "newer archive",
+                newer,
+                "Exported.\nEdited.\nMore.",
+                "Exported.\nEdited.\nMore.",
+            ),
+        ] {
+            let state = make_state();
+            store_row(&state, "STORED-ID", own, 100, true);
+            let started = now_unix();
+            let before = {
+                let conn = state.lock().unwrap();
+                conn.execute("UPDATE entries SET yjs_doc = ?1", [&edited])
+                    .unwrap();
+                conn.execute(SET_DETAILS, []).unwrap();
+                db::trash_entry(&conn, "STORED-ID", started + 9_000).unwrap();
+                db::mark_entry_synced(&conn, "STORED-ID", 1).unwrap();
+                db::get_entry(&conn, "STORED-ID").unwrap().unwrap()
+            };
+            let copy = SourceEntry {
+                photo: true,
+                tag: Some("Added"),
+                doc: Some(archived),
+                ..source_entry("STORED-ID", archived_text)
+            };
+
+            let summary = merge_source(&state, &ImportFormat::MemloreZip, &[copy]);
+
+            assert_eq!(summary.imported, 1, "{case}: {summary:?}");
+            let conn = state.lock().unwrap();
+            let row = db::get_entry(&conn, "STORED-ID").unwrap().unwrap();
+            assert_eq!(
+                (row.is_deleted, row.trashed_at, row.updated_at),
+                (false, None, before.updated_at + 2),
+                "{case}"
+            );
+            assert!(is_pending(&conn, "STORED-ID"), "{case}");
+            let doc = db::get_entry_content(&conn, "STORED-ID").unwrap().unwrap();
+            let shown = crate::yjs_doc::extract_entry_text(&doc).unwrap().0;
+            assert_eq!(shown, wanted, "{case}");
+            assert_eq!(row.content_text.as_deref(), Some(wanted), "{case}");
+            assert_eq!(details(&row) == details(&before), wanted == own, "{case}");
+            assert_eq!(row.media_count, 1, "{case}");
+            let tags = db::get_tags_for_entry(&conn, "STORED-ID").unwrap();
+            assert_eq!(tags.len(), 1, "{case}");
+        }
+    }
+
+    /// A stamp far ahead would win over every edit on every device for ever.
+    #[test]
+    fn a_stamp_ahead_of_the_clock_is_capped_and_loses_to_a_later_edit() {
+        // 9999-01-01: the last year Day One's dates can say.
+        const FAR: i64 = 253_370_764_800;
+        let ceiling = || now_unix() + crate::sync::engine::MAX_CLOCK_SKEW_SECS;
+        let mut cases = FORMATS_WITH_IDS.map(|format| (format, FAR)).to_vec();
+        cases.push((ImportFormat::MemloreZip, i64::MAX));
+        cases.push((ImportFormat::MemloreZip, i64::MIN));
+        for (format, stamp) in cases {
+            for case in ["new", "live", "trashed", "replace all"] {
+                let state = make_state();
+                if case != "new" {
+                    store_row(&state, "STORED-ID", "The old text.", 100, true);
+                }
+                if case == "trashed" {
+                    db::trash_entry(&state.lock().unwrap(), "STORED-ID", SOURCE_DATE).unwrap();
+                }
+                let mode = match case {
+                    "replace all" => ImportMode::ReplaceAll,
+                    _ => ImportMode::MergeNewer,
+                };
+                let copy = SourceEntry {
+                    updated_at: Some(stamp),
+                    ..source_entry("STORED-ID", "The new text.")
+                };
+
+                import_source(&state, &format, &[copy], mode);
+
+                let conn = state.lock().unwrap();
+                let imported = db::get_entry(&conn, "STORED-ID").unwrap().unwrap();
+                let at = imported.updated_at;
+                assert!(
+                    (0..=ceiling()).contains(&at),
+                    "{format:?}, {stamp}, {case}: {at}"
+                );
+                let edited = db::update_entry(&conn, "STORED-ID", Some("Mine"), None, None);
+                assert!(edited.unwrap().updated_at > at, "{format:?}, {case}");
+            }
+        }
+
+        for known in [false, true] {
+            let state = make_state();
+            if known {
+                let conn = state.lock().unwrap();
+                db::upsert_journal(&conn, "THE-JOURNAL", "Here", None, 1, 1, 0).unwrap();
+            }
+            merge_journal(&state, "THE-JOURNAL", i64::MAX);
+            let conn = state.lock().unwrap();
+            let journal = db::get_journal(&conn, "THE-JOURNAL").unwrap().unwrap();
+            assert_eq!(journal.name, "Archived");
+            assert!(journal.updated_at <= ceiling(), "{}", journal.updated_at);
+            let renamed = db::update_journal(&conn, "THE-JOURNAL", "Mine", None).unwrap();
+            assert!(renamed.updated_at > journal.updated_at);
+        }
+    }
+
+    /// The archive's tags and media join the row's own, once, however often the
+    /// row takes a copy. The cover stays, even when it is a video, which a new
+    /// photo otherwise replaces.
+    #[test]
+    fn a_row_that_takes_a_copy_gains_its_tags_and_media_and_loses_none() {
+        let mut formats = vec![(ImportFormat::MarkdownFolder, "The old text.", false)];
+        formats.extend(FORMATS_WITH_IDS.map(|format| (format, "The new text.", true)));
+        for (format, text, photo) in formats {
+            let state = make_state();
+            let root = tempfile::tempdir().unwrap();
+            set_media_root(&state, root.path());
+            store_row(&state, "STORED-ID", "The old text.", 100, true);
+            {
+                let conn = state.lock().unwrap();
+                let tag = db::upsert_tag_by_name(&conn, "Kept", None).unwrap();
+                db::add_tag_to_entry(&conn, "STORED-ID", &tag).unwrap();
+                db::insert_imported_media(
+                    &conn,
+                    "kept-video",
+                    "STORED-ID",
+                    "v.mp4",
+                    "video/mp4",
+                    "/nowhere/v.mp4",
+                    None,
+                    "attached",
+                )
+                .unwrap();
+            }
+
+            for round in ["overwrite", "revival"] {
+                let copy = SourceEntry {
+                    photo,
+                    tag: Some("Added"),
+                    ..source_entry("STORED-ID", text)
+                };
+                let summary = merge_source(&state, &format, &[copy]);
+                assert_eq!(summary.imported, 1, "{format:?}, {round}: {summary:?}");
+
+                let conn = state.lock().unwrap();
+                let entry = db::get_entry(&conn, "STORED-ID").unwrap().unwrap();
+                assert_eq!(entry.cover_media_id.as_deref(), Some("kept-video"));
+                assert_eq!(
+                    entry.media_count,
+                    1 + i64::from(photo),
+                    "{format:?}, {round}"
+                );
+                let mut tags: Vec<_> = db::get_tags_for_entry(&conn, "STORED-ID")
+                    .unwrap()
+                    .into_iter()
+                    .map(|t| t.name)
+                    .collect();
+                tags.sort();
+                assert_eq!(tags, ["Added", "Kept"], "{format:?}, {round}");
+                db::trash_entry(&conn, "STORED-ID", now_unix()).unwrap();
+            }
+        }
+    }
+
+    /// Peers refuse such an id on every pull. The entry gets one of its own,
+    /// the same at every import, so that an entry which only its id identifies
+    /// is found again.
+    #[test]
+    fn an_entry_with_an_id_that_sync_refuses_is_queued_and_found_again() {
+        let long = "a".repeat(db::MAX_SAFE_ID_BYTES + 1);
+        for format in FORMATS_WITH_IDS {
+            for id in ["x", "an id", &long] {
+                for photo in [false, true] {
+                    let case = format!("{format:?}, {id:?}, photo-only {photo}");
+                    let state = make_state();
+                    let text = if photo { "" } else { "The text." };
+                    let import = || {
+                        let entry = SourceEntry {
+                            photo,
+                            ..source_entry(id, text)
+                        };
+                        let summary = merge_source(&state, &format, &[entry]);
+                        let rows = db::list_all_entries(&state.lock().unwrap()).unwrap();
+                        let ids: Vec<_> = rows.into_iter().map(|e| e.id).collect();
+                        ((summary.imported, summary.skipped_duplicates), ids)
+                    };
+
+                    let (counts, ids) = import();
+                    assert_eq!((counts, ids.len()), ((1, 0), 1), "{case}");
+                    {
+                        let conn = state.lock().unwrap();
+                        assert!(db::is_safe_id(&ids[0]), "{case}: {ids:?}");
+                        assert!(is_pending(&conn, &ids[0]), "{case}");
+                        // Only the id tells that it is the same entry.
+                        conn.execute("UPDATE entries SET content_text = 'Edited.'", [])
+                            .unwrap();
+                    }
+                    assert_eq!(import(), ((0, 1), ids), "{case}");
+                }
+            }
+
+            // An older build stored the archive's id as it was.
+            let state = make_state();
+            store_row(&state, "x", "The old text.", 100, true);
+            merge_source(&state, &format, &[source_entry("x", "The new text.")]);
+            let rows = stored_rows(&state);
+            assert_eq!(rows.len(), 1, "{format:?}");
+            assert_eq!(rows[0].0["content_text"], "The new text.", "{format:?}");
+        }
+
+        // No id at all is not an id that two entries share.
+        for format in [ImportFormat::MemloreZip, ImportFormat::DayOneZip] {
+            let nameless = [source_entry("", "One."), source_entry("", "Two.")];
+            let summary = merge_source(&make_state(), &format, &nameless);
+            assert_eq!(summary.imported, 2, "{format:?}: {summary:?}");
+        }
+    }
+
+    const ARCHIVED_ENTRY: &str = "ENTRY-IN-THE-JOURNAL";
+
+    /// Merges an archive that holds the journal `id`, stamped `updated_at`, and
+    /// one entry in it. Returns the journal that entry is in afterwards.
+    fn merge_journal(state: &AppState, id: &str, updated_at: i64) -> String {
+        use std::io::Write as _;
+        let journals = serde_json::json!([{
+            "id": id, "name": "Archived", "color": "#222222",
+            "created_at": SOURCE_DATE, "updated_at": updated_at,
+        }]);
+        let entry = serde_json::json!({
+            "id": ARCHIVED_ENTRY, "journal_id": id, "content_text": "In it.",
+            "entry_date": SOURCE_DATE, "created_at": SOURCE_DATE, "updated_at": SOURCE_DATE,
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.zip");
+        let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        for (name, text) in [
+            ("manifest.json", r#"{"schema_version":2}"#.to_string()),
+            ("journals.json", journals.to_string()),
+            ("tags.json", "[]".to_string()),
+            ("entries.jsonl", entry.to_string()),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+
+        let summary = import_zip(state, dir.path(), &path, ImportMode::MergeNewer);
+
+        assert_eq!(summary.errors, Vec::<String>::new());
+        let conn = state.lock().unwrap();
+        let entry = db::get_entry(&conn, ARCHIVED_ENTRY).unwrap().unwrap();
+        entry.journal_id
+    }
+
+    /// The last writer names a journal, a deleted one comes back, and every
+    /// change is pushed. Nothing touches a locked or invisible one: its entries
+    /// go to a journal that is neither.
+    #[test]
+    fn a_merged_journal_follows_the_last_writer_and_is_queued_when_it_changed() {
+        const JOURNAL: &str = "THE-JOURNAL";
+        const STAMP: i64 = SOURCE_DATE;
+        type Change = fn(&Connection);
+        fn delete(conn: &Connection, updated_at: i64) {
+            conn.execute(
+                "UPDATE journals SET is_deleted = 1, updated_at = ?1 WHERE id = ?2",
+                rusqlite::params![updated_at, JOURNAL],
+            )
+            .unwrap();
+        }
+        fn hide(conn: &Connection) {
+            let vault = db::insert_invisible_vault(conn, "verifier").unwrap().id;
+            db::set_journal_invisible(conn, JOURNAL, true, Some(&vault)).unwrap();
+        }
+        // The name a changed one ends with (`None`: nothing changes), and whether
+        // the archive's entry goes into it.
+        let kept: Change = |_| {};
+        let cases: [(&str, Change, i64, Option<&str>, bool); 8] = [
+            ("older archive", kept, STAMP - 10, None, true),
+            ("same stamp", kept, STAMP, None, true),
+            ("newer archive", kept, STAMP + 10, Some("Archived"), true),
+            (
+                "deleted, older archive",
+                |conn| delete(conn, now_unix() + 9_000),
+                STAMP + 10,
+                Some("Here"),
+                true,
+            ),
+            (
+                "deleted, newer archive",
+                |conn| delete(conn, STAMP),
+                STAMP + 10,
+                Some("Archived"),
+                true,
+            ),
+            (
+                "locked",
+                |conn| db::set_journal_locked(conn, JOURNAL, true).unwrap(),
+                i64::from(u32::MAX),
+                None,
+                false,
+            ),
+            ("invisible", hide, i64::from(u32::MAX), None, false),
+            (
+                "locked and deleted",
+                |conn| {
+                    db::set_journal_locked(conn, JOURNAL, true).unwrap();
+                    delete(conn, STAMP);
+                },
+                i64::from(u32::MAX),
+                None,
+                false,
+            ),
+        ];
+        for (case, change, archived_at, changed_to, holds_its_entry) in cases {
+            let state = make_state();
+            let journal = || {
+                let conn = state.lock().unwrap();
+                db::get_journal(&conn, JOURNAL).unwrap().unwrap()
+            };
+            let started = now_unix();
+            {
+                let conn = state.lock().unwrap();
+                // Before the journal of a new vault, so it is the default one.
+                db::upsert_journal(&conn, JOURNAL, "Here", None, STAMP, STAMP, -1).unwrap();
+                change(&conn);
+                db::mark_journal_synced(&conn, JOURNAL, 1).unwrap();
+            }
+            let before = journal();
+
+            let entry_is_in = merge_journal(&state, JOURNAL, archived_at);
+
+            let after = journal();
+            match changed_to {
+                None => assert_eq!(
+                    serde_json::to_value(&after).unwrap(),
+                    serde_json::to_value(&before).unwrap(),
+                    "{case}"
+                ),
+                Some(name) => {
+                    assert_eq!((after.name.as_str(), after.is_deleted), (name, false));
+                    if before.is_deleted {
+                        assert!(after.updated_at >= started, "{case}: {after:?}");
+                        assert!(after.updated_at > before.updated_at, "{case}: {after:?}");
+                    } else {
+                        assert_eq!(after.updated_at, archived_at, "{case}");
+                    }
+                }
+            }
+            let conn = state.lock().unwrap();
+            let pending = db::list_pending_journal_ids(&conn).unwrap();
+            assert_eq!(
+                pending.iter().any(|id| id == JOURNAL),
+                changed_to.is_some(),
+                "{case}: queued"
+            );
+            assert_eq!(entry_is_in == JOURNAL, holds_its_entry, "{case}");
+        }
+    }
+
+    /// With no journal picked, the entries of another app or of text files go to
+    /// the first journal that is not locked, not to the first one.
+    #[test]
+    fn an_import_without_a_picked_journal_leaves_a_locked_first_one_alone() {
+        const LOCKED: &str = "THE-LOCKED-ONE";
+        for format in [
+            ImportFormat::DayOneZip,
+            ImportFormat::JourneyZip,
+            ImportFormat::MarkdownFolder,
+        ] {
+            let state = make_state();
+            let unlocked = {
+                let conn = state.lock().unwrap();
+                let unlocked = db::list_journals(&conn, None).unwrap()[0].id.clone();
+                db::upsert_journal(&conn, LOCKED, "Locked", None, 1, 1, -1).unwrap();
+                unlocked
+            };
+            store_row(&state, "LOCKED-ENTRY", "Behind the lock.", 100, true);
+            let locked_side = || {
+                let conn = state.lock().unwrap();
+                let journal = db::get_journal(&conn, LOCKED).unwrap().unwrap();
+                let mut rows = db::list_all_entries(&conn).unwrap();
+                rows.retain(|e| e.journal_id == LOCKED);
+                serde_json::to_value((journal, rows)).unwrap()
+            };
+            db::set_journal_locked(&state.lock().unwrap(), LOCKED, true).unwrap();
+            let before = locked_side();
+            assert_eq!(before[1].as_array().unwrap().len(), 1, "{format:?}");
+
+            let summary = merge_source(&state, &format, &[source_entry("NEW-ENTRY", "New text.")]);
+
+            assert_eq!(summary.imported, 1, "{format:?}: {summary:?}");
+            assert_eq!(locked_side(), before, "{format:?}");
+            let rows = db::list_all_entries(&state.lock().unwrap()).unwrap();
+            let new = rows.iter().find(|e| e.id != "LOCKED-ENTRY").unwrap();
+            assert_eq!(new.journal_id, unlocked, "{format:?}");
+        }
+    }
+
+    /// Peers refuse an entry whose journal has such an id, too.
+    #[test]
+    fn a_journal_with_an_id_that_sync_refuses_is_queued_and_found_again() {
+        let state = make_state();
+        let count = || {
+            let conn = state.lock().unwrap();
+            db::list_journals(&conn, None).unwrap().len()
+        };
+        let journal = merge_journal(&state, "j 1", SOURCE_DATE);
+        assert!(db::is_safe_id(&journal), "{journal:?}");
+        assert!(db::list_pending_journal_ids(&state.lock().unwrap())
+            .unwrap()
+            .contains(&journal));
+        let before = count();
+
+        assert_eq!(merge_journal(&state, "j 1", SOURCE_DATE), journal);
+        assert_eq!(count(), before);
     }
 
     #[test]
@@ -6801,12 +8559,12 @@ mod tests {
     #[test]
     fn journey_photo_ids_are_deterministic_per_source_entry() {
         // (case, entry JSON, chosen entry id the v5 ids derive from; None = no
-        // source id, so the ids stay random v4)
+        // source id, so the entry id and with it theirs are random)
         let cases: [(&str, &str, Option<&str>); 2] = [
             (
                 "source id",
-                r#"{"id":"JEDET","date_journal":1705320000000,"text":"<p>hello</p><img src=\"photos/in.jpg\">","lat":0.0,"lon":0.0,"photos":["in.jpg","extra.jpg"],"tags":[]}"#,
-                Some("JEDET"),
+                r#"{"id":"JEDET-01","date_journal":1705320000000,"text":"<p>hello</p><img src=\"photos/in.jpg\">","lat":0.0,"lon":0.0,"photos":["in.jpg","extra.jpg"],"tags":[]}"#,
+                Some("JEDET-01"),
             ),
             (
                 "no source id",
@@ -6880,13 +8638,27 @@ mod tests {
                     assert_eq!(ids_a, expected.iter().collect::<Vec<_>>(), "{case}");
                     assert_eq!(ids_a, ids_b, "{case}: same ids on two databases");
                 }
-                None => assert_ne!(ids_a, ids_b, "{case}: no source id keeps v4"),
+                None => assert_ne!(ids_a, ids_b, "{case}: no source id, no shared ids"),
             }
 
             // A second import of the same export into the same database is a
             // same-id skip: the original's media rows and files stay as they are.
             let again = import(&states[0]);
             assert_eq!((again.imported, again.skipped_duplicates), (0, 1), "{case}");
+            assert_eq!(
+                media_ids(&states[0]),
+                (entry_a.clone(), media_a.clone()),
+                "{case}"
+            );
+
+            // So are the ones of a row that comes back, and its new body shows
+            // no photo that is not there.
+            db::trash_entry(&states[0].lock().unwrap(), &entry_a, now_unix()).unwrap();
+            assert_eq!(import(&states[0]).imported, 1, "{case}");
+            let doc = stored_rows(&states[0]).remove(0).1.unwrap();
+            let shown = crate::yjs_doc::extract_inline_media_ids(&doc).unwrap();
+            assert_eq!(shown.len(), 1, "{case}");
+            assert!(media_a.iter().any(|(id, _)| shown.contains(id)), "{case}");
             assert_eq!(media_ids(&states[0]), (entry_a, media_a), "{case}");
         }
     }
@@ -7135,7 +8907,7 @@ mod tests {
     fn journey_import_html_extracts_title_strips_tags_and_builds_yjs() {
         let tmp = tempfile::tempdir().unwrap();
         let zip_path = tmp.path().join("journey-html.zip");
-        let entry = r#"{"id":"JEHTML","date_journal":1705320000000,"text":"<h1>Đám giỗ ngoại</h1><p dir=\"auto\">Hôm nay là tròn 3 năm.</p>","lat":0.0,"lon":0.0,"photos":[],"tags":[]}"#;
+        let entry = r#"{"id":"JEHTML-0001","date_journal":1705320000000,"text":"<h1>Đám giỗ ngoại</h1><p dir=\"auto\">Hôm nay là tròn 3 năm.</p>","lat":0.0,"lon":0.0,"photos":[],"tags":[]}"#;
         write_journey_zip(&zip_path, &[entry]);
 
         let state = make_state();
@@ -7153,14 +8925,14 @@ mod tests {
         assert_eq!(summary.imported, 1, "errors: {:?}", summary.errors);
 
         let conn = state.lock().unwrap();
-        let row = db::get_entry(&conn, "JEHTML")
+        let row = db::get_entry(&conn, "JEHTML-0001")
             .unwrap()
             .expect("HTML Journey entry imported");
         assert_eq!(row.title.as_deref(), Some("Đám giỗ ngoại"));
         assert_eq!(row.content_text.as_deref(), Some("Hôm nay là tròn 3 năm."));
         assert_eq!(row.preview_text.as_deref(), Some("Hôm nay là tròn 3 năm."));
 
-        let yjs = db::get_entry_content(&conn, "JEHTML")
+        let yjs = db::get_entry_content(&conn, "JEHTML-0001")
             .unwrap()
             .expect("yjs_doc must be stored");
         assert!(!yjs.is_empty(), "yjs_doc must be non-empty");
@@ -7174,7 +8946,7 @@ mod tests {
     fn journey_import_plaintext_keeps_content_and_builds_yjs() {
         let tmp = tempfile::tempdir().unwrap();
         let zip_path = tmp.path().join("journey-plain.zip");
-        let entry = r#"{"id":"JEPLAIN","date_journal":1705320000000,"text":"Journey entry one","lat":0.0,"lon":0.0,"photos":[],"tags":[]}"#;
+        let entry = r#"{"id":"JEPLAIN-0001","date_journal":1705320000000,"text":"Journey entry one","lat":0.0,"lon":0.0,"photos":[],"tags":[]}"#;
         write_journey_zip(&zip_path, &[entry]);
 
         let state = make_state();
@@ -7192,11 +8964,11 @@ mod tests {
         assert_eq!(summary.imported, 1, "errors: {:?}", summary.errors);
 
         let conn = state.lock().unwrap();
-        let row = db::get_entry(&conn, "JEPLAIN")
+        let row = db::get_entry(&conn, "JEPLAIN-0001")
             .unwrap()
             .expect("plaintext Journey entry imported");
         assert_eq!(row.content_text.as_deref(), Some("Journey entry one"));
-        let yjs = db::get_entry_content(&conn, "JEPLAIN")
+        let yjs = db::get_entry_content(&conn, "JEPLAIN-0001")
             .unwrap()
             .expect("yjs_doc must be stored for plaintext Journey entries");
         assert!(!yjs.is_empty());
@@ -7208,7 +8980,7 @@ mod tests {
     fn journey_import_html_decodes_amp_and_nbsp() {
         let tmp = tempfile::tempdir().unwrap();
         let zip_path = tmp.path().join("journey-entities.zip");
-        let entry = r#"{"id":"JEENT","date_journal":1705320000000,"text":"<p>Tom &amp; Jerry&nbsp;ok</p>","lat":0.0,"lon":0.0,"photos":[],"tags":[]}"#;
+        let entry = r#"{"id":"JEENT-0001","date_journal":1705320000000,"text":"<p>Tom &amp; Jerry&nbsp;ok</p>","lat":0.0,"lon":0.0,"photos":[],"tags":[]}"#;
         write_journey_zip(&zip_path, &[entry]);
 
         let state = make_state();
@@ -7225,7 +8997,7 @@ mod tests {
         .unwrap();
 
         let conn = state.lock().unwrap();
-        let row = db::get_entry(&conn, "JEENT")
+        let row = db::get_entry(&conn, "JEENT-0001")
             .unwrap()
             .expect("entity Journey entry imported");
         let content = row.content_text.as_deref().unwrap_or("");
@@ -7247,7 +9019,7 @@ mod tests {
     fn journey_import_uses_requested_journal_id() {
         let tmp = tempfile::tempdir().unwrap();
         let zip_path = tmp.path().join("journey-journal.zip");
-        let entry = r#"{"id":"JEJID","date_journal":1705320000000,"text":"Filed elsewhere","lat":0.0,"lon":0.0,"photos":[],"tags":[]}"#;
+        let entry = r#"{"id":"JEJID-0001","date_journal":1705320000000,"text":"Filed elsewhere","lat":0.0,"lon":0.0,"photos":[],"tags":[]}"#;
         write_journey_zip(&zip_path, &[entry]);
 
         let state = make_state();
@@ -7269,7 +9041,7 @@ mod tests {
         assert_eq!(summary.imported, 1, "errors: {:?}", summary.errors);
 
         let conn = state.lock().unwrap();
-        let row = db::get_entry(&conn, "JEJID")
+        let row = db::get_entry(&conn, "JEJID-0001")
             .unwrap()
             .expect("entry imported into requested journal");
         assert_eq!(row.journal_id, target_id);
@@ -7358,13 +9130,14 @@ mod tests {
                 weather_icon: None,
                 latitude: None,
                 longitude: None,
-                is_favorite: false,
+                is_favorite: None,
                 created_at: 1_705_320_000,
                 updated_at: 1_705_320_000,
                 tags: Vec::new(),
                 media: Vec::new(),
+                partial: false,
             };
-            write_entry_row(&conn, "JEHEAL", &jid, &broken, false).unwrap();
+            write_entry_row(&conn, "JEHEAL", &jid, &broken).unwrap();
         }
 
         let ks = make_key_state();
@@ -7401,7 +9174,7 @@ mod tests {
     fn journey_reimport_resurrects_after_journal_delete() {
         let tmp = tempfile::tempdir().unwrap();
         let zip_path = tmp.path().join("journey-resurrect.zip");
-        let entry = r#"{"id":"JERES","date_journal":1705320000000,"text":"Resurrect me","lat":0.0,"lon":0.0,"photos":[],"tags":[]}"#;
+        let entry = r#"{"id":"JERES-01","date_journal":1705320000000,"text":"Resurrect me","lat":0.0,"lon":0.0,"photos":[],"tags":[]}"#;
         write_journey_zip(&zip_path, &[entry]);
 
         let state = make_state();
@@ -7430,7 +9203,7 @@ mod tests {
                 0,
                 "deleted journal must hide its entries"
             );
-            let tombstone = db::get_entry(&conn, "JERES")
+            let tombstone = db::get_entry(&conn, "JERES-01")
                 .unwrap()
                 .expect("soft-deleted row must remain");
             assert!(tombstone.is_deleted);
@@ -7457,7 +9230,7 @@ mod tests {
         let conn = state.lock().unwrap();
         let rows = db::list_all_entries(&conn).unwrap();
         assert_eq!(rows.len(), 1, "no twin; the tombstone must come back");
-        assert_eq!(rows[0].id, "JERES");
+        assert_eq!(rows[0].id, "JERES-01");
         assert!(!rows[0].is_deleted);
         assert_eq!(rows[0].journal_id, live_id);
         assert_eq!(rows[0].content_text.as_deref(), Some("Resurrect me"));
