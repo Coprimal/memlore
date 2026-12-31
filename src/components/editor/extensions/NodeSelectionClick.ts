@@ -1,6 +1,7 @@
 import { Extension } from '@tiptap/core'
 import { NodeSelection, Plugin } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
+import { focusInPlace } from '../../../lib/overlayFocus'
 
 /**
  * WebKit takes the selection around a selected video or audio clip for a caret
@@ -14,19 +15,6 @@ export function dropNodeSelectionOnClick(view: EditorView, event: MouseEvent): v
   if (event.button !== 0 || event.shiftKey || !(selection instanceof NodeSelection)) return
   if (view.nodeDOM(selection.from)?.contains(event.target as Node)) return
   view.dom.ownerDocument.getSelection()?.removeAllRanges()
-}
-
-/**
- * A press on the controls of a video or audio clip gives the clip the focus, and
- * ProseMirror takes it back as it selects the clip. WebKit then scrolls to where
- * the caret was, even with `preventScroll`: a long entry jumped to its end.
- */
-export function focusInPlace(view: EditorView): void {
-  if (!view.editable || view.hasFocus()) return
-  const scroller = view.dom.closest('[data-editor-scroll-container]')
-  const top = scroller?.scrollTop ?? 0
-  view.focus()
-  if (scroller) scroller.scrollTop = top
 }
 
 /**

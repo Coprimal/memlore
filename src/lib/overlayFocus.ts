@@ -1,4 +1,5 @@
 import type { TiptapEditorHTMLElement } from '@tiptap/core'
+import type { EditorView } from '@tiptap/pm/view'
 
 /**
  * The focus contract of every overlay (dialog, slide-over, search, palette,
@@ -66,6 +67,20 @@ if (typeof document !== 'undefined') {
   document.addEventListener('keydown', track, true)
   // Enter on a button clicks it from the keypress, which is then over.
   document.addEventListener('click', () => (isKeyRunning = false), true)
+}
+
+/**
+ * Focuses the entry where it is scrolled to. With a photo, video or audio clip
+ * selected, WebKit scrolls to where the caret was, even with `preventScroll`: a long
+ * entry jumped to its end after a press on the controls of a video, and the selected
+ * video was out of sight after its enlarged view closed.
+ */
+export function focusInPlace(view: EditorView): void {
+  if (!view.editable || view.hasFocus()) return
+  const scroller = view.dom.closest('[data-editor-scroll-container]')
+  const top = scroller?.scrollTop ?? 0
+  view.focus()
+  if (scroller) scroller.scrollTop = top
 }
 
 /** The open overlays with the places their focus goes back to, the topmost one last. */
@@ -146,7 +161,7 @@ export function holdPageBehind(overlay: Element, places: HTMLElement[]): () => v
     // The editor's own focus also puts its caret back. A real focus, not only a
     // caret: without one WebKitGTK does not start the input method for the next key.
     const { editor } = back as TiptapEditorHTMLElement
-    if (editor) editor.view.focus()
+    if (editor) focusInPlace(editor.view)
     else back.focus({ preventScroll: true })
   }
   return () => {
