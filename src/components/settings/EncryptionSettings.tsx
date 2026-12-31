@@ -178,7 +178,8 @@ export function EncryptionSettings() {
     }
   }
 
-  const canSubmitChange = changeCredentials.isValid && !isChangeBusy && !isBiometricBusy
+  const canSubmitChange =
+    changeCredentials.isValid && !isChangeBusy && !isBiometricBusy && !rotationBusy
 
   // ── Tabs ────────────────────────────────────────────────────────────────
   // Per-app-tab so two Settings tabs can show different security sub-tabs.
@@ -273,7 +274,7 @@ export function EncryptionSettings() {
                   size="sm"
                   onClick={handleMoveHello}
                   loading={isBiometricBusy}
-                  disabled={isBiometricBusy || isChangeBusy}
+                  disabled={isBiometricBusy || isChangeBusy || rotationBusy}
                 >
                   {t('security.biometric.move_hello')}
                 </Button>
@@ -287,7 +288,9 @@ export function EncryptionSettings() {
                   ariaLabel={t(
                     IS_KEYRING ? UNLOCK_LABELS.settingsTitle : 'security.biometric.aria',
                   )}
-                  disabled={isBiometricBusy || isChangeBusy || inOtherInstall === null}
+                  disabled={
+                    isBiometricBusy || isChangeBusy || rotationBusy || inOtherInstall === null
+                  }
                 />
               )}
             </SettingsRow>

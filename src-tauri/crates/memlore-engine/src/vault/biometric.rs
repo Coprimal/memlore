@@ -290,7 +290,12 @@ pub fn restore_biometric_after_rotation(
 
         // Load again after the prompt, and take no key lock under this one: see
         // `enable_biometric_unlock`.
-        let _conn = state.lock()?;
+        let conn = state.lock()?;
+        // A password change during the prompt turns the unlock off and deletes
+        // the key: a new wrap would then offer an unlock that cannot work.
+        if !read_biometric_enabled(&conn)? {
+            return Err("the unlock was turned off during the prompt".to_string());
+        }
         let boot = load_password_boot()?;
 
         let updated_boot = BootFile {
@@ -952,6 +957,30 @@ mod tests {
         save_during_prompt(&hooks, &db_path, changed.clone());
         restore_biometric_after_rotation(&db_path, &state, &key_state, &hooks);
         assert_only_the_os_kek_wrap_was_added(&db_path, &changed, &hooks);
+    }
+
+    /// A password change during the prompt turns the unlock off and deletes its
+    /// key. A new wrap would show an unlock button that cannot work.
+    #[test]
+    fn restore_after_rotation_does_not_bring_back_an_unlock_turned_off_during_the_prompt() {
+        let changed = changed_password_boot();
+        let (_dir, db_path, state, key_state) = unlocked_vault(&password_boot(None));
+        write_biometric_enabled(&state.lock().unwrap(), true).unwrap();
+        let state = std::sync::Arc::new(state);
+        let hooks = FakeKeystoreHooks::default();
+        *hooks.key.lock().unwrap() = Some([5; 32]);
+        let (boot, boot_path) = (changed.clone(), boot_file::boot_path(&db_path));
+        let command_state = state.clone();
+        *hooks.during_prompt.lock().unwrap() = Some(Box::new(move || {
+            boot_file::save(&boot, &boot_path).unwrap();
+            write_biometric_enabled(&command_state.lock().unwrap(), false).unwrap();
+        }));
+
+        restore_biometric_after_rotation(&db_path, &state, &key_state, &hooks);
+
+        let saved = boot_file::load(&boot_file::boot_path(&db_path)).unwrap();
+        assert_eq!(saved, changed);
+        assert!(!read_biometric_enabled(&state.lock().unwrap()).unwrap());
     }
 
     /// Most commands take the key lock and then the `AppState` lock inside it (an
