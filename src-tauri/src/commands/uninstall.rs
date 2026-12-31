@@ -84,6 +84,9 @@ const REAPER_PASSES: u32 = 3;
 /// is left running to translate it.
 const FAILURE_LOG_NAME: &str = "memlore-uninstall-failed.log";
 
+/// Says where a portable copy was left. Not a failure, so not in that log.
+const PORTABLE_NOTE_NAME: &str = "memlore-uninstall-note.txt";
+
 /// Minimum number of path components a data target must have *below* `$HOME`.
 /// `~/.config/app.memlore` is the shallowest real case (2).
 const MIN_DEPTH_BELOW_HOME: usize = 2;
@@ -1054,7 +1057,9 @@ exit 0
 
 #[cfg(windows)]
 fn process_start_ticks(pid: u32) -> Option<i64> {
+    use std::os::windows::process::CommandExt as _;
     let out = std::process::Command::new(powershell_path())
+        .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -1116,7 +1121,10 @@ fn spawn_reaper(
         // The app's current folder is the install folder when it was started
         // from its shortcut, and a process's current folder cannot be removed.
         let outside = log_path.parent().unwrap_or(log_path);
+        use std::os::windows::process::CommandExt as _;
         std::process::Command::new(powershell_path())
+            // `-WindowStyle Hidden` comes too late: the console flashes.
+            .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
             .current_dir(outside)
             .args([
                 "-NoProfile",
@@ -1186,15 +1194,17 @@ fn disable_autostart(app: &AppHandle) {
 /// command directly and destroy the vault with no prompt. Renderer code cannot
 /// click an OS-owned dialog, so this closes that hole; the in-app ceremony
 /// stays as the considered, informative gate.
-fn confirm_natively(app: &AppHandle, paths: usize) -> bool {
+fn confirm_natively(app: &AppHandle, paths: usize, kept: Option<DataKept>) -> bool {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     let (title, message, confirm) = if paths == 0 {
-        // Only when the Microsoft Store build keeps the data (`plan_data`).
+        let why = if kept.is_some() {
+            "Your journal stays for the Microsoft Store version."
+        } else {
+            "No journal data that can be erased was found."
+        };
         (
             "Uninstall Memlore?",
-            "This removes Memlore from this computer. Your journal stays for the Microsoft \
-             Store version."
-                .to_string(),
+            format!("This removes Memlore from this computer. {why}"),
             "Uninstall",
         )
     } else {
@@ -1245,7 +1255,7 @@ fn run_uninstall(app: &AppHandle, remove_app_bundle: bool, erase_data: bool) -> 
         return Err("uninstall: nothing to remove".to_string());
     }
 
-    if !confirm_natively(app, targets.len()) {
+    if !confirm_natively(app, targets.len(), plan.kept) {
         return Err("uninstall: cancelled".to_string());
     }
     check_still_as_confirmed(plan.kept, plan_data(app, &home).kept)?;
@@ -1264,7 +1274,7 @@ fn run_uninstall(app: &AppHandle, remove_app_bundle: bool, erase_data: bool) -> 
             "Memlore was not installed by its installer, so the application itself was left at:\r\n{}\r\n",
             exe.display()
         );
-        if let Err(e) = std::fs::write(&log_path, note) {
+        if let Err(e) = std::fs::write(home.join(PORTABLE_NOTE_NAME), note) {
             log::warn!("uninstall: failed to write the note about the portable copy: {e}");
         }
     }
