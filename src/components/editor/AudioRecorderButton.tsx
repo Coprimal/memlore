@@ -82,7 +82,7 @@ export function VoiceMemoModal({ entryId, onSaved, onClose }: VoiceMemoModalProp
                 variant="ghost"
                 size="sm"
                 onClick={reset}
-                className="self-start underline hover:no-underline"
+                className="text-danger-fg hover:text-danger-fg self-start underline hover:bg-transparent hover:no-underline"
               >
                 {t('voice_memo.dismiss')}
               </Button>
