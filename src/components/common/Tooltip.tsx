@@ -51,7 +51,8 @@ export function Tooltip({
 
   const hover = useHover(context, { delay: { open: delay, close: 0 } })
   const focus = useFocus(context)
-  const dismiss = useDismiss(context)
+  // Escape also reaches what is under the tooltip, such as an open search.
+  const dismiss = useDismiss(context, { bubbles: { escapeKey: true } })
   const role = useRole(context, { role: 'tooltip' })
 
   const { getReferenceProps, getFloatingProps } = useInteractions([hover, focus, dismiss, role])

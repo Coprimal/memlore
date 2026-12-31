@@ -1,5 +1,6 @@
 import { useEditor, EditorContent } from '@tiptap/react'
 import type { Editor as TipTapEditor, Extension } from '@tiptap/core'
+import type { Transaction } from '@tiptap/pm/state'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
@@ -36,6 +37,7 @@ import { toast } from '../../lib/toast'
 import { isWeb } from '../../lib/platform'
 import {
   createInlineMediaDeletionTracker,
+  mediaRemovalOf,
   type InlineMediaDeletionTracker,
 } from '../../lib/inlineMediaDeletionTracker'
 import { insertMediaNodes } from '../../lib/insertMediaNodes'
@@ -56,6 +58,7 @@ import { SlashMenuExtension } from './extensions/SlashMenu'
 import { MentionSuggestion } from './extensions/MentionSuggestion'
 import { EmojiShortcodes } from './extensions/EmojiShortcodes'
 import { EditorDropIndicator } from './extensions/EditorDropIndicator'
+import { NodeSelectionClick } from './extensions/NodeSelectionClick'
 
 import { useCapabilities } from '../../hooks/useCapabilities'
 import { useEditorMathEnabled } from '../../hooks/useEditorMathEnabled'
@@ -628,6 +631,7 @@ export function Editor({
       extensions: [
         ...buildSharedExtensions({ mathExtensions }),
         EditorDropIndicator,
+        NodeSelectionClick,
         Collaboration.configure({ document: doc, field: 'default' }),
         Placeholder.configure({ placeholder: t('placeholder') }),
         Find,
@@ -867,14 +871,15 @@ export function Editor({
   useEffect(() => {
     if (!editor) return
     const tracker = mediaDeletionTrackerRef.current
-    const recompute = () => {
+    const recompute = (update?: { transaction: Transaction }) => {
       const currentSet = new Set<string>()
       editor.state.doc.descendants((node) => {
         const id = node.attrs?.['data-media-id']
         if (typeof id === 'string' && id.length > 0) currentSet.add(id)
         return true
       })
-      if (entryId) tracker?.observe(entryId, currentSet)
+      const removal = update && mediaRemovalOf(update.transaction, window.event?.type)
+      if (entryId) tracker?.observe(entryId, currentSet, removal)
 
       const next = [...currentSet].sort().join(',')
       if (next !== prevMediaIdsRef.current) {

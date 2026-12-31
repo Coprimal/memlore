@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next'
 import { cn } from '../../lib/cn'
 import { getIntlLocale } from '../../lib/dates'
 import { useUiStore } from '../../stores/uiStore'
+import { useOverlayFocus } from '../../hooks/useOverlayFocus'
 
 /** One slide. `entry` is only present when the carousel is cross-entry (the
  *  Media Library); the editor's attachment strip omits it, which also hides
@@ -106,6 +107,10 @@ export function MediaGalleryCarousel({
     }
   }, [])
 
+  // The view itself: on a button the focus would open its tooltip.
+  const overlayRef = useRef<HTMLDivElement>(null)
+  useOverlayFocus(overlayRef, { open: !closing, initialFocus: (overlay) => overlay })
+
   // Keyboard navigation.
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -145,6 +150,8 @@ export function MediaGalleryCarousel({
 
   const overlay = (
     <div
+      ref={overlayRef}
+      tabIndex={-1}
       className={cn(
         'absolute inset-0 z-40 flex flex-col bg-black/90 transition-opacity ease-(--motion-ease-out-expo) motion-reduce:transition-none',
         // Modal open/close asymmetry — the exit is quicker than the entrance.
