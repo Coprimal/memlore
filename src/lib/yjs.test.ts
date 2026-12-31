@@ -130,6 +130,22 @@ describe('extractPlainText', () => {
     expect(result).toContain('Hello world')
   })
 
+  it('leaves out the markup of links and other marks', () => {
+    const doc = createYDoc('entry-1')
+    const paragraph = new Y.XmlElement('paragraph')
+    const text = new Y.XmlText()
+    text.insert(0, 'See ', {})
+    text.insert(4, 'my site', {
+      link: { href: 'https://example.com', target: '_blank', class: null },
+      bold: true,
+    })
+    text.insert(11, ' and a <b>', { link: null, bold: null })
+    paragraph.insert(0, [text])
+    doc.getXmlFragment('default').insert(0, [paragraph])
+
+    expect(extractPlainText(doc)).toBe('See my site and a <b>')
+  })
+
   it('includes a mention label alongside the surrounding text', () => {
     const doc = createYDoc('entry-1')
     const paragraph = new Y.XmlElement('paragraph')

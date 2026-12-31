@@ -612,12 +612,20 @@ function extractPlainText(doc: Y.Doc): string {
   return xmlFragmentToText(fragment).trim()
 }
 
+/** The typed characters only: `Y.XmlText.toString()` wraps marks in tags (`<link href=…>`). */
+function xmlTextToText(text: Y.XmlText): string {
+  return text
+    .toDelta()
+    .map(({ insert }: { insert: unknown }) => (typeof insert === 'string' ? insert : ''))
+    .join('')
+}
+
 function xmlFragmentToText(fragment: Y.XmlFragment): string {
   let result = ''
   for (let i = 0; i < fragment.length; i++) {
     const child = fragment.get(i)
     if (child instanceof Y.XmlText) {
-      result += child.toString()
+      result += xmlTextToText(child)
     } else if (child instanceof Y.XmlElement) {
       result += xmlElementToText(child)
     }
@@ -649,7 +657,7 @@ function xmlElementToText(elem: Y.XmlElement): string {
   for (let i = 0; i < elem.length; i++) {
     const child = elem.get(i)
     if (child instanceof Y.XmlText) {
-      result += child.toString()
+      result += xmlTextToText(child)
     } else if (child instanceof Y.XmlElement) {
       result += xmlElementToText(child)
     }

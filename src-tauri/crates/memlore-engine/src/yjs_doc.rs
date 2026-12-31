@@ -107,10 +107,9 @@ fn push_media_node(
 ///
 /// Mirrors `extractPlainText` in `src/lib/yjs.ts` byte for byte, so a merge
 /// point that re-derives the text agrees with what the editor saves. That
-/// includes its quirks: `XmlText` keeps its formatting tags (`get_string`,
-/// like `Y.XmlText.toString()`), and only all-lowercase block names
-/// (`paragraph`, `heading`, `blockquote`) end with a newline, because the TS
-/// side lowercases the node name before checking a camelCase set.
+/// includes its quirk: only all-lowercase block names (`paragraph`,
+/// `heading`, `blockquote`) end with a newline, because the TS side
+/// lowercases the node name before checking a camelCase set.
 pub fn extract_entry_text(yjs_doc: &[u8]) -> Option<(String, String)> {
     use yrs::types::xml::XmlOut;
     use yrs::updates::decoder::Decode;
@@ -383,49 +382,17 @@ fn within_budget(out: &str) -> Option<()> {
     (out.len() <= MAX_TEXT_BYTES).then_some(())
 }
 
-/// `Y.XmlText.toString()` appended to `out`: each run wrapped in its marks as
-/// tags, mark names and attribute keys sorted (yrs `get_string` keeps HashMap
-/// order, so a link would come out in a different shape on every run).
+/// The typed characters of a text node appended to `out`, without its marks
+/// (yrs `get_string` wraps them in tags, like `Y.XmlText.toString()`).
 fn xml_text_string(text: &yrs::XmlTextRef, txn: &impl ReadTxn, out: &mut String) -> Option<()> {
     use yrs::types::text::YChange;
     use yrs::{Any, Out, Text};
 
     for delta in text.diff(txn, YChange::identity) {
-        let mut marks: Vec<(String, Vec<(String, String)>)> = delta
-            .attributes
-            .iter()
-            .flat_map(|attrs| attrs.iter())
-            .filter(|(_, value)| !matches!(value, Any::Null | Any::Undefined))
-            .map(|(name, value)| {
-                // `for…in` over a mark's value: an object lists its keys, a
-                // `true` flag (bold, italic) lists none.
-                let mut attrs: Vec<(String, String)> = match value {
-                    Any::Map(map) => map.iter().map(|(k, v)| (k.clone(), js_string(v))).collect(),
-                    _ => Vec::new(),
-                };
-                attrs.sort();
-                (name.to_string(), attrs)
-            })
-            .collect();
-        marks.sort();
-        for (name, attrs) in &marks {
-            out.push('<');
-            out.push_str(name);
-            for (key, value) in attrs {
-                out.push_str(&format!(" {key}=\"{value}\""));
-            }
-            out.push('>');
+        // An embed has no text, and the editor never puts one in.
+        if let Out::Any(Any::String(s)) = &delta.insert {
+            out.push_str(s);
         }
-        // A shared-type embed is skipped: stringifying it would recurse into
-        // it with no depth limit, and the editor never puts one in text.
-        if let Out::Any(any) = &delta.insert {
-            out.push_str(&js_string(any));
-        }
-        for (name, _) in marks.iter().rev() {
-            out.push_str(&format!("</{name}>"));
-        }
-        // Every run repeats its tags, so a blob that toggles many marks per
-        // run would grow the text far past its own size.
         within_budget(out)?;
     }
     Some(())
@@ -664,7 +631,7 @@ mod tests {
         let (content, preview) = extract_entry_text(&bytes).expect("decodes");
         assert_eq!(
             content,
-            "Tiêu đề\nXin <bold>chào bạn </bold>Hôm qua nhé <italic><link class=\"null\" href=\"https://x.vn/a?b=1\" rel=\"noopener noreferrer nofollow\" target=\"_blank\">site</link></italic> n=<code><textStyle color=\"#f00\" size=\"12.5\">2</textStyle></code>\n\nmột\ncuối"
+            "Tiêu đề\nXin chào bạn Hôm qua nhé site n=2\n\nmột\ncuối"
         );
         assert_eq!(
             preview,
