@@ -109,4 +109,15 @@ describe('a press on a video', () => {
     document.body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
     expect(document.activeElement).toBe(dom)
   })
+
+  // A native menu takes the release: the click on the title field then lost the focus.
+  it('leaves the focus alone at the release of a later click', () => {
+    const fire = setUp()
+    const { dom } = editor.view
+    dom.tabIndex = 0
+    fire('mousedown')
+    document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+    document.body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+    expect(document.activeElement).not.toBe(dom)
+  })
 })

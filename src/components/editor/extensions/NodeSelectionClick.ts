@@ -40,13 +40,18 @@ export function dropNodeSelectionOnClick(view: EditorView, event: MouseEvent): v
 /**
  * The controls keep the focus after a drag of a slider, and keys then pass by
  * ProseMirror: at the start of a line, WebKit's own Backspace deleted every photo and
- * video above it at once. The button can be released anywhere.
+ * video above it at once. The button can be released anywhere, or never here: a native
+ * menu takes the release, and that of a later click must not take the focus.
  */
 function giveFocusBackOnRelease(view: EditorView): void {
-  const onRelease = () => {
-    if (!view.isDestroyed) focusInPlace(view)
+  const doc = view.dom.ownerDocument
+  const onEnd = (event: MouseEvent) => {
+    doc.removeEventListener('mouseup', onEnd)
+    doc.removeEventListener('mousedown', onEnd, true)
+    if (event.type === 'mouseup' && !view.isDestroyed) focusInPlace(view)
   }
-  view.dom.ownerDocument.addEventListener('mouseup', onRelease, { once: true })
+  doc.addEventListener('mouseup', onEnd)
+  doc.addEventListener('mousedown', onEnd, true)
 }
 
 /**
