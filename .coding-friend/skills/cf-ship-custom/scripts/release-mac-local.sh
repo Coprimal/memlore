@@ -552,6 +552,10 @@ for e in plistlib.loads(sys.stdin.buffer.read()).get("system-entities", []):
   [[ "$ents" == *keychain-access-groups* ]] \
     || die "app is signed without the keychain-access-groups entitlement (Touch ID would be dead)"
   echo "ok: keychain-access-groups entitlement"
+  # Without it the hardened runtime gives voice memos and dictation silence.
+  [[ "$ents" == *com.apple.security.device.audio-input* ]] \
+    || die "app is signed without the audio-input entitlement (the microphone would be silent)"
+  echo "ok: audio-input entitlement"
   hdiutil detach "$MOUNT" -quiet
   MOUNT=""
 

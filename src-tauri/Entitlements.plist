@@ -22,5 +22,11 @@
     <array>
         <string>$(AppIdentifierPrefix)app.memlore</string>
     </array>
+    <!--
+      Voice memos and dictation. Under the hardened runtime macOS gives an app
+      without this entitlement silence instead of the microphone.
+    -->
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
 </dict>
 </plist>

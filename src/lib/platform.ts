@@ -253,6 +253,8 @@ export interface Capabilities {
   versionsRestore: boolean
   secondLock: boolean
   onDeviceModels: boolean
+  /** On-device speech-to-text: language packs, voice memo transcription, dictation. */
+  speechToText: boolean
   /** App updates; also covers start-at-login and uninstall. */
   updater: boolean
   /** Gallery media view. */
@@ -322,6 +324,7 @@ export const capabilities: Capabilities = {
   versionsRestore: !isWeb,
   secondLock: !isWeb,
   onDeviceModels: !isWeb,
+  speechToText: !isWeb,
   updater: !isWeb,
   gallery: !isWeb,
   lookback: !isWeb,
