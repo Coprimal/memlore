@@ -8,6 +8,7 @@ import {
   type ImportSummary,
   type ImportWarning,
 } from '../lib/tauri'
+import { refreshAfterImport } from './useJournals'
 
 export const APPLE_JOURNAL_IMPORT_PROGRESS_EVENT = 'import:progress'
 
@@ -338,6 +339,7 @@ export function useAppleJournalImport() {
           expectedSourceHash: preview.sourceHash,
         },
       )
+      await refreshAfterImport()
       if (generation !== generationRef.current) return
       setSummary(result)
     } catch (err) {

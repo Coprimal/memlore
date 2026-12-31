@@ -121,7 +121,10 @@ function SearchOverlayContent({
   // does not steal Escape from other surfaces.
   useEffect(() => {
     if (!visible) return
-    const handler = (e: KeyboardEvent) => closeOnEscape(e, () => setSearchOverlayOpen(false))
+    const handler = (e: KeyboardEvent) => {
+      // A dialog opened from search (custom date range) already took this Escape.
+      if (!e.defaultPrevented) closeOnEscape(e, () => setSearchOverlayOpen(false))
+    }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
   }, [visible, setSearchOverlayOpen])

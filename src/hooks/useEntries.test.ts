@@ -4,6 +4,8 @@ import { renderHook, act, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { PropsWithChildren } from 'react'
 import { useEntries } from './useEntries'
+import { refreshAfterImport } from './useJournals'
+import { bridgeWindowEvents, queryClient } from '../lib/queryClient'
 import { useTabStore, makeDefaultTab } from '../stores/tabStore'
 import { useJournalStore } from '../stores/journalStore'
 import type { Entry } from '../types/entry'
@@ -535,5 +537,26 @@ describe('useEntries', () => {
       null,
       'secondLocked',
     )
+  })
+
+  // With the app's own client: its 30 s staleTime kept "0 entries" on return.
+  it('shows the imported entries in a list that was opened before the import', async () => {
+    const unbridge = bridgeWindowEvents(queryClient)
+    const wrapper = ({ children }: PropsWithChildren) =>
+      React.createElement(QueryClientProvider, { client: queryClient }, children)
+    const before = renderHook(() => useEntries(), { wrapper })
+    await waitFor(() => expect(before.result.current.isLoading).toBe(false))
+    expect(before.result.current.total).toBe(0)
+    before.unmount()
+
+    vi.mocked(tauri.listJournals).mockResolvedValue([])
+    vi.mocked(tauri.listAllEntriesPaged).mockResolvedValue(makePagedResult([makeEntry()], 1))
+    await refreshAfterImport()
+
+    const after = renderHook(() => useEntries(), { wrapper })
+    await waitFor(() => expect(after.result.current.total).toBe(1))
+    after.unmount()
+    unbridge()
+    queryClient.clear()
   })
 })
