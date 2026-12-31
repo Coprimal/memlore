@@ -8,6 +8,10 @@ import { uninstallApp, uninstallPreview, type UninstallPreview } from '../lib/ta
  */
 const STALL_TIMEOUT_MS = 10_000
 
+/** `run_uninstall` in `src-tauri/src/commands/uninstall.rs`: the user pressed
+ *  Cancel in the native dialog. Their own choice, so not an error to show. */
+const CANCELLED = 'uninstall: cancelled'
+
 export interface UninstallState {
   preview: UninstallPreview | null
   loading: boolean
@@ -81,7 +85,7 @@ export function useUninstall(): UninstallState {
         // including the user dismissing the native OS confirmation dialog.
         clearTimeout(stallTimer.current)
         if (mounted.current) {
-          setError(String(e))
+          if (String(e) !== CANCELLED) setError(String(e))
           setRunning(false)
           setStalled(false)
         }

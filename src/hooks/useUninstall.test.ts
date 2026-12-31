@@ -85,25 +85,31 @@ describe('useUninstall', () => {
     expect(result.current.running).toBe(true)
   })
 
-  it('cancels the stall watchdog when the backend refuses', async () => {
-    vi.useFakeTimers()
-    // The native OS confirmation being dismissed lands here.
-    vi.mocked(tauri.uninstallApp).mockRejectedValue('uninstall: cancelled')
-    const { result } = renderHook(() => useUninstall())
+  it.each([
+    // Cancel in the native OS confirmation: not an error to show.
+    { refusal: 'uninstall: cancelled', error: null },
+    { refusal: 'uninstall: nothing to remove', error: 'uninstall: nothing to remove' },
+  ])(
+    'cancels the stall watchdog when the backend refuses ($refusal)',
+    async ({ refusal, error }) => {
+      vi.useFakeTimers()
+      vi.mocked(tauri.uninstallApp).mockRejectedValue(refusal)
+      const { result } = renderHook(() => useUninstall())
 
-    await act(async () => {
-      await result.current.run(true)
-    })
-    act(() => {
-      vi.advanceTimersByTime(30_000)
-    })
+      await act(async () => {
+        await result.current.run(true)
+      })
+      act(() => {
+        vi.advanceTimersByTime(30_000)
+      })
 
-    // No preview was loaded, so nothing told the user that data goes: never ask to erase.
-    expect(tauri.uninstallApp).toHaveBeenLastCalledWith(true, false)
-    expect(result.current.stalled).toBe(false)
-    expect(result.current.running).toBe(false)
-    expect(result.current.error).toContain('cancelled')
-  })
+      // No preview was loaded, so nothing told the user that data goes: never ask to erase.
+      expect(tauri.uninstallApp).toHaveBeenLastCalledWith(true, false)
+      expect(result.current.stalled).toBe(false)
+      expect(result.current.running).toBe(false)
+      expect(result.current.error).toBe(error)
+    },
+  )
 
   it('surfaces skipped paths so an incomplete wipe is visible', async () => {
     const partial: UninstallPreview = {
