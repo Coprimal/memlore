@@ -15,6 +15,26 @@ describe('UnfocusedEditGuard', () => {
   // <p>Hello</p>(0-7) <video/>(7-8) <video/>(8-9) <p></p>(9-11) <p>World</p>(11-18)
   const EMPTY_LINE = 10
   const IN_WORD = 14
+  const setUp = () => {
+    editor = new Editor({
+      element: document.body,
+      extensions: [...buildSharedExtensions(), UnfocusedEditGuard],
+      content: '<p>Hello</p><video src="x"></video><video src="x"></video><p></p><p>World</p>',
+      editorProps: { handleScrollToSelection: () => true }, // jsdom has no layout
+    })
+    editor.view.dom.tabIndex = 0 // jsdom focuses no contenteditable and no video
+    return (inputType: string) => {
+      const event = new InputEvent('beforeinput', {
+        inputType,
+        data: inputType === 'insertText' ? 'q' : null,
+        bubbles: true,
+        cancelable: true,
+      })
+      editor.view.dom.dispatchEvent(event)
+      return event
+    }
+  }
+
   it.each([
     { edit: 'deleteContentBackward', at: EMPTY_LINE, cancelled: true },
     { edit: 'deleteWordBackward', at: EMPTY_LINE, cancelled: true },
@@ -29,29 +49,38 @@ describe('UnfocusedEditGuard', () => {
     { edit: 'insertFromComposition', at: IN_WORD, cancelled: false },
     // With the focus in the entry nothing changes.
     { edit: 'deleteContentBackward', at: EMPTY_LINE, focus: 'entry', cancelled: false },
-    // A key for a control inside the entry never edits.
-    { edit: 'insertText', at: IN_WORD, focus: 'control', cancelled: true },
-    { edit: 'deleteContentBackward', at: EMPTY_LINE, focus: 'control', cancelled: true },
+    // A key for the controls of a video never edits.
+    { edit: 'insertText', at: IN_WORD, focus: 'video', cancelled: true },
+    { edit: 'deleteContentBackward', at: EMPTY_LINE, focus: 'video', cancelled: true },
   ])('$edit at $at, focus on $focus: cancelled $cancelled', ({ edit, at, focus, cancelled }) => {
-    editor = new Editor({
-      element: document.body,
-      extensions: [...buildSharedExtensions(), UnfocusedEditGuard],
-      content: '<p>Hello</p><video src="x"></video><video src="x"></video><p></p><p>World</p>',
-    })
+    const fire = setUp()
     editor.commands.setTextSelection(at)
-    const focused = { entry: editor.view.dom, control: editor.view.nodeDOM(7) as HTMLElement }
+    const focused = { entry: editor.view.dom, video: editor.view.nodeDOM(7) as HTMLElement }
     if (focus) {
       const el = focused[focus as keyof typeof focused]
-      el.tabIndex = 0 // jsdom focuses no contenteditable and no video
+      el.tabIndex = 0
       el.focus()
     }
-    const event = new InputEvent('beforeinput', {
-      inputType: edit,
-      bubbles: true,
-      cancelable: true,
-    })
-    editor.view.dom.dispatchEvent(event)
-    expect(event.defaultPrevented).toBe(cancelled)
+    expect(fire(edit).defaultPrevented).toBe(cancelled)
     expect(editor.getHTML().match(/<video/g)).toHaveLength(2)
+    expect(document.activeElement === editor.view.dom).toBe(
+      focus !== 'video' && !edit.includes('Composition'),
+    )
+  })
+
+  // A synced edit in the caret's line had moved the page's caret to the start of the
+  // line, where WebKit's Backspace deleted every video above.
+  it.each([
+    { edit: 'deleteContentBackward', text: 'World' },
+    { edit: 'insertText', text: 'Woqrld' },
+  ])('$edit with the caret of the page moved away: $text', ({ edit, text }) => {
+    const fire = setUp()
+    const { view } = editor
+    editor.commands.setTextSelection(IN_WORD)
+    const page = document.getSelection()!
+    page.collapse(view.domAtPos(12).node, 0)
+    expect(fire(edit).defaultPrevented).toBe(true)
+    expect(editor.getText()).toContain(text)
+    expect(view.posAtDOM(page.anchorNode!, page.anchorOffset)).toBe(view.state.selection.anchor)
   })
 })
