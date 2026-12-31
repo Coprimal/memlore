@@ -486,6 +486,8 @@ export function MediaAttachment({
             placeholderVariant === 'fill' ? 'h-full min-h-50 w-full min-w-50' : 'w-148',
             placeholderVariant === 'inline' && 'min-h-40',
             !isCompact && 'p-3',
+            // A thumbnail cell can be smaller than the minimum size.
+            previewOnly && 'min-h-0 min-w-0 overflow-hidden',
             className,
           )}
         >
