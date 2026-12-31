@@ -397,7 +397,7 @@ export function TitleBar() {
         />
         <TitleBarAction
           ariaLabel={t('titlebar.search')}
-          tooltip={t('titlebar.search_tooltip', { shortcut: formatShortcut('mod+F') })}
+          tooltip={t('titlebar.search_tooltip', { shortcut: formatShortcut('mod+K') })}
           onClick={toggleSearchOverlay}
           icon={<Search className="size-3.5" strokeWidth={1.75} />}
         />
