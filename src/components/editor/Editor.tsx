@@ -705,6 +705,7 @@ export function Editor({
           // Snapshot the anchor position so inline insertions land at the paste
           // point even if the user moves the caret while the popover is open.
           pasteSelectionRef.current = view.state.selection.anchor
+          const pastedOver = view.state.selection
 
           // Route the pasted bytes through the same DB + upload pipeline as the
           // file picker, so the media row + encrypted sync work identically.
@@ -775,13 +776,19 @@ export function Editor({
             // Another entry is open now: the picture stays with the one it was
             // pasted into, whose banner offers "Recover".
             if (entryIdRef.current !== currentEntryId) return
-            if (saved.length === 0 && failed === 0 && slice.size > 0 && !view.isDestroyed) {
+            if (saved.length === 0) {
+              if (failed > 0) return
               // No picture after all, e.g. copied files of another kind.
-              view.dispatch(
-                view.state.tr.replaceSelection(slice).scrollIntoView().setMeta('paste', true),
-              )
+              if (slice.size > 0 && !view.isDestroyed && view.editable) {
+                const { tr, selection } = view.state
+                // Replace only what was selected at the paste, not a newer selection.
+                if (selection.eq(pastedOver)) tr.replaceSelection(slice)
+                else tr.replaceRange(selection.to, selection.to, slice)
+                view.dispatch(tr.scrollIntoView().setMeta('paste', true))
+              }
+              if (dropsPicture(html)) notifyPasteRef.current('lost')
+              return
             }
-            if (saved.length === 0) return
 
             // Trigger EXIF date + location suggestion checks now that media
             // rows exist. Fire-and-forget here (no spinner) — paste opens the

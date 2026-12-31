@@ -1,6 +1,6 @@
 import { Extension } from '@tiptap/core'
 import type { Node as PmNode } from '@tiptap/pm/model'
-import { Plugin } from '@tiptap/pm/state'
+import { Plugin, type Transaction } from '@tiptap/pm/state'
 import { ySyncPluginKey } from '@tiptap/y-tiptap'
 
 const MEDIA_NODES = ['image', 'video', 'audio']
@@ -23,17 +23,36 @@ function foreignMedia(node: PmNode): 'lost' | 'linked' | null {
   // A placeholder for media that is known to be gone.
   if (node.attrs['data-media-missing']) return null
   const src = String(node.attrs.src ?? '')
-  // The app's own files, as old entries refer to them.
-  if (/^(asset:|https?:\/\/asset\.localhost\/)/i.test(src)) return null
+  // The app's own files, as old entries refer to them, or the bytes themselves.
+  if (/^(asset:|data:|https?:\/\/asset\.localhost\/)/i.test(src)) return null
   return /^https?:/i.test(src) ? 'linked' : 'lost'
 }
 
 /**
- * Keeps media whose address dies with the session out of the entry, however it
- * got in. Only what a change adds: media that was in the entry before is never
- * touched, and neither is a change from the stored document, another device,
- * undo (`ySync`) or `setContent` (a restored version).
+ * Whether the change comes from the stored document, another device or undo
+ * (`ySync`), or from `setContent` (a restored version). What a plugin appends to
+ * such a change, as autolink does, belongs to it.
  */
+function isLoaded(tr: Transaction): boolean {
+  const root = (tr.getMeta('appendedTransaction') as Transaction | undefined) ?? tr
+  return Boolean(root.getMeta(ySyncPluginKey)) || root.getMeta('preventUpdate') !== undefined
+}
+
+function foreignSources(doc: PmNode): unknown[] {
+  const sources: unknown[] = []
+  doc.descendants((node) => {
+    if (foreignMedia(node)) sources.push(node.attrs.src)
+  })
+  return sources
+}
+
+/**
+ * Keeps media whose address dies with the session out of the entry, however it
+ * got in. Only what a change of the user adds: media that the entry has or had
+ * while it was open is never touched, so it can be cut and pasted back.
+ */
+// TODO(later): store the picture of a `blob:` address instead of leaving it out,
+// see docs/LATER.md
 export const PastedMediaGuard = Extension.create<PastedMediaGuardOptions>({
   name: 'pastedMediaGuard',
 
@@ -43,29 +62,21 @@ export const PastedMediaGuard = Extension.create<PastedMediaGuardOptions>({
 
   addProseMirrorPlugins() {
     const { onFound } = this.options
+    const known = new Set<unknown>()
     return [
       new Plugin({
         appendTransaction(transactions, oldState, newState) {
-          const local = transactions.some(
-            (tr) =>
-              tr.docChanged &&
-              !tr.getMeta(ySyncPluginKey) &&
-              tr.getMeta('preventUpdate') === undefined,
-          )
-          if (!local) return null
+          if (!transactions.some((tr) => tr.docChanged)) return null
+          const loaded = transactions.some(isLoaded)
+          for (const src of foreignSources(loaded ? newState.doc : oldState.doc)) known.add(src)
+          if (loaded) return null
 
           const found: { node: PmNode; pos: number; kind: 'lost' | 'linked' }[] = []
           newState.doc.descendants((node, pos) => {
             const kind = foreignMedia(node)
             if (kind) found.push({ node, pos, kind })
           })
-          if (found.length === 0) return null
-
-          const before = new Set<unknown>()
-          oldState.doc.descendants((node) => {
-            if (foreignMedia(node)) before.add(node.attrs.src)
-          })
-          const added = found.filter(({ node }) => !before.has(node.attrs.src))
+          const added = found.filter(({ node }) => !known.has(node.attrs.src))
           const lost = added.filter(({ kind }) => kind === 'lost')
           if (added.length > 0) queueMicrotask(() => onFound(lost.length > 0 ? 'lost' : 'linked'))
           if (lost.length === 0) return null

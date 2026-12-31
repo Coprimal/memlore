@@ -28,6 +28,13 @@ function open(stored: JSONContent[]) {
   })
   writer.commands.setContent({ type: 'doc', content: stored })
   writer.destroy()
+  // An address as another device or an import writes it: text, not a link yet.
+  // The Link extension marks it on open, in a transaction of its own.
+  const unlink = (node: Y.XmlFragment | Y.XmlText): void => {
+    if (node instanceof Y.XmlText) node.format(0, node.length, { link: null })
+    else node.toArray().forEach((child) => unlink(child as Y.XmlText))
+  }
+  unlink(doc.getXmlFragment('default'))
 
   const copy = new Y.Doc()
   Y.applyUpdate(copy, Y.encodeStateAsUpdate(doc))
@@ -83,27 +90,44 @@ describe('PastedMediaGuard', () => {
     expect(xml().match(/<image/g)).toHaveLength(4)
   })
 
-  it('never touches what an entry already has, whatever its address', async () => {
-    const old = [image('blob:tauri://localhost/old'), p('text'), image('/media/old.png')]
-    const { editor, found, xml, copy } = open(old)
-    const before = xml()
-    const updates: Uint8Array[] = []
-    copy.on('update', (u: Uint8Array) => updates.push(u))
-    await settled()
-    // Opening alone writes nothing.
-    expect(updates).toHaveLength(0)
-    expect(before.match(/<image/g)).toHaveLength(2)
+  // With an address in the text, the Link extension adds a change to the load.
+  it.each(['text', 'see https://example.com'])(
+    'never touches what an entry has (%s)',
+    async (t) => {
+      const old = [p(t), image('blob:tauri://localhost/old'), p('end'), image('/media/old.png')]
+      const { editor, found, xml, copy } = open(old)
+      const before = xml()
+      const updates: Uint8Array[] = []
+      copy.on('update', (u: Uint8Array) => updates.push(u))
+      await settled()
+      // Opening alone takes nothing out.
+      expect(before.match(/<image/g)).toHaveLength(2)
+      if (t === 'text') expect(updates).toHaveLength(0)
+      expect(editor.getHTML().match(/<img/g)).toHaveLength(2)
 
-    editor.commands.insertContentAt(2, 'more ')
+      editor.commands.insertContentAt(2, 'more ')
+      await settled()
+      expect(xml().match(/<image/g)).toHaveLength(2)
+      // A restored version comes through setContent.
+      editor.commands.setContent(
+        { type: 'doc', content: [p(t), image('blob:tauri://localhost/older'), p('v1')] },
+        { emitUpdate: true },
+      )
+      await settled()
+      expect(xml()).toContain('blob:tauri://localhost/older')
+      expect(found).toEqual([])
+    },
+  )
+
+  it('lets old media be cut and pasted back', async () => {
+    const { editor, found, xml } = open([p('x'), image('/media/old.png'), p('y')])
     await settled()
-    expect(xml().match(/<image/g)).toHaveLength(2)
-    // A restored version comes through setContent.
-    editor.commands.setContent(
-      { type: 'doc', content: [image('blob:tauri://localhost/older'), p('v1')] },
-      { emitUpdate: true },
-    )
+    editor.commands.deleteRange({ from: 3, to: 4 })
     await settled()
-    expect(xml()).toContain('blob:tauri://localhost/older')
+    expect(xml()).not.toContain('<image')
+    editor.commands.insertContentAt(editor.state.doc.content.size, image('/media/old.png'))
+    await settled()
+    expect(xml()).toContain('/media/old.png')
     expect(found).toEqual([])
   })
 
@@ -113,7 +137,9 @@ describe('PastedMediaGuard', () => {
     Y.applyUpdate(peer, Y.encodeStateAsUpdate(copy))
     const node = new Y.XmlElement('image')
     node.setAttribute('src', 'blob:tauri://localhost/peer')
-    peer.getXmlFragment('default').insert(0, [node])
+    const link = new Y.XmlElement('paragraph')
+    link.insert(0, [new Y.XmlText('see https://example.com')])
+    peer.getXmlFragment('default').insert(0, [link, node])
     Y.applyUpdate(copy, Y.encodeStateAsUpdate(peer))
     await settled()
     editor.commands.insertContentAt(editor.state.doc.content.size, p('y'))
