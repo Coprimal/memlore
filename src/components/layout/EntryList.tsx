@@ -16,6 +16,8 @@ import { formatShortcut } from '../../lib/shortcutLabel'
 import { useTags } from '../../hooks/useTags'
 import { isHex6 } from '../../lib/tagColors'
 import { toast } from '../../lib/toast'
+import { isDictationActive } from '../../lib/dictation'
+import { finishDictationAndSave } from '../../lib/editorFlush'
 import { requestTitleFocus } from '../../lib/newEntry'
 import { AiSummaryTrigger } from '../ai/AiSummaryTrigger'
 import { useChatDraftStore } from '../../stores/chatDraftStore'
@@ -327,7 +329,15 @@ export function EntryList({
       // Clear the selection first so the editor doesn't keep showing
       // the now-deleted entry's content. The list itself reacts to
       // emitEntriesChanged() inside deleteEntry().
-      if (selectedEntryId === id) {
+      let isOpen = selectedEntryId === id
+      if (isOpen && isDictationActive()) {
+        // An entry in the Trash takes no more text, so store the last phrase first.
+        await finishDictationAndSave('read_only')
+        // The user may have opened another entry meanwhile.
+        const { tabs, activeTabId } = useTabStore.getState()
+        isOpen = tabs.find((tab) => tab.id === activeTabId)?.selectedEntryId === id
+      }
+      if (isOpen) {
         updateActiveTab({ selectedEntryId: null })
       }
       await deleteEntry(id)

@@ -295,11 +295,11 @@ function App() {
         }
       }
       // ⌘⇧L — lock the app. Eligibility policy is centralized in
-      // `useLockAction`: `lockBlockedReason !== null` covers both
-      // "no password set" and "save in flight". Intentionally NO
-      // `preventDefault` on the blocked path — leave the chord free
-      // for future contextual bindings instead of swallowing it
-      // silently.
+      // `useLockAction`: `lockBlockedReason !== null` means "no
+      // password set"; unsaved text never blocks, `lock` stores it.
+      // Intentionally NO `preventDefault` on the blocked path — leave
+      // the chord free for future contextual bindings instead of
+      // swallowing it silently.
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === 'l' || e.key === 'L')) {
         if (lockBlockedReason !== null) return
         e.preventDefault()

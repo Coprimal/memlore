@@ -10,6 +10,7 @@ import React, {
 import { createPortal } from 'react-dom'
 import { cn } from '../../lib/cn'
 import { playExitGhost } from '../../lib/exitGhost'
+import { holdEditorsBehind, isTabKey } from '../../lib/modalKeys'
 import { useOverlayHostBox, type OverlayHostBox } from '../../lib/overlayHost'
 
 // ─── Focusable element selector ───────────────────────────────────────────────
@@ -191,7 +192,7 @@ function ModalRoot({
         return
       }
 
-      if (e.key === 'Tab') {
+      if (isTabKey(e)) {
         const dialog = dialogRef.current
         if (!dialog) return
 
@@ -209,6 +210,21 @@ function ModalRoot({
 
         const first = focusableElements[0]
         const last = focusableElements[focusableElements.length - 1]
+
+        // After a click on a button WebKit focuses nothing, and Tab goes on from
+        // there: bring the focus back only if that lands on the page behind.
+        if (document.activeElement === document.body) {
+          const target = e.shiftKey ? last : first
+          setTimeout(() => {
+            const scrims = document.querySelectorAll('[data-modal-scrim]')
+            const isTopmost = scrims[scrims.length - 1] === scrimRef.current
+            const page = document.getElementById('root')
+            if (isTopmost && page?.contains(document.activeElement)) {
+              target.focus({ preventScroll: true })
+            }
+          })
+          return
+        }
 
         if (e.shiftKey) {
           if (document.activeElement === first) {
@@ -239,6 +255,7 @@ function ModalRoot({
     const previouslyFocused = document.activeElement as HTMLElement | null
 
     const dialog = dialogRef.current
+    let releaseEditors: ReturnType<typeof holdEditorsBehind> | undefined
     if (dialog) {
       const firstFocusable = Array.from(
         dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
@@ -252,6 +269,8 @@ function ModalRoot({
       // scroll chain even into the portaled fixed dialog, which can shift
       // <html>'s scrollTop and clip the TitleBar. See globals.css.
       firstFocusable?.focus({ preventScroll: true })
+      // After the focus moved, or WebKit drops the caret that typing returns to.
+      releaseEditors = holdEditorsBehind(dialog)
     }
 
     return () => {
@@ -260,7 +279,7 @@ function ModalRoot({
       // an element that's now outside the viewport (e.g. after the user
       // scrolled an inner panel while the modal was open) triggers a
       // viewport shift on close.
-      previouslyFocused?.focus({ preventScroll: true })
+      releaseEditors?.(previouslyFocused)
     }
   }, [])
 

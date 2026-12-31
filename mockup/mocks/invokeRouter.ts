@@ -568,6 +568,11 @@ const SAFE_DEFAULTS: Record<string, unknown | ((args: Record<string, unknown>) =
   // Speech-to-text needs the desktop recognizer: the demo offers no pack.
   list_speech_packs: { packs: [], languages: [] },
   transcribe_media: [],
+  start_dictation: () => {
+    throw new Error('speech_pack_not_ready')
+  },
+  stop_dictation: null,
+  cancel_dictation: null,
 
   // Paged AI history — empty-page shape consumed by usePagedQuery
   // (useDailyChatSessions). `usePagedQuery` null-guards the result, but

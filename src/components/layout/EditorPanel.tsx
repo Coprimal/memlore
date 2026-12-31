@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useCallback, useRef } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useState, useCallback, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useCapabilities } from '../../hooks/useCapabilities'
 import { isWeb } from '../../lib/platform'
@@ -46,7 +46,8 @@ import { bumpSaveGeneration, isLatestSaveGenerationForEntry } from '../../lib/sa
 import type { RestoreEntryVersionDetail } from '../../lib/versionEvents'
 import { setPendingRestore, getPendingRestore } from '../../lib/pendingRestore'
 import { registerEditorFlush } from '../../lib/editorFlush'
-import { autosaveDelay } from '../../lib/autosaveDelay'
+import { finishActiveDictation } from '../../lib/dictation'
+import { armTimer, autosaveDelay } from '../../lib/autosaveDelay'
 import { toast } from '../../lib/toast'
 import { consumeTitleFocus } from '../../lib/newEntry'
 import { titleForTemplate } from '../../lib/templateTitle'
@@ -281,7 +282,7 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
   // <FooterBar/> (Chunk D) can render Saving…/Saved/Error without us
   // having to colocate the indicator with the editor. A title rejected as
   // trashed is not "saving" (it can't be saved until restored), so it must
-  // not keep the tab dirty and block the lock.
+  // not keep the tab dirty.
   useEffect(() => {
     const isTitleUnsaved = !trashedLocally && title !== savedTitle
     const dirty = saveStatus === 'saving' || saveStatus === 'unsaved' || isTitleUnsaved
@@ -306,6 +307,9 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
   // flush or clear it.
   const titleSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const titleSavingRef = useRef(false)
+  /** Counts the loads: a title save that lands after the same entry was loaded
+   *  again must not touch the title of the new load. */
+  const titleLoadRef = useRef(0)
   /** Our last title save, so an older refetched copy is not adopted over it. */
   const titleSavedRef = useRef<{ id: string; at: number } | null>(null)
 
@@ -412,6 +416,41 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
   // second pass would call `setPendingChatDraftHtml(null)` and erase
   // the value the first pass just stored.
   const consumedChatDraftForEntryRef = useRef<{ entryId: string; html: string | null } | null>(null)
+
+  // A trashed entry (stale tab / persisted selection) opens read-only until
+  // restored; the backend rejects writes to it anyway. Any deleted row stays
+  // read-only, including a purged tombstone (`is_deleted`, no `trashed_at`),
+  // which cannot be restored.
+  const isReadOnlyDeleted = entry?.is_deleted === true || trashedLocally
+  const editable = writes && !isReadOnlyDeleted
+
+  // Dictation ends with its reason in the layout phase: the footer's control can
+  // unmount in the same commit, and its own cleanup (passive) only says "left".
+  useLayoutEffect(() => {
+    if (!editable) finishActiveDictation('read_only')
+  }, [editable])
+
+  // In the cleanup, so that it also runs when the lock closes the entry or the
+  // panel. The stores tell a real change from an ordinary unmount.
+  useLayoutEffect(
+    () => () => {
+      const secondLockEngaged =
+        lockedView === 'revealed' && useSecondLockStore.getState().lockedView() !== 'revealed'
+      const vaultChanged = useInvisibleLockStore.getState().activeVaultId !== activeVaultId
+      if (secondLockEngaged || vaultChanged) finishActiveDictation('privacy')
+    },
+    [lockedView, activeVaultId],
+  )
+
+  // Keep this before the entry-load effect and with the same dependencies: that
+  // effect's cleanup then stores the last phrase, while the refs still hold the
+  // old doc and entry id.
+  useEffect(
+    () => () => {
+      finishActiveDictation('left')
+    },
+    [entryId, activeVaultId, updateActiveTab],
+  )
 
   // Load entry and Yjs doc when entryId changes
   useEffect(() => {
@@ -597,14 +636,19 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
       if (saveOwed && !flushed && !contentRejectedRef.current && attachedDoc) {
         triggerAutoSaveRef.current?.(attachedDoc, entryId)
       }
-      // Same for a pending debounced title save.
-      if (titleSaveTimer.current) {
-        clearTimeout(titleSaveTimer.current)
+      // Same for a pending debounced title save, and for a title whose save failed:
+      // this one stores it or says that it is lost. One in flight says so itself.
+      if (
+        titleSaveTimer.current ||
+        (!titleSavingRef.current && titleRef.current !== savedTitleRef.current)
+      ) {
+        if (titleSaveTimer.current) clearTimeout(titleSaveTimer.current)
         titleSaveTimer.current = null
         if (!titleRejectedRef.current) {
           void handleTitleSaveRef.current?.(titleRef.current)
         }
       }
+      titleLoadRef.current += 1
       // Leaving an entry whose write was rejected as trashed (never restored)
       // drops the in-memory edits with the Y.Doc; say so instead of silently.
       if (
@@ -864,8 +908,8 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
     }
   }, [entryId, activeVaultId])
 
-  // Time of the first edit of the current autosave window; null once the timer
-  // fired, and reset by the first edit after a cancel.
+  // Time of the first edit of the current autosave window, which ends when the
+  // timer fires or is cancelled; the next edit then starts a new one.
   const firstUnsavedEditAtRef = useRef<number | null>(null)
 
   // Called by Editor on every content update — schedules debounced auto-save
@@ -931,12 +975,8 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
     setSaveStatus('unsaved')
     hasUnpersistedEditsRef.current = true
     localEditGenRef.current += 1
-    if (autoSaveTimer.current) {
-      clearTimeout(autoSaveTimer.current)
-    } else {
-      // A save or an entry switch cancelled the timer: a new window starts.
-      firstUnsavedEditAtRef.current = null
-    }
+    // The timer fired, or a save or an entry switch cancelled it: a new window starts.
+    if (!autoSaveTimer.current) firstUnsavedEditAtRef.current = null
     const delay = autosaveDelay(
       now,
       firstUnsavedEditAtRef.current,
@@ -944,13 +984,29 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
       AUTO_SAVE_MAX_WAIT_MS,
     )
     firstUnsavedEditAtRef.current ??= now
-    autoSaveTimer.current = setTimeout(() => {
-      firstUnsavedEditAtRef.current = null
-      if (docRef.current && entryIdRef.current) {
-        triggerAutoSave(docRef.current, entryIdRef.current)
-      }
-    }, delay)
+    armTimer(
+      autoSaveTimer,
+      () => {
+        if (docRef.current && entryIdRef.current) {
+          triggerAutoSave(docRef.current, entryIdRef.current)
+        }
+      },
+      delay,
+    )
   }, [triggerAutoSave, versions])
+
+  // A dictation keeps the callback it started with, so this one is stable and
+  // reads the latest handler. Never for a doc that is not the open entry's.
+  const handleEditorUpdateRef = useRef(handleEditorUpdate)
+  useEffect(() => {
+    handleEditorUpdateRef.current = handleEditorUpdate
+  }, [handleEditorUpdate])
+  const handleDictationPhrase = useCallback(() => {
+    const owner = docOwnerRef.current
+    if (owner && owner.doc === docRef.current && owner.entryId === entryIdRef.current) {
+      handleEditorUpdateRef.current()
+    }
+  }, [])
 
   // Web only: another tab saved this entry's draft (the read session's reload emits
   // `memlore:entries-changed` with `{ entryId }`, review C2). Its Yjs state is merged into the open
@@ -1010,6 +1066,9 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
   const handleTitleSave = useCallback(
     async (newTitle: string): Promise<boolean> => {
       if (!entry) return false
+      const load = titleLoadRef.current
+      const isOpen = () =>
+        mountedRef.current && entry.id === entryIdRef.current && load === titleLoadRef.current
       titleSavingRef.current = true
       try {
         const updated = await updateEntry(entry.id, newTitle, undefined, undefined)
@@ -1017,9 +1076,11 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
         useEntryStore.getState().updateEntry(updated)
         // A save flushed on leave resolves after the panel moved on; don't
         // write the old entry's state into the next one.
-        if (mountedRef.current && entry.id === entryIdRef.current) {
+        if (isOpen()) {
           setEntry(updated)
           setSavedTitle(newTitle)
+          // At once: a lock can close the panel before the next render.
+          savedTitleRef.current = newTitle
           setSaveError(null)
         }
         // In-place patch instead of full invalidate — same reasoning as
@@ -1030,7 +1091,7 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
       } catch (err: unknown) {
         // Trashed elsewhere: stop quietly, same as the content auto-save.
         if (isTrashedEntryError(err)) {
-          if (mountedRef.current && entry.id === entryIdRef.current) {
+          if (isOpen()) {
             setSaveStatus('saved')
             setSaveError(null)
             titleRejectedRef.current = true
@@ -1042,7 +1103,7 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
         }
         // A late title save of the previous entry (or one flushed on unmount)
         // must not put its error on the open one.
-        if (!mountedRef.current || entry.id !== entryIdRef.current) {
+        if (!isOpen()) {
           warnLateSaveLost(entry.id, err, tRef.current('panel.late_save_lost'))
           return false
         }
@@ -1087,8 +1148,9 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
       if (event.key.toLowerCase() !== 's') return
       event.preventDefault()
       // Same guards as the flush on leave: a save rejected as trashed is not retried.
-      if (autoSaveTimer.current) {
-        clearTimeout(autoSaveTimer.current)
+      // "Unpersisted" covers a save that failed after its timer had fired.
+      if (autoSaveTimer.current || hasUnpersistedEditsRef.current) {
+        if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current)
         autoSaveTimer.current = null
         if (docRef.current && entryIdRef.current && !contentRejectedRef.current) {
           triggerAutoSaveRef.current?.(docRef.current, entryIdRef.current)
@@ -1112,6 +1174,7 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
   useEffect(
     () =>
       registerEditorFlush(async () => {
+        finishActiveDictation('closing')
         const owedDoc = () => {
           const owner = docOwnerRef.current
           return hasUnpersistedEditsRef.current &&
@@ -1629,14 +1692,8 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
     )
   }
 
-  // A trashed entry (stale tab / persisted selection) opens read-only until
-  // restored; the backend rejects writes to it anyway. Any deleted row stays
-  // read-only, including a purged tombstone (`is_deleted`, no `trashed_at`),
-  // which cannot be restored.
-  const isReadOnlyDeleted = entry.is_deleted || trashedLocally
   const showTrashBanner = isEntryInTrash(entry) || (trashedLocally && !entry.is_deleted)
   const showDeletedNotice = entry.is_deleted && (!trash || !isEntryInTrash(entry))
-  const editable = writes && !isReadOnlyDeleted
 
   // Layout: EditorHeader (metadata pills) stays fixed; titleSlot pins the
   // entry title above the scrollable ProseMirror canvas (640px column).
@@ -1677,6 +1734,7 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
         mathExtensions={mathExtensions}
         editable={editable}
         onUpdate={handleEditorUpdate}
+        onDictationPhrase={handleDictationPhrase}
         onApplyTemplate={handleApplyTemplate}
         initialTemplate={pendingTemplate}
         initialChatDraftHtml={pendingChatDraftHtml}

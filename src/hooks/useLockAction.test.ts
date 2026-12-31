@@ -78,19 +78,10 @@ describe('useLockAction.lockBlockedReason', () => {
     expect(result.current.lockBlockedReason).toBe('no-password')
   })
 
-  it('is "saving" when active tab is dirty', () => {
+  // It used to refuse here, and the app stayed open although the user had locked it.
+  it('is null while the active tab has unsaved text', () => {
     seedSettings({ encryptionMode: 'password' })
     seedTabs([makeTab({ id: 'tab-1', dirty: true })], 'tab-1')
-    const { result } = renderHook(() => useLockAction())
-    expect(result.current.lockBlockedReason).toBe('saving')
-  })
-
-  it('ignores dirty state of non-active tabs', () => {
-    seedSettings({ encryptionMode: 'password' })
-    seedTabs(
-      [makeTab({ id: 'tab-1', dirty: false }), makeTab({ id: 'tab-2', dirty: true })],
-      'tab-1',
-    )
     const { result } = renderHook(() => useLockAction())
     expect(result.current.lockBlockedReason).toBeNull()
   })

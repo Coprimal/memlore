@@ -34,6 +34,7 @@ import { HelpCircle, Search } from 'lucide-react'
 import { highlightQuery } from '../../lib/search'
 import { SearchFilterRow } from './SearchFilterRow'
 import { defaultSearchUiFilters, hasAnyFilter, type SearchUiFilters } from './searchUiFilters'
+import { isTabKey } from '../../lib/modalKeys'
 import { useOverlayHostBox } from '../../lib/overlayHost'
 import { playExitGhost, suppressExitGhosts } from '../../lib/exitGhost'
 
@@ -137,7 +138,7 @@ function SearchOverlayContent({
   useEffect(() => {
     if (!visible) return
     const handler = (e: KeyboardEvent) => {
-      if (e.key !== 'Tab' || !cardRef.current) return
+      if (!isTabKey(e) || !cardRef.current) return
       const focusable = Array.from(cardRef.current.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
         (el) => !el.closest('[style*="display: none"]') && el.offsetParent !== null,
       )
