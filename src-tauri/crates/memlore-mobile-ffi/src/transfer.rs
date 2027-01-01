@@ -471,10 +471,11 @@ impl MemloreEngine {
     ///
     /// `Format` when the source is damaged or not what `source` says, `Locked`
     /// when the vault locks ([`Self::last_interrupted_import`] then has what was
-    /// added), `NotEnoughSpace` or `SyncBusy`. After any other error nothing was
-    /// added. [`Self::cancel_transfer`] ends it with an `Ok` that says
-    /// `cancelled`. What it added goes to the cloud with the next syncs, and the
-    /// [`crate::SyncObserver`] is told that entries changed, on this thread.
+    /// added), `NotEnoughSpace` or `SyncBusy`. A failure can come after entries
+    /// were added: they stay. [`Self::cancel_transfer`] ends it with an `Ok` that
+    /// says `cancelled`. What it added goes to the cloud with the next syncs, and
+    /// the [`crate::SyncObserver`] is told that entries changed, on this thread,
+    /// after every end but a lock.
     ///
     /// Blocks to its end: never call it on the queue the other engine calls run
     /// on.
@@ -490,28 +491,40 @@ impl MemloreEngine {
             _ => Some(self.import_target(journal_id)?),
         };
         let limits = TransferLimits::phone();
-        let (result, by_lock) =
-            self.run_transfer(TransferKind::Import, observer, |vault, control| {
-                let journal = journal_id.as_deref();
-                let summary = self.read_source(vault, control, &limits, &path, source, journal)?;
-                let by_lock = summary.cancelled && vault.transfer.by_lock.load(Ordering::SeqCst);
-                if by_lock {
-                    // Here, because the `lock()` waits for the end of this: the
-                    // next unlock finds it.
-                    self.keep_interrupted_import(vault.transfer, summary.imported);
-                }
-                Ok((import_result(&summary), by_lock))
-            })?;
+        let outcome = self.run_transfer(TransferKind::Import, observer, |vault, control| {
+            let journal = journal_id.as_deref();
+            let summary = self.read_source(vault, control, &limits, &path, source, journal)?;
+            let by_lock = summary.cancelled && vault.transfer.by_lock.load(Ordering::SeqCst);
+            if by_lock {
+                // Here, because the `lock()` waits for the end of this: the
+                // next unlock finds it.
+                self.keep_interrupted_import(vault.transfer, summary.imported);
+            }
+            Ok((import_result(&summary), by_lock))
+        });
+        // Also after a failure: what was read before it is in the vault.
         // A kick alone only ends the pause after a failed sync.
         self.last_edit.mark_now();
         self.sync_kick();
+        let (result, by_lock) = match outcome {
+            Ok(done) => done,
+            Err(MemloreError::Locked) => return Err(MemloreError::Locked),
+            Err(failed) => {
+                self.tell_entries_changed();
+                return Err(failed);
+            }
+        };
         if by_lock {
             return Err(MemloreError::Locked);
         }
+        self.tell_entries_changed();
+        Ok(result)
+    }
+
+    fn tell_entries_changed(&self) {
         if let Some(observer) = self.sync_report.observer() {
             observer.on_entries_changed();
         }
-        Ok(result)
     }
 
     /// How many entries the last import had added when a lock ended it. Told
@@ -1629,6 +1642,20 @@ pub(crate) mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
+    }
+
+    /// A failure can come after entries were added: the lists are told, as
+    /// after a finished import.
+    #[test]
+    fn a_failed_import_still_tells_the_lists() {
+        let _serial = serial();
+        let (dir, engine) = unlocked_engine();
+        let lists = Arc::new(Recorder::default());
+        engine.set_sync_observer(lists.clone());
+        let missing = dir.path().join("missing.memlore.zip");
+        let failed = import(&engine, &missing, ImportSourceFfi::MemloreZip, None);
+        assert!(failed.is_err(), "{failed:?}");
+        assert_eq!(lists.entries_changed.load(Ordering::SeqCst), 1);
     }
 
     /// What was added before the stop stays, and the same file brings the rest,

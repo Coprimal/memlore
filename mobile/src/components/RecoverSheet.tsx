@@ -168,6 +168,8 @@ export function RecoverSheet(props: { visible: boolean; onClose: () => void }) {
       <FormCard>
         <RecoveryPhraseInput
           testID="recover-phrase-input"
+          active={visible}
+          disabled={busy}
           value={phrase}
           onChangeText={unlessBusy(setPhrase)}
           autoFocus

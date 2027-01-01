@@ -8,6 +8,7 @@ import { InvisibleVaultPanel } from '@/src/components/InvisibleVaultPanel';
 import { SecondLockPanel } from '@/src/components/SecondLockPanel';
 import { DeleteVaultButton, SecurityPanel } from '@/src/components/SecurityPanel';
 import { SyncPanel } from '@/src/components/SyncPanel';
+import { TransferPanel } from '@/src/components/TransferPanel';
 import { Card } from '@/src/components/ui/Card';
 import { ListRow } from '@/src/components/ui/ListRow';
 import { ScreenHeader } from '@/src/components/ui/ScreenHeader';
@@ -17,7 +18,7 @@ import { useVault } from '@/src/hooks/useVault';
 import { t } from '@/src/i18n';
 
 /**
- * Appearance, Security (Face ID, auto-lock), the devices, Sync (Google Drive or iCloud Drive), Second lock, Invisible lock,
+ * Appearance, Security (Face ID, auto-lock), the devices, Sync (Google Drive or iCloud Drive), Second lock, Invisible lock, Import and export,
  * the library (Tags, Templates, Recently deleted), About, the manual Lock and, last, deleting the vault.
  */
 export default function SettingsScreen() {
@@ -36,6 +37,7 @@ export default function SettingsScreen() {
         <SyncPanel />
         <SecondLockPanel />
         <InvisibleVaultPanel />
+        <TransferPanel />
         <View>
           <SectionHeader title={t('mobile.library')} symbol="books.vertical.fill" />
           <Card>

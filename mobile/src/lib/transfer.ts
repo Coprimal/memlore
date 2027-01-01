@@ -208,7 +208,11 @@ const OWN_ERROR_TEXTS: Record<
   export: { ERR_LOCKED: 'mobile.transfer.changed' },
   import: { ERR_NOT_FOUND: 'mobile.transfer.journal_gone' },
   // The form counts the words: what is left of ERR_FORMAT is a mistyped one.
-  sheet: { ERR_FORMAT: 'onboard.passphrase_wrong' },
+  // Preview and share of the page are refused while the screen is recorded or mirrored.
+  sheet: {
+    ERR_FORMAT: 'onboard.passphrase_wrong',
+    ERR_MEDIA_UNAVAILABLE: 'mobile.transfer.sheet_captured',
+  },
   read_sheet: {
     ERR_FORMAT: 'mobile.transfer.sheet_import_failed',
     ERR_MEDIA_TOO_LARGE: 'mobile.transfer.sheet_import_failed',

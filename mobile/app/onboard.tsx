@@ -263,6 +263,7 @@ export default function OnboardScreen() {
           <FormCard>
             <RecoveryPhraseInput
               testID="onboard-phrase-input"
+              disabled={busy}
               value={phrase}
               onChangeText={setPhrase}
               autoFocus

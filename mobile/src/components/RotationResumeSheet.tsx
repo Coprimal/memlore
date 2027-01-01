@@ -195,6 +195,8 @@ export function RotationResumeSheet() {
             {isRevoke.current ? (
               <RecoveryPhraseInput
                 testID="rotation-resume-phrase-input"
+                active={visible}
+                disabled={busy}
                 value={phrase}
                 onChangeText={unlessBusy(setPhrase)}
               />

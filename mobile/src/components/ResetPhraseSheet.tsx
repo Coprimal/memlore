@@ -262,7 +262,7 @@ export function ResetPhraseSheet({ visible, onClose }: { visible: boolean; onClo
       title = t('mobile.account.reset_words_title');
       body = (
         <>
-          <PhraseCard testID="reset-words" phrase={words} />
+          <PhraseCard testID="reset-words" phrase={words} resetting />
           <NoticeBox tone="warning" text={t('mobile.account.reset_keep_both')} />
           <Text style={styles.text}>{t('mobile.account.reset_use_these')}</Text>
           <Card>

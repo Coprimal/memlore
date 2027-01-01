@@ -201,6 +201,8 @@ export function RevokeDeviceSheet(props: { device: Device | null; onClose: () =>
         {/* No autofocus: the form would scroll the device and the warning away. */}
         <RecoveryPhraseInput
           testID="revoke-phrase-input"
+          active={visible}
+          disabled={busy}
           value={phrase}
           onChangeText={unlessBusy(setPhrase)}
         />

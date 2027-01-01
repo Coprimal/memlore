@@ -191,6 +191,8 @@ export function RotateKeysSheet(props: { visible: boolean; onClose: () => void }
           <FormCard>
             <RecoveryPhraseInput
               testID="rotate-phrase-input"
+              active={visible}
+              disabled={busy}
               value={phrase}
               onChangeText={unlessBusy(setPhrase)}
               autoFocus

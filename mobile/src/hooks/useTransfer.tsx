@@ -314,8 +314,8 @@ function useTransferState() {
   /**
    * Opens the picker for `source`, then imports what was picked into `journalId`
    * (null: the first journal; ignored for `memlore`): `done`, `failed`, or idle
-   * when the picker was closed. Call it when no sheet or alert is on screen any
-   * more. False when another job or its file is there, or the vault is not open.
+   * when the picker was closed. The picker opens over the sheet that asks for
+   * it. False when another job or its file is there, or the vault is not open.
    */
   function startImport(source: ImportSource, journalId: string | null): boolean {
     return job.start('import', async (id) => {

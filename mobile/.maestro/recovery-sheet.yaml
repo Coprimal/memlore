@@ -1,0 +1,88 @@
+# Recovery sheet (M7 task 7.6): the page made from the words on the vault's
+# creation screen, and the Settings form that asks for the password and the
+# 24 words (words of another vault are refused).
+#
+# The preview, the share sheet and the file picker run outside the app, so this
+# flow opens none of them: the FFI tests, the manual steps of the plan and its
+# live checks cover the page itself.
+#
+# Runs against the Release simulator build (see vault-create-unlock.yaml):
+#   pnpm mobile:ios:release
+#   pnpm mobile:e2e
+# clearState wipes the app's container, so the flow creates its own vault.
+# The 24 words below are the public BIP39 test vector, not a real phrase.
+appId: app.memlore.mobile
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible:
+      id: backup-notice
+    timeout: 15000
+- tapOn:
+    id: password-input
+- inputText: "12345678"
+- tapOn:
+    id: confirm-password-input
+- inputText: "12345678"
+- tapOn:
+    id: create-vault-button
+- extendedWaitUntil:
+    visible:
+      id: recovery-phrase
+    timeout: 30000
+
+# The page from the words in hand. Saving it does not confirm the phrase.
+- tapOn:
+    id: save-recovery-sheet
+- extendedWaitUntil:
+    visible:
+      id: recovery-sheet-ready
+    timeout: 30000
+- assertVisible:
+    id: recovery-sheet-share
+- tapOn:
+    id: recovery-sheet-done
+- extendedWaitUntil:
+    notVisible:
+      id: recovery-sheet-ready
+    timeout: 10000
+- assertVisible:
+    id: recovery-phrase
+- tapOn:
+    id: phrase-saved-button
+- extendedWaitUntil:
+    visible:
+      id: entry-count
+    timeout: 15000
+
+# From Settings: the right password with the words of another vault.
+- tapOn:
+    id: settings-tab
+- scrollUntilVisible:
+    element:
+      id: recovery-sheet-row
+    direction: DOWN
+    centerElement: true
+- tapOn:
+    id: recovery-sheet-row
+- extendedWaitUntil:
+    visible:
+      id: recovery-sheet-password
+    timeout: 10000
+- tapOn:
+    id: recovery-sheet-password
+- inputText: "12345678"
+- tapOn:
+    id: recovery-sheet-phrase-input
+- inputText: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art"
+- tapOn:
+    id: recovery-sheet-submit
+- extendedWaitUntil:
+    visible:
+      id: recovery-sheet-error
+    timeout: 30000
+# The engine's answer, not the form's own check of the word count.
+- assertVisible: ".*Wrong recovery phrase.*"
+- assertNotVisible:
+    id: recovery-sheet-ready
