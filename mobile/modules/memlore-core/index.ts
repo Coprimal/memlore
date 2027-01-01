@@ -25,7 +25,7 @@ export type StartupMode = 'first_launch' | 'password_locked' | 'boot_file_corrup
  * ERR_FOLDER_UNAVAILABLE: the iCloud sync folder is missing, in the Trash, or
  * iCloud is signed out (it is never recreated); pick it again.
  * ERR_NOT_SYNC_FOLDER: the picked folder holds files but no Memlore vault.
- * ERR_CANCELLED: the user closed the folder picker; nothing changed.
+ * ERR_CANCELLED: the user closed the folder or file picker; nothing changed.
  * ERR_NOT_ICLOUD_FOLDER: the picked folder is not in iCloud Drive (another
  * Files location); the previous folder is kept.
  * ERR_MEDIA_TOO_LARGE: the file is over the media size limit.
@@ -43,6 +43,11 @@ export type StartupMode = 'first_launch' | 'password_locked' | 'boot_file_corrup
  * nothing. Try again after a sync.
  * ERR_ROTATION_PENDING: a key rotation of this phone is unfinished; finish it
  * with `resumeRotation` first.
+ * ERR_TRANSFER_CANCELLED: the export, or an import before it added anything,
+ * was stopped by `cancelTransfer` or because the app left the foreground.
+ * ERR_NO_SPACE: an import or export does not fit on this phone.
+ * ERR_SYNC_INCOMPLETE: no export before the first full sync has finished.
+ * ERR_TRANSFER_CHANGED: the vault changed while the export ran; try again.
  */
 export type MemloreErrorCode =
   | 'ERR_LOCKED'
@@ -67,7 +72,11 @@ export type MemloreErrorCode =
   | 'ERR_NO_RECOVERY_SLOT'
   | 'ERR_BOOT_FILE_UNREPAIRABLE'
   | 'ERR_SYNC_BUSY'
-  | 'ERR_ROTATION_PENDING';
+  | 'ERR_ROTATION_PENDING'
+  | 'ERR_TRANSFER_CANCELLED'
+  | 'ERR_NO_SPACE'
+  | 'ERR_SYNC_INCOMPLETE'
+  | 'ERR_TRANSFER_CHANGED';
 
 /** The device's biometric hardware. */
 export type BiometricKind = 'faceID' | 'touchID' | 'none';
@@ -362,6 +371,76 @@ export interface Device {
   isRevoked: boolean;
 }
 
+/** What an export would hold now. */
+export interface ExportPreview {
+  entries: number;
+  /** Those of these entries, `missing` included. */
+  attachments: number;
+  /** The size of all `attachments`, as recorded for the missing ones. */
+  bytes: number;
+  /** How many of `attachments` have no file on this phone. */
+  missing: number;
+  /** A cloud is connected, so the missing ones can be asked for. */
+  canFetchMissing: boolean;
+  /**
+   * The locked entries left out, only while they are listed as covered. Null
+   * (it may arrive as undefined) when they are readable, and when nothing may
+   * tell of them.
+   */
+  lockedLeftOut: number | null;
+  /** An invisible vault is open: what it holds is in the export too. */
+  openVaultIncluded: boolean;
+}
+
+/** A finished export, as a staged file: `token` names it, never a path. */
+export interface ExportResult {
+  token: string;
+  /** The size of the file. */
+  bytes: number;
+  entries: number;
+  /** Those of these entries, `missing` included. */
+  attachments: number;
+  /** How many of `attachments` are named in the file but are not in it. */
+  missing: number;
+}
+
+/**
+ * What an import reads: a `.memlore.zip`, Day One's or Journey's zip, or a
+ * folder (Apple Journal's unpacked export, `.md` files, `.txt` files).
+ */
+export type ImportSource =
+  | 'memlore'
+  | 'dayOne'
+  | 'journey'
+  | 'appleJournal'
+  | 'markdown'
+  | 'plainText';
+
+/** What the user picked for an import, never a path. */
+export interface PickedImport {
+  token: string;
+}
+
+/** What an import did. */
+export interface ImportResult {
+  /** Entries added or updated. */
+  imported: number;
+  /** Entries left as they are here. Never say which, or why: one can be hidden. */
+  skipped: number;
+  /** Entries and attachments that could not be read or stored. */
+  problems: number;
+  /** It was stopped: the same source can be imported again for the rest. */
+  cancelled: boolean;
+}
+
+/** A running import or export moved on. */
+export interface TransferProgressEvent {
+  /** The desktop's progress key (`reading`, `collecting`, `writing`, `done`). */
+  phase: string;
+  done: number;
+  total: number;
+}
+
 export interface ScreenCaptureChangeEvent {
   /** Recording, mirroring or AirPlay of the app's screen is on. */
   captured: boolean;
@@ -400,6 +479,8 @@ export type MemloreCoreEvents = {
   onSyncStatus: (status: SyncStatus) => void;
   /** A sync changed entries under the app (a pull or a web edit): reload lists. */
   onEntriesChanged: () => void;
+  /** At most ten a second, from the start of an import or export to its end. */
+  onTransferProgress: (event: TransferProgressEvent) => void;
 };
 
 declare class MemloreCoreModule extends NativeModule<MemloreCoreEvents> {
@@ -879,6 +960,77 @@ declare class MemloreCoreModule extends NativeModule<MemloreCoreEvents> {
    * not show, ERR_IO for this phone. Otherwise as `refreshDevices`.
    */
   removeDevice(deviceId: string): Promise<void>;
+
+  // Import, export and recovery sheet. A file is a token of a staged copy, never
+  // a path. Every copy is deleted at a lock, and those of an export or a sheet
+  // when the app goes to the background: their token is then ERR_NOT_FOUND. Never
+  // log the passwords and phrases these take or give, nor a file's name.
+  /** ERR_LOCKED while the vault is locked. */
+  exportPreview(): Promise<ExportPreview>;
+  /**
+   * Writes what the lists show readably now to a `.memlore.zip`, unencrypted.
+   * `password` is the vault's. `fetchMissing` downloads the attachments that are
+   * not on this phone. Hand the token to `discardStaged` when done with it.
+   * ERR_WRONG_PASSWORD, ERR_TRANSFER_CANCELLED, ERR_TRANSFER_CHANGED,
+   * ERR_SYNC_INCOMPLETE, ERR_NO_SPACE, ERR_SYNC_BUSY. ERR_LOCKED also with the
+   * vault still open: locked entries were covered again or the invisible vault
+   * closed. No file is left after an error.
+   */
+  exportVault(password: string, fetchMissing: boolean): Promise<ExportResult>;
+  /**
+   * Opens the system's picker for a file or folder of `source`. ERR_CANCELLED
+   * when it was closed. The token is for `importArchive`, then `discardStaged`.
+   */
+  pickImport(source: ImportSource): Promise<PickedImport>;
+  /**
+   * Adds what was picked to the vault; nothing here is deleted. `journalId` is
+   * where new entries go (ERR_NOT_FOUND unless listed readably), null the first
+   * journal; ignored for `memlore`. After `cancelTransfer` it resolves with
+   * `cancelled` and what it had added. ERR_FORMAT for a damaged or other file,
+   * ERR_NO_SPACE, ERR_SYNC_BUSY, ERR_LOCKED when the vault locked (then
+   * `lastInterruptedImport`), ERR_IO for a token that is not there.
+   */
+  importArchive(token: string, journalId: string | null): Promise<ImportResult>;
+  /**
+   * Stops the running import or export, which ends with its own call: a download
+   * can keep it for minutes. Nothing when none runs, also while an export still
+   * checks the password.
+   */
+  cancelTransfer(): Promise<void>;
+  /**
+   * How many entries the last import had added when a lock ended it, 0 included;
+   * told once. Null (it may arrive as undefined) when there is none, and while
+   * locked.
+   */
+  lastInterruptedImport(): Promise<number | null>;
+  /**
+   * The recovery sheet (a PDF) of a phrase that is on the screen now; it is not
+   * checked against the vault. ERR_FORMAT for words that are no phrase,
+   * ERR_LOCKED.
+   */
+  makeRecoverySheet(phrase: string): Promise<{ token: string }>;
+  /**
+   * The same for a phrase the user typed, which must be this vault's.
+   * ERR_WRONG_PASSWORD, ERR_WRONG_PHRASE, ERR_FORMAT, ERR_NO_RECOVERY_SLOT,
+   * ERR_ROTATION_PENDING, ERR_SYNC_BUSY, ERR_LOCKED.
+   */
+  makeVaultRecoverySheet(password: string, phrase: string): Promise<{ token: string }>;
+  /**
+   * Opens the system's picker for a recovery sheet (a PDF or a picture) and
+   * resolves with its 24 words; also while locked and without a vault.
+   * ERR_CANCELLED, ERR_FORMAT when the file holds no phrase.
+   */
+  pickRecoverySheet(): Promise<string>;
+  /** Shows a staged file; resolves once the viewer is up. ERR_NOT_FOUND. */
+  previewStaged(token: string): Promise<void>;
+  /**
+   * Opens the share sheet and resolves once it has closed. It does not delete
+   * the file. ERR_NOT_FOUND, and ERR_MEDIA_UNAVAILABLE for a recovery sheet while
+   * the screen is recorded or mirrored; a recording that starts later closes it.
+   */
+  shareStaged(token: string): Promise<{ completed: boolean }>;
+  /** Deletes a staged file, or ends the access to a picked one. Any token is fine. */
+  discardStaged(token: string): Promise<void>;
 
   /**
    * Deletes this phone's vault after checking `password` (ERR_WRONG_PASSWORD

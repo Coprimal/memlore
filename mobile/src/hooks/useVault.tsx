@@ -95,6 +95,10 @@ const KNOWN_CODES: Record<MemloreErrorCode, true> = {
   ERR_BOOT_FILE_UNREPAIRABLE: true,
   ERR_SYNC_BUSY: true,
   ERR_ROTATION_PENDING: true,
+  ERR_TRANSFER_CANCELLED: true,
+  ERR_NO_SPACE: true,
+  ERR_SYNC_INCOMPLETE: true,
+  ERR_TRANSFER_CHANGED: true,
 };
 const ERROR_CODES = Object.keys(KNOWN_CODES) as MemloreErrorCode[];
 

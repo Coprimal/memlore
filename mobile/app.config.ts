@@ -50,7 +50,8 @@ const config: ExpoConfig = {
         },
         {
           NSPrivacyAccessedAPIType: 'NSPrivacyAccessedAPICategoryFileTimestamp',
-          NSPrivacyAccessedAPITypeReasons: ['C617.1'],
+          // 3B52.1: text folders the user picks for an import date an entry by the file's modification time.
+          NSPrivacyAccessedAPITypeReasons: ['C617.1', '3B52.1'],
         },
         {
           NSPrivacyAccessedAPIType: 'NSPrivacyAccessedAPICategorySystemBootTime',

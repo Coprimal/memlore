@@ -2,6 +2,7 @@ import ExpoModulesCore
 import Foundation
 import LocalAuthentication
 import UIKit
+import os
 
 /// Every engine call runs on this serial background queue, so the lazy
 /// creation in `EngineHolder` never races and the JS thread never blocks.
@@ -21,6 +22,12 @@ private let ingestQueue = mediaQueue(name: "app.memlore.mobile.media.ingest", li
 /// wait for them (`waitForAccountCalls`).
 private let accountQueue = DispatchQueue(
   label: "app.memlore.mobile.account", qos: .userInitiated)
+
+/// The running import or export, for as long as it takes. Serial. Only the
+/// engine reference is taken on `engineQueue` (`withTransferEngine`), so nothing
+/// on `engineQueue` may wait for this queue.
+private let transferQueue = DispatchQueue(
+  label: "app.memlore.mobile.transfer", qos: .userInitiated)
 
 /// How long an unlock waits for the account calls. A lock before it has ended
 /// the account tasks already; not one that iCloud blocks, a Face ID prompt, or
@@ -48,6 +55,7 @@ private final class EngineHolder: @unchecked Sendable {
     }
     // What a killed app left there.
     MediaIngest.wipeStaging()
+    TransferStaging.wipe()
     let vault = try Self.vaultFolder()
     protectVaultFolder(vault)
     let appVersion =
@@ -214,6 +222,22 @@ private func toException(_ error: Error) -> Exception {
     return Exception(
       name: "MemloreRotationPending", description: "A key rotation is not finished",
       code: "ERR_ROTATION_PENDING")
+  case MemloreError.TransferCancelled:
+    return Exception(
+      name: "MemloreTransferCancelled", description: "The import or export was stopped",
+      code: "ERR_TRANSFER_CANCELLED")
+  case MemloreError.NotEnoughSpace:
+    return Exception(
+      name: "MemloreNotEnoughSpace", description: "Not enough free space on this phone",
+      code: "ERR_NO_SPACE")
+  case MemloreError.SyncIncomplete:
+    return Exception(
+      name: "MemloreSyncIncomplete", description: "The first full sync has not finished",
+      code: "ERR_SYNC_INCOMPLETE")
+  case MemloreError.TransferChanged:
+    return Exception(
+      name: "MemloreTransferChanged", description: "The vault changed during the export",
+      code: "ERR_TRANSFER_CHANGED")
   case MediaError.notPreviewable:
     return Exception(
       name: "MemloreMediaNotPreviewable", description: "This type of file cannot be opened here",
@@ -251,6 +275,17 @@ private func onMediaQueue(
         promise.reject(toException(error))
       }
     }
+  }
+}
+
+/// Runs `body`, an import or export, with the shared engine. Call on
+/// `transferQueue`. Like `onMediaQueue`, only the engine reference is taken on
+/// `engineQueue`.
+private func withTransferEngine<T>(_ body: (MemloreEngine) throws -> T) throws -> T {
+  do {
+    return try body(engineQueue.sync { try EngineHolder.shared.get() })
+  } catch {
+    throw toException(error)
   }
 }
 
@@ -358,12 +393,14 @@ private func refreshAutoLockCache(_ engine: MemloreEngine) {
 /// succeeded: the main thread runs these in engine-queue order, so the flag
 /// ends in the engine's state. An unlock (password, Face ID, recovery, create,
 /// onboarding) also kicks the scheduler here, before the timer starts; a lock
-/// or a vault delete wipes the staged media.
+/// or a vault delete wipes the staged media and what was staged for an import, an
+/// export or a recovery sheet: `lock()` has waited for a running one.
 private func markVault(unlocked: Bool) {
   if unlocked {
     (try? EngineHolder.shared.get())?.syncKick()
   } else {
     MediaIngest.wipeStaging()
+    StagedFiles.shared.wipe()
   }
   DispatchQueue.main.async {
     MainActor.assumeIsolated { DeviceSecurity.vaultUnlocked = unlocked }
@@ -376,6 +413,7 @@ private func markVault(unlocked: Bool) {
 /// (`DeviceSecurity.engineFoundLocked`).
 private func markEngineLocked() {
   MediaIngest.wipeStaging()
+  StagedFiles.shared.wipe()
   DispatchQueue.main.async {
     MainActor.assumeIsolated { DeviceSecurity.engineFoundLocked() }
   }
@@ -394,6 +432,23 @@ private func lockIfEngineLocked(_ engine: MemloreEngine) {
   }
 }
 
+/// Every lock of an open vault, but for the one in `deleteVault` (the engine
+/// checks the password first). Call on `engineQueue`, then `markVault`. `lock()`
+/// itself stops the running import or export and then the sync. Not
+/// `cancelTransfer` before it: the import would count as stopped by the user, and
+/// `lastInterruptedImport` would not tell of it. The staged files go also when
+/// the lock fails.
+private func lockEngine(_ engine: MemloreEngine) throws {
+  StagedFiles.shared.cancelImport()
+  do {
+    try engine.lock()
+  } catch {
+    MediaIngest.wipeStaging()
+    StagedFiles.shared.wipe()
+    throw error
+  }
+}
+
 /// `DeviceSecurity`'s auto-lock. On `engineQueue` like every other engine
 /// call: since 2.5, `lock()` clears the key and then swaps in the placeholder
 /// while an unlock installs the connection and then sets the key, so a lock
@@ -401,7 +456,7 @@ private func lockIfEngineLocked(_ engine: MemloreEngine) {
 private func autoLockVault(done: @escaping @MainActor () -> Void) {
   engineQueue.async {
     do {
-      try withEngine { engine in try engine.lock() }
+      try withEngine { engine in try lockEngine(engine) }
       markVault(unlocked: false)
     } catch {
       NSLog("[MemloreCore] auto-lock failed: \(error)")
@@ -454,6 +509,398 @@ private func attachPicked(
   } catch {
     promise.reject(toException(error))
   }
+}
+
+// MARK: - Import, export and recovery sheet
+
+/// A picked file or folder, until its import has run or JS discards it.
+private struct StagedImport {
+  let source: ImportSourceFfi
+  let picked: DocumentPicker.Picked
+
+  /// Ends the wait for what is only in iCloud, now or later.
+  func cancel() {
+    if case .folder(let folder) = picked { folder.cancel() }
+  }
+
+  /// Deletes the staged file, or closes the folder's security scope.
+  func end() {
+    switch picked {
+    case .file(let file): TransferStaging.remove(file)
+    case .folder(let folder): folder.end()
+    }
+  }
+}
+
+/// What the tokens JS holds stand for, and the running import or export, so that
+/// whoever stops it or deletes its files finds it. Process-wide, like the engine.
+/// Any thread: behind a lock of its own and not confined to `transferQueue`,
+/// which a running transfer holds for minutes while a re-lock has to delete the
+/// finished exports.
+private final class StagedFiles: @unchecked Sendable {
+  static let shared = StagedFiles()
+
+  enum Item {
+    case export(URL)
+    case sheet(URL)
+    case picked(StagedImport)
+
+    func delete() {
+      switch self {
+      case .export(let file), .sheet(let file): TransferStaging.remove(file)
+      case .picked(let picked): picked.end()
+      }
+    }
+  }
+
+  private struct State {
+    var items: [String: Item] = [:]
+    /// The folder of the running export.
+    var exportFolder: URL?
+    /// Why the running export must leave no file, whatever the engine answers.
+    var exportStop: MemloreError?
+    /// The running import. Its token is gone: it cleans up by itself.
+    var running: StagedImport?
+  }
+
+  private let state = OSAllocatedUnfairLock(uncheckedState: State())
+
+  private init() {}
+
+  func add(_ item: Item) -> String {
+    let token = UUID().uuidString
+    state.withLockUnchecked { $0.items[token] = item }
+    return token
+  }
+
+  /// A finished export or a sheet. `NotFound` for any other token.
+  func file(_ token: String) throws -> (url: URL, isSheet: Bool) {
+    switch state.withLockUnchecked({ $0.items[token] }) {
+    case .export(let file): return (file, false)
+    case .sheet(let file): return (file, true)
+    default: throw MemloreError.NotFound
+    }
+  }
+
+  /// Any token is fine. A running import is not touched.
+  func discard(_ token: String) {
+    state.withLockUnchecked { $0.items.removeValue(forKey: token) }?.delete()
+  }
+
+  /// Runs `write`, an export into the new folder it is given, and stages its
+  /// file. Nothing is left of it after an error.
+  func export(
+    _ write: (_ folder: URL) throws -> ExportResultFfi
+  ) throws -> (token: String, result: ExportResultFfi) {
+    let folder = try TransferStaging.create()
+    state.withLockUnchecked { state in
+      state.exportFolder = folder
+      state.exportStop = nil
+    }
+    let written = Result { try write(folder) }
+    let token = UUID().uuidString
+    // In one step: who drops the exports finds this one running or finished.
+    let stop = state.withLockUnchecked { state -> MemloreError? in
+      state.exportFolder = nil
+      if state.exportStop == nil, case .success(let result) = written {
+        state.items[token] = .export(folder.appendingPathComponent(result.fileName))
+      }
+      return state.exportStop
+    }
+    do {
+      if let stop { throw stop }
+      return (token, try written.get())
+    } catch {
+      TransferStaging.remove(folder)
+      throw error
+    }
+  }
+
+  /// Runs `body` with what `token` stands for, which is used up by it. `Io` for an
+  /// unknown token: `NotFound` is the journal's.
+  func runImport<T>(_ token: String, _ body: (StagedImport) throws -> T) throws -> T {
+    let picked = state.withLockUnchecked { state -> StagedImport? in
+      guard case .picked(let picked)? = state.items[token] else { return nil }
+      state.items[token] = nil
+      state.running = picked
+      return picked
+    }
+    guard let picked else { throw MemloreError.Io(msg: "The picked file is not there any more") }
+    defer {
+      state.withLockUnchecked { $0.running = nil }
+      picked.end()
+    }
+    return try body(picked)
+  }
+
+  /// Ends the iCloud download of a picked folder, also one that is about to start.
+  func cancelImport() {
+    let imports = state.withLockUnchecked { state -> [StagedImport] in
+      var imports: [StagedImport] = []
+      if let running = state.running { imports.append(running) }
+      for case .picked(let picked) in state.items.values { imports.append(picked) }
+      return imports
+    }
+    imports.forEach { $0.cancel() }
+  }
+
+  /// Deletes every finished export, with `sheets` every recovery sheet too, and
+  /// has a running export end with `reason`. Picked imports stay. Returns
+  /// whether an export runs.
+  func dropExports(sheets: Bool, because reason: MemloreError) -> Bool {
+    let (dropped, folder) = state.withLockUnchecked { state -> ([Item], URL?) in
+      let tokens = state.items.filter { _, item in
+        switch item {
+        case .export: return true
+        case .sheet: return sheets
+        case .picked: return false
+        }
+      }.keys
+      let dropped = tokens.compactMap { state.items.removeValue(forKey: $0) }
+      if state.exportFolder != nil, state.exportStop == nil { state.exportStop = reason }
+      return (dropped, state.exportFolder)
+    }
+    dropped.forEach { $0.delete() }
+    // What it has written so far: the app can be suspended before it ends.
+    if let folder { TransferStaging.remove(folder) }
+    return folder != nil
+  }
+
+  /// After a lock: forgets every token and deletes every file.
+  func wipe() {
+    cancelImport()
+    let items = state.withLockUnchecked { state -> [Item] in
+      let items = Array(state.items.values)
+      state.items = [:]
+      if state.exportFolder != nil, state.exportStop == nil { state.exportStop = .Locked }
+      return items
+    }
+    items.forEach { $0.delete() }
+    TransferStaging.wipe()
+  }
+}
+
+/// Keeps the screen on while an import or export runs. With `onExpiry` it also
+/// asks for time in the background, as `AccountTask` does, and calls `onExpiry` on
+/// the main thread when iOS ends that time early. What it stops then still has
+/// `expiryGrace` to return and to delete its files: iOS's handler waits for it
+/// and ends the task before it returns, as iOS kills an app whose handler
+/// returned with the task still open.
+private final class TransferActivity: @unchecked Sendable {
+  /// How long iOS's handler blocks the main thread at most.
+  private static let expiryGrace: TimeInterval = 2
+  /// Signalled once `body` has returned.
+  private let returned = DispatchSemaphore(value: 0)
+
+  private let onExpiry: (() -> Void)?
+  /// Main thread only. `.invalid` before the begin and after the one end.
+  private var identifier = UIBackgroundTaskIdentifier.invalid
+
+  private init(_ onExpiry: (() -> Void)?) {
+    self.onExpiry = onExpiry
+  }
+
+  /// Runs `body` on the calling thread. The begin and the end are queued on
+  /// main in this order, and nothing here waits for main.
+  static func run<T>(onExpiry: (() -> Void)?, _ body: () throws -> T) rethrows -> T {
+    let activity = TransferActivity(onExpiry)
+    DispatchQueue.main.async { activity.begin() }
+    defer {
+      activity.returned.signal()
+      DispatchQueue.main.async { activity.end() }
+    }
+    return try body()
+  }
+
+  private func begin() {
+    MainActor.assumeIsolated {
+      UIApplication.shared.isIdleTimerDisabled = true
+      guard let onExpiry else { return }
+      identifier = UIApplication.shared.beginBackgroundTask(withName: "memlore-import") {
+        onExpiry()
+        // Nothing `body` does waits for main, so it can return meanwhile.
+        _ = self.returned.wait(timeout: .now() + Self.expiryGrace)
+        self.endBackgroundTask()
+      }
+    }
+  }
+
+  private func end() {
+    MainActor.assumeIsolated { UIApplication.shared.isIdleTimerDisabled = false }
+    endBackgroundTask()
+  }
+
+  /// The import returned, or iOS's handler has waited long enough: whichever is
+  /// first.
+  private func endBackgroundTask() {
+    MainActor.assumeIsolated {
+      guard identifier != .invalid else { return }
+      UIApplication.shared.endBackgroundTask(identifier)
+      identifier = .invalid
+    }
+  }
+}
+
+/// Stops the running import or export, if any. Returns at once: the engine's
+/// cancel can wait for a running lock. Any thread.
+private func cancelTransferVault() {
+  StagedFiles.shared.cancelImport()
+  engineQueue.async {
+    (try? EngineHolder.shared.get())?.cancelTransfer()
+  }
+}
+
+/// Deletes the finished exports and ends a running one: a file can hold what a
+/// reveal or the open invisible vault showed. Call on `engineQueue`, after the
+/// engine call that hid it. The engine's cancel would stop an import as well, so
+/// it is only for an export.
+private func dropExports(
+  _ engine: MemloreEngine, sheets: Bool = false, because reason: MemloreError = .Locked
+) {
+  if StagedFiles.shared.dropExports(sheets: sheets, because: reason) {
+    engine.cancelTransfer()
+  }
+}
+
+/// `DeviceSecurity`'s end of every export and recovery sheet when the app goes to
+/// the background, queued before the sync cancel and the lock.
+private func endExportsVault() {
+  engineQueue.async {
+    guard let engine = try? EngineHolder.shared.get() else { return }
+    dropExports(engine, sheets: true, because: .TransferCancelled)
+  }
+}
+
+private func exportVault(
+  password: String, fetchMissing: Bool, observer: TransferObserver
+) throws -> ExportResultRecord {
+  try withTransferEngine { engine in
+    try TransferActivity.run(onExpiry: nil) {
+      let (token, result) = try StagedFiles.shared.export { folder in
+        try engine.exportVault(
+          destDir: folder.path, password: password, fetchMissing: fetchMissing, observer: observer)
+      }
+      return ExportResultRecord(result, token: token)
+    }
+  }
+}
+
+private func importArchive(
+  _ token: String, journalId: String?, observer: TransferObserver
+) throws -> ImportResultRecord {
+  try withTransferEngine { engine in
+    // Around `runImport`, which deletes the staged archive at its end.
+    try TransferActivity.run(onExpiry: cancelTransferVault) {
+      try StagedFiles.shared.runImport(token) { item in
+        let path: String
+        switch item.picked {
+        case .file(let file):
+          path = file.path
+        case .folder(let folder):
+          try folder.prepare(for: item.source)
+          path = folder.url.path
+        }
+        return ImportResultRecord(
+          try engine.importArchive(
+            path: path, source: item.source, journalId: journalId, observer: observer))
+      }
+    }
+  }
+}
+
+/// Stages the sheet that `render` writes into the folder it is given and names.
+/// Call on `engineQueue`: no lock or wipe gets in between.
+private func makeSheet(
+  _ render: (_ engine: MemloreEngine, _ folder: String) throws -> String
+) throws -> StagedTokenRecord {
+  try withEngine { engine in
+    let folder = try TransferStaging.create()
+    do {
+      let name = try render(engine, folder.path)
+      let sheet = folder.appendingPathComponent(name)
+      return StagedTokenRecord(StagedFiles.shared.add(.sheet(sheet)))
+    } catch {
+      TransferStaging.remove(folder)
+      throw error
+    }
+  }
+}
+
+/// `ImportSource` in `index.ts`, and what the user picks for it.
+private func importSource(_ name: String) throws -> (ImportSourceFfi, DocumentPicker.Kind) {
+  switch name {
+  case "memlore": return (.memloreZip, .archive)
+  case "dayOne": return (.dayOneZip, .archive)
+  case "journey": return (.journeyZip, .archive)
+  case "appleJournal": return (.appleJournalFolder, .folder)
+  case "markdown": return (.markdownFolder, .folder)
+  case "plainText": return (.plainTextFolder, .folder)
+  default: throw MemloreError.Format(msg: "unknown import source")
+  }
+}
+
+private func pickerClosed() -> Exception {
+  Exception(
+    name: "MemloreCancelled", description: "The file picker was closed", code: "ERR_CANCELLED")
+}
+
+@MainActor
+private func pickImport(
+  _ sourceName: String, from presenter: UIViewController?, _ promise: Promise
+) {
+  do {
+    // The lock that would close the picker is over.
+    guard DeviceSecurity.vaultUnlocked else { throw MemloreError.Locked }
+    let (source, kind) = try importSource(sourceName)
+    DocumentPicker.present(kind, from: presenter) { result in
+      do {
+        guard let picked = try result.get() else {
+          promise.reject(pickerClosed())
+          return
+        }
+        let token = StagedFiles.shared.add(.picked(StagedImport(source: source, picked: picked)))
+        promise.resolve(StagedTokenRecord(token))
+      } catch {
+        promise.reject(toException(error))
+      }
+    }
+  } catch {
+    promise.reject(toException(error))
+  }
+}
+
+/// Needs neither the engine nor a vault, and works while locked. The picked copy
+/// is deleted once it is read.
+@MainActor
+private func pickRecoverySheet(from presenter: UIViewController?, _ promise: Promise) {
+  DocumentPicker.present(.recoverySheet, from: presenter) { result in
+    do {
+      guard case .file(let file)? = try result.get() else {
+        promise.reject(pickerClosed())
+        return
+      }
+      // Not on `transferQueue`: a running transfer would hold it up.
+      DispatchQueue.global(qos: .userInitiated).async {
+        defer { TransferStaging.remove(file) }
+        do {
+          let sheet = try TransferStaging.readableSheet(file)
+          promise.resolve(try decodeRecoverySheet(path: sheet.path))
+        } catch {
+          promise.reject(toException(error))
+        }
+      }
+    } catch {
+      promise.reject(toException(error))
+    }
+  }
+}
+
+/// The export or sheet to show now. Main thread only: a lock that has begun gets
+/// `Locked`, one that comes later closes what is shown.
+@MainActor
+private func stagedFile(_ token: String) throws -> (url: URL, isSheet: Bool) {
+  guard DeviceSecurity.vaultUnlocked else { throw MemloreError.Locked }
+  return try StagedFiles.shared.file(token)
 }
 
 /// `DeviceSecurity`'s background re-lock of the second lock and the invisible
@@ -934,6 +1381,106 @@ struct SyncStatusRecord: Record {
   }
 }
 
+/// `ExportPreview` in `index.ts`.
+struct ExportPreviewRecord: Record {
+  @Field var entries: Int = 0
+  @Field var attachments: Int = 0
+  @Field var bytes: Double = 0
+  @Field var missing: Int = 0
+  @Field var canFetchMissing: Bool = false
+  @Field var lockedLeftOut: Int? = nil
+  @Field var openVaultIncluded: Bool = false
+
+  init() {}
+
+  init(_ preview: ExportPreviewFfi) {
+    entries = Int(clamping: preview.entries)
+    attachments = Int(clamping: preview.attachments)
+    bytes = Double(preview.bytes)
+    missing = Int(clamping: preview.missing)
+    canFetchMissing = preview.canFetchMissing
+    lockedLeftOut = preview.lockedLeftOut.map { Int(clamping: $0) }
+    openVaultIncluded = preview.openVaultIncluded
+  }
+}
+
+/// `ExportResult` in `index.ts`.
+struct ExportResultRecord: Record {
+  @Field var token: String = ""
+  @Field var bytes: Double = 0
+  @Field var entries: Int = 0
+  @Field var attachments: Int = 0
+  @Field var missing: Int = 0
+
+  init() {}
+
+  init(_ result: ExportResultFfi, token: String) {
+    self.token = token
+    bytes = Double(result.bytes)
+    entries = Int(clamping: result.entries)
+    attachments = Int(clamping: result.attachments)
+    missing = Int(clamping: result.missing)
+  }
+}
+
+/// `ImportResult` in `index.ts`.
+struct ImportResultRecord: Record {
+  @Field var imported: Int = 0
+  @Field var skipped: Int = 0
+  @Field var problems: Int = 0
+  @Field var cancelled: Bool = false
+
+  init() {}
+
+  init(_ result: ImportResultFfi) {
+    imported = Int(clamping: result.imported)
+    skipped = Int(clamping: result.skipped)
+    problems = Int(clamping: result.problems)
+    cancelled = result.cancelled
+  }
+}
+
+/// `PickedImport` in `index.ts`, and what the two calls that make a recovery
+/// sheet resolve with.
+struct StagedTokenRecord: Record {
+  @Field var token: String = ""
+
+  init() {}
+
+  init(_ token: String) {
+    self.token = token
+  }
+}
+
+/// What `shareStaged` resolves with.
+struct ShareResultRecord: Record {
+  @Field var completed: Bool = false
+
+  init() {}
+
+  init(completed: Bool) {
+    self.completed = completed
+  }
+}
+
+/// The observer of one import or export: forwards its progress to JS. Rust calls
+/// it on the transfer's thread; like `SyncEventForwarder` it only hops to main.
+private final class TransferEventForwarder: TransferObserver, @unchecked Sendable {
+  /// Set once in `init`, read on main only.
+  private weak var module: MemloreCoreModule?
+
+  init(module: MemloreCoreModule) {
+    self.module = module
+  }
+
+  func onProgress(phase: String, done: UInt64, total: UInt64) {
+    let body: [String: Any?] = [
+      "phase": phase, "done": Int(clamping: done), "total": Int(clamping: total),
+    ]
+    DispatchQueue.main.async { self.module?.sendEvent("onTransferProgress", body) }
+  }
+}
+
 /// The engine's `SyncObserver`: forwards sync events to JS. Rust calls it
 /// from a sync task's thread, never from `engineQueue`, and it must never
 /// call back into the engine (a `lock()` can hold the engine for up to 2 s).
@@ -992,7 +1539,7 @@ public class MemloreCoreModule: Module {
 
     Events(
       "onAutoLock", "onScreenCaptureChange", "onFlushRequest", "onLockSessionEnded",
-      "onSyncProgress", "onSyncStatus", "onEntriesChanged")
+      "onSyncProgress", "onSyncStatus", "onEntriesChanged", "onTransferProgress")
 
     // Both hop to main in order, so a reload's destroy never runs before its
     // create. Destroy holds the module until the observers are gone.
@@ -1020,7 +1567,8 @@ public class MemloreCoreModule: Module {
             lockVault: autoLockVault,
             endLockSession: endLockSession,
             kickSync: syncKickVault,
-            cancelSync: syncCancelVault)
+            cancelSync: syncCancelVault,
+            endExports: endExportsVault)
           security.start()
           self.deviceSecurity = security
           // Process-wide; a reload sees no didBecomeActive or unlock, so it
@@ -1086,7 +1634,7 @@ public class MemloreCoreModule: Module {
     }.runOnQueue(engineQueue)
 
     AsyncFunction("lock") { () throws in
-      try withEngine { engine in try engine.lock() }
+      try withEngine { engine in try lockEngine(engine) }
       markVault(unlocked: false)
     }.runOnQueue(engineQueue)
 
@@ -1470,7 +2018,10 @@ public class MemloreCoreModule: Module {
     }.runOnQueue(engineQueue)
 
     AsyncFunction("lockSecondLock") { () throws in
-      try withEngine { engine in engine.lockSecondLock() }
+      try withEngine { engine in
+        engine.lockSecondLock()
+        dropExports(engine)
+      }
       dismissHiddenMedia()
     }.runOnQueue(engineQueue)
 
@@ -1482,7 +2033,10 @@ public class MemloreCoreModule: Module {
     }.runOnQueue(engineQueue)
 
     AsyncFunction("disableSecondLock") { (password: String) throws in
-      try withEngine { engine in try engine.disableSecondLock(password: password) }
+      try withEngine { engine in
+        try engine.disableSecondLock(password: password)
+        dropExports(engine)
+      }
       // It ends the reveal and closes the invisible vault.
       dismissHiddenMedia()
     }.runOnQueue(engineQueue)
@@ -1514,11 +2068,18 @@ public class MemloreCoreModule: Module {
     }.runOnQueue(engineQueue)
 
     AsyncFunction("openInvisibleVault") { (password: String) throws in
-      try withEngine { engine in try engine.openInvisibleVault(password: password) }
+      try withEngine { engine in
+        try engine.openInvisibleVault(password: password)
+        // It closes another one that was open.
+        dropExports(engine)
+      }
     }.runOnQueue(engineQueue)
 
     AsyncFunction("closeInvisibleVault") { () throws in
-      try withEngine { engine in engine.closeInvisibleVault() }
+      try withEngine { engine in
+        engine.closeInvisibleVault()
+        dropExports(engine)
+      }
       dismissHiddenMedia()
     }.runOnQueue(engineQueue)
 
@@ -1722,6 +2283,95 @@ public class MemloreCoreModule: Module {
         promise.resolve()
       }
     }.runOnQueue(engineQueue)
+
+    // Import, export and recovery sheet. JS gets tokens, never a path. Never log
+    // the passwords and phrases these take or give, nor a file's name. Only the
+    // two transfers run on `transferQueue`.
+    AsyncFunction("exportPreview") { () throws -> ExportPreviewRecord in
+      try withEngine { engine in try ExportPreviewRecord(engine.exportPreview()) }
+    }.runOnQueue(engineQueue)
+
+    AsyncFunction("exportVault") {
+      (password: String, fetchMissing: Bool) throws -> ExportResultRecord in
+      try exportVault(
+        password: password, fetchMissing: fetchMissing,
+        observer: TransferEventForwarder(module: self))
+    }.runOnQueue(transferQueue)
+
+    AsyncFunction("pickImport") { (source: String, promise: Promise) in
+      let presenter = self.appContext?.utilities?.currentViewController()
+      MainActor.assumeIsolated { pickImport(source, from: presenter, promise) }
+    }.runOnQueue(.main)
+
+    AsyncFunction("importArchive") {
+      (token: String, journalId: String?) throws -> ImportResultRecord in
+      try importArchive(
+        token, journalId: journalId, observer: TransferEventForwarder(module: self))
+    }.runOnQueue(transferQueue)
+
+    AsyncFunction("cancelTransfer") {
+      cancelTransferVault()
+    }
+
+    // Nothing to tell without an engine.
+    AsyncFunction("lastInterruptedImport") { () -> Int? in
+      let added = (try? EngineHolder.shared.get())?.lastInterruptedImport()
+      return added.map { Int(clamping: $0) }
+    }.runOnQueue(engineQueue)
+
+    AsyncFunction("makeRecoverySheet") { (phrase: String) throws -> StagedTokenRecord in
+      try makeSheet { engine, folder in
+        try engine.renderRecoverySheet(phrase: phrase, destDir: folder)
+      }
+    }.runOnQueue(engineQueue)
+
+    AsyncFunction("makeVaultRecoverySheet") {
+      (password: String, phrase: String) throws -> StagedTokenRecord in
+      try makeSheet { engine, folder in
+        try engine.renderVaultRecoverySheet(password: password, phrase: phrase, destDir: folder)
+      }
+    }.runOnQueue(engineQueue)
+
+    AsyncFunction("pickRecoverySheet") { (promise: Promise) in
+      let presenter = self.appContext?.utilities?.currentViewController()
+      MainActor.assumeIsolated { pickRecoverySheet(from: presenter, promise) }
+    }.runOnQueue(.main)
+
+    // Resolves once the viewer is up.
+    AsyncFunction("previewStaged") { (token: String, promise: Promise) in
+      let presenter = self.appContext?.utilities?.currentViewController()
+      MainActor.assumeIsolated {
+        do {
+          let file = try stagedFile(token).url
+          try MediaViewer.present(staged: file, title: file.lastPathComponent, from: presenter) {
+            promise.resolve()
+          }
+        } catch {
+          promise.reject(toException(error))
+        }
+      }
+    }.runOnQueue(.main)
+
+    // Resolves once the sheet has closed.
+    AsyncFunction("shareStaged") { (token: String, promise: Promise) in
+      let presenter = self.appContext?.utilities?.currentViewController()
+      MainActor.assumeIsolated {
+        do {
+          let file = try stagedFile(token)
+          try ShareSheet.present(
+            file.url, isRecoverySheet: file.isSheet, from: presenter
+          ) { completed in
+            promise.resolve(ShareResultRecord(completed: completed))
+          }
+        } catch {
+          promise.reject(toException(error))
+        }
+      }
+    }.runOnQueue(.main)
+
+    AsyncFunction("discardStaged") { (token: String) in
+      StagedFiles.shared.discard(token)
+    }
 
     // Back to first launch on success. The next `createVault` or
     // `onboardComplete` re-applies the vault folder's protection first.

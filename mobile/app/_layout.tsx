@@ -12,6 +12,7 @@ import { SkinCover } from '@/src/components/ui/SkinCover';
 import { AccountProvider } from '@/src/hooks/useAccount';
 import { SyncProvider } from '@/src/hooks/useSync';
 import { useTheme } from '@/src/hooks/useTheme';
+import { TransferProvider } from '@/src/hooks/useTransfer';
 import { useVault, VaultProvider } from '@/src/hooks/useVault';
 
 export default function RootLayout() {
@@ -23,7 +24,10 @@ export default function RootLayout() {
         <SyncProvider>
           {/* Here too: a lock must not take it away from a key change that is still running. */}
           <AccountProvider>
-            <RootStack />
+            {/* Here for the same reason: an export or import outlives its screen. */}
+            <TransferProvider>
+              <RootStack />
+            </TransferProvider>
           </AccountProvider>
         </SyncProvider>
       </VaultProvider>
