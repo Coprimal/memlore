@@ -239,6 +239,9 @@ pub fn run() {
                     .item(&window_submenu)
                     .build()?;
                 app.set_menu(menu)?;
+                if let Some(mtm) = objc2::MainThreadMarker::new() {
+                    macos::terminate::install(mtm, app.handle());
+                }
             }
             // Resolve the platform-specific app data directory at runtime.
             let data_dir = app.path().app_data_dir().map_err(|e| {
@@ -1132,14 +1135,16 @@ pub fn run() {
             // idempotent. It deliberately does NOT need a runtime handle — it
             // signals the process group directly. (`Drop` on the manager is the
             // defensive backup; this hook is the primary app-exit path.)
-            // TODO(later): the Dock's Quit, logout and shutdown on macOS emit only
-            // `Exit`, so neither call below runs then; see docs/LATER.md "Quit and
-            // uninstall cleanup".
             if let tauri::RunEvent::ExitRequested { .. } = event {
                 on_exit_requested(app);
+                // A quit from the Dock or a logout waits for this.
+                #[cfg(target_os = "macos")]
+                macos::terminate::allow();
             }
-            // `Exit`, not `ExitRequested`: the Dock's Quit on macOS emits only `Exit`.
             if let tauri::RunEvent::Exit = event {
+                // Again: AppKit can end the app without an `ExitRequested`. Both
+                // calls in it do nothing the second time.
+                on_exit_requested(app);
                 if let Some(queue) =
                     app.try_state::<std::sync::Arc<commands::compression::CompressionQueue>>()
                 {

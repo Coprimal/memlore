@@ -183,6 +183,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
   "NSDictionary",
   "NSString",
 ] }
+# The main queue for `macos::terminate`, the version tao already pulls in.
+dispatch2 = "0.3"
 
 # Secret Service client for `os_key_store::linux`: D-Bus only, no libsecret.
 # Stay on 5.x while the tree is on zbus 5, and on `rt-async-io`: `rt-tokio` would
