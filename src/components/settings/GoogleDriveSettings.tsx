@@ -15,6 +15,7 @@ import {
   gdriveDisconnect,
   gdriveGetStatus,
   gdriveRefreshStorageQuota,
+  verifyPassword,
 } from '../../lib/tauri'
 import { cn } from '../../lib/cn'
 import { displayCloudRootPath } from '../../lib/displayCloudRootPath'
@@ -278,6 +279,12 @@ export function GoogleDriveSettings() {
     // "Sync off" during this Settings-initiated connect. Cleared in `finally`.
     useGdriveConnectStore.getState().setManualConnecting(true)
     try {
+      // Google's sign-in opens in the browser before the connect itself checks
+      // the password. Not on web: its popup must open inside the click gesture.
+      if (!isWeb && !(await verifyPassword(password))) {
+        setError(t('gdrive.errors.invalid_password'))
+        return
+      }
       const begin = await gdriveBeginConnect()
       pendingSessionIdRef.current = begin.sessionId
       setIsAwaitingCallback(true)
