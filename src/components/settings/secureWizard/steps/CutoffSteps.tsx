@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useForceRePairStore } from '../../../../hooks/useForceRePair'
 import { useWizardRevoke, type WizardRevokeArgs } from '../../../../hooks/useWizardRevoke'
+import { cloudGuidanceVariant } from '../../../../lib/cloudGuidanceVariant'
 import { asCloudProviderKind, providerLabel } from '../../../../lib/providerLabel'
 import { REVOKE_UNFINISHED_KEY } from '../../../../lib/rotationErrorKey'
 import { gdriveDisconnect, gdriveGetStatus, verifyPassword } from '../../../../lib/tauri'
@@ -262,7 +263,7 @@ export function CutoffSteps({ render }: SecureWizardStepProps) {
   const { status: revokeStatus, run: runRevoke } = useWizardRevoke()
   const revokeAdvancedRef = useRef(false)
   const [disconnectStatus, setDisconnectStatus] = useState<DisconnectStatus>('idle')
-  const [googleRemoved, setGoogleRemoved] = useState(false)
+  const [accessEnded, setAccessEnded] = useState(false)
   const [googleOpenFailed, setGoogleOpenFailed] = useState(false)
   const [guidanceProvider] = useState(() => useSyncStore.getState().status?.provider ?? null)
   const [reconnectTarget, setReconnectTarget] = useState<GdriveConnectTarget | null>(null)
@@ -311,7 +312,7 @@ export function CutoffSteps({ render }: SecureWizardStepProps) {
 
   const step1Status = state.cutoffEnteredLate ? 'done' : revokeStatus
   const canContinueFromStep2 =
-    disconnectStatus === 'done' && googleRemoved && step1Status === 'done' && !rotationBusy
+    disconnectStatus === 'done' && accessEnded && step1Status === 'done' && !rotationBusy
 
   switch (state.step) {
     case 'cutoff_1':
@@ -380,14 +381,16 @@ export function CutoffSteps({ render }: SecureWizardStepProps) {
               </p>
             )}
 
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => void handleOpenGoogle()}
-              className="self-start"
-            >
-              {t('settings:security.secure_wizard.cutoff.open_google_button')}
-            </Button>
+            {cloudGuidanceVariant(guidanceProvider) === 'google' && (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => void handleOpenGoogle()}
+                className="self-start"
+              >
+                {t('settings:security.secure_wizard.cutoff.open_google_button')}
+              </Button>
+            )}
             {googleOpenFailed && (
               <p role="alert" className="text-danger-text text-sm">
                 {t(GENERIC_ERROR_KEY)}
@@ -398,8 +401,8 @@ export function CutoffSteps({ render }: SecureWizardStepProps) {
             <label className="text-fg flex items-start gap-2 text-sm">
               <input
                 type="checkbox"
-                checked={googleRemoved}
-                onChange={(event) => setGoogleRemoved(event.target.checked)}
+                checked={accessEnded}
+                onChange={(event) => setAccessEnded(event.target.checked)}
                 className="border-border-default accent-accent mt-0.5 size-4 rounded"
               />
               <span>{t('settings:security.secure_wizard.cutoff.step2_confirm_gate')}</span>
