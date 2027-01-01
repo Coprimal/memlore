@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '../../hooks/useAuth'
+import { useForceRePairStore } from '../../hooks/useForceRePair'
 import { useMoveWindowsHello } from '../../hooks/useMoveWindowsHello'
 import { PasswordInput } from '../common/PasswordInput'
 import { IconCustom } from '../common/IconCustom'
@@ -31,6 +32,11 @@ export function LockScreen() {
   const { t } = useTranslation('auth')
   const { isBiometricAvailable, isBiometricEnabled, unlock, unlockWithBiometric } = useAuth()
   const { inOtherInstall } = useMoveWindowsHello()
+  // "Re-pair this device" follows the unlock. The other reason only asks for a
+  // reconnect, so it says nothing here.
+  const rePairWaits = useForceRePairStore(
+    (s) => s.forceRePairRequired && s.reason === 'vault_rotated',
+  )
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [isLoading, setIsLoading] = useState(false)
@@ -163,6 +169,12 @@ export function LockScreen() {
           </Button>
         )}
       </form>
+
+      {rePairWaits && (
+        <p className="text-fg-muted mt-6 text-center text-xs leading-relaxed">
+          {t('lock.re_pair_waits')}
+        </p>
+      )}
 
       {/* Footer — offline password reset via the 24-word recovery phrase.
             If this device has no stored recovery slot, the reset screen says so. */}

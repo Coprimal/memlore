@@ -870,6 +870,12 @@ export async function recoverWithPassphrase(
 ): Promise<void> {
   return invoke('recover_with_passphrase', { recoveryMnemonic, newPassword })
 }
+/**
+ * Move a journal with a damaged unlock file into a `set-aside-<time>` folder in
+ * the app's data folder. Nothing is deleted. Refused for a journal that can be
+ * unlocked. Restart the app afterwards.
+ */
+export const setJournalAside = (): Promise<void> => invoke('set_journal_aside')
 export async function lockEncryption(): Promise<void> {
   return invoke('lock_encryption')
 }
@@ -1069,11 +1075,11 @@ const readBytes = async (
 export const readMediaBytes = (mediaId: string): Promise<Uint8Array<ArrayBuffer>> =>
   readBytes('read_media_bytes', { mediaId })
 
-/** Copy the decrypted on-disk bytes for `mediaId` to `destPath`. The
- *  frontend drives the native Save As… dialog and passes the chosen
- *  path here. Errors propagate as rejected promises. */
-export const exportMediaToPath = (mediaId: string, destPath: string): Promise<void> =>
-  invoke('export_media_to_path', { mediaId, destPath })
+/** Save the decrypted on-disk bytes for `mediaId`. The backend opens the
+ *  native Save As… dialog, so the page never names a path. Resolves to `false`
+ *  when the user cancels; errors propagate as rejected promises. */
+export const exportMediaToPath = (mediaId: string): Promise<boolean> =>
+  invoke('export_media_to_path', { mediaId })
 
 /** Read THUMBNAIL bytes for the given media id, falling back to the full
  * file when no thumbnail exists on disk. Used by the gallery to keep cell
@@ -1526,8 +1532,7 @@ export const getForceRePairStatus = (): Promise<string | null> => invoke('get_fo
  * which case the flag stands.
  *
  * This is the recovery path for a flag written by a transient Drive error: the
- * re-pair screen renders ahead of LockScreen, so the unlock-time reconcile that
- * would otherwise re-evaluate never runs. See `recheck_force_re_pair` in
+ * unlock-time reconcile deliberately does not clear it. See `recheck_force_re_pair` in
  * `gdrive.rs` for why this check must not be preceded by a keyring re-upload.
  */
 export const recheckForceRePair = (): Promise<boolean> => invoke('recheck_force_re_pair')
@@ -1989,11 +1994,16 @@ export interface ExportSummary {
   media_skipped: number
 }
 
-export const exportData = (
-  dest: string,
-  format?: ExportFormat,
-  scope?: ExportScope,
-): Promise<ExportSummary> => invoke('export_data', { dest, format, scope })
+/** The folder the exports go to, for display; `null` when there is none. The
+ *  backend keeps it, so the webview never names one. */
+export const getExportFolder = (): Promise<string | null> => invoke('get_export_folder')
+
+/** Let the user pick the export folder. `null` is a cancel: the folder stays. */
+export const pickExportFolder = (): Promise<string | null> => invoke('pick_export_folder')
+
+/** Write a new file into the export folder. The backend picks a free name. */
+export const exportData = (format?: ExportFormat, scope?: ExportScope): Promise<ExportSummary> =>
+  invoke('export_data', { format, scope })
 
 /** Show the last exported file in the OS file manager. The backend remembers
  *  the path, so the webview never names one. */
@@ -2012,8 +2022,9 @@ export interface MarkdownExportEntry {
 export const listMarkdownExportEntries = (): Promise<MarkdownExportEntry[]> =>
   invoke('list_markdown_export_entries')
 
-export const writeMarkdownZip = (dest: string, entries: [string, string][]): Promise<number> =>
-  invoke('write_markdown_zip', { dest, entries })
+/** Write a new zip into the export folder. The backend picks a free name. */
+export const writeMarkdownZip = (entries: [string, string][]): Promise<number> =>
+  invoke('write_markdown_zip', { entries })
 
 // Import (E3)
 
@@ -2102,15 +2113,10 @@ export const previewAppleJournalImport = (
   options?: AppleJournalImportOptions,
 ): Promise<AppleJournalImportPreview> => invoke('preview_apple_journal_import', { src, options })
 
-/** Suggested file name in the save dialog. Not localised — it is a file name. */
-export const APPLE_JOURNAL_IMPORT_REPORT_FILENAME = 'memlore-apple-journal-import-report.txt'
-
-/** Write a user-chosen Apple Journal import report. Rust refuses dest-inside-source. */
-export const writeAppleJournalImportReport = (
-  dest: string,
-  text: string,
-  source: string,
-): Promise<void> => invoke('write_apple_journal_import_report', { dest, text, source })
+/** Save an Apple Journal import report. Rust opens the save dialog and refuses a
+ *  path inside `source`. Resolves to `false` when the user cancels. */
+export const writeAppleJournalImportReport = (text: string, source: string): Promise<boolean> =>
+  invoke('write_apple_journal_import_report', { text, source })
 
 // Dev-only demo seeder lives in `./seedDemoData` (imported only by
 // SeedDemoCard under `import.meta.env.DEV`) so production never ships it.
@@ -2910,11 +2916,12 @@ export const summarizeAiUsage = (period: UsagePeriod): Promise<AiUsageSummary> =
 
 // ─── Stats export (universal byte sink) ──────────────────────────────────────
 
-/** Write `bytes` to `path`. The frontend builds the full payload
- *  (CSV / JSON / HTML / zip / PDF) and the backend only acts as a
- *  file sink, keeping the FS-permission surface tiny. */
-export const exportStatsFile = (path: string, bytes: Uint8Array): Promise<void> =>
-  invoke('export_stats_file', { path, bytes: Array.from(bytes) })
+/** Save `bytes`, with `fileName` as the suggested name. The frontend builds the
+ *  full payload (CSV / JSON / HTML / zip / PDF / Markdown); the backend opens
+ *  the save dialog and writes the file. Resolves to the path, for display only,
+ *  or to `null` when the user cancels. */
+export const exportStatsFile = (fileName: string, bytes: Uint8Array): Promise<string | null> =>
+  invoke('export_stats_file', { fileName, bytes: Array.from(bytes) })
 
 // ─── Paginated list surfaces (Phase 3 frontend foundation) ───────────────────
 

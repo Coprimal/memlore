@@ -7,8 +7,12 @@ import { create } from 'zustand'
 /** Shape of the `xj://rotation-resume-required` event payload from Rust. */
 interface RotationResumePayload {
   state: string
-  /** `true` when the interrupted job is a REVOKE (requires 24-word phrase). */
-  is_revoke: boolean
+  /**
+   * `true` when the interrupted job is a REVOKE (requires 24-word phrase).
+   * `null` only from the page itself, when it does not know the job's kind, or
+   * whether there is a job at all. The backend always knows.
+   */
+  is_revoke: boolean | null
 }
 
 // ─── Store ────────────────────────────────────────────────────────────────────
@@ -20,9 +24,10 @@ interface RotationResumeStore {
   jobState: string | null
   /**
    * True when the interrupted job is a device-revocation rotation (REVOKE).
-   * False for plain key rotations (ROTATE). Only valid when `resumeRequired`.
+   * False for plain key rotations (ROTATE), null when the kind is not known.
+   * Only valid when `resumeRequired`.
    */
-  isRevoke: boolean
+  isRevoke: boolean | null
   setResumeRequired: (payload: RotationResumePayload) => void
   clearResumeRequired: () => void
 }
@@ -41,8 +46,8 @@ export const useRotationResumeStore = create<RotationResumeStore>((set) => ({
 export interface UseRotationResumeReturn {
   resumeRequired: boolean
   jobState: string | null
-  /** True when the interrupted job is a REVOKE (requires phrase). */
-  isRevoke: boolean
+  /** True for a REVOKE job (requires phrase), null when the kind is not known. */
+  isRevoke: boolean | null
   clearResumeRequired: () => void
 }
 

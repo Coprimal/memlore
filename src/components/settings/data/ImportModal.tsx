@@ -1,20 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { Folder } from 'lucide-react'
 import { listen } from '@tauri-apps/api/event'
-import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog'
+import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import {
   formatAppleImportReport,
-  isReportPathInsideSource,
   useAppleJournalImport,
   type ClassifiedWarning,
   type FidelityBucket,
 } from '../../../hooks/useAppleJournalImport'
 import { refreshAfterImport } from '../../../hooks/useJournals'
-import { saveDialogPath } from '../../../lib/saveDialogPath'
 import {
-  APPLE_JOURNAL_IMPORT_REPORT_FILENAME,
   importData,
   type AppleJournalImportPreview,
   type ImportFormat,
@@ -180,8 +177,6 @@ export function ImportModal() {
   const [confirmText, setConfirmText] = useState('')
   const [summary, setSummary] = useState<ImportSummary | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [reportOpen, setReportOpen] = useState(false)
-  const [reportPath, setReportPath] = useState('')
   const [reviewOpen, setReviewOpen] = useState(false)
   const [resultOpen, setResultOpen] = useState(false)
   const [appleActionPending, setAppleActionPending] = useState<'preview' | 'import' | null>(null)
@@ -277,8 +272,6 @@ export function ImportModal() {
       )
         return
       setFormat(next)
-      setReportOpen(false)
-      setReportPath('')
       setReviewOpen(false)
       setResultOpen(false)
       if (next === 'apple_journal_folder') {
@@ -313,24 +306,8 @@ export function ImportModal() {
 
   const appleWarningRows = apple.classifiedWarnings
 
-  const reportInsideSource = useMemo(
-    () => reportPath.trim().length > 0 && isReportPathInsideSource(reportPath.trim(), apple.source),
-    [reportPath, apple.source],
-  )
-
-  const handleBrowseReport = useCallback(async () => {
-    const selected = await saveDialog({
-      defaultPath: await saveDialogPath(APPLE_JOURNAL_IMPORT_REPORT_FILENAME),
-      filters: [{ name: 'Text', extensions: ['txt'] }],
-    })
-    if (typeof selected !== 'string') return
-    setReportPath(selected)
-  }, [])
-
   const handleSaveReport = useCallback(async () => {
     if (!apple.fidelity) return
-    const dest = reportPath.trim()
-    if (!dest || reportInsideSource) return
     const text = formatAppleImportReport({
       totals: apple.fidelity,
       warnings: apple.classifiedWarnings,
@@ -359,9 +336,8 @@ export function ImportModal() {
           })}`,
       },
     })
-    const outcome = await apple.saveReport(dest, text)
-    if (outcome.kind === 'saved') setReportOpen(false)
-  }, [apple, reportPath, reportInsideSource, t])
+    await apple.saveReport(text)
+  }, [apple, t])
 
   useEffect(() => {
     if (!appleActionPending) return
@@ -414,8 +390,6 @@ export function ImportModal() {
 
   const finishAppleImport = useCallback(() => {
     setResultOpen(false)
-    setReportOpen(false)
-    setReportPath('')
     apple.reset()
   }, [apple])
 
@@ -660,15 +634,20 @@ export function ImportModal() {
                   {t('apple.save_report_saved')}
                 </p>
               )}
+              {apple.reportSaveStatus.kind === 'error' && (
+                <p className="text-danger-fg text-xs" role="alert">
+                  {apple.reportSaveStatus.message === 'report_inside_source'
+                    ? t('apple.save_report_inside_source')
+                    : apple.reportSaveStatus.message}
+                </p>
+              )}
             </div>
           </Modal.Body>
           <Modal.Footer>
             <Button
               variant="secondary"
-              onClick={() => {
-                setReportPath('')
-                setReportOpen(true)
-              }}
+              onClick={() => void handleSaveReport()}
+              disabled={apple.reportSaveStatus.kind === 'saving'}
             >
               {t('apple.save_report_confirm')}
             </Button>
@@ -714,62 +693,6 @@ export function ImportModal() {
               loading={appleImportLoading}
             >
               {appleImportLoading ? t('modal.importing') : t('modal.import_button')}
-            </Button>
-          </Modal.Footer>
-        </Modal>
-      )}
-
-      {isApple && reportOpen && (
-        <Modal onClose={() => setReportOpen(false)} maxWidth={480}>
-          <Modal.Header description={t('apple.save_report_body')}>
-            {t('apple.save_report_title')}
-          </Modal.Header>
-          <Modal.Body fitContent className="space-y-3">
-            <label htmlFor="apple-report-path" className="text-fg-secondary text-sm font-semibold">
-              {t('apple.save_report_path')}
-            </label>
-            <div className="flex items-center gap-2">
-              <TextInput
-                id="apple-report-path"
-                value={reportPath}
-                onChange={setReportPath}
-                placeholder={APPLE_JOURNAL_IMPORT_REPORT_FILENAME}
-                aria-label={t('apple.save_report_path')}
-              />
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => void handleBrowseReport()}
-                aria-label={t('modal.browse')}
-              >
-                {t('modal.browse')}
-              </Button>
-            </div>
-            {reportInsideSource && (
-              <p className="text-danger-fg text-xs" role="alert">
-                {t('apple.save_report_inside_source')}
-              </p>
-            )}
-            {apple.reportSaveStatus.kind === 'error' && (
-              <p className="text-danger-fg text-xs" role="alert">
-                {apple.reportSaveStatus.message === 'report_inside_source'
-                  ? t('apple.save_report_inside_source')
-                  : apple.reportSaveStatus.message}
-              </p>
-            )}
-          </Modal.Body>
-          <Modal.Footer>
-            <Button variant="secondary" size="sm" onClick={() => setReportOpen(false)}>
-              {t('apple.save_report_cancel')}
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              data-testid="apple-save-report-confirm"
-              onClick={() => void handleSaveReport()}
-              disabled={!reportPath.trim() || reportInsideSource}
-            >
-              {t('apple.save_report_confirm')}
             </Button>
           </Modal.Footer>
         </Modal>

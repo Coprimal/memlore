@@ -2,14 +2,15 @@
 //! file keeps what is the desktop's: the `export:progress` event, the app
 //! version and the store of the cloud credentials.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Runtime, State};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
+use crate::commands::save_dialog::ask_folder;
 use crate::commands::sync::DesktopCredentialStore;
 use crate::ops::export::{ExportFormat, MarkdownExportEntry, TransferProgress};
 use crate::{AppState, EncryptionKeyState};
@@ -39,8 +40,8 @@ impl<R: Runtime> TransferProgress for ExportEvents<'_, R> {
     }
 }
 
-/// Held by the running export. Two Markdown exports on one day share the `.tmp`
-/// file.
+/// Held by the running export. Two at the same time would pick the same free
+/// file name.
 static RUNNING: Mutex<()> = Mutex::new(());
 /// Set once the app quits; stops a running export like a lock does.
 static QUITTING: AtomicBool = AtomicBool::new(false);
@@ -83,7 +84,116 @@ fn last_export_path(last: &LastExportPath) -> Result<PathBuf, String> {
         .ok_or_else(|| "nothing was exported in this run".to_string())
 }
 
-/// Export journal data to a file at `dest`.
+/// The folder the user chose for exports in this run; `None` before the first
+/// choice. Only [`pick_export_folder`] sets it: the page never names a folder.
+#[derive(Default)]
+pub struct ExportFolder(pub(crate) Mutex<Option<PathBuf>>);
+
+/// The chosen folder, else Downloads, else none.
+fn current_folder<R: Runtime>(
+    app: &AppHandle<R>,
+    folder: &ExportFolder,
+) -> Result<Option<PathBuf>, String> {
+    let chosen = folder.0.lock().map_err(|e| e.to_string())?.clone();
+    Ok(chosen.or_else(|| app.path().download_dir().ok()))
+}
+
+/// The folder the next export goes to, for display.
+#[tauri::command]
+pub fn get_export_folder<R: Runtime>(
+    app: AppHandle<R>,
+    folder: State<'_, ExportFolder>,
+) -> Result<Option<String>, String> {
+    let folder = current_folder(&app, &folder)?;
+    Ok(folder.map(|folder| folder.to_string_lossy().into_owned()))
+}
+
+/// Ask the user for the folder of the next exports. Returns it for display;
+/// `None` is a cancel and keeps the folder. Refuses while the app is locked,
+/// before the dialog opens and again after it.
+#[tauri::command]
+pub async fn pick_export_folder(
+    window: tauri::Window,
+    app: AppHandle,
+    key_state: State<'_, EncryptionKeyState>,
+    folder: State<'_, ExportFolder>,
+) -> Result<Option<String>, String> {
+    key_state.with_key(|_key| Ok(()))?;
+    let chosen = ask_folder(window, current_folder(&app, &folder)?).await?;
+    if let Some(chosen) = &chosen {
+        keep_export_folder(&key_state, &folder, chosen)?;
+    }
+    Ok(chosen)
+}
+
+/// The part after the dialog. Checks the lock again: the app can lock while the
+/// dialog is open.
+fn keep_export_folder(
+    key_state: &EncryptionKeyState,
+    folder: &ExportFolder,
+    chosen: &str,
+) -> Result<(), String> {
+    key_state.with_key(|_key| Ok(()))?;
+    *folder.0.lock().map_err(|e| e.to_string())? = Some(PathBuf::from(chosen));
+    Ok(())
+}
+
+/// The file of an export on `date` (`YYYY-MM-DD`): the first free name, because
+/// no dialog asks about replacing a file here.
+fn export_file_path(
+    folder: Option<&Path>,
+    format: &ExportFormat,
+    date: &str,
+) -> Result<String, String> {
+    let folder = folder.ok_or("Choose a folder for the export first")?;
+    let ending = match format {
+        ExportFormat::MemloreJson => "memlore.zip",
+        ExportFormat::Markdown | ExportFormat::PlainText => "zip",
+    };
+    let mut number = 1;
+    loop {
+        let suffix = match number {
+            1 => String::new(),
+            _ => format!("-{number}"),
+        };
+        let name = format!("memlore-export-{date}{suffix}.{ending}");
+        let path = folder.join(&name);
+        // The Markdown export writes the `.tmp` file first and overwrites it.
+        if is_free(&path)? && is_free(&folder.join(name + ".tmp"))? {
+            return path
+                .into_os_string()
+                .into_string()
+                .map_err(|_| "The name of the export folder is not valid Unicode".to_string());
+        }
+        number += 1;
+    }
+}
+
+/// A broken link counts as taken. An error other than "not found" stops the
+/// export: nobody knows then whether a file is there.
+fn is_free(path: &Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(format!("Cannot read the export folder: {e}")),
+    }
+}
+
+/// Where the next export goes. Looks into the folder, which can be on a network
+/// share: refuses while the app is locked, before that.
+fn next_export_path<R: Runtime>(
+    app: &AppHandle<R>,
+    key_state: &EncryptionKeyState,
+    folder: &ExportFolder,
+    format: &ExportFormat,
+) -> Result<String, String> {
+    key_state.with_key(|_key| Ok(()))?;
+    let date = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    export_file_path(current_folder(app, folder)?.as_deref(), format, &date)
+}
+
+/// Export journal data to a new file in the export folder
+/// ([`get_export_folder`]).
 ///
 /// - `format`: `"memlore_json"` (default), `"plain_text"`.
 /// - `scope`: `{"kind":"all"}`, `{"kind":"journal","journal_id":"…"}`,
@@ -96,20 +206,36 @@ pub fn export_data<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, AppState>,
     key_state: State<'_, EncryptionKeyState>,
+    folder: State<'_, ExportFolder>,
     last_export: State<'_, LastExportPath>,
-    dest: String,
     format: Option<ExportFormat>,
     scope: Option<ExportScope>,
 ) -> Result<ExportSummary, String> {
     let _running = begin_export()?;
+    let format = format.unwrap_or_default();
+    let dest = next_export_path(&app, &key_state, &folder, &format)?;
+    let scope = scope.unwrap_or_default();
+    export_data_to(&app, &state, &key_state, &last_export, dest, format, scope)
+}
+
+/// [`export_data`] to the file `dest`. The caller holds [`begin_export`].
+pub(crate) fn export_data_to<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &AppState,
+    key_state: &EncryptionKeyState,
+    last_export: &LastExportPath,
+    dest: String,
+    format: ExportFormat,
+    scope: ExportScope,
+) -> Result<ExportSummary, String> {
     let dest_path = PathBuf::from(&dest);
     let summary = crate::ops::export::export_data_after_catchup_guard(
-        Some(&ExportEvents(&app)),
-        &state,
-        &key_state,
+        Some(&ExportEvents(app)),
+        state,
+        key_state,
         dest,
-        format.unwrap_or_default(),
-        scope.unwrap_or_default(),
+        format,
+        scope,
         env!("CARGO_PKG_VERSION"),
         &DesktopCredentialStore,
         Some(&QUITTING),
@@ -147,28 +273,39 @@ pub fn list_markdown_export_entries(
     )
 }
 
-/// Package frontend-rendered Markdown into a zip at `dest`; see
+/// Package frontend-rendered Markdown into a new zip in the export folder; see
 /// [`crate::ops::export::write_markdown_zip`]. Behind the same unlock gate as
 /// `export_data`.
 #[tauri::command(async)]
 pub fn write_markdown_zip<R: Runtime>(
     app: AppHandle<R>,
     key_state: State<'_, EncryptionKeyState>,
+    folder: State<'_, ExportFolder>,
     last_export: State<'_, LastExportPath>,
-    dest: String,
     entries: Vec<(String, String)>,
 ) -> Result<u64, String> {
     let _running = begin_export()?;
+    let dest = next_export_path(&app, &key_state, &folder, &ExportFormat::Markdown)?;
+    write_markdown_zip_to(&app, &key_state, &last_export, dest, entries)
+}
+
+/// [`write_markdown_zip`] to the file `dest`. The caller holds [`begin_export`].
+pub(crate) fn write_markdown_zip_to<R: Runtime>(
+    app: &AppHandle<R>,
+    key_state: &EncryptionKeyState,
+    last_export: &LastExportPath,
+    dest: String,
+    entries: Vec<(String, String)>,
+) -> Result<u64, String> {
     let dest_path = PathBuf::from(&dest);
-    let count = write_markdown_zip_unlocked(&key_state, &ExportEvents(&app), dest, entries)?;
+    let count = write_markdown_zip_unlocked(key_state, &ExportEvents(app), dest, entries)?;
     if let Ok(mut last) = last_export.0.lock() {
         *last = Some(dest_path);
     }
     Ok(count)
 }
 
-/// Refuses while the app is locked or quits, before anything touches the path
-/// the page named.
+/// Refuses while the app is locked or quits, before anything is written.
 fn write_markdown_zip_unlocked(
     key_state: &EncryptionKeyState,
     progress: &dyn TransferProgress,
@@ -197,8 +334,53 @@ mod tests {
         assert!(last_export_path(&LastExportPath::default()).is_err());
     }
 
-    // The page names the path, and on Windows a path on a network share makes
-    // the system sign in to it: a locked app must not touch it.
+    #[test]
+    fn the_export_folder_stays_when_the_app_locked_behind_the_dialog() {
+        let folder = ExportFolder::default();
+        let kept = || folder.0.lock().unwrap().clone();
+
+        let err = keep_export_folder(&EncryptionKeyState::new(), &folder, "/new").unwrap_err();
+        assert!(err.to_lowercase().contains("locked"), "got: {err}");
+        assert_eq!(kept(), None);
+
+        let unlocked = EncryptionKeyState::new();
+        unlocked
+            .set_key(zeroize::Zeroizing::new([7u8; 32]))
+            .unwrap();
+        keep_export_folder(&unlocked, &folder, "/new").unwrap();
+        assert_eq!(kept(), Some(PathBuf::from("/new")));
+    }
+
+    // No dialog asks here, so an export never replaces a file, nor the `.tmp`
+    // file the Markdown export writes first.
+    #[test]
+    fn an_export_takes_the_first_free_name() {
+        use ExportFormat::{Markdown, MemloreJson, PlainText};
+
+        let dir = tempfile::tempdir().unwrap();
+        let next = |format| {
+            let path = export_file_path(Some(dir.path()), &format, "2027-01-02").unwrap();
+            let path = PathBuf::from(path);
+            assert_eq!(path.parent(), Some(dir.path()));
+            path.file_name().unwrap().to_str().unwrap().to_owned()
+        };
+        let take = |name: &str| std::fs::write(dir.path().join(name), b"x").unwrap();
+
+        assert_eq!(next(MemloreJson), "memlore-export-2027-01-02.memlore.zip");
+        assert_eq!(next(PlainText), "memlore-export-2027-01-02.zip");
+
+        take("memlore-export-2027-01-02.zip");
+        assert_eq!(next(Markdown), "memlore-export-2027-01-02-2.zip");
+        take("memlore-export-2027-01-02-2.zip.tmp");
+        assert_eq!(next(Markdown), "memlore-export-2027-01-02-3.zip");
+        // The other ending has its own names.
+        assert_eq!(next(MemloreJson), "memlore-export-2027-01-02.memlore.zip");
+
+        assert!(export_file_path(None, &MemloreJson, "2027-01-02").is_err());
+    }
+
+    // An export folder can be on a network share, which Windows signs in to: a
+    // locked app must not touch it.
     #[test]
     fn markdown_zip_writes_nothing_while_the_app_is_locked() {
         let dir = tempfile::tempdir().unwrap();

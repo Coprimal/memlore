@@ -65,6 +65,7 @@ pub fn mock_app_with_state(
         .manage(Mutex::new(startup))
         .manage(GDriveSessionState::new())
         .manage(crate::commands::export::LastExportPath::default())
+        .manage(crate::commands::export::ExportFolder::default())
         .manage(crate::commands::updater::PendingUpdate::default())
         .manage(ProviderRegistry::default())
         .manage(EntryIndexer::with_stub())

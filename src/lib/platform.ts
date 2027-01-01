@@ -61,6 +61,12 @@ export function isWindows(): boolean {
   return detectPlatform() === 'windows'
 }
 
+/** `autoCorrect` of a multi-line prose field. Off on macOS, where the app cannot quit
+ *  while the system's autocorrect bubble is open. The spelling check is not affected. */
+export function proseAutoCorrect(): 'off' | undefined {
+  return isMacOS() ? 'off' : undefined
+}
+
 export interface OsTraits {
   os: DesktopOs | 'other'
   windowChrome: 'overlay-traffic-lights' | 'custom-controls' | 'none'
@@ -225,6 +231,8 @@ export interface UnlockLabelKeys {
   settingsHint: string
   settingsTitle: string
   settingsUnavailable: string
+  /** Before a journal is set aside: this unlock will not open it any more. */
+  setAside: string
   /** Shown wherever this unlock is offered. */
   warning: string | null
 }
@@ -248,6 +256,7 @@ export function unlockLabelKeys(kind: OsTraits['unlockKind']): UnlockLabelKeys {
         settingsHint: 'security.biometric.hint',
         settingsTitle: 'security.biometric.title',
         settingsUnavailable: 'security.biometric.unavailable',
+        setAside: 'boot_file_corrupt.start_again_unlock',
         warning: null,
       }
     case 'system_keyring':
@@ -263,6 +272,7 @@ export function unlockLabelKeys(kind: OsTraits['unlockKind']): UnlockLabelKeys {
         settingsHint: 'security.biometric.hint_keyring',
         settingsTitle: 'security.biometric.title_keyring',
         settingsUnavailable: 'security.biometric.unavailable_keyring',
+        setAside: 'boot_file_corrupt.start_again_unlock_keyring',
         warning: 'auth:unlock_method.keyring_warning',
       }
     case 'windows_hello':
@@ -278,6 +288,7 @@ export function unlockLabelKeys(kind: OsTraits['unlockKind']): UnlockLabelKeys {
         settingsHint: 'security.biometric.hint_hello',
         settingsTitle: 'security.biometric.title',
         settingsUnavailable: 'security.biometric.unavailable',
+        setAside: 'boot_file_corrupt.start_again_unlock_hello',
         warning: 'settings:security.biometric.warning_hello',
       }
     case null:
@@ -293,6 +304,7 @@ export function unlockLabelKeys(kind: OsTraits['unlockKind']): UnlockLabelKeys {
         settingsHint: 'security.biometric.hint_system',
         settingsTitle: 'security.biometric.title',
         settingsUnavailable: 'security.biometric.unavailable',
+        setAside: 'boot_file_corrupt.start_again_unlock_system',
         warning: null,
       }
   }

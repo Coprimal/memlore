@@ -52,6 +52,9 @@ const REVOKE_NOTHING_CHANGED: readonly (readonly [string, string])[] = [
   ['Cloud vault _meta.json is missing', GENERIC_KEY],
 ]
 
+/** The unfinished job is a revoke, which needs the words to finish. */
+export const RESUME_WORDS_REQUIRED_KEY = 'settings:security.rotation_resume.error_words_required'
+
 /**
  * The resume dialog's message for a failed `resume_rotation`, or `null` for an
  * error it has no own text for.
@@ -64,7 +67,36 @@ export function resumeErrorKey(error: string): string | null {
   if (error === 'Recovery phrase does not match this vault') {
     return 'settings:security.rotation_resume.error_other_words'
   }
+  // 24 known words with a wrong checksum (`memlore-core/src/recovery.rs`).
+  if (error.startsWith('Invalid recovery phrase: ')) return 'auth:onboard.passphrase_wrong'
+  // `REVOKE_PHRASE_REQUIRED_ERROR` in the engine's `sync/rotation/publish.rs`.
+  if (error === '24-word recovery phrase required to publish revocation keyring') {
+    return RESUME_WORDS_REQUIRED_KEY
+  }
   return null
+}
+
+// The `RE_PAIR_*` constants of the engine's `vault/onboard.rs`. Without the one
+// for a locked journal: the lock screen covers the page then.
+const RE_PAIR_ERRORS: readonly (readonly [string, string])[] = [
+  ['This journal has to be unlocked with its password once more', 'error_unlock_again'],
+  ['The key file of this journal is missing', 'error_no_boot_file'],
+  ['The re-pair did not finish, and the old password could not be put back', 'error_new_password'],
+]
+
+/**
+ * The re-pair page's message for a failed `complete_force_re_pair`. Never
+ * the backend's own text.
+ */
+export function rePairErrorKey(error: string): string {
+  if (
+    error.startsWith('Invalid recovery phrase: ') ||
+    error === 'Wrong recovery phrase. Check each word and try again.'
+  ) {
+    return 'auth:onboard.passphrase_wrong'
+  }
+  const known = RE_PAIR_ERRORS.find(([start]) => error.startsWith(start))
+  return `auth:force_re_pair.${known ? known[1] : 'error_general'}`
 }
 
 /** The wizard's message for a failed `revoke_device`. */

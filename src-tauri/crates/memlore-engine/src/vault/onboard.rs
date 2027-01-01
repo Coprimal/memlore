@@ -21,6 +21,27 @@ use super::{encode_hex, validate_password_length, VaultPlatformHooks};
 pub const WRONG_RECOVERY_PHRASE_ERROR: &str =
     "Wrong recovery phrase. Check each word and try again.";
 
+/// A re-pair while the journal is locked. Nothing was changed.
+pub const RE_PAIR_LOCKED_ERROR: &str =
+    "This journal is locked. Unlock it, then re-pair this device.";
+
+/// A re-pair of a journal whose database is still on its master key (see
+/// [`db_key_of_open_file`]). Nothing was changed.
+pub const RE_PAIR_UNLOCK_AGAIN_ERROR: &str =
+    "This journal has to be unlocked with its password once more before it can be re-paired. \
+     Quit Memlore, unlock with your password, then re-pair this device.";
+
+/// A join of a journal that has keys but no boot file. Nothing was changed.
+pub const RE_PAIR_NO_BOOT_FILE_ERROR: &str =
+    "The key file of this journal is missing, so this device cannot be re-paired. \
+     Nothing was changed.";
+
+/// A re-pair that failed while it saved the new keys, and could not put the old
+/// boot file back. No entry is lost; only the NEW password opens the journal.
+pub const RE_PAIR_NEW_PASSWORD_ERROR: &str =
+    "The re-pair did not finish, and the old password could not be put back. Your new password \
+     now opens this journal. Re-pair this device again.";
+
 /// Validate the mnemonic against the cloud vault.
 ///
 /// 1. Validate mnemonic syntax (24 words, valid BIP39 checksum).
@@ -330,6 +351,20 @@ pub async fn onboard_complete_inner<P: crate::sync::keyring_v2::KeyringV2Io>(
         Err(e) => return Err((conn, format!("onboard_complete: {e}"))),
     };
     let is_re_pair = old_vault_boot.is_some();
+    // No boot file means a fresh install, whose database is on the bootstrap key
+    // and has no entry (entries need a loaded key). A journal with keys must not
+    // take that path: it re-keys, and gives the key up when a step fails.
+    if boot_path.is_some() && !is_re_pair {
+        let has_keys = key_state.is_initialized().and_then(|loaded| {
+            let mode = db::get_encryption_mode(&conn).map_err(|e| e.to_string())?;
+            Ok(loaded || mode == db::EncryptionMode::Password)
+        });
+        match has_keys {
+            Ok(false) => {}
+            Ok(true) => return Err((conn, RE_PAIR_NO_BOOT_FILE_ERROR.to_string())),
+            Err(e) => return Err((conn, e)),
+        }
+    }
     let joiner_db_key = if is_re_pair {
         match db_key_of_open_file(&conn, key_state) {
             Ok(key) => key,
@@ -576,9 +611,9 @@ pub async fn onboard_complete_inner<P: crate::sync::keyring_v2::KeyringV2Io>(
             if let Err(restore) = crate::utils::boot_file::save(&old_boot, bp) {
                 // Nothing is lost: both boot files hold the database's key.
                 log::error!(
-                    "onboard_complete: old boot file not restored ({restore}); \
-                     the new password opens this vault"
+                    "onboard_complete: COMMIT failed ({e}), old boot file not restored ({restore})"
                 );
+                return Err((conn, RE_PAIR_NEW_PASSWORD_ERROR.to_string()));
             }
             return Err((conn, format!("Failed to save the new keys: {e}")));
         }
@@ -795,16 +830,22 @@ pub async fn onboard_complete_inner<P: crate::sync::keyring_v2::KeyringV2Io>(
 
 /// The db_key that opens the database file of `conn`, proven by opening the
 /// file with it a second time: the caller is about to make the boot file its
-/// only holder. Normally the key state's db_key. After a phrase recovery in
-/// the middle of the one-time T3 migration the file is still on the master's
-/// key (`vault/recover.rs`), which then is the key to keep.
+/// only holder.
+///
+/// Refuses a file on a key derived from the MASTER. That is the one-time T3
+/// migration not done yet: after a phrase recovery in the same session the file
+/// is still on the master's key (`vault/recover.rs`), and the key state holds
+/// the master itself or a db_key the file does not have yet. Keeping the master
+/// as the db_key would store it under another vault's master. The next unlock
+/// with the password finishes the migration.
 fn db_key_of_open_file(
     conn: &rusqlite::Connection,
     key_state: &crate::EncryptionKeyState,
 ) -> Result<Zeroizing<[u8; 32]>, String> {
-    let path = conn.path().filter(|p| !p.is_empty()).ok_or_else(|| {
-        "onboard_complete: this device's journal is locked; unlock it first".to_string()
-    })?;
+    let path = conn
+        .path()
+        .filter(|p| !p.is_empty())
+        .ok_or(RE_PAIR_LOCKED_ERROR)?;
     let opens = |key: &[u8; 32]| -> rusqlite::Result<()> {
         let probe = rusqlite::Connection::open_with_flags(
             path,
@@ -814,13 +855,20 @@ fn db_key_of_open_file(
         probe.pragma_update(None, "key", format!("x'{}'", *hex))?;
         probe.query_row("SELECT count(*) FROM settings", [], |_| Ok(()))
     };
-    let db_key = key_state.with_db_key(|k| Ok(Zeroizing::new(*k)))?;
+    let db_key = key_state
+        .with_db_key(|k| Ok(Zeroizing::new(*k)))
+        .map_err(|_| RE_PAIR_LOCKED_ERROR)?;
+    let master = key_state
+        .with_master(|k| Ok(Zeroizing::new(*k)))
+        .map_err(|_| RE_PAIR_LOCKED_ERROR)?;
+    if *db_key == *master {
+        return Err(RE_PAIR_UNLOCK_AGAIN_ERROR.to_string());
+    }
     let Err(error) = opens(&db_key) else {
         return Ok(db_key);
     };
-    let master = key_state.with_master(|k| Ok(Zeroizing::new(*k)))?;
     if opens(&master).is_ok() {
-        return Ok(master);
+        return Err(RE_PAIR_UNLOCK_AGAIN_ERROR.to_string());
     }
     Err(format!(
         "onboard_complete: could not confirm this device's database key ({error}); \
@@ -1270,6 +1318,54 @@ mod tests {
         assert_eq!(slots_after.len(), 1, "M2's own slot is created by the join");
     }
 
+    /// Serves the original `_meta.json` on the first `good_meta_reads` reads (the validation
+    /// snapshot) and a rotated one on every later read (the pre-publish
+    /// guard) — simulating a peer rotation inside the window.
+    struct RotatingMetaProvider {
+        inner: crate::sync::keyring_v2::io::test_support::InMemoryKeyringProvider,
+        meta_reads: std::sync::atomic::AtomicUsize,
+        good_meta_reads: usize,
+        rotated_meta: Vec<u8>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::sync::keyring_v2::KeyringV2Io for RotatingMetaProvider {
+        async fn read_file(&self, path: &str) -> Result<Vec<u8>, crate::sync::provider::SyncError> {
+            if path == crate::sync::keyring_v2::io::META_PATH
+                && self
+                    .meta_reads
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                    >= self.good_meta_reads
+            {
+                return Ok(self.rotated_meta.clone());
+            }
+            self.inner.read_file(path).await
+        }
+        async fn write_file(
+            &self,
+            path: &str,
+            data: &[u8],
+        ) -> Result<(), crate::sync::provider::SyncError> {
+            self.inner.write_file(path, data).await
+        }
+        async fn delete_file(&self, path: &str) -> Result<(), crate::sync::provider::SyncError> {
+            self.inner.delete_file(path).await
+        }
+        async fn list_files(
+            &self,
+            prefix: &str,
+        ) -> Result<Vec<String>, crate::sync::provider::SyncError> {
+            self.inner.list_files(prefix).await
+        }
+        async fn read_versioned_file(
+            &self,
+            path: &str,
+        ) -> Result<crate::sync::keyring_v2::VersionedFile, crate::sync::provider::SyncError>
+        {
+            self.inner.read_versioned_file(path).await
+        }
+    }
+
     /// A2 TOCTOU guard: a peer rotation landing between the initial `_meta.json`
     /// snapshot and the final publish must abort the onboard instead of writing
     /// the (now stale) device slot + meta back — that write would clobber the
@@ -1277,59 +1373,8 @@ mod tests {
     #[tokio::test]
     async fn onboard_complete_inner_aborts_when_vault_rotated_mid_flow() {
         use crate::sync::keyring_v2::io::test_support::InMemoryKeyringProvider;
-        use crate::sync::keyring_v2::io::META_PATH;
         use crate::sync::keyring_v2::types::{KeyringMetaV2, KEYRING_V2_VERSION};
         use crate::sync::keyring_v2::KeyringV2Io;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        /// Serves the original `_meta.json` on the FIRST read (the validation
-        /// snapshot) and a rotated one on every later read (the pre-publish
-        /// guard) — simulating a peer rotation inside the window.
-        struct RotatingMetaProvider {
-            inner: InMemoryKeyringProvider,
-            meta_reads: AtomicUsize,
-            rotated_meta: Vec<u8>,
-        }
-
-        #[async_trait::async_trait]
-        impl crate::sync::keyring_v2::KeyringV2Io for RotatingMetaProvider {
-            async fn read_file(
-                &self,
-                path: &str,
-            ) -> Result<Vec<u8>, crate::sync::provider::SyncError> {
-                if path == META_PATH && self.meta_reads.fetch_add(1, Ordering::SeqCst) >= 1 {
-                    return Ok(self.rotated_meta.clone());
-                }
-                self.inner.read_file(path).await
-            }
-            async fn write_file(
-                &self,
-                path: &str,
-                data: &[u8],
-            ) -> Result<(), crate::sync::provider::SyncError> {
-                self.inner.write_file(path, data).await
-            }
-            async fn delete_file(
-                &self,
-                path: &str,
-            ) -> Result<(), crate::sync::provider::SyncError> {
-                self.inner.delete_file(path).await
-            }
-            async fn list_files(
-                &self,
-                prefix: &str,
-            ) -> Result<Vec<String>, crate::sync::provider::SyncError> {
-                self.inner.list_files(prefix).await
-            }
-            async fn read_versioned_file(
-                &self,
-                path: &str,
-            ) -> Result<crate::sync::keyring_v2::VersionedFile, crate::sync::provider::SyncError>
-            {
-                self.inner.read_versioned_file(path).await
-            }
-        }
-
         let (_seed_conn, mnemonic, pub_ctx) = seed_v2_vault("seedpass123", "M1");
         let inner = InMemoryKeyringProvider::new();
         seed_provider_from_ctx(&inner, &pub_ctx).await;
@@ -1346,7 +1391,8 @@ mod tests {
         };
         let provider = RotatingMetaProvider {
             inner,
-            meta_reads: AtomicUsize::new(0),
+            meta_reads: Default::default(),
+            good_meta_reads: 1,
             rotated_meta: serde_json::to_vec(&rotated).unwrap(),
         };
 
@@ -2073,11 +2119,13 @@ mod tests {
     const NEW_PASSWORD: &str = "newpass12345";
 
     /// A device with a vault of its own on disk, cold-started and unlocked
-    /// (so the file is in WAL mode), with one entry, told to re-pair.
+    /// (so the file is in WAL mode), with one entry and the system unlock on,
+    /// told to re-pair.
     struct OldVault {
         dir: tempfile::TempDir,
         state: crate::AppState,
         key_state: EncryptionKeyState,
+        hooks: FakeKeystoreHooks,
         entry_id: String,
     }
 
@@ -2127,9 +2175,17 @@ mod tests {
                 dir,
                 state: crate::AppState::new(Connection::open_in_memory().unwrap()),
                 key_state: EncryptionKeyState::new(),
+                hooks: FakeKeystoreHooks::default(),
                 entry_id,
             };
             vault.quit_start_and_unlock(OLD_PASSWORD).unwrap();
+            crate::vault::biometric::enable_biometric_unlock(
+                &vault.db_path(),
+                &vault.state,
+                &vault.key_state,
+                &vault.hooks,
+            )
+            .unwrap();
             vault
         }
 
@@ -2143,22 +2199,36 @@ mod tests {
 
         /// What a quit, the next start and an unlock with `password` do.
         fn quit_start_and_unlock(&self, password: &str) -> Result<(), String> {
-            use crate::vault::startup::{startup_init, StartupMode};
-            let hooks = FakeKeystoreHooks::default();
-            self.key_state.clear_key().unwrap();
-            self.state
-                .set_connection(Connection::open_in_memory().unwrap())
-                .unwrap();
-            let (placeholder, mode) = startup_init(&self.db_path(), &self.key_state, &hooks)?;
-            assert_eq!(mode, StartupMode::PasswordLocked, "the vault was given up");
-            self.state.set_connection(placeholder).unwrap();
+            self.quit_and_start()?;
             crate::vault::unlock::unlock_with_password(
                 &self.db_path(),
                 &self.state,
                 &self.key_state,
                 &Zeroizing::new(password.to_string()),
-                &hooks,
+                &self.hooks,
             )
+        }
+
+        fn quit_and_start(&self) -> Result<(), String> {
+            use crate::vault::startup::{startup_init, StartupMode};
+            self.key_state.clear_key().unwrap();
+            self.state
+                .set_connection(Connection::open_in_memory().unwrap())
+                .unwrap();
+            let (placeholder, mode) = startup_init(&self.db_path(), &self.key_state, &self.hooks)?;
+            assert_eq!(mode, StartupMode::PasswordLocked, "the vault was given up");
+            self.state.set_connection(placeholder)
+        }
+
+        fn quit_start_and_unlock_with_the_system(&self) -> bool {
+            self.quit_and_start().unwrap();
+            crate::vault::biometric::unlock_with_os_kek(
+                &self.db_path(),
+                &self.state,
+                &self.key_state,
+                &self.hooks,
+            )
+            .is_ok()
         }
 
         fn assert_opens_with(&self, password: &str) {
@@ -2186,7 +2256,7 @@ mod tests {
 
         async fn re_pair(
             &self,
-            provider: &crate::sync::keyring_v2::io::test_support::InMemoryKeyringProvider,
+            provider: &impl crate::sync::keyring_v2::KeyringV2Io,
             mnemonic: &str,
         ) -> Result<(), String> {
             crate::sync::force_re_pair::complete_force_re_pair_inner(
@@ -2196,7 +2266,7 @@ mod tests {
                 mnemonic,
                 NEW_PASSWORD,
                 Some(&self.boot_path()),
-                &FakeKeystoreHooks::default(),
+                &self.hooks,
             )
             .await
         }
@@ -2257,6 +2327,7 @@ mod tests {
             assert!(vault.snapshot() == before, "{case}: {err}");
             vault.assert_entry_readable();
             drop(reader);
+            assert!(vault.quit_start_and_unlock_with_the_system(), "{case}");
             vault.assert_opens_with(OLD_PASSWORD);
 
             if blocker.exists() {
@@ -2264,6 +2335,9 @@ mod tests {
             }
             vault.re_pair(&provider, &mnemonic).await.expect(case);
             vault.assert_entry_readable();
+            // The system unlock is off, and its old key is gone.
+            assert_eq!(vault.hooks.stored_key(), None, "{case}");
+            assert!(!vault.quit_start_and_unlock_with_the_system(), "{case}");
             vault.assert_opens_with(NEW_PASSWORD);
         }
     }
@@ -2276,14 +2350,10 @@ mod tests {
         let vault = OldVault::new();
         let reader = vault.reader();
 
-        let result = vault.re_pair(&provider, &mnemonic).await;
+        vault.re_pair(&provider, &mnemonic).await.unwrap();
 
         drop(reader);
-        vault.assert_opens_with(if result.is_ok() {
-            NEW_PASSWORD
-        } else {
-            OLD_PASSWORD
-        });
+        vault.assert_opens_with(NEW_PASSWORD);
     }
 
     /// The app dies between the re-pair's two writes: the new boot file is
@@ -2321,27 +2391,163 @@ mod tests {
 
     /// After a phrase recovery in the middle of the one-time key migration the
     /// file is still on the master's key, while the key state holds the key it
-    /// is about to get. The boot file must get the key that opens the file.
+    /// is about to get (or, for an older boot file, the master itself). The
+    /// master must not become the database key of another vault.
     #[tokio::test]
-    async fn a_re_pair_writes_the_key_that_really_opens_the_file() {
+    async fn a_re_pair_waits_until_the_file_is_off_the_master_key() {
+        let (provider, mnemonic) = other_cloud_vault().await;
+
+        for master_in_key_state in [false, true] {
+            let vault = OldVault::new();
+            let master = vault
+                .key_state
+                .with_master(|k| Ok(Zeroizing::new(*k)))
+                .unwrap();
+            {
+                let conn = vault.state.lock().unwrap();
+                conn.pragma_update(None, "journal_mode", "DELETE").unwrap();
+                let key = hex::encode(&*derive_sqlcipher_key(&*master));
+                conn.pragma_update(None, "rekey", format!("x'{key}'"))
+                    .unwrap();
+            }
+            let mut boot = crate::utils::boot_file::load(&vault.boot_path()).unwrap();
+            boot.migration_in_progress = Some(true);
+            crate::utils::boot_file::save(&boot, &vault.boot_path()).unwrap();
+            if master_in_key_state {
+                vault.key_state.set_key(master).unwrap();
+            }
+            let before = vault.snapshot();
+
+            let result = vault.re_pair(&provider, &mnemonic).await;
+
+            assert_eq!(result, Err(RE_PAIR_UNLOCK_AGAIN_ERROR.to_string()));
+            assert!(vault.snapshot() == before);
+            // What the message asks for finishes the migration.
+            vault.assert_opens_with(OLD_PASSWORD);
+            vault.re_pair(&provider, &mnemonic).await.unwrap();
+            vault.assert_opens_with(NEW_PASSWORD);
+        }
+    }
+
+    /// A lock clears the keys but leaves the desktop's connection open.
+    #[tokio::test]
+    async fn a_re_pair_of_a_locked_journal_changes_nothing() {
         let (provider, mnemonic) = other_cloud_vault().await;
         let vault = OldVault::new();
-        let master_key = vault
-            .key_state
-            .with_master(|k| Ok(hex::encode(&*derive_sqlcipher_key(k))))
-            .unwrap();
-        {
+        vault.key_state.clear_key().unwrap();
+        let rows = settings_and_devices(&vault.state.lock().unwrap());
+        let boot = std::fs::read(vault.boot_path()).unwrap();
+
+        let result = vault.re_pair(&provider, &mnemonic).await;
+
+        assert_eq!(result, Err(RE_PAIR_LOCKED_ERROR.to_string()));
+        assert!(settings_and_devices(&vault.state.lock().unwrap()) == rows);
+        assert!(std::fs::read(vault.boot_path()).unwrap() == boot);
+        vault.assert_opens_with(OLD_PASSWORD);
+    }
+
+    /// Without its boot file an unlocked journal looks like a fresh install.
+    /// The path for one would re-key it and give the key up on a failure.
+    #[tokio::test]
+    async fn a_re_pair_without_a_boot_file_changes_nothing() {
+        let (provider, mnemonic) = other_cloud_vault().await;
+        for locked in [false, true] {
+            let vault = OldVault::new();
+            let boot = std::fs::read(vault.boot_path()).unwrap();
+            std::fs::remove_file(vault.boot_path()).unwrap();
+            if locked {
+                vault.key_state.clear_key().unwrap();
+            }
+            let rows = settings_and_devices(&vault.state.lock().unwrap());
+
+            let result = vault.re_pair(&provider, &mnemonic).await;
+
+            assert_eq!(result, Err(RE_PAIR_NO_BOOT_FILE_ERROR.to_string()));
+            assert!(settings_and_devices(&vault.state.lock().unwrap()) == rows);
+            assert!(!vault.boot_path().exists());
+            std::fs::write(vault.boot_path(), boot).unwrap();
+            vault.assert_opens_with(OLD_PASSWORD);
+        }
+    }
+
+    /// The COMMIT is refused and the old boot file cannot be put back either:
+    /// the new password is the valid one, and the error says so.
+    #[tokio::test]
+    async fn a_re_pair_that_cannot_be_undone_names_the_new_password() {
+        thread_local! {
+            static BLOCKER: std::cell::RefCell<std::path::PathBuf> = Default::default();
+        }
+        // Runs when the COMMIT finds the reader, after the new boot file.
+        fn block_the_next_boot_file(_: i32) -> bool {
+            BLOCKER.with(|path| std::fs::create_dir(&*path.borrow()).unwrap());
+            false
+        }
+        let (provider, mnemonic) = other_cloud_vault().await;
+        let vault = OldVault::new();
+        let blocker = vault.boot_path().with_extension("boot.tmp");
+        BLOCKER.with(|path| path.replace(blocker.clone()));
+        let reader = {
             let conn = vault.state.lock().unwrap();
             conn.pragma_update(None, "journal_mode", "DELETE").unwrap();
-            conn.pragma_update(None, "rekey", format!("x'{master_key}'"))
-                .unwrap();
-        }
-        let mut boot = crate::utils::boot_file::load(&vault.boot_path()).unwrap();
-        boot.migration_in_progress = Some(true);
-        crate::utils::boot_file::save(&boot, &vault.boot_path()).unwrap();
+            conn.busy_handler(Some(block_the_next_boot_file)).unwrap();
+            vault.reader()
+        };
+
+        let result = vault.re_pair(&provider, &mnemonic).await;
+
+        assert_eq!(result, Err(RE_PAIR_NEW_PASSWORD_ERROR.to_string()));
+        drop(reader);
+        std::fs::remove_dir(&blocker).unwrap();
+        vault.assert_opens_with(NEW_PASSWORD);
+        vault.re_pair(&provider, &mnemonic).await.unwrap();
+        vault.assert_opens_with(NEW_PASSWORD);
+    }
+
+    /// Removing the old OS key can wait for a prompt, and can fail. By then the
+    /// re-pair is finished and the journal usable.
+    #[tokio::test]
+    async fn a_re_pair_removes_the_old_os_key_last() {
+        let (provider, mnemonic) = other_cloud_vault().await;
+        let vault = OldVault::new();
+        let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        *vault.hooks.on_remove.lock().unwrap() = Some(Box::new({
+            let (db, finished) = (vault.state.db_handle(), finished.clone());
+            move || {
+                let conn = db.try_lock().map_err(|_| "the database is held")?;
+                finished.store(
+                    conn.path().is_some_and(|p| !p.is_empty())
+                        && !crate::sync::force_re_pair::force_re_pair_required(&conn),
+                    std::sync::atomic::Ordering::SeqCst,
+                );
+                Err("the keystore said no".to_string())
+            }
+        }));
 
         vault.re_pair(&provider, &mnemonic).await.unwrap();
 
+        assert!(finished.load(std::sync::atomic::Ordering::SeqCst));
+        vault.assert_opens_with(NEW_PASSWORD);
+    }
+
+    /// The cloud fails after this device already has the new keys.
+    #[tokio::test]
+    async fn a_re_pair_that_fails_in_the_cloud_at_the_end_can_be_repeated() {
+        let (inner, mnemonic) = other_cloud_vault().await;
+        let provider = RotatingMetaProvider {
+            inner: inner.clone(),
+            meta_reads: Default::default(),
+            good_meta_reads: 2, // the phrase check and the start of the join
+            rotated_meta: b"not json".to_vec(),
+        };
+        let vault = OldVault::new();
+
+        vault.re_pair(&provider, &mnemonic).await.unwrap_err();
+
+        vault.assert_opens_with(NEW_PASSWORD);
+        assert!(crate::sync::force_re_pair::force_re_pair_required(
+            &vault.state.lock().unwrap()
+        ));
+        vault.re_pair(&inner, &mnemonic).await.unwrap();
         vault.assert_opens_with(NEW_PASSWORD);
     }
 }

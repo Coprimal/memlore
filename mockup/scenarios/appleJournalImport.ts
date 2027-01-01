@@ -77,7 +77,7 @@ export const appleJournalImportInvoke: NonNullable<Scenario['invoke']> = {
     }
     return { imported: 0, skippedDuplicates: 0, errors: [] }
   },
-  write_apple_journal_import_report: null,
+  write_apple_journal_import_report: true,
 }
 
 export function createAppleJournalImportScenario(

@@ -4,6 +4,9 @@ import { useTranslation } from 'react-i18next'
 import { BIP39_EN } from '../../lib/bip39-wordlist-en'
 import { cn } from '../../lib/cn'
 import { MIN_PASSWORD_LEN } from '../../lib/passwordStrength'
+import { errMsg } from '../../lib/errMsg'
+import { lockApp } from '../../lib/lock'
+import { rePairErrorKey } from '../../lib/rotationErrorKey'
 import { completeForceRePair } from '../../lib/tauri'
 import { useStaleForceRePairRecheck } from '../../hooks/useStaleForceRePairRecheck'
 import { useSettingsStore } from '../../stores/settingsStore'
@@ -32,7 +35,7 @@ interface Props {
  */
 export function ForceRePairScreen({ onCompleted }: Props) {
   const { t } = useTranslation('auth')
-  const { setLocked, setEncryptionMode } = useSettingsStore()
+  const { setEncryptionMode } = useSettingsStore()
 
   const [phrase, setPhrase] = useState('')
   const [newPassword, setNewPassword] = useState('')
@@ -77,10 +80,7 @@ export function ForceRePairScreen({ onCompleted }: Props) {
     setIsBusy(true)
     try {
       await completeForceRePair(phrase.trim().toLowerCase(), newPassword)
-      // The backend has loaded the key into memory. Mirror that in the
-      // Zustand store so App.tsx skips LockScreen after clearForceRePair().
       setEncryptionMode('password')
-      setLocked(false)
       // Refresh the sync status snapshot in syncStore. Without this, the
       // status the store cached at app init still says "no provider /
       // sync disabled" — even though persist_connect_settings wrote
@@ -91,21 +91,15 @@ export function ForceRePairScreen({ onCompleted }: Props) {
       await useSyncStore.getState().refresh()
       onCompleted()
     } catch (err) {
-      // Tauri rejects with a plain string (not Error). Preserve the backend
-      // message so the user can see WHY it failed (wrong phrase vs. cloud
-      // vault inconsistent vs. session reconstruction failed, etc.) instead
-      // of collapsing every failure to a generic "check your phrase". The
-      // backend already maps wrong-phrase to a generic AES-GCM auth failure
-      // for security, so this does not leak more than intended.
-      const msg =
-        typeof err === 'string'
-          ? err
-          : err instanceof Error
-            ? err.message
-            : t('force_re_pair.error_fallback')
+      // The backend's own text goes to the console; the page shows what the
+      // user can do about it, in their language.
       console.error('completeForceRePair failed:', err)
-      setError(msg)
+      setError(t(rePairErrorKey(errMsg(err))))
       setIsBusy(false)
+    } finally {
+      // The user locked Memlore while this ran, and the re-pair loaded the keys
+      // again (also when it failed after that): lock them away again.
+      if (useSettingsStore.getState().isLocked) await lockApp()
     }
   }
 

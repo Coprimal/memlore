@@ -1,7 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 
 const SOURCE = '/tmp/synthetic-apple-export'
-const REPORT = '/tmp/memlore-apple-journal-import-report.txt'
 
 async function openAppleImport(page: Page): Promise<void> {
   await page.goto('/?scenario=apple-journal-import')
@@ -106,15 +105,6 @@ test('Apple Journal import shows honest fidelity and saves a report from the key
   await resultDialog.getByRole('button', { name: 'Save report', exact: true }).focus()
   await page.keyboard.press('Enter')
 
-  const saveDialog = page.getByRole('dialog', { name: 'Save import report' })
-  await expect(saveDialog).toBeVisible()
-  const dest = saveDialog.getByLabel('Report location', { exact: true })
-  await expect(dest).toBeFocused()
-  await dest.fill(REPORT)
-  await saveDialog.getByRole('button', { name: 'Save report', exact: true }).focus()
-  await page.keyboard.press('Enter')
-
-  await expect(saveDialog).toHaveCount(0)
   await expect(resultDialog).toBeVisible()
   await expect(resultDialog.getByTestId('apple-report-saved')).toHaveText('Report saved')
 

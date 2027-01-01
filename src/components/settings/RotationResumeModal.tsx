@@ -8,16 +8,17 @@ import { TextInput } from '../common/TextInput'
 import { refreshBiometricEnabled } from '../../hooks/useAuth'
 import { BIP39_EN } from '../../lib/bip39-wordlist-en'
 import { errMsg } from '../../lib/errMsg'
-import { resumeErrorKey } from '../../lib/rotationErrorKey'
+import { RESUME_WORDS_REQUIRED_KEY, resumeErrorKey } from '../../lib/rotationErrorKey'
 import { resumeRotation } from '../../lib/tauri'
 
 interface Props {
   open: boolean
   /**
    * True when the interrupted job is a REVOKE rotation (requires 24-word
-   * recovery phrase). False for plain ROTATE jobs (password only).
+   * recovery phrase). False for plain ROTATE jobs (password only). Null when
+   * the kind is not known: the phrase is then optional until the backend asks.
    */
-  isRevoke: boolean
+  isRevoke: boolean | null
   onCompleted: () => void
 }
 
@@ -27,6 +28,8 @@ interface Props {
  *
  * - ROTATE job: user supplies only their current device password.
  * - REVOKE job: user must also supply the 24-word recovery phrase.
+ * - Kind not known: the phrase field is there, and required only once the
+ *   backend says that the job needs it.
  *
  * This corresponds to the `xj://rotation-resume-required` backend event,
  * handled by `useRotationResume`.
@@ -35,6 +38,7 @@ export function RotationResumeModal({ open, isRevoke, onCompleted }: Props) {
   const { t } = useTranslation('settings')
   const [password, setPassword] = useState('')
   const [phrase, setPhrase] = useState('')
+  const [phraseRequired, setPhraseRequired] = useState(false)
   const [isBusy, setIsBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -44,9 +48,10 @@ export function RotationResumeModal({ open, isRevoke, onCompleted }: Props) {
   const passphraseReady = wordCount === 24 && unknownWords.length === 0
 
   // ROTATE: only password required. REVOKE: password + valid 24-word phrase.
-  const canResume = isRevoke
-    ? password.length > 0 && passphraseReady && !isBusy
-    : password.length > 0 && !isBusy
+  // Not known: a phrase that was started must be complete.
+  const phraseOk =
+    isRevoke === false || passphraseReady || (isRevoke === null && !phraseRequired && !wordCount)
+  const canResume = password.length > 0 && phraseOk && !isBusy
 
   const handleResume = async () => {
     if (!canResume) return
@@ -55,11 +60,15 @@ export function RotationResumeModal({ open, isRevoke, onCompleted }: Props) {
     try {
       // For ROTATE jobs the backend resumes from the stash — no phrase needed.
       // For REVOKE jobs the mnemonic is required to reconstruct the device key.
-      await resumeRotation(password, isRevoke ? phrase.trim().toLowerCase() : undefined)
+      await resumeRotation(
+        password,
+        isRevoke !== false && wordCount > 0 ? phrase.trim().toLowerCase() : undefined,
+      )
       // The dialog stays mounted and can open again in the same session: it must
       // not keep the password, the words or its busy state.
       setPassword('')
       setPhrase('')
+      setPhraseRequired(false)
       setIsBusy(false)
       onCompleted()
     } catch (err) {
@@ -69,6 +78,9 @@ export function RotationResumeModal({ open, isRevoke, onCompleted }: Props) {
       const raw = errMsg(err)
       const key = resumeErrorKey(raw)
       setError(key ? t(key) : raw || t('security.rotation_resume.error_fallback'))
+      if (key === RESUME_WORDS_REQUIRED_KEY) setPhraseRequired(true)
+      // The words stay, so that nobody types all 24 again.
+      setPassword('')
       setIsBusy(false)
     } finally {
       await refreshBiometricEnabled()
@@ -88,11 +100,13 @@ export function RotationResumeModal({ open, isRevoke, onCompleted }: Props) {
         <div className="flex flex-col gap-4">
           {/* Warning banner — copy differs by job kind */}
           <Callout tone="warning">
-            {isRevoke
-              ? t('security.rotation_resume.warning')
-              : t('security.rotation_resume.warning_rotate')}
+            {isRevoke === null
+              ? t('security.rotation_resume.warning_unknown')
+              : isRevoke
+                ? t('security.rotation_resume.warning')
+                : t('security.rotation_resume.warning_rotate')}
           </Callout>
-          {isRevoke && (
+          {isRevoke === null && (
             <p className="text-fg-muted text-sm leading-relaxed">
               {t('security.rotation_resume.nothing_left')}
             </p>
@@ -115,10 +129,12 @@ export function RotationResumeModal({ open, isRevoke, onCompleted }: Props) {
               </div>
 
               {/* Recovery phrase — only required for REVOKE jobs */}
-              {isRevoke && (
+              {isRevoke !== false && (
                 <div className="flex flex-col gap-1">
                   <label className="text-fg-muted text-xs font-medium">
-                    {t('security.rotation_resume.passphrase_label')}
+                    {isRevoke === null && !phraseRequired
+                      ? t('security.rotation_resume.passphrase_label_optional')
+                      : t('security.rotation_resume.passphrase_label')}
                   </label>
                   <TextInput
                     multiline

@@ -14,7 +14,6 @@ import {
   removeEmptyInvisibleVaults,
   importData,
   previewAppleJournalImport,
-  writeAppleJournalImportReport,
   type ImportFormat,
   type ImportSummary,
   searchEntries,
@@ -325,27 +324,5 @@ describe('previewAppleJournalImport', () => {
     expect(result.entries).toBe(2)
     expect(result.clockIsSynthetic).toBe(true)
     expect(result.datePolicy).toBe('html_visible')
-  })
-})
-
-describe('writeAppleJournalImportReport', () => {
-  beforeEach(() => {
-    vi.resetAllMocks()
-  })
-
-  it('invokes write_apple_journal_import_report with dest, text, and source', async () => {
-    vi.mocked(invoke).mockResolvedValue(undefined)
-
-    await writeAppleJournalImportReport(
-      '/tmp/memlore-apple-journal-import-report.txt',
-      'report body',
-      '/export-a',
-    )
-
-    expect(invoke).toHaveBeenCalledWith('write_apple_journal_import_report', {
-      dest: '/tmp/memlore-apple-journal-import-report.txt',
-      text: 'report body',
-      source: '/export-a',
-    })
   })
 })

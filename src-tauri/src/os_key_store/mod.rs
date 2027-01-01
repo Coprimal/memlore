@@ -17,7 +17,9 @@ use zeroize::Zeroizing;
 pub(crate) mod hello;
 #[cfg(target_os = "linux")]
 mod linux;
+// Test builds never construct the store: see `backend()`.
 #[cfg(target_os = "macos")]
+#[cfg_attr(test, allow(dead_code))]
 mod macos;
 #[cfg(all(windows, not(test)))]
 mod windows;
@@ -28,7 +30,7 @@ mod windows;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OsKeyStoreKind {
     /// `'touch_id'`: `MacKeychain`.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(any(not(target_os = "macos"), test), allow(dead_code))]
     TouchId,
     /// `'system_keyring'`: `SecretServiceStore`.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]

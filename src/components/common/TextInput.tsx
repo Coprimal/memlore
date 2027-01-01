@@ -1,5 +1,6 @@
 import { forwardRef } from 'react'
 import { cn } from '../../lib/cn'
+import { proseAutoCorrect } from '../../lib/platform'
 
 type BaseProps = {
   value: string
@@ -33,6 +34,7 @@ type InputProps = BaseProps & {
   min?: number | string
   max?: number | string
   step?: 'any' | number
+  readOnly?: boolean
 }
 
 type TextareaProps = BaseProps & {
@@ -96,7 +98,7 @@ export const TextInput = forwardRef<HTMLInputElement | HTMLTextAreaElement, Text
           disabled={disabled}
           autoFocus={autoFocus}
           autoComplete={autoComplete}
-          autoCorrect={autoCorrect}
+          autoCorrect={autoCorrect ?? proseAutoCorrect()}
           autoCapitalize={autoCapitalize}
           maxLength={maxLength}
           spellCheck={spellCheck}
@@ -140,6 +142,7 @@ export const TextInput = forwardRef<HTMLInputElement | HTMLTextAreaElement, Text
         min={props.min}
         max={props.max}
         step={props.step}
+        readOnly={props.readOnly}
         className={cls}
       />
     )

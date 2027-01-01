@@ -8,7 +8,6 @@ const tauriMocks = vi.hoisted(() => ({
 }))
 const snapshotMock = vi.hoisted(() => vi.fn())
 
-vi.mock('@tauri-apps/plugin-dialog', () => ({ save: vi.fn() }))
 vi.mock('./tauri', () => tauriMocks)
 vi.mock('./yjs', () => ({ snapshotToPmJson: snapshotMock }))
 
@@ -27,14 +26,14 @@ function row(id: string, title: string | null, extra: Record<string, unknown> = 
 }
 
 function writtenFiles(): [string, string][] {
-  return tauriMocks.writeMarkdownZip.mock.calls[0]?.[1] as [string, string][]
+  return tauriMocks.writeMarkdownZip.mock.calls[0]?.[0] as [string, string][]
 }
 
 describe('exportMarkdownZip', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     tauriMocks.getEntryContent.mockResolvedValue([1])
-    tauriMocks.writeMarkdownZip.mockImplementation((_dest: string, files: unknown[]) =>
+    tauriMocks.writeMarkdownZip.mockImplementation((files: unknown[]) =>
       Promise.resolve(files.length),
     )
     snapshotMock.mockReturnValue({
@@ -52,9 +51,8 @@ describe('exportMarkdownZip', () => {
       row('b', 'Second', { is_locked: true }),
     ])
 
-    await expect(exportMarkdownZip('/tmp/out.zip', () => {})).resolves.toBe(2)
+    await expect(exportMarkdownZip(() => {})).resolves.toBe(2)
 
-    expect(tauriMocks.writeMarkdownZip.mock.calls[0]?.[0]).toBe('/tmp/out.zip')
     expect(writtenFiles().map(([name]) => name)).toEqual([
       '2024-01-15-first.md',
       '2024-01-15-second.md',
@@ -77,7 +75,7 @@ describe('exportMarkdownZip', () => {
       row('f', '日記'),
     ])
 
-    await exportMarkdownZip('/tmp/out.zip', () => {})
+    await exportMarkdownZip(() => {})
 
     expect(writtenFiles().map(([name]) => name)).toEqual([
       '2024-01-15-trip.md',
@@ -94,7 +92,7 @@ describe('exportMarkdownZip', () => {
     tauriMocks.getEntryContent.mockResolvedValue(null)
     tauriMocks.getEntry.mockResolvedValue({ is_deleted: false, content_text: 'one\ntwo' })
 
-    await exportMarkdownZip('/tmp/out.zip', () => {})
+    await exportMarkdownZip(() => {})
 
     expect(writtenFiles()[0][1]).toContain('one\n\ntwo')
   })
@@ -109,14 +107,14 @@ describe('exportMarkdownZip', () => {
     )
     tauriMocks.getEntry.mockResolvedValue(live)
 
-    await expect(exportMarkdownZip('/tmp/out.zip', () => {})).resolves.toBe(1)
+    await expect(exportMarkdownZip(() => {})).resolves.toBe(1)
     expect(writtenFiles().map(([name]) => name)).toEqual(['2024-01-15-kept.md'])
   })
 
   it('rejects with the catch-up sentinel unchanged and reads no entry', async () => {
     const sentinel = 'SYNC_CATCHUP_INCOMPLETE: pulled=0 total=0'
     tauriMocks.listMarkdownExportEntries.mockRejectedValue(sentinel)
-    await expect(exportMarkdownZip('/tmp/out.zip', () => {})).rejects.toBe(sentinel)
+    await expect(exportMarkdownZip(() => {})).rejects.toBe(sentinel)
     expect(tauriMocks.getEntryContent).not.toHaveBeenCalled()
     expect(tauriMocks.writeMarkdownZip).not.toHaveBeenCalled()
   })
@@ -126,9 +124,7 @@ describe('exportMarkdownZip', () => {
     snapshotMock.mockReturnValueOnce({ type: 'doc', content: [] }).mockImplementationOnce(() => {
       throw new Error('bad update')
     })
-    await expect(exportMarkdownZip('/tmp/out.zip', () => {})).rejects.toThrow(
-      '2024-01-15-broken.md: bad update',
-    )
+    await expect(exportMarkdownZip(() => {})).rejects.toThrow('2024-01-15-broken.md: bad update')
     expect(tauriMocks.writeMarkdownZip).not.toHaveBeenCalled()
   })
 })
