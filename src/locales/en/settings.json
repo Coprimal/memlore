@@ -847,6 +847,7 @@
     },
     "errors": {
       "already_connected": "Disconnect the current cloud service before connecting another.",
+      "other_vault": "Another journal already syncs there. Nothing was changed. Choose an empty folder or another account. To open that journal, use its 24 recovery words on the welcome screen of a Memlore that has no journal yet.",
       "permission_denied": "Grant Memlore access to iCloud Drive in System Settings › Privacy & Security › Files and Folders, then retry.",
       "permission_denied_windows": "Windows does not let Memlore write to your iCloud Drive folder. Check the folder's permissions, and Controlled folder access in Windows Security › Virus & threat protection › Manage ransomware protection, then retry.",
       "folder_required": "Choose a folder before connecting."

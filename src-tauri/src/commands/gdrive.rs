@@ -709,6 +709,13 @@ pub async fn gdrive_complete_connect(
         client_secret: Some(pending_oauth.client_secret),
     };
 
+    refuse_other_vault(
+        &CloudProvider::GDrive(GDriveProvider::new_live(session.clone())?),
+        &state,
+        &key_state,
+    )
+    .await?;
+
     memlore_engine::sync::connect::complete_cloud_connect(
         &DesktopConnectHooks {
             app: Some(&app),
@@ -734,6 +741,69 @@ pub async fn gdrive_complete_connect(
 // to open the browser between starting the loopback server and awaiting the
 // callback. The two-phase `gdrive_begin_connect` / `gdrive_complete_connect`
 // is the sole public API now.
+
+/// A connect refused because the cloud holds another vault. The frontend
+/// matches the code (`CLOUD_HOLDS_OTHER_VAULT_MARKER` in `gdriveConnectStore.ts`).
+pub(crate) const CLOUD_HOLDS_OTHER_VAULT: &str =
+    "CLOUD_HOLDS_OTHER_VAULT: another journal already syncs here; nothing was changed";
+
+/// Refuse to connect a set-up vault to a cloud that holds another one. Runs
+/// before the connect stores or writes anything.
+///
+/// To the connect, another vault looks like this vault rotated by a peer: the
+/// master fingerprint differs. Two facts tell them apart. A rotation only
+/// appends to `_content.json`, so a rotated vault still lists the content keys
+/// this device holds. And a device that has synced with a cloud has a folder
+/// there. Only a cloud with neither is refused; a keyring that cannot be parsed
+/// is left to the connect, like a rotated one.
+pub(crate) async fn refuse_other_vault(
+    provider: &CloudProvider,
+    state: &AppState,
+    key_state: &EncryptionKeyState,
+) -> Result<(), String> {
+    use crate::sync::provider::{SyncError, SyncProvider};
+    use crate::utils::encryption::{derive_sync_key, key_fingerprint};
+
+    if !key_state.is_initialized()? {
+        return Ok(());
+    }
+    let other = async {
+        let Some(meta) = crate::sync::keyring_v2::read_meta(provider).await? else {
+            return Ok(false);
+        };
+        let (own_master, device_id) = {
+            let conn = state.lock().map_err(SyncError::Io)?;
+            let get = |key| db::get_setting(&conn, key).map_err(|e| SyncError::Io(e.to_string()));
+            (get(db::CLOUD_MASTER_FINGERPRINT)?, get(db::DEVICE_ID_KEY)?)
+        };
+        if own_master.is_none_or(|own| own == meta.master_fingerprint) {
+            return Ok(false);
+        }
+        let Some(content) = crate::sync::keyring_v2::io::read_content(provider).await? else {
+            return Ok(false);
+        };
+        let shares_a_key = key_state
+            .with_content_key_list(|own| {
+                Ok(own.keys.values().any(|key| {
+                    let own = hex::encode(key_fingerprint(&*derive_sync_key(key)));
+                    content.entries.iter().any(|e| e.content_fingerprint == own)
+                }))
+            })
+            .map_err(SyncError::Io)?;
+        if shares_a_key {
+            return Ok(false);
+        }
+        // Device folders live in the cloud's current recovery generation.
+        provider.configure_recovery_fence_authority(meta.recovery_generation, None);
+        let devices = SyncProvider::list_devices(provider).await?;
+        Ok(!device_id.is_some_and(|id| devices.contains(&id)))
+    };
+    match other.await {
+        Ok(false) | Err(SyncError::Serialization(_)) => Ok(()),
+        Ok(true) => Err(CLOUD_HOLDS_OTHER_VAULT.to_string()),
+        Err(e) => Err(format!("Failed to probe cloud keyring: {e}")),
+    }
+}
 
 /// Disconnect Google Drive: revoke tokens (falling back to reconstructing the
 /// session from the encrypted DB row if the in-memory session is empty),
