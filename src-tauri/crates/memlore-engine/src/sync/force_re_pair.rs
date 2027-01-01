@@ -609,6 +609,7 @@ pub fn clear_force_re_pair_and_reassert_sync(
 ///    key: it is not re-keyed, so a failure here leaves the old vault openable.
 /// 5. Upload new `devices/<id>.json`.
 /// 6. Clear `force_re_pair_required` and `force_re_pair_reason`.
+/// 7. Remove the old system-unlock key from the OS keystore (best effort).
 ///
 /// The caller validates the new password's length and resolves `provider`
 /// and `boot_path` first (the desktop command does both before calling
@@ -697,6 +698,12 @@ pub async fn complete_force_re_pair_inner<P: crate::sync::keyring_v2::KeyringV2I
             {
                 let conn = state.lock()?;
                 clear_force_re_pair_and_reassert_sync(&conn, prior_sync_provider.as_deref());
+            }
+
+            // The new boot file has no wrap for it: the old OS key opens nothing
+            // now. Last, because a keystore can show a prompt and wait for it.
+            if let Err(e) = hooks.wipe_biometric_keychain() {
+                log::warn!("force_re_pair: old OS key not removed from the keystore: {e}");
             }
 
             Ok(())

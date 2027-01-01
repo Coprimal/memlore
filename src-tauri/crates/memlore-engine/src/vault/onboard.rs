@@ -617,12 +617,6 @@ pub async fn onboard_complete_inner<P: crate::sync::keyring_v2::KeyringV2Io>(
             }
             return Err((conn, format!("Failed to save the new keys: {e}")));
         }
-        // The new boot file has no wrap for it: the old OS key opens nothing now.
-        if os_kek_wrapped_master_hex.is_none() {
-            if let Err(e) = hooks.wipe_biometric_keychain() {
-                log::warn!("onboard_complete: old OS key not removed from the keystore: {e}");
-            }
-        }
     } else {
         db_write!(conn.execute_batch("COMMIT"));
     }
@@ -2506,6 +2500,32 @@ mod tests {
         std::fs::remove_dir(&blocker).unwrap();
         vault.assert_opens_with(NEW_PASSWORD);
         vault.re_pair(&provider, &mnemonic).await.unwrap();
+        vault.assert_opens_with(NEW_PASSWORD);
+    }
+
+    /// Removing the old OS key can wait for a prompt, and can fail. By then the
+    /// re-pair is finished and the journal usable.
+    #[tokio::test]
+    async fn a_re_pair_removes_the_old_os_key_last() {
+        let (provider, mnemonic) = other_cloud_vault().await;
+        let vault = OldVault::new();
+        let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        *vault.hooks.on_remove.lock().unwrap() = Some(Box::new({
+            let (db, finished) = (vault.state.db_handle(), finished.clone());
+            move || {
+                let conn = db.try_lock().map_err(|_| "the database is held")?;
+                finished.store(
+                    conn.path().is_some_and(|p| !p.is_empty())
+                        && !crate::sync::force_re_pair::force_re_pair_required(&conn),
+                    std::sync::atomic::Ordering::SeqCst,
+                );
+                Err("the keystore said no".to_string())
+            }
+        }));
+
+        vault.re_pair(&provider, &mnemonic).await.unwrap();
+
+        assert!(finished.load(std::sync::atomic::Ordering::SeqCst));
         vault.assert_opens_with(NEW_PASSWORD);
     }
 
