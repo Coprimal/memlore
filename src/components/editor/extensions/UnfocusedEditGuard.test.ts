@@ -172,3 +172,94 @@ describe('undo with the focus outside the entry', () => {
     expect(document.activeElement).toBe(title)
   })
 })
+
+// WebKit on macOS: click a photo, click the star, type. The keys went to the page, no
+// `beforeinput` came, and the letters were lost.
+describe('a letter with a photo, video or audio clip selected and the focus outside', () => {
+  let editor: Editor
+  afterEach(() => {
+    editor.destroy()
+    document.body.innerHTML = ''
+  })
+
+  interface Case {
+    name: string
+    clip?: string
+    key?: KeyboardEventInit
+    /** The HTML of the element that has the focus instead of the page. */
+    focus?: string
+    change?: (dom: HTMLElement) => void
+    isTyped: boolean
+  }
+  it.each<Case>([
+    { name: 'a photo', isTyped: true },
+    { name: 'a video', clip: 'video', isTyped: true },
+    { name: 'a voice memo', clip: 'audio', isTyped: true },
+    { name: 'a capital letter', key: { key: 'Q', shiftKey: true }, isTyped: true },
+    { name: 'a focused button', focus: '<button></button>', isTyped: true },
+    // Not a letter for the entry.
+    { name: 'Space', key: { key: ' ' }, isTyped: false },
+    { name: 'Space on a button', focus: '<button></button>', key: { key: ' ' }, isTyped: false },
+    { name: 'a named key', key: { key: 'ArrowDown' }, isTyped: false },
+    { name: 'Cmd', key: { key: 'q', metaKey: true }, isTyped: false },
+    { name: 'Ctrl', key: { key: 'q', ctrlKey: true }, isTyped: false },
+    { name: 'Alt', key: { key: 'q', altKey: true }, isTyped: false },
+    { name: 'a composition', key: { key: 'q', isComposing: true }, isTyped: false },
+    { name: 'a key of an input method', key: { key: 'q', keyCode: 229 }, isTyped: false },
+    // Something else has the focus.
+    { name: 'an input', focus: '<input>', isTyped: false },
+    { name: 'a textarea', focus: '<textarea></textarea>', isTyped: false },
+    { name: 'a select', focus: '<select></select>', isTyped: false },
+    { name: 'another editable', focus: '<p contenteditable tabindex="0"></p>', isTyped: false },
+    { name: 'the controls of a video', focus: '<video tabindex="0"></video>', isTyped: false },
+    // Not the entry that the user is at.
+    { name: 'an open dialog', change: (dom) => dom.setAttribute('inert', ''), isTyped: false },
+    {
+      name: 'a hidden entry',
+      change: (dom) => Object.assign(dom, { checkVisibility: () => false }),
+      isTyped: false,
+    },
+    { name: 'a read-only entry', change: () => editor.setEditable(false), isTyped: false },
+    {
+      name: 'a page selection elsewhere',
+      change: () => document.getSelection()!.collapse(document.body, 0),
+      isTyped: false,
+    },
+    {
+      name: 'a caret in the text',
+      change: () => editor.commands.setTextSelection(3),
+      isTyped: false,
+    },
+  ])('$name: typed $isTyped', ({ clip = 'img', key = { key: 'q' }, focus, change, isTyped }) => {
+    editor = new Editor({
+      element: document.body,
+      extensions: [...buildSharedExtensions(), NodeSelectionClick, UnfocusedEditGuard],
+      content: `<p>Hello</p><${clip} src="x"></${clip}><p>World</p>`,
+      editorProps: { handleScrollToSelection: () => true }, // jsdom has no layout
+    })
+    const { dom } = editor.view
+    dom.tabIndex = 0 // jsdom focuses no contenteditable
+    editor.commands.setNodeSelection(7)
+    document.getSelection()!.setBaseAndExtent(dom, 1, dom, 2)
+    if (focus) {
+      const outside = document.body.appendChild(document.createElement('div'))
+      outside.innerHTML = focus
+      ;(outside.firstElementChild as HTMLElement).focus()
+      document.getSelection()!.setBaseAndExtent(dom, 1, dom, 2)
+    }
+    change?.(dom)
+
+    const before = document.activeElement!
+    const press = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...key })
+    before.dispatchEvent(press)
+    // Else the browser sends no keypress.
+    expect(press.defaultPrevented).toBe(false)
+    expect(document.activeElement).toBe(isTyped ? dom : before)
+    const charCode = key.key!.charCodeAt(0)
+    const init = { ...key, charCode, bubbles: true, cancelable: true }
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keypress', init))
+    expect(editor.getHTML()).toContain(`<${clip}`)
+    expect(editor.getText()).toContain(isTyped ? `${key.key}World` : 'World')
+    if (!isTyped) expect(editor.getText()).not.toMatch(/q/i)
+  })
+})

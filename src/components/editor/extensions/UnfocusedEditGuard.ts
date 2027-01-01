@@ -2,6 +2,7 @@ import { Extension, type Editor } from '@tiptap/core'
 import { NodeSelection, Plugin, TextSelection } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 import { focusInPlace } from '../../../lib/overlayFocus'
+import { isMediaSelected } from './NodeSelectionClick'
 
 /** The key that ProseMirror binds for an edit, or nothing for text, pastes and input methods. */
 function keyOf(inputType: string): string | null {
@@ -98,6 +99,31 @@ function undoKeyOutside(view: EditorView, event: KeyboardEvent): void {
   event.preventDefault() // also with nothing left to undo, as ProseMirror does
 }
 
+/** One character of text from a plain key. Not Space, which a focused button needs. */
+function isLetterKey(event: KeyboardEvent): boolean {
+  if (event.metaKey || event.ctrlKey || event.altKey) return false
+  // 229: an input method has the key.
+  if (event.isComposing || event.keyCode === 229) return false
+  return event.key.length === 1 && event.key !== ' '
+}
+
+/**
+ * With a photo selected and the focus outside, WebKit on macOS sends a letter nowhere:
+ * the page gets the key, and no `beforeinput` follows. The keypress goes to what has the
+ * focus after the keydown, so the entry takes the focus and ProseMirror then gets the
+ * letter (see `NodeSelectionClick`). The page has one selection, so at most one entry acts.
+ */
+function letterKeyOutside(view: EditorView, event: KeyboardEvent): void {
+  if (event.defaultPrevented || view.hasFocus() || !isAtEntry(view)) return
+  if (!isLetterKey(event) || view.composing || !isMediaSelected(view.state)) return
+  if (document.activeElement?.matches('select, [contenteditable]:not([contenteditable=false])')) {
+    return
+  }
+  // Behind a dialog, or not on the screen.
+  if (view.dom.closest('[inert]') || view.dom.checkVisibility?.() === false) return
+  focusInPlace(view)
+}
+
 export const UnfocusedEditGuard = Extension.create({
   name: 'unfocusedEditGuard',
 
@@ -107,7 +133,10 @@ export const UnfocusedEditGuard = Extension.create({
       new Plugin({
         view: (view) => {
           const { ownerDocument } = view.dom
-          const onKey = (event: KeyboardEvent) => undoKeyOutside(view, event)
+          const onKey = (event: KeyboardEvent) => {
+            undoKeyOutside(view, event)
+            letterKeyOutside(view, event)
+          }
           ownerDocument.addEventListener('keydown', onKey)
           return { destroy: () => ownerDocument.removeEventListener('keydown', onKey) }
         },
