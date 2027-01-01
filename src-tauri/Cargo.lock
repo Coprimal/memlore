@@ -4250,6 +4250,7 @@ dependencies = [
  "urlencoding",
  "uuid",
  "webkit2gtk",
+ "webview2-com",
  "whatlang",
  "which",
  "windows 0.61.3",

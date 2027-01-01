@@ -67,6 +67,9 @@ export function RevokeCredentialFields({ onChange, disabled = false }: Props) {
           placeholder={t('security.revoke.passphrase_placeholder')}
           rows={3}
           disabled={disabled}
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
           spellCheck={false}
           className="resize-none"
         />

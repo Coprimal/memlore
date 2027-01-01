@@ -112,6 +112,10 @@ export function ForgotPasswordScreen({ onCancel, onSuccess, cancelLabel }: Props
             placeholder={t('forgot.passphrase_placeholder')}
             rows={4}
             disabled={isBusy}
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
             className={cn(
               'border-border-default bg-app text-fg placeholder:text-fg-muted/50',
               'w-full resize-none rounded-xl border px-4 py-3 text-sm',

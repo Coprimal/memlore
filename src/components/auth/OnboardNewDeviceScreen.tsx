@@ -247,6 +247,9 @@ export function OnboardNewDeviceScreen({
             className="resize-none"
             disabled={isValidating || isImporting}
             autoFocus
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
             spellCheck={false}
           />
           {/* Word count feedback */}
