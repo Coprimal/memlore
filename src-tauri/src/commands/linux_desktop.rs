@@ -148,13 +148,11 @@ pub(crate) fn reload_after_web_process_crash<R: Runtime>(app: &AppHandle<R>) {
     #[cfg(target_os = "linux")]
     {
         use std::cell::Cell;
-        use std::time::{Duration, Instant};
+        use std::time::Instant;
 
         use gtk::prelude::WidgetExt;
         use tauri::Manager;
         use webkit2gtk::{WebProcessTerminationReason, WebViewExt};
-
-        const CRASH_LOOP: Duration = Duration::from_secs(15);
 
         for window in app.webview_windows().values() {
             let app = app.clone();
@@ -178,7 +176,8 @@ pub(crate) fn reload_after_web_process_crash<R: Runtime>(app: &AppHandle<R>) {
                         app.state::<crate::commands::audio::Recorder>().discard();
                         let now = Instant::now();
                         let last = last_reload.replace(Some(now));
-                        if last.is_some_and(|at| now.duration_since(at) < CRASH_LOOP) {
+                        let since_last = last.map(|at| now.duration_since(at));
+                        if crate::commands::quit::is_crash_loop(since_last) {
                             log::error!("the web process ended again ({reason:?}), quitting");
                             app.exit(0);
                             return;
