@@ -171,6 +171,9 @@ pub(crate) fn reload_after_web_process_crash<R: Runtime>(app: &AppHandle<R>) {
                             app.exit(0);
                             return;
                         }
+                        // Its session id is lost: nothing else could end it, and
+                        // the microphone would stay taken.
+                        app.state::<crate::commands::audio::Recorder>().discard();
                         let now = Instant::now();
                         let last = last_reload.replace(Some(now));
                         if last.is_some_and(|at| now.duration_since(at) < CRASH_LOOP) {
