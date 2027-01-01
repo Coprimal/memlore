@@ -162,6 +162,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
   "NSDictionary",
   "NSString",
 ] }
+# The main queue for `macos::terminate`, the version tao already pulls in.
+dispatch2 = "0.3"
 
 # Secret Service client for `os_key_store::linux`: D-Bus only, no libsecret.
 # Stay on 5.x while the tree is on zbus 5, and on `rt-async-io`: `rt-tokio` would
@@ -241,6 +243,9 @@ windows = { version = "0.61", features = [
   "Win32_System_WinRT",
   "Win32_UI_WindowsAndMessaging",
 ] }
+# The webview's own settings (`windows::webview`): tauri 2.10 passes on neither
+# form autofill nor the browser keys. Same version tauri already pulls in.
+webview2-com = "0.38"
 # One process per vault: a second launch focuses the running app (`lib.rs`).
 tauri-plugin-single-instance = "~2.4"
 

@@ -60,6 +60,9 @@ export function RotateCredentialFields({ onChange, disabled = false }: Props) {
           placeholder={t('security.rotate.passphrase_placeholder')}
           rows={3}
           disabled={disabled}
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
           spellCheck={false}
           className="resize-none"
         />
