@@ -28,8 +28,8 @@ pub const SET_ASIDE_UNREADABLE_ERROR: &str = "Memlore may not read the boot file
 /// either; one that the disk cannot give back is, or that user has no way on.
 /// When a move fails, what was moved goes back.
 ///
-/// Not `quarantine_db_files`: that one leaves the boot file and the media where
-/// they are and does not undo a move that failed half-way.
+/// Not `quarantine_db_files`: that one leaves the boot file where it is, may leave
+/// the media too, and does not undo every move when one fails.
 pub fn set_journal_aside(
     db_path: &Path,
     key_state: &EncryptionKeyState,
@@ -147,15 +147,15 @@ fn journal_items(dir: &Path, db_name: &str) -> io::Result<Vec<String>> {
 /// The media go too: on the new install the sweep of cut-off Apple imports would
 /// delete files that only the old database knows, and a deleted photo of the same
 /// journal, joined again, has the same path. So do the leftovers of a restore
-/// from the cloud (`sync::recovery`), which the next restore deletes. A database
-/// that an earlier start-up quarantined is another journal and stays.
+/// from the cloud (`sync::recovery`), which the next restore deletes. What an
+/// earlier start-up quarantined, database and media, is another journal and stays.
 fn is_journal_item(name: &str, db_name: &str) -> bool {
-    let of_database = name.strip_prefix(db_name).is_some_and(|rest| {
-        rest.is_empty()
-            || rest.starts_with('-')
-            || (rest.starts_with('.') && !rest.starts_with(".quarantined-"))
-    });
-    of_database || name == "media" || name.starts_with("media.") || name == "sync_recovery"
+    let goes_with = |base: &str, also: &[char]| {
+        name.strip_prefix(base).is_some_and(|rest| {
+            rest.is_empty() || (rest.starts_with(also) && !rest.starts_with(".quarantined-"))
+        })
+    };
+    goes_with(db_name, &['-', '.']) || goes_with("media", &['.']) || name == "sync_recovery"
 }
 
 fn create_folder(dir: &Path, now: chrono::DateTime<chrono::Utc>) -> Result<PathBuf, String> {
@@ -197,9 +197,10 @@ mod tests {
         "memlore.db.cloud-restore-rollback",
         "sync_recovery/local_to_cloud/memlore-recovery-1.memlore.zip",
     ];
-    const STAY: [&str; 4] = [
+    const STAY: [&str; 5] = [
         "fonts/geist/400.ttf",
         "media-kit.txt",
+        "media.quarantined-1700000000/other.jpg",
         "memlore.db.quarantined-1700000000",
         "titlebar_row_height",
     ];

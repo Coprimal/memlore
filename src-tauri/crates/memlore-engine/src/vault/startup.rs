@@ -249,14 +249,28 @@ pub fn startup_init(
 /// Set the DB file and its WAL/SHM siblings aside: rename them to
 /// `<db file name>.quarantined-<unix seconds>` (the siblings get `-wal` /
 /// `-shm` appended to that base). Never deletes and never overwrites: the
-/// timestamp is bumped until all three target names are free. Siblings are
+/// timestamp is bumped until every target name is free. Siblings are
 /// renamed first and the main file last, so a crash part-way leaves the main
 /// file in place (it is set aside again on the next launch). A rename error
 /// is returned to the caller.
 ///
+/// A media folder with something in it goes first, to
+/// `media.quarantined-<the same number>`: left in place, the next install could
+/// delete files that only this database knows (a restore from the cloud drops
+/// the whole folder). Its failure is only logged, because an error here stops
+/// the app from starting; it comes back when the database cannot be renamed.
+///
 /// TODO(later): see `docs/LATER.md` "Wave 2.1": recovery screen for a
 /// set-aside database and user-driven cleanup of set-aside files.
 fn quarantine_db_files(db_path: &Path) -> Result<(), String> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    quarantine_db_files_at(db_path, now)
+}
+
+fn quarantine_db_files_at(db_path: &Path, mut ts: u64) -> Result<(), String> {
     let name = db_path
         .file_name()
         .unwrap_or_default()
@@ -271,13 +285,11 @@ fn quarantine_db_files(db_path: &Path) -> Result<(), String> {
         Err(e) => Err(format!("Failed to check {}: {e}", path.display())),
     };
 
-    let mut ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let base = loop {
+    let media = sibling("media".to_string());
+    let (base, media_to) = loop {
         let base = format!("{name}.quarantined-{ts}");
-        let mut free = true;
+        let media_to = sibling(format!("media.quarantined-{ts}"));
+        let mut free = !is_taken(&media_to)?;
         for suffix in ["", "-wal", "-shm"] {
             if is_taken(&sibling(format!("{base}{suffix}")))? {
                 free = false;
@@ -285,10 +297,22 @@ fn quarantine_db_files(db_path: &Path) -> Result<(), String> {
             }
         }
         if free {
-            break base;
+            break (base, media_to);
         }
         ts += 1;
     };
+
+    let has_media = fs::read_dir(&media).is_ok_and(|mut files| files.next().is_some());
+    let mut media_moved = false;
+    if has_media {
+        match fs::rename(&media, &media_to) {
+            Ok(()) => {
+                media_moved = true;
+                log::warn!("startup: set aside the media as {}", media_to.display());
+            }
+            Err(e) => log::error!("startup: the media stay where they are: {e}"),
+        }
+    }
 
     for suffix in ["-wal", "-shm", ""] {
         let from = sibling(format!("{name}{suffix}"));
@@ -296,13 +320,18 @@ fn quarantine_db_files(db_path: &Path) -> Result<(), String> {
             continue;
         }
         let to = sibling(format!("{base}{suffix}"));
-        fs::rename(&from, &to).map_err(|e| {
-            format!(
+        if let Err(e) = fs::rename(&from, &to) {
+            if media_moved {
+                if let Err(e) = fs::rename(&media_to, &media) {
+                    log::error!("startup: {} stays there: {e}", media_to.display());
+                }
+            }
+            return Err(format!(
                 "Failed to set aside {} as {}: {e}",
                 from.display(),
                 to.display()
-            )
-        })?;
+            ));
+        }
         log::warn!("startup: set aside {} as {}", from.display(), to.display());
     }
     Ok(())
@@ -890,5 +919,53 @@ pub(super) mod startup_tests {
             Some("survives".to_owned()),
             "set-aside database must still hold the seeded row"
         );
+    }
+
+    /// A restore from the cloud on the new install deletes the old `media`
+    /// folder, so a quarantined journal must not leave its files there.
+    #[test]
+    fn a_quarantine_takes_the_media_of_the_journal_along() {
+        let (dir, db_path) = temp_db();
+        let media = dir.path().join("media");
+        let write_journal = |photo: &str| {
+            db::open_with_key(&db_path.to_string_lossy(), &[0x5a; 32]).unwrap();
+            fs::create_dir_all(&media).unwrap();
+            fs::write(media.join("photo.jpg"), photo).unwrap();
+        };
+        let quarantined = |ts: u64| {
+            assert!(db_path
+                .with_file_name(format!("test.db.quarantined-{ts}"))
+                .is_file());
+            let folder = dir.path().join(format!("media.quarantined-{ts}"));
+            fs::read_to_string(folder.join("photo.jpg")).unwrap()
+        };
+
+        write_journal("first");
+        let (conn, mode) = startup_init(&db_path, &EncryptionKeyState::new(), &NoopHooks).unwrap();
+        drop(conn);
+        assert_eq!(mode, StartupMode::FirstLaunch);
+        assert!(!media.exists(), "the new install must start without media");
+        let ts = fs::read_dir(dir.path())
+            .unwrap()
+            .find_map(|f| {
+                let name = f.unwrap().file_name().into_string().unwrap();
+                name.strip_prefix("media.quarantined-")?.parse().ok()
+            })
+            .expect("the media were not set aside");
+        assert_eq!(quarantined(ts), "first");
+
+        // The same second again, and a free database name beside a taken folder.
+        fs::remove_file(&db_path).unwrap();
+        write_journal("second");
+        fs::create_dir(dir.path().join(format!("media.quarantined-{}", ts + 1))).unwrap();
+        quarantine_db_files_at(&db_path, ts).unwrap();
+        assert_eq!(quarantined(ts), "first");
+        assert_eq!(quarantined(ts + 2), "second");
+
+        // An empty folder is nobody's: it stays.
+        fs::create_dir(&media).unwrap();
+        fs::write(&db_path, "").unwrap();
+        quarantine_db_files_at(&db_path, ts + 9).unwrap();
+        assert!(media.is_dir());
     }
 }
