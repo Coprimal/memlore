@@ -20,6 +20,10 @@ import {
 } from '../../lib/webUnlockErrors'
 import { osTraits, unlockLabelKeys } from '../../lib/platform'
 
+// The unlock waited for a re-pair, which may have changed the password. Mirrors the
+// constant in `src-tauri/src/commands/crypto.rs`.
+const INVALID_PASSWORD_AFTER_RE_PAIR = 'INVALID_PASSWORD_AFTER_RE_PAIR'
+
 const UNLOCK_LABELS = unlockLabelKeys(osTraits.unlockKind)
 
 /// LockScreen renders ONLY in password-locked mode. Device mode never
@@ -74,7 +78,9 @@ export function LockScreen() {
                   ? t('lock.storage_unavailable')
                   : result.error === WEB_STORAGE_FULL
                     ? t('lock.storage_full')
-                    : t('lock.invalid_password'),
+                    : result.error === INVALID_PASSWORD_AFTER_RE_PAIR
+                      ? t('lock.invalid_password_after_re_pair')
+                      : t('lock.invalid_password'),
         )
         setPassword('')
         setRefusals((n) => n + 1)

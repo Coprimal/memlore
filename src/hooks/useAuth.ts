@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { listen } from '@tauri-apps/api/event'
 import * as tauri from '../lib/tauri'
 import { parseBiometricError } from '../lib/biometricErrors'
+import { errMsg } from '../lib/errMsg'
 import { lockApp } from '../lib/lock'
 import { isWeb } from '../lib/platform'
 import { useSettingsStore } from '../stores/settingsStore'
@@ -184,7 +185,7 @@ export function useAuth() {
         setLocked(false)
         return { success: true }
       } catch (error) {
-        const message = error instanceof Error ? error.message : 'Unlock failed'
+        const message = errMsg(error)
         return { success: false, error: message }
       }
     },

@@ -507,6 +507,7 @@ fn initialize_encryption_inner(
 pub async fn initialize_encryption(app: AppHandle, password: String) -> Result<(), String> {
     let app_clone = app.clone();
     let password = zeroize::Zeroizing::new(password);
+    let re_pairs = RE_PAIRS.load(std::sync::atomic::Ordering::SeqCst);
     let _turn = vault_keys_turn().await;
 
     tauri::async_runtime::spawn_blocking(move || {
@@ -528,7 +529,8 @@ pub async fn initialize_encryption(app: AppHandle, password: String) -> Result<(
         )
     })
     .await
-    .map_err(|e| e.to_string())??;
+    .map_err(|e| e.to_string())?
+    .map_err(|e| name_a_re_pair(e, re_pairs))?;
 
     // Best-effort startup keyring reconcile (crash-window recovery).
     // Heals the case where a previous crash left sync_connected=true with a
@@ -637,6 +639,13 @@ pub fn lock_encryption(
 /// while it ran.
 static LOCKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// How many re-pairs have ended, well or badly. Each may have changed the password.
+static RE_PAIRS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A refused password, when a re-pair ended while the unlock waited for it.
+/// Matched in `LockScreen.tsx`.
+const INVALID_PASSWORD_AFTER_RE_PAIR: &str = "INVALID_PASSWORD_AFTER_RE_PAIR";
+
 /// Held by a running re-pair or key rotation and by every unlock. An unlock in the
 /// middle could load the old keys over the new ones. A lock never waits for it.
 pub(crate) async fn vault_keys_turn() -> tokio::sync::MutexGuard<'static, ()> {
@@ -660,6 +669,17 @@ async fn change_keys_then_lock_if_asked<R: tauri::Runtime, T>(
         lock_vault(app, key_state)?;
     }
     result
+}
+
+/// Tells a password that was refused after a wait for a re-pair from any other.
+/// `before`: [`RE_PAIRS`] when the unlock was asked for.
+fn name_a_re_pair(error: String, before: u64) -> String {
+    let re_paired = RE_PAIRS.load(std::sync::atomic::Ordering::SeqCst) != before;
+    if re_paired && error == INVALID_PASSWORD_ERROR {
+        INVALID_PASSWORD_AFTER_RE_PAIR.to_string()
+    } else {
+        error
+    }
 }
 
 /// The body of `lock_encryption`, also for a lock that no page asks for.
@@ -1715,10 +1735,8 @@ pub async fn complete_force_re_pair(
             .ok()
     };
 
-    change_keys_then_lock_if_asked(
-        &app,
-        &key_state,
-        complete_force_re_pair_inner(
+    change_keys_then_lock_if_asked(&app, &key_state, async {
+        let result = complete_force_re_pair_inner(
             &state,
             &key_state,
             &provider,
@@ -1726,8 +1744,11 @@ pub async fn complete_force_re_pair(
             &new_local_password,
             boot_path.as_deref(),
             &DesktopVaultHooks,
-        ),
-    )
+        )
+        .await;
+        RE_PAIRS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        result
+    })
     .await
 }
 
@@ -2865,6 +2886,15 @@ mod tests {
             assert!(locked_before_unlock);
             assert!(key_state.is_initialized().unwrap());
         }
+    }
+
+    #[test]
+    fn a_password_refused_after_a_re_pair_is_told_apart() {
+        let before = RE_PAIRS.load(std::sync::atomic::Ordering::SeqCst);
+        RE_PAIRS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let named = |error: &str| name_a_re_pair(error.to_string(), before);
+        assert_eq!(named("Invalid password"), INVALID_PASSWORD_AFTER_RE_PAIR);
+        assert_eq!(named("the disk is full"), "the disk is full");
     }
 
     #[test]
