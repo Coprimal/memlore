@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { Download } from 'lucide-react'
 import { Button } from '../common/Button'
 import { Callout } from '../common/Callout'
@@ -8,7 +7,6 @@ import { Modal } from '../common/Modal'
 import { useAiAuditLog } from '../../hooks/useAiAuditLog'
 import { useAiUsage } from '../../hooks/useAiUsage'
 import { useStatsExportData } from '../../hooks/useStatsExportData'
-import { saveDialogPath } from '../../lib/saveDialogPath'
 import { exportStatsFile } from '../../lib/tauri'
 import {
   buildExport,
@@ -111,20 +109,10 @@ export function ExportStatsModal({ onClose }: ExportStatsModalProps) {
         })
         return
       }
-      const ext = pickExtension(result, format)
-      const defaultPath = await saveDialogPath(`${result.suggestedBaseName}.${ext}`)
-      const selected = await saveDialog({
-        defaultPath,
-        filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
-      })
+      const fileName = `${result.suggestedBaseName}.${pickExtension(result, format)}`
+      const path = await exportStatsFile(fileName, flattenToPayload(result, format))
       // User cancelled the native dialog — silently return to idle.
-      if (typeof selected !== 'string') {
-        setPhase({ kind: 'idle' })
-        return
-      }
-      const payload = flattenToPayload(result, format)
-      await exportStatsFile(selected, payload)
-      setPhase({ kind: 'success', path: selected })
+      setPhase(path === null ? { kind: 'idle' } : { kind: 'success', path })
     } catch (e) {
       setPhase({
         kind: 'error',

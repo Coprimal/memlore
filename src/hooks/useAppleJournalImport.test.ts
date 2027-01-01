@@ -38,7 +38,6 @@ import {
   buildAppleFidelityTotals,
   classifyAppleImportWarnings,
   formatAppleImportReport,
-  isReportPathInsideSource,
   useAppleJournalImport,
 } from './useAppleJournalImport'
 
@@ -326,9 +325,12 @@ describe('useAppleJournalImport', () => {
     expect(totals.media.converted).toBe(1)
   })
 
-  it('saves the report only to an explicit user-selected path outside the source folder', async () => {
+  it('reports a cancelled, a refused and a saved report', async () => {
     vi.mocked(tauri.importData).mockResolvedValueOnce(completeSummary())
-    vi.mocked(tauri.writeAppleJournalImportReport).mockResolvedValueOnce(undefined)
+    vi.mocked(tauri.writeAppleJournalImportReport)
+      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce('Report destination is inside the source folder')
+      .mockResolvedValueOnce(true)
 
     const { result } = renderHook(() => useAppleJournalImport())
     act(() => {
@@ -343,36 +345,24 @@ describe('useAppleJournalImport', () => {
     })
 
     await act(async () => {
-      await result.current.saveReport('', 'report body')
+      await result.current.saveReport('report body')
     })
-    expect(tauri.writeAppleJournalImportReport).not.toHaveBeenCalled()
+    expect(tauri.writeAppleJournalImportReport).toHaveBeenCalledWith('report body', '/export-a')
     expect(result.current.reportSaveStatus).toEqual({ kind: 'cancelled' })
 
     await act(async () => {
-      await result.current.saveReport('/export-a/nested-report.txt', 'report body')
+      await result.current.saveReport('report body')
     })
-    expect(tauri.writeAppleJournalImportReport).not.toHaveBeenCalled()
-    expect(result.current.reportSaveStatus.kind).toBe('error')
+    expect(result.current.reportSaveStatus).toEqual({
+      kind: 'error',
+      message: 'report_inside_source',
+    })
 
     await act(async () => {
-      await result.current.saveReport('/tmp/memlore-apple-journal-import-report.txt', 'report body')
+      await result.current.saveReport('report body')
     })
-    expect(tauri.writeAppleJournalImportReport).toHaveBeenCalledWith(
-      '/tmp/memlore-apple-journal-import-report.txt',
-      'report body',
-      '/export-a',
-    )
-    expect(result.current.reportSaveStatus).toEqual({
-      kind: 'saved',
-      path: '/tmp/memlore-apple-journal-import-report.txt',
-    })
+    expect(result.current.reportSaveStatus).toEqual({ kind: 'saved' })
     expect(result.current.source).toBe('/export-a')
-  })
-
-  it('treats a report path inside the source folder as forbidden', () => {
-    expect(isReportPathInsideSource('/export-a/report.txt', '/export-a')).toBe(true)
-    expect(isReportPathInsideSource('/export-a', '/export-a')).toBe(true)
-    expect(isReportPathInsideSource('/tmp/report.txt', '/export-a')).toBe(false)
   })
 
   it('invalidates a completed preview when the conversion timezone changes', async () => {

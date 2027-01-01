@@ -1,6 +1,4 @@
 import { useCallback, useState } from 'react'
-import { save } from '@tauri-apps/plugin-dialog'
-import { saveDialogPath } from '../lib/saveDialogPath'
 import { exportStatsFile, renderRecoverySheet } from '../lib/tauri'
 
 /** Suggested file name in the save dialog. Not localised — it is a file name. */
@@ -36,8 +34,8 @@ export interface UseRecoverySheet {
  * fails without first asking the user to pick a destination.
  *
  * The bytes are written through `export_stats_file`, the app's universal
- * byte sink for save-dialog paths (see its Rust module docstring). Reusing it
- * is deliberate: it keeps `tauri-plugin-fs` out of the bundle and the
+ * byte sink, which opens the save dialog itself (see its Rust module
+ * docstring). Reusing it is deliberate: it keeps `tauri-plugin-fs` out of the bundle and the
  * frontend's filesystem permission surface at zero.
  */
 export function useRecoverySheet(): UseRecoverySheet {
@@ -48,19 +46,13 @@ export function useRecoverySheet(): UseRecoverySheet {
     try {
       const bytes = await renderRecoverySheet(mnemonic.join(' '))
 
-      const path = await save({
-        defaultPath: await saveDialogPath(RECOVERY_SHEET_FILE_NAME),
-        filters: [{ name: 'PDF', extensions: ['pdf'] }],
-      })
-      // The dialog resolves to `null` (and, defensively, `undefined`) when the
-      // user dismisses it — matches the check in ExportStatsModal.
-      if (typeof path !== 'string') {
+      const path = await exportStatsFile(RECOVERY_SHEET_FILE_NAME, bytes)
+      if (path === null) {
         const cancelled: RecoverySheetStatus = { kind: 'cancelled' }
         setStatus(cancelled)
         return cancelled
       }
 
-      await exportStatsFile(path, bytes)
       const saved: RecoverySheetStatus = { kind: 'saved', path }
       setStatus(saved)
       return saved

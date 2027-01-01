@@ -296,8 +296,10 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   // TODO(later): see docs/LATER.md - Import and export
   'export_data',
   'export_media_to_path',
+  'get_export_folder',
   'import_data',
   'list_markdown_export_entries',
+  'pick_export_folder',
   'preview_apple_journal_import',
   'reveal_last_export',
   'write_apple_journal_import_report',
@@ -383,6 +385,7 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   'enable_biometric_unlock',
   'move_windows_hello_here',
   'recover_with_passphrase',
+  'set_journal_aside',
   'unlock_with_biometric',
   'verify_password',
   // Entry and media writes and Drive connection: Phases 9-16 move these into the handler table (registerHandlers).

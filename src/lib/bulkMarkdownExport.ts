@@ -59,16 +59,13 @@ async function renderEntry(row: MarkdownExportEntry): Promise<string | null> {
 }
 
 /**
- * Write a zip of Markdown files to `dest`, one per entry, and return how many
- * files it holds. The backend decides which entries are exported
+ * Write a zip of Markdown files into the export folder, one file per entry, and
+ * return how many it holds. The backend decides which entries are exported
  * (`collect_export_set` in `commands/export.rs`) and refuses while sync catch-up is
  * incomplete. Rejects on any failure, before anything is written unless the
  * write itself fails.
  */
-export async function exportMarkdownZip(
-  dest: string,
-  onProgress: (percent: number) => void,
-): Promise<number> {
+export async function exportMarkdownZip(onProgress: (percent: number) => void): Promise<number> {
   const rows = await listMarkdownExportEntries()
   const files: [string, string][] = []
   const taken = new Set<string>()
@@ -94,5 +91,5 @@ export async function exportMarkdownZip(
     await new Promise((resolve) => setTimeout(resolve, 0))
   }
 
-  return writeMarkdownZip(dest, files)
+  return writeMarkdownZip(files)
 }

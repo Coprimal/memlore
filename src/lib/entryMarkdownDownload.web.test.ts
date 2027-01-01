@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
 
-const saveMock = vi.hoisted(() => vi.fn())
 const tauriMocks = vi.hoisted(() => ({
   getEntry: vi.fn(),
   getEntryContent: vi.fn(),
@@ -14,7 +13,6 @@ vi.mock('./platform', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./platform')>()
   return { ...actual, isWeb: true }
 })
-vi.mock('@tauri-apps/plugin-dialog', () => ({ save: saveMock }))
 vi.mock('./tauri', () => tauriMocks)
 vi.mock('./yjs', () => ({
   snapshotToPmJson: () => ({
@@ -52,7 +50,6 @@ describe('downloadEntryMarkdown (web)', () => {
 
   it('downloads a Markdown Blob through an anchor, not the save dialog', async () => {
     await expect(downloadEntryMarkdown('e1')).resolves.toBe('saved')
-    expect(saveMock).not.toHaveBeenCalled()
     expect(tauriMocks.exportStatsFile).not.toHaveBeenCalled()
     const blob = createObjectURL.mock.calls[0]?.[0] as Blob
     expect(blob.type).toContain('text/markdown')

@@ -1,7 +1,7 @@
 //! Characterisation tests of the desktop export and import commands: whole
-//! commands on an in-memory vault. They pin what the commands do today, before
-//! their bodies move into `memlore-engine` (mobile plan M7, Phase 1), so the
-//! move may not edit them. They call the commands, never an `_inner` function.
+//! commands on an in-memory vault. They pin what the commands did before their
+//! bodies moved into `memlore-engine` (mobile plan M7, Phase 1). The exports go
+//! through the `_to` functions, which take the file the command picks itself.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
@@ -18,15 +18,21 @@ use yrs::{Doc, ReadTxn, StateVector, Transact, Xml, XmlElementPrelim, XmlFragmen
 use zeroize::Zeroizing;
 
 use super::mock_app::{guard_app_data_dir, mock_app, AppDataDirGuard};
-use crate::commands::export::{export_data, write_markdown_zip, ExportScope, ExportSummary};
+use crate::commands::export::{
+    export_data, export_data_to, write_markdown_zip, write_markdown_zip_to, ExportFolder,
+    ExportScope, ExportSummary,
+};
 use crate::commands::import::{
     import_data, preview_apple_journal_import, AppleJournalImportOptions, ImportFormat, ImportMode,
     ImportSummary,
 };
-use crate::commands::recovery_sheet::{decode_recovery_qr_file, render_recovery_sheet};
+use crate::commands::recovery_sheet::render_recovery_sheet;
 use crate::commands::sync::DesktopCredentialStore;
 use crate::db::{self, AppleImportedMediaParams, SyncEntryRow};
-use crate::ops::export::{export_selection_after_catchup_guard, ExportJob, ExportSelection};
+use crate::ops::export::{
+    export_selection_after_catchup_guard, ExportFormat, ExportJob, ExportSelection,
+};
+use crate::ops::recovery_sheet::decode_recovery_qr_file;
 use crate::ops::transfer::TransferControl;
 use crate::{AppState, EncryptionKeyState};
 
@@ -228,14 +234,14 @@ impl Vault {
 
     fn export(&self, dest: &Path, scope: ExportScope) -> Result<ExportSummary, String> {
         let _one = wait_to_export();
-        export_data(
-            self.app.handle().clone(),
-            self.app.state(),
-            self.app.state(),
-            self.app.state(),
+        export_data_to(
+            self.app.handle(),
+            &self.app.state(),
+            &self.app.state(),
+            &self.app.state(),
             path_text(dest),
-            None,
-            Some(scope),
+            ExportFormat::default(),
+            scope,
         )
     }
 
@@ -853,6 +859,74 @@ async fn merging_an_export_into_an_empty_vault_adds_every_exported_entry() {
 }
 
 #[test]
+fn export_command_writes_one_archive_into_the_chosen_folder() {
+    let vault = Vault::golden();
+    let out = tempfile::tempdir().unwrap();
+    let app = &vault.app;
+    *app.state::<ExportFolder>().0.lock().unwrap() = Some(out.path().to_path_buf());
+
+    let one = wait_to_export();
+    let summary = export_data(
+        app.handle().clone(),
+        app.state(),
+        app.state(),
+        app.state(),
+        app.state(),
+        None,
+        None,
+    )
+    .unwrap();
+    drop(one);
+
+    assert_eq!(summary.entry_count, EXPORTED_ENTRIES.len() as u64);
+    let files: Vec<String> = std::fs::read_dir(out.path())
+        .unwrap()
+        .map(|file| file.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert!(
+        files[0].starts_with("memlore-export-2") && files[0].ends_with(".memlore.zip"),
+        "{files:?}"
+    );
+}
+
+#[test]
+fn second_markdown_export_of_a_day_leaves_the_first_one_as_it_is() {
+    let vault = Vault::empty();
+    let out = tempfile::tempdir().unwrap();
+    let app = &vault.app;
+    *app.state::<ExportFolder>().0.lock().unwrap() = Some(out.path().to_path_buf());
+    let export = |text: &str| {
+        write_markdown_zip(
+            app.handle().clone(),
+            app.state(),
+            app.state(),
+            app.state(),
+            vec![("a.md".to_string(), text.to_string())],
+        )
+        .unwrap()
+    };
+    let files = || -> Vec<PathBuf> {
+        let files = std::fs::read_dir(out.path()).unwrap();
+        files.map(|file| file.unwrap().path()).collect()
+    };
+
+    let one = wait_to_export();
+    export("# First");
+    let first = files().remove(0);
+    let bytes = std::fs::read(&first).unwrap();
+    export("# Second");
+    drop(one);
+
+    let second = path_text(&first).replace(".zip", "-2.zip");
+    assert_eq!(
+        files().into_iter().collect::<BTreeSet<_>>(),
+        BTreeSet::from([first.clone(), PathBuf::from(second)])
+    );
+    assert_eq!(std::fs::read(&first).unwrap(), bytes);
+}
+
+#[test]
 fn markdown_zip_holds_the_files_it_was_given() {
     let vault = Vault::empty();
     let out = tempfile::tempdir().unwrap();
@@ -860,10 +934,10 @@ fn markdown_zip_holds_the_files_it_was_given() {
     let progress = vault.listen(EXPORT_PROGRESS);
 
     let one = wait_to_export();
-    let written = write_markdown_zip(
-        vault.app.handle().clone(),
-        vault.app.state(),
-        vault.app.state(),
+    let written = write_markdown_zip_to(
+        vault.app.handle(),
+        &vault.app.state(),
+        &vault.app.state(),
         path_text(&dest),
         vec![
             ("first.md".to_string(), "# First\n".to_string()),

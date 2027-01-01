@@ -34,6 +34,7 @@ type InputProps = BaseProps & {
   min?: number | string
   max?: number | string
   step?: 'any' | number
+  readOnly?: boolean
 }
 
 type TextareaProps = BaseProps & {
@@ -141,6 +142,7 @@ export const TextInput = forwardRef<HTMLInputElement | HTMLTextAreaElement, Text
         min={props.min}
         max={props.max}
         step={props.step}
+        readOnly={props.readOnly}
         className={cls}
       />
     )

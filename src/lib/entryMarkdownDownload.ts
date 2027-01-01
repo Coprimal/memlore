@@ -1,10 +1,8 @@
 import type { JSONContent } from '@tiptap/core'
-import { save } from '@tauri-apps/plugin-dialog'
 
 import type { Entry } from '../types/entry'
 import { exportMarkdown } from './exportMarkdown'
 import { isWeb } from './platform'
-import { saveDialogPath } from './saveDialogPath'
 import {
   exportStatsFile,
   getEntry,
@@ -176,8 +174,8 @@ function downloadBlob(markdown: string, fileName: string): void {
 }
 
 /**
- * Export one entry as a Markdown file. Desktop: native save dialog, bytes
- * written through `export_stats_file` (the app ships no `tauri-plugin-fs`).
+ * Export one entry as a Markdown file. Desktop: `export_stats_file` opens the
+ * save dialog and writes the bytes (the app ships no `tauri-plugin-fs`).
  * Web: Blob + `<a download>`, since the web has no save dialog.
  */
 export async function downloadEntryMarkdown(entryId: string): Promise<EntryMarkdownResult> {
@@ -207,13 +205,8 @@ export async function downloadEntryMarkdown(entryId: string): Promise<EntryMarkd
       downloadBlob(markdown, fileName)
       return 'saved'
     }
-    const path = await save({
-      defaultPath: await saveDialogPath(fileName),
-      filters: [{ name: 'Markdown', extensions: ['md'] }],
-    })
-    if (typeof path !== 'string') return 'cancelled'
-    await exportStatsFile(path, new TextEncoder().encode(markdown))
-    return 'saved'
+    const path = await exportStatsFile(fileName, new TextEncoder().encode(markdown))
+    return path === null ? 'cancelled' : 'saved'
   } catch (err) {
     console.error('downloadEntryMarkdown failed', err)
     return 'error'

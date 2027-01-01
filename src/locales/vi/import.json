@@ -83,12 +83,7 @@
     "report_privacy": "Báo cáo này không gồm nội dung nhật ký, tên tệp, toạ độ hay phương tiện.",
     "report_not_fully_converted": "Mục chỉ giữ nguồn không được chuyển đầy đủ.",
     "report_source_untouched": "Thư mục nguồn không bị thay đổi.",
-    "save_report": "Lưu báo cáo…",
-    "save_report_title": "Lưu báo cáo nhập",
-    "save_report_body": "Chọn vị trí tệp ngoài thư mục nguồn. Thư mục xuất gốc được giữ nguyên.",
-    "save_report_path": "Vị trí báo cáo",
     "save_report_confirm": "Lưu báo cáo",
-    "save_report_cancel": "Hủy",
     "save_report_saved": "Đã lưu báo cáo",
     "save_report_inside_source": "Hãy chọn vị trí ngoài thư mục nguồn. Bản xuất không bị sửa."
   },
