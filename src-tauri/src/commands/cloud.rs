@@ -871,6 +871,44 @@ mod tests {
         assert!(tree_of(other.path()).is_empty());
     }
 
+    /// The welcome page came up over a journal once, and its clean-up cleared
+    /// that journal's sync settings.
+    #[tokio::test]
+    #[serial]
+    async fn the_clean_up_of_an_abandoned_join_spares_a_journal() {
+        use crate::commands::gdrive::gdrive_disconnect;
+        let _lock = SYNC_GUARD_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        pending_drive_session::reset();
+        let (app, _) = vault_app();
+        let _guard = guard_app_data_dir(&app);
+        let dir = TempDir::new().unwrap();
+        connect_local(&app, "sess-journal", dir.path(), "12345678")
+            .await
+            .expect("connect");
+        let settings = settings_of(&app);
+
+        gdrive_disconnect(app.state(), app.state(), Some(true))
+            .await
+            .unwrap();
+        assert_eq!(settings_of(&app), settings);
+
+        let empty = unset_app();
+        let _empty_guard = guard_app_data_dir(&empty);
+        {
+            let state = empty.state::<AppState>();
+            let conn = state.lock().unwrap();
+            db::set_setting(&conn, "sync_connected", "true").unwrap();
+        }
+        gdrive_disconnect(empty.state(), empty.state(), Some(true))
+            .await
+            .unwrap();
+        assert!(!settings_of(&empty)
+            .iter()
+            .any(|(key, _)| key == "sync_connected"));
+    }
+
     /// The variable the iCloud Drive folder is looked up from.
     const HOME_VAR: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
 

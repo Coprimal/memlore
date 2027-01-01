@@ -1,34 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { gdriveDisconnect, getEncryptionMode, type GdriveConnectOutcome } from './tauri'
+import { describe, expect, it } from 'vitest'
+import type { GdriveConnectOutcome } from './tauri'
 import {
-  disconnectAbandonedConnect,
   isJournalExistsError,
   planExistingCloudConnect,
   routeUnsetConnectOutcome,
   shouldShowExistingCloudCancel,
 } from './existingCloudConnect'
-
-vi.mock('./tauri', () => ({ gdriveDisconnect: vi.fn(), getEncryptionMode: vi.fn() }))
-
-// The welcome page came up over a journal once, and its clean-up cleared that
-// journal's sync settings.
-describe('disconnectAbandonedConnect', () => {
-  beforeEach(() => vi.mocked(gdriveDisconnect).mockReset().mockResolvedValue(undefined))
-
-  it('disconnects a device without a journal', async () => {
-    vi.mocked(getEncryptionMode).mockResolvedValue('unset')
-    await disconnectAbandonedConnect()
-    expect(gdriveDisconnect).toHaveBeenCalledOnce()
-  })
-
-  it('never disconnects a journal, nor when nobody knows', async () => {
-    vi.mocked(getEncryptionMode).mockResolvedValueOnce('password')
-    await disconnectAbandonedConnect()
-    vi.mocked(getEncryptionMode).mockRejectedValueOnce(new Error('no answer'))
-    await disconnectAbandonedConnect()
-    expect(gdriveDisconnect).not.toHaveBeenCalled()
-  })
-})
 
 describe('isJournalExistsError', () => {
   it('knows both refusals as the backend writes them', () => {

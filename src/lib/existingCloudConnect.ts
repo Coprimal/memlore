@@ -1,18 +1,13 @@
-import {
-  gdriveDisconnect,
-  getEncryptionMode,
-  type CloudProviderKind,
-  type GdriveConnectOutcome,
-} from './tauri'
+import { gdriveDisconnect, type CloudProviderKind, type GdriveConnectOutcome } from './tauri'
 
 /**
  * Disconnect a cloud that an abandoned join left connected on a device without
  * a journal. Only there: for a journal this would throw its sync settings away
- * (and revoke the Google sign-in), so the backend is asked first. Best effort.
+ * (and revoke the Google sign-in), so the backend checks. Best effort.
  */
 export async function disconnectAbandonedConnect(): Promise<void> {
   try {
-    if ((await getEncryptionMode()) === 'unset') await gdriveDisconnect()
+    await gdriveDisconnect(true)
   } catch (err) {
     console.warn('disconnectAbandonedConnect failed:', err)
   }
