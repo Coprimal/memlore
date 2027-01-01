@@ -92,6 +92,13 @@ function resolve(table: Table, path: string, count: unknown): string | undefined
   return lookup(table.strings, path);
 }
 
+// From 1000, grouped as the language writes it. By hand: the same on Hermes and in the tests.
+function formatVar(value: string | number, locale: string): string {
+  const text = String(value);
+  if (typeof value !== 'number' || !Number.isInteger(value) || Math.abs(value) < 1000) return text;
+  return text.replace(/\B(?=(\d{3})+$)/g, locale === 'vi' ? '.' : ',');
+}
+
 /** `t()` over explicit tables, tried in order (the active language, then en). */
 export function translate(
   tables: readonly Table[],
@@ -108,7 +115,7 @@ export function translate(
   if (raw === undefined) return key;
   if (!vars) return raw;
   return raw.replace(/\{\{(\w+)\}\}/g, (match, name: string) =>
-    name in vars ? String(vars[name]) : match,
+    name in vars ? formatVar(vars[name], tables[0].locale) : match,
   );
 }
 

@@ -1,6 +1,6 @@
 'use dom'
 
-import { Editor, getSchema, type JSONContent } from '@tiptap/core'
+import { Editor, type EditorEvents, getSchema, type JSONContent } from '@tiptap/core'
 import Collaboration from '@tiptap/extension-collaboration'
 import { yDocToProsemirrorJSON } from '@tiptap/y-tiptap'
 import { useDOMImperativeHandle, type DOMProps } from 'expo/dom'
@@ -15,6 +15,7 @@ import {
   startOpenTiming,
 } from '../src/lib/openTiming'
 import desktopSchema from './__fixtures__/desktop-schema.json'
+import { EditorBehaviour, watchTop } from './behaviour'
 import { installContentPolicy, safeExternalUrl, setLinkHandler } from './contentPolicy'
 import {
   fromBase64,
@@ -189,6 +190,11 @@ interface Props {
    */
   onActivity?: () => Promise<void>
   /**
+   * While writing: true when the user pulls the text back to its top, false when it has left the
+   * top again. Only these edges cross, never a scroll position.
+   */
+  onTop?: (atTop: boolean) => Promise<void>
+  /**
    * A media node's picture, asked for when the node comes near the screen. The
    * answer is only drawn, never written to the document. Without it, media
    * nodes stay placeholders.
@@ -220,12 +226,15 @@ type Mode = 'editable' | 'read-only' | 'unsafe'
 
 /** Keeps the caret's line above the 16 px fade over the attachment strip. */
 const CARET_MARGIN = 20
+/** The fade over the first 12 px (the entry screen's `fade`), and where a line under it stops. */
+const TOP_FADE = 12
+const TOP_MARGIN = TOP_FADE + 5
 
 /** The whole WebView is the writing surface: a tap anywhere below the text focuses it. */
 const EDITOR_PROPS = {
   attributes: { style: 'min-height: 80vh; outline: none' },
-  scrollThreshold: { top: 0, right: 0, bottom: CARET_MARGIN, left: 0 },
-  scrollMargin: { top: 5, right: 5, bottom: CARET_MARGIN, left: 5 },
+  scrollThreshold: { top: TOP_FADE, right: 0, bottom: CARET_MARGIN, left: 0 },
+  scrollMargin: { top: TOP_MARGIN, right: 5, bottom: CARET_MARGIN, left: 5 },
 }
 
 /** On the editable element, never in the document. Read-only text stays plain text to VoiceOver. */
@@ -250,6 +259,7 @@ export default function EntryEditorDom({
   onLinkPress,
   onRestored,
   onActivity,
+  onTop,
   loadMedia,
   openMedia,
   mediaLabels,
@@ -276,6 +286,8 @@ export default function EntryEditorDom({
   onRestoredRef.current = onRestored
   const onActivityRef = useRef(onActivity)
   onActivityRef.current = onActivity
+  const onTopRef = useRef(onTop)
+  onTopRef.current = onTop
   const mediaSizesRef = useRef(mediaSizes)
   mediaSizesRef.current = mediaSizes
   /** Saves now what the debounce would save later; a no-op when read-only. */
@@ -379,6 +391,7 @@ export default function EntryEditorDom({
       editorProps: readOnly ? EDITOR_PROPS : namedEditorProps(labels?.body),
       extensions: [
         ...buildMobileExtensions(media),
+        ...(readOnly ? [] : [EditorBehaviour]),
         Collaboration.configure({ document: doc, field: 'default' }),
       ],
       onCreate: onCreate(!readOnly),
@@ -446,18 +459,32 @@ export default function EntryEditorDom({
     const onHidden = () => {
       if (document.visibilityState === 'hidden') save()
     }
+    const top = watchTop(editor, (atTop) => void onTopRef.current?.(atTop))
+    // A tap on a line half under the top fade puts the caret there and scrolls nothing.
+    const clearTopFade = () => {
+      if (!editor.view.hasFocus() || !editor.state.selection.empty || top.touching()) return
+      const caret = editor.view.coordsAtPos(editor.state.selection.head)
+      if (caret.bottom > 0 && caret.top < TOP_FADE) window.scrollBy(0, caret.top - TOP_MARGIN)
+    }
+    // Typing scrolls by itself (`scrollThreshold`).
+    const onSelection = ({ transaction }: EditorEvents['selectionUpdate']) => {
+      if (!transaction.docChanged) clearTopFade()
+    }
     // The keyboard shortens the page, and WebKit brings the caret back only to
     // its very edge, under the fade. Not `commands.scrollIntoView()`: no
     // transaction while a key may be on its way in.
     const onResize = () => {
-      if (!editor.isFocused) return
+      // The title rows that open at the top shorten the page too: the caret must not take it away.
+      if (!editor.isFocused || top.atTop()) return
       const caret = editor.view.coordsAtPos(editor.state.selection.head)
       window.scrollBy(0, Math.max(0, caret.bottom + CARET_MARGIN - window.innerHeight))
+      clearTopFade()
     }
     doc.on('update', onDocUpdate)
     document.addEventListener('visibilitychange', onHidden)
     window.addEventListener('pagehide', save)
     window.addEventListener('resize', onResize)
+    editor.on('selectionUpdate', onSelection)
 
     // Trailing throttle; an unchanged state does not cross the bridge again.
     let formatTimer: ReturnType<typeof setTimeout> | null = null
@@ -495,6 +522,7 @@ export default function EntryEditorDom({
       document.removeEventListener('visibilitychange', onHidden)
       window.removeEventListener('pagehide', save)
       window.removeEventListener('resize', onResize)
+      top.stop()
       if (formatTimer) clearTimeout(formatTimer)
       execRef.current = () => {}
       flushRef.current = () => Promise.resolve()

@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react';
-import { Alert, ScrollView, type ScrollViewInstance, Text, View } from 'react-native';
+import { Alert, ScrollView, Text, View } from 'react-native';
 import Animated, { LayoutAnimationConfig } from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -16,7 +16,6 @@ import { NoticeBox } from '@/src/components/ui/NoticeBox';
 import { Sheet } from '@/src/components/ui/Sheet';
 import { type AccountError, useAccount } from '@/src/hooks/useAccount';
 import { useDelayed } from '@/src/hooks/useDelayed';
-import { useReduceMotion } from '@/src/hooks/useReduceMotion';
 import { useRotationResume } from '@/src/hooks/useRotationResume';
 import { t } from '@/src/i18n';
 import { success, warning } from '@/src/lib/haptics';
@@ -175,8 +174,13 @@ export function ResetPhraseSheet({ visible, onClose }: { visible: boolean; onClo
         return;
       }
       setError(beginMessage(result.error));
-      if (result.error === 'wrong_password') {
-        warning();
+      if (result.error === 'wrong_password') warning();
+      // `unknown` is a time-out, or busy: the password is not kept in the field either.
+      if (
+        result.error === 'wrong_password' ||
+        result.error === 'sync_busy' ||
+        result.rotation === 'unknown'
+      ) {
         setPassword('');
       }
     });
@@ -205,6 +209,7 @@ export function ResetPhraseSheet({ visible, onClose }: { visible: boolean; onClo
       }
       // Not started: another account call of the app was running.
       if (result.error === 'busy') {
+        setPassword('');
         setError(t('mobile.account.sync_busy'));
         return;
       }
@@ -219,6 +224,8 @@ export function ResetPhraseSheet({ visible, onClose }: { visible: boolean; onClo
       if (result.rotation === 'unknown' || result.error === 'invalid_input') {
         uncertain.current = true;
       }
+      // Sync busy or a time-out: the password is not kept in the field.
+      if (result.error === 'sync_busy' || result.rotation === 'unknown') setPassword('');
       if (result.error === 'sync_busy') {
         setError(t('mobile.account.sync_busy'));
       } else if (uncertain.current) {
@@ -278,7 +285,6 @@ export function ResetPhraseSheet({ visible, onClose }: { visible: boolean; onClo
                   testID="reset-saved-checkbox"
                   accessibilityLabel={t('settings:security.rotate.i_saved_checkbox')}
                   value={saved}
-                  disabled={busy}
                   onValueChange={setSaved}
                 />
               }
@@ -381,11 +387,7 @@ export function ResetPhraseSheet({ visible, onClose }: { visible: boolean; onClo
     >
       {/* What follows in the sheet fades in; the first step comes with it. */}
       <LayoutAnimationConfig skipEntering>
-        <StepScroll
-          key={step}
-          form={step === 'explain' || step === 'confirm'}
-          follow={slow || error !== null}
-        >
+        <StepScroll key={step} form={step === 'explain' || step === 'confirm'}>
           <Animated.View entering={FADE_IN}>
             <View style={styles.stack}>{body}</View>
           </Animated.View>
@@ -397,12 +399,9 @@ export function ResetPhraseSheet({ visible, onClose }: { visible: boolean; onClo
 
 /**
  * A step's own scroll view, new for each step: the words must not open scrolled up by the keyboard of
- * the step before. Without a field (`form`) nothing else brings a message under the button into view:
- * `follow` scrolls to it as it appears.
+ * the step before. A step with a field (`form`) keeps it above the keyboard.
  */
-function StepScroll(props: { form: boolean; follow: boolean; children: ReactNode }) {
-  const reduceMotion = useReduceMotion();
-  const scroll = useRef<ScrollViewInstance>(null);
+function StepScroll(props: { form: boolean; children: ReactNode }) {
   if (props.form) {
     return (
       <FormScroll style={styles.scroll} contentContainerStyle={styles.content}>
@@ -412,13 +411,9 @@ function StepScroll(props: { form: boolean; follow: boolean; children: ReactNode
   }
   return (
     <ScrollView
-      ref={scroll}
       style={styles.scroll}
       contentContainerStyle={styles.content}
       keyboardShouldPersistTaps="handled"
-      onContentSizeChange={() => {
-        if (props.follow) scroll.current?.scrollToEnd({ animated: !reduceMotion });
-      }}
     >
       {props.children}
     </ScrollView>

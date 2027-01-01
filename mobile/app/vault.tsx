@@ -6,7 +6,7 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { ActionButton } from '@/src/components/ActionButton';
 import { errorMessage } from '@/src/components/ErrorText';
-import { FormError, FormScreen } from '@/src/components/FormScreen';
+import { FormError, FormKeep, FormScreen } from '@/src/components/FormScreen';
 import { PasswordInput } from '@/src/components/PasswordInput';
 import { PhraseCard } from '@/src/components/PhraseCard';
 import { RecoverSheet } from '@/src/components/RecoverSheet';
@@ -15,6 +15,7 @@ import { BrandHeader } from '@/src/components/ui/BrandHeader';
 import { FormCard } from '@/src/components/ui/FormCard';
 import { NoticeBox } from '@/src/components/ui/NoticeBox';
 import { Title } from '@/src/components/ui/Title';
+import { useLargeText } from '@/src/hooks/useLargeText';
 import { useTheme } from '@/src/hooks/useTheme';
 import { useVault, type Vault } from '@/src/hooks/useVault';
 import { t } from '@/src/i18n';
@@ -201,6 +202,7 @@ function Unlock({ vault, onForgot }: { vault: Vault; onForgot: () => void }) {
   const [password, setPassword] = useState('');
   const { available, kind, enabled } = vault.biometric;
   const biometric = biometricName(kind);
+  const large = useLargeText();
 
   // Mounted only while locked: after an auto-lock, the shield comes off now.
   // The root layout swaps to this route without animation, so the protected
@@ -218,22 +220,32 @@ function Unlock({ vault, onForgot }: { vault: Vault; onForgot: () => void }) {
 
   return (
     <>
-      <BrandHeader title={t('lock.welcome_back')} subtitle={t('lock.encrypted_device')} />
+      {/* Large text: the mascot and the wordmark would push the field off the first screen. */}
+      {large ? (
+        <View>
+          <Title type="screenTitle">{t('lock.welcome_back')}</Title>
+          <Text style={styles.body}>{t('lock.encrypted_device')}</Text>
+        </View>
+      ) : (
+        <BrandHeader title={t('lock.welcome_back')} subtitle={t('lock.encrypted_device')} />
+      )}
       <FormCard>
-        <PasswordInput
-          testID="password-input"
-          placeholder={t('lock.password_placeholder')}
-          value={password}
-          onChangeText={setPassword}
-          onSubmitEditing={submit}
-        />
-        <ActionButton
-          testID="unlock-button"
-          size="lg"
-          label={vault.busy ? t('lock.unlocking') : t('lock.unlock')}
-          disabled={vault.busy || password.length === 0}
-          onPress={submit}
-        />
+        <FormKeep>
+          <PasswordInput
+            testID="password-input"
+            placeholder={t('lock.password_placeholder')}
+            value={password}
+            onChangeText={setPassword}
+            onSubmitEditing={submit}
+          />
+          <ActionButton
+            testID="unlock-button"
+            size="lg"
+            label={vault.busy ? t('lock.unlocking') : t('lock.unlock')}
+            disabled={vault.busy || password.length === 0}
+            onPress={submit}
+          />
+        </FormKeep>
         {available && enabled ? (
           <ActionButton
             testID="biometric-unlock-button"

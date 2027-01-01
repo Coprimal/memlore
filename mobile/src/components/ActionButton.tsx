@@ -1,8 +1,9 @@
 import { type SFSymbol, SymbolView } from 'expo-symbols';
-import { Text, View } from 'react-native';
+import { Text, useWindowDimensions, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { Slab } from '@/src/components/ui/Slab';
+import { CONTROL_TEXT_CAP, useLargeText } from '@/src/hooks/useLargeText';
 import { useTheme } from '@/src/hooks/useTheme';
 
 type Props = {
@@ -30,12 +31,15 @@ type Props = {
  */
 export function ActionButton(props: Props) {
   const { theme } = useTheme();
+  const large = useLargeText();
+  const { fontScale } = useWindowDimensions();
   const variant = props.variant ?? 'primary';
   const slab = variant === 'caution' ? 'secondary' : variant;
   // On Clay dark, red is under 4.5:1 on the slab: the symbol only.
   const label = variant === 'caution' ? theme.colors.fg : theme.material.slab[slab].label;
   const size = props.size ?? 'md';
   const small = size === 'sm';
+  const symbolScale = large ? Math.min(fontScale, CONTROL_TEXT_CAP) : 1;
   return (
     <Slab
       variant={props.onPage ? 'raised' : slab}
@@ -49,12 +53,18 @@ export function ActionButton(props: Props) {
       onPress={props.onPress}
       faceStyle={[styles.face, styles[size]]}
     >
-      <View style={[styles.content, small && styles.contentSmall]}>
+      <View
+        style={[
+          styles.content,
+          small && styles.contentSmall,
+          large && props.symbol && styles.contentStacked,
+        ]}
+      >
         {props.symbol ? (
           <SymbolView
             name={props.symbol}
             tintColor={variant === 'caution' ? theme.colors.dangerText : label}
-            size={small ? theme.symbol.sm : theme.symbol.md}
+            size={(small ? theme.symbol.sm : theme.symbol.md) * symbolScale}
           />
         ) : null}
         <Text style={[styles.label, small && styles.labelSmall, { color: label }]}>
@@ -88,6 +98,10 @@ const styles = StyleSheet.create((theme) => ({
   },
   contentSmall: {
     gap: theme.space(1.5),
+  },
+  // Large text: beside a label that wraps, the symbol would stand alone at the far left.
+  contentStacked: {
+    flexDirection: 'column',
   },
   label: {
     flexShrink: 1,

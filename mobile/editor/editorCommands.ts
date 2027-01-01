@@ -1,5 +1,5 @@
 import type { Editor, JSONContent } from '@tiptap/core'
-import { Selection, TextSelection } from '@tiptap/pm/state'
+import { TextSelection } from '@tiptap/pm/state'
 import { yDocToProsemirrorJSON } from '@tiptap/y-tiptap'
 import * as Y from 'yjs'
 
@@ -79,24 +79,27 @@ export function insertMediaCommand(editor: Editor, arg: string): number {
   }))
   if (nodes.length === 0) return 0
   if (!editor.commands.insertContentAt(mediaInsertPosition(editor), nodes)) return 0
-  moveCaretAfterMedia(editor)
+  moveCaretBelowMedia(editor, nodes[nodes.length - 1].attrs['data-media-id'])
   return nodes.length
 }
 
 /**
- * The insert can leave its last node selected, and the next key press would
- * replace that photo. The caret goes to the next text position, in a new
- * paragraph when there is none. Without `focus()`, which would raise the keyboard.
+ * The insert can leave its last node selected, and the next key press would replace that photo.
+ * The caret goes into an empty line right below it, a new paragraph unless one is there: text
+ * below stays as it is, and there is always a place to write. Without `focus()`, which would raise
+ * the keyboard.
  */
-function moveCaretAfterMedia(editor: Editor): void {
-  const { tr, selection, schema } = editor.state
-  if (selection instanceof TextSelection) return
-  const after = selection.to
-  if (!Selection.findFrom(tr.doc.resolve(after), 1, true)) {
-    tr.insert(after, schema.nodes.paragraph.create())
-  }
-  const caret = Selection.findFrom(tr.doc.resolve(after), 1, true)
-  if (caret) editor.view.dispatch(tr.setSelection(caret))
+function moveCaretBelowMedia(editor: Editor, lastId: string): void {
+  const { tr, schema } = editor.state
+  let below = -1
+  tr.doc.descendants((node, pos) => {
+    if (node.attrs['data-media-id'] === lastId) below = pos + node.nodeSize
+  })
+  if (below < 0) return
+  const next = tr.doc.resolve(below).nodeAfter
+  const isEmptyLine = next?.isTextblock && !next.type.spec.code && next.childCount === 0
+  if (!isEmptyLine) tr.insert(below, schema.nodes.paragraph.create())
+  editor.view.dispatch(tr.setSelection(TextSelection.create(tr.doc, below + 1)))
 }
 
 /**

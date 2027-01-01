@@ -71,7 +71,8 @@ const FLUSH_CAP_MS = 3000;
  * With less than this above the keyboard (at the default text size), title, meta rows, strip and
  * toolbar leave no line for the text: the meta rows then go while it is typed. The iPhone SE
  * and mini, and larger text on the others. With large text, where a title has several lines, it
- * goes too, and the meta rows also leave their room to a title that is typed.
+ * goes too, and the meta rows also leave their room to a title that is typed. Pulling the text
+ * back to its top opens them again, until the text leaves the top or the keyboard goes.
  */
 const WRITING_ROOM = 480;
 /** The DOM side only reports these; checked again before handing a URL to iOS. */
@@ -266,6 +267,8 @@ export default function EntryScreen() {
   // The keyboard that is up was raised by the title or the text, not by a sheet's field: the
   // fold hides the view that holds the sheets, and iOS would take them away with it.
   const [writing, setWriting] = useState(false);
+  // The text was pulled back to its top: what folded for it is open (see `WRITING_ROOM`).
+  const [topOpen, setTopOpen] = useState(false);
   const titleRef = useRef<string | null>(null);
   // The title last saved (or read); null when unknown, so the next flush saves.
   const savedTitle = useRef<string | null>(null);
@@ -328,6 +331,7 @@ export default function EntryScreen() {
     const hide = Keyboard.addListener('keyboardWillHide', () => {
       setKeyboardTop(null);
       setWriting(false);
+      setTopOpen(false);
     });
     return () => {
       show.remove();
@@ -601,6 +605,8 @@ export default function EntryScreen() {
     setFormat(state);
     if (state.focused) setWriting(true);
   }, []);
+
+  const onTop = useCallback(async (atTop: boolean) => setTopOpen(atTop), []);
 
   // Typing is activity for the second lock's idle re-lock (throttled by the editor).
   const onEditorActivity = useCallback(async () => noteActivity(), []);
@@ -1052,7 +1058,8 @@ export default function EntryScreen() {
   // With large text `writing` says so: between the title's blur and the editor's focus
   // neither has it, and the rows would come back for a moment.
   const typing = format?.focused === true || (large && writing);
-  const cramped = keyboardTop !== null && typing && keyboardTop / fontScale < WRITING_ROOM;
+  const noRoom = keyboardTop !== null && typing && keyboardTop / fontScale < WRITING_ROOM;
+  const cramped = noRoom && !topOpen;
   const titleCap = typeCap(theme.type.entryTitle.fontSize);
   const titleLine = theme.type.entryTitle.lineHeight * Math.min(fontScale, titleCap);
 
@@ -1109,6 +1116,7 @@ export default function EntryScreen() {
                 pendingFocus.current = false;
                 setTitleFocused(true);
                 setWriting(true);
+                setTopOpen(false);
               }}
               onBlur={() => {
                 setTitleFocused(false);
@@ -1126,7 +1134,7 @@ export default function EntryScreen() {
             <View
               pointerEvents={loaded ? 'auto' : 'none'}
               accessibilityElementsHidden={!loaded}
-              style={cramped && styles.folded}
+              style={cramped ? styles.folded : large && noRoom && styles.cutRows}
             >
               <EntryMeta meta={actions.meta} actions={{ ...actions, move }} />
             </View>
@@ -1143,6 +1151,7 @@ export default function EntryScreen() {
                   onLinkPress={onLinkPress}
                   onRestored={onRestored}
                   onActivity={onEditorActivity}
+                  onTop={onTop}
                   {...editorMedia}
                   mediaSizes={mediaSizes}
                   labels={EDITOR_LABELS}
@@ -1231,6 +1240,11 @@ const styles = StyleSheet.create((theme) => ({
   // Not unmounted: its sheets and their choices are in it.
   folded: {
     display: 'none',
+  },
+  // Large rows opened over the keyboard: cut, rather than pushing the toolbar under it.
+  cutRows: {
+    flexShrink: 1,
+    overflow: 'hidden',
   },
   editor: {
     flex: 1,

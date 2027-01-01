@@ -1,5 +1,6 @@
 import { Alert } from 'react-native';
 
+import { errorMessage } from '@/src/components/ErrorText';
 import { biometricName } from '@/src/components/SecurityPanel';
 import type { Vault } from '@/src/hooks/useVault';
 import { t } from '@/src/i18n';
@@ -32,9 +33,16 @@ export function offerBiometricAgain(vault: Vault): void {
         text: t('mobile.account.biometric_off_confirm'),
         onPress: () => {
           // Never rejects. A cancelled prompt or a failure leaves it off, for Settings to turn on.
-          void vault.enableBiometric().finally(() => {
+          void vault.enableBiometric().then((result) => {
             asking = false;
             vault.dismissBiometricOffer();
+            // No error after a cancel or a lock. Only Settings would show it otherwise.
+            if (!result.ok && result.error !== null) {
+              Alert.alert(
+                t('mobile.unlock_with_biometric', { kind }),
+                errorMessage(result.error) ?? undefined,
+              );
+            }
           });
         },
       },

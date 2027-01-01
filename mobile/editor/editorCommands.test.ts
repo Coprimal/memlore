@@ -204,12 +204,14 @@ describe('editor commands', () => {
   })
 
   // A key press replaces the selection: a photo the insert left selected would
-  // go with the next character, and then its row and its file.
+  // go with the next character, and then its row and its file. The character goes
+  // into an empty line right below the media, never into text that was there.
   it.each([
     { caret: 'at the end of a text paragraph', emptyLast: false, focused: true },
     { caret: 'in an empty paragraph', emptyLast: true, focused: true },
     { caret: 'nowhere (no focus)', emptyLast: false, focused: false },
-  ])('typing_after_insert_media_keeps_the_media, caret $caret', async ({ emptyLast, focused }) => {
+    { caret: 'above a text paragraph', emptyLast: false, focused: true, above: true },
+  ])('typing_after_insert_media_keeps_the_media, caret $caret', async ({ emptyLast, focused, above }) => {
     const content = [...(ENTRY.content ?? []), ...(emptyLast ? [{ type: 'paragraph' }] : [])]
     const doc = prosemirrorJSONToYDoc(schema, { type: 'doc', content }, 'default')
     const element = document.createElement('div')
@@ -225,8 +227,9 @@ describe('editor commands', () => {
     await settle()
     if (focused) {
       editor.view.focus()
-      // Inside the last block of ENTRY, or inside the empty one after it.
-      const sizes = editor.state.doc.children.slice(0, content.length).map((node) => node.nodeSize)
+      // Inside the last block of ENTRY, inside the empty one after it, or inside its heading.
+      const blocks = above ? 1 : content.length
+      const sizes = editor.state.doc.children.slice(0, blocks).map((node) => node.nodeSize)
       editor.commands.setTextSelection(sizes.reduce((sum, size) => sum + size, 0) - 1)
       expect(editor.state.selection.$from.parent.childCount).toBe(emptyLast ? 0 : 1)
     }
@@ -242,12 +245,12 @@ describe('editor commands', () => {
 
     const blocks: JSONContent[] = yDocToProsemirrorJSON(doc, 'default').content
     const written = blocks.map((node) => node.attrs?.['data-media-id'] ?? node.content?.[0].text)
-    expect(written.filter((block) => block !== undefined)).toEqual([
-      'My entry',
-      'Written before the command.',
-      'photo',
-      'clip',
-      'x',
-    ])
+    const [heading, paragraph] = ['My entry', 'Written before the command.']
+    // No `undefined`: an empty line that was there is used, not joined by a second one.
+    expect(written).toEqual(
+      above
+        ? [heading, 'photo', 'clip', 'x', paragraph]
+        : [heading, paragraph, 'photo', 'clip', 'x'],
+    )
   })
 })

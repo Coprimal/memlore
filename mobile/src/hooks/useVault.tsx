@@ -148,6 +148,10 @@ export function vaultError(code: MemloreErrorCode | null): VaultError {
   }
 }
 
+// For calls whose screens check their own input: a refusal of it is no message of theirs.
+const quietFormatError = (code: MemloreErrorCode | null) =>
+  code === 'ERR_FORMAT' ? 'failed' : vaultError(code);
+
 /**
  * The vault lifecycle, once for the whole app: wrap the root layout in it.
  * Components read it through `useVault()`, never the native module.
@@ -392,10 +396,7 @@ function useVaultState() {
     action: () => Promise<void>,
     setPending?: (pending: boolean) => void,
   ): Promise<boolean> {
-    // Its screens check their own input: a refusal of it is no message of theirs.
-    const toError = (code: MemloreErrorCode | null) =>
-      code === 'ERR_FORMAT' ? 'failed' : vaultError(code);
-    return (await runForResult(action, setPending, toError)).ok;
+    return (await runForResult(action, setPending, quietFormatError)).ok;
   }
 
   /** `run`, for a caller that needs to know what went wrong. */
@@ -591,14 +592,18 @@ function useVaultState() {
 
   /** One Face ID/Touch ID prompt, then the key is stored. A cancel is silent. */
   const enableBiometric = () =>
-    run(async () => {
-      try {
-        await MemloreCore.enableBiometric();
-      } finally {
-        // Inside the call, so `busy` covers it and the toggle never flickers.
-        await refreshBiometric();
-      }
-    });
+    runForResult(
+      async () => {
+        try {
+          await MemloreCore.enableBiometric();
+        } finally {
+          // Inside the call, so `busy` covers it and the toggle never flickers.
+          await refreshBiometric();
+        }
+      },
+      setBusy,
+      quietFormatError,
+    );
 
   const disableBiometric = () =>
     run(async () => {

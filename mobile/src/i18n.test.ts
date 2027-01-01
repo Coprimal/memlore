@@ -39,6 +39,9 @@ describe('translate', () => {
     [[VI, EN], 'settings:en_only', undefined, 'English only'],
     [[VI, EN], 'mobile.lock', undefined, 'Khóa'],
     [[VI, EN], 'mobile.missing', undefined, 'mobile.missing'],
+    [[EN], 'mobile.min', { count: 3000 }, 'At least 3,000'],
+    [[VI, EN], 'settings:days', { count: 3000 }, '3.000 ngày'],
+    [[EN], 'mobile.min', { count: 999 }, 'At least 999'],
   ] as const)('%#: %s', (tables, key, vars, expected) => {
     expect(translate(tables, key, vars)).toBe(expected);
   });

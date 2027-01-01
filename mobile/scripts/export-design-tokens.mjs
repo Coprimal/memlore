@@ -205,7 +205,7 @@ const CLAY_PALETTE = {
   '--toggle-lip': '#8a8275',
   '--bar': '#2b2926',
   '--tab-bar': '#33302c',
-  '--tab-ink': '#aaa298',
+  '--tab-ink': '#b0a89e',
   // The light along a top edge: of a coloured slab or a candy, and of a card.
   '--shine': 'rgb(255 255 255 / 0.45)',
   '--card-hi': 'rgb(255 255 255 / 0.06)',
@@ -297,7 +297,7 @@ const CLEAN_PALETTE = {
   '--knob-on': '#13264a',
   '--toggle-track': '#42464d',
   '--bar': '#25282c',
-  '--press': 'rgb(0 0 0 / 0.25)',
+  '--press': 'rgb(0 0 0 / 0.15)',
 }
 
 const SIGNATURE_HUES = {
@@ -387,7 +387,7 @@ const SIGNATURE_PALETTE = {
   '--bar': 'rgb(30 33 50 / 0.96)',
   '--tab-bar': 'rgb(38 42 62 / 0.96)',
   '--tab-ink': '#a8b0cc',
-  '--press': 'rgb(0 0 0 / 0.25)',
+  '--press': 'rgb(0 0 0 / 0.15)',
   '--glow': 'rgb(70 115 245 / 0.26)',
   '--glow-danger': 'rgb(214 42 80 / 0.3)',
   '--glow-card': 'rgb(80 125 255 / 0.08)',
@@ -461,6 +461,8 @@ const ONYX_PALETTE = {
   '--danger-face': '#cc3247',
   '--danger-top': '#d3384c',
   '--danger-end': '#b9263a',
+  // Less than the pearl's: on red that one is a white rim.
+  '--danger-hi': 'rgb(255 255 255 / 0.3)',
   '--color-danger-text': '#ffa2aa',
   '--color-success-text': '#5fd6a4',
   '--color-warning-text': '#ffcf6b',
@@ -662,6 +664,7 @@ const RECIPES = {
     ctaHi: 'var(--cta-hi)',
     dangerTop: 'var(--danger-top)',
     dangerEnd: 'var(--danger-end)',
+    dangerHi: 'var(--danger-hi)',
     raisedTop: 'var(--raised-top)',
     raisedHi: 'var(--raised-hi)',
     tabBarTop: 'var(--tab-bar-top)',
@@ -822,11 +825,36 @@ const discPairs = (ink, hues) =>
 /** Beside a switch that is off, one that is on. */
 const TOGGLE_PAIRS = ['ctaStart', 'ctaEnd'].map((stop) => [`m.${stop}`, 'm.toggleTrack'])
 
+/**
+ * The labels of Clean and Signature while their slab is pressed, as `flatControls` in
+ * mobile/src/theme/unistyles.ts paints it: the shade over the whole face, or a wash where there is
+ * none. Onyx's pressed faces are colours of their own (below). Clay's press only darkens the
+ * slab's top edge, above the label, which stays on the face it is checked on at rest.
+ */
+const PRESSED_PAIRS = [
+  ...[
+    ['m.ctaInk', 'm.ctaStart'],
+    ['m.ctaInk', 'm.ctaEnd'],
+    ['m.dangerInk', 'm.dangerFace'],
+    ['m.secondaryInk', 'm.secondary'],
+    // `caution`'s label, and a plain button's on the page itself.
+    ['fg', 'm.secondary'],
+    ['m.raisedInk', 'm.raised'],
+    ['accentText', 'm.raised'],
+  ].map(([ink, face]) => [ink, 'm.press', face]),
+  // A tab that is not selected.
+  ['m.tabInk', 'm.accentWash'],
+]
+
 /** What only one skin draws. */
 const SKIN_PAIRS = {
   clay: {
-    // A format key that is on.
-    labels: [['accentText', 'm.toggled']],
+    labels: [
+      // A format key that is on.
+      ['accentText', 'm.toggled'],
+      // A tab that is not selected, while it is pressed.
+      ['m.tabInk', 'm.accentWash'],
+    ],
     symbols: [
       ...discPairs('m.discInkDark', ['Lilac', 'Mint', 'Peach', 'Pink', 'Sky', 'Butter']),
       ...['ctaStart', 'ctaEnd', 'dangerFace', 'dangerEnd'].map((fill) => ['m.discInkDark', `m.${fill}`]),
@@ -834,7 +862,7 @@ const SKIN_PAIRS = {
     ],
   },
   clean: {
-    labels: [],
+    labels: PRESSED_PAIRS,
     symbols: [
       ...discPairs('m.discInk', ['Blue', 'Indigo', 'Teal', 'Green', 'Orange', 'Pink', 'Purple', 'Gray']),
       ['m.discInk', 'm.dangerFace'],
@@ -843,7 +871,7 @@ const SKIN_PAIRS = {
     ],
   },
   signature: {
-    labels: [],
+    labels: PRESSED_PAIRS,
     symbols: [
       ...discPairs('m.discInk', ['Violet', 'Teal', 'Green', 'Rose', 'Pink', 'Blue']),
       ['m.discInk', 'm.dangerFace'],
@@ -869,8 +897,12 @@ const SKIN_PAIRS = {
       // The keys of the editor's toolbar.
       ['fg', 'm.bar'],
       ['fgMuted', 'm.bar'],
-      // A plain button while it is pressed.
+      // A plain button while it is pressed, and a `caution`; a tab that is not selected. The
+      // other pressed faces are the darkest stops and `secondary`, all checked above.
       ['accentText', 'accentSoft', 'm.secondary'],
+      ['fg', 'accentSoft', 'm.secondary'],
+      ['m.tabInk', 'm.press', 'm.tabBar'],
+      ['m.tabInk', 'm.press', 'm.tabBarTop'],
     ],
     symbols: [
       ['m.star', 'm.raisedTop'],

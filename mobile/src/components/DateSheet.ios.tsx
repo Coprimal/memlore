@@ -1,5 +1,5 @@
-import { DatePicker, Host } from '@expo/ui/swift-ui';
-import { datePickerStyle } from '@expo/ui/swift-ui/modifiers';
+import { DatePicker, Host, VStack } from '@expo/ui/swift-ui';
+import { datePickerStyle, font, padding } from '@expo/ui/swift-ui/modifiers';
 import { useEffect, useState } from 'react';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -19,9 +19,21 @@ export type DateSheetProps = {
   onClose: () => void;
 };
 
+/** The day of one date at the time of the other. */
+function dayAt(day: Date, time: Date): Date {
+  const date = new Date(time);
+  date.setFullYear(day.getFullYear(), day.getMonth(), day.getDate());
+  return date;
+}
+
 /**
  * A sheet with SwiftUI's calendar and time picker (`@expo/ui`). Nothing
  * changes until Apply.
+ *
+ * Two pickers and not one for both: the calendar with a time row is measured
+ * before its time value has a size, and only again when something else makes
+ * SwiftUI lay it out (a read of the accessibility tree). The sheet then opened
+ * too low, with the time squashed, and grew later.
  */
 export function DateSheet(props: DateSheetProps) {
   const { theme } = useTheme();
@@ -49,13 +61,27 @@ export function DateSheet(props: DateSheetProps) {
           seedColor={theme.colors.accent}
           style={styles.host}
         >
-          <DatePicker
-            title={t('editor:pills.date_aria')}
-            selection={draft}
-            displayedComponents={['date', 'hourAndMinute']}
-            onDateChange={setDraft}
-            modifiers={[datePickerStyle('graphical')]}
-          />
+          <VStack spacing={theme.space(1)}>
+            <DatePicker
+              title={t('editor:pills.date_aria')}
+              selection={draft}
+              displayedComponents={['date']}
+              onDateChange={(day) => setDraft((time) => dayAt(day, time))}
+              modifiers={[datePickerStyle('graphical')]}
+            />
+            <DatePicker
+              title={t('common:mini_date_picker.time')}
+              selection={draft}
+              displayedComponents={['hourAndMinute']}
+              onDateChange={(time) => setDraft((day) => dayAt(day, time))}
+              modifiers={[
+                datePickerStyle('compact'),
+                font({ textStyle: 'body', weight: 'semibold' }),
+                // In line with the calendar's own edges.
+                padding({ horizontal: theme.space(2) }),
+              ]}
+            />
+          </VStack>
         </Host>
       </Card>
       <ActionButton

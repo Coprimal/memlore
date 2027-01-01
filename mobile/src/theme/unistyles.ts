@@ -660,7 +660,7 @@ function onyxMaterial(t: OnyxTokens): Material {
   const controls = flatControls(t, {
     primary: cta(drop(8, 18, m.glow)),
     danger: gloss(`${m.dangerTop} 0%, ${m.dangerFace} 45%, ${m.dangerEnd} 100%`, m.dangerFace, [
-      inset(1, 0, m.ctaHi),
+      inset(1, 0, m.dangerHi),
       drop(8, 18, m.glowDanger),
     ]),
     chosen: cta(drop(3, 8, m.glow)),
@@ -735,11 +735,18 @@ function onyxMaterial(t: OnyxTokens): Material {
   };
 }
 
-/** Corners by what they are on: a button (a capsule in every skin), a field, a search field (a capsule too), a block of text; `chip` is a pill at any height, `tile` a picture, `disc` a symbol's. */
+/** Corners by what they are on: a button (`CAPSULE` in every skin), a field, a search field (a capsule too), a block of text; `chip` is a pill at any height, `tile` a picture, `disc` a symbol's. */
 type Shape = Record<
   'control' | 'field' | 'search' | 'area' | 'chip' | 'panel' | 'sheet' | 'tile' | 'disc',
   number
 >;
+
+/**
+ * A button's corner: half the height of a one-line button at the largest text size (95 pt), so that
+ * one is always a capsule. A label that wraps, or stands under its symbol (`ActionButton`), makes a
+ * taller button, whose corners stop here: as round as half its height they would cut into the text.
+ */
+const CAPSULE = 48;
 
 type TabBarShape = {
   /** Across the whole width and down to the screen's edge, or floating above it. */
@@ -816,7 +823,7 @@ function clayTheme(t: ClayTokens): AppTheme {
     name: 'clay',
     material: clayMaterial(t),
     shape: {
-      control: 999,
+      control: CAPSULE,
       field: xl,
       search: 999,
       area: xl,
@@ -841,7 +848,7 @@ function cleanTheme(t: CleanTokens): AppTheme {
     name: 'clean',
     material: cleanMaterial(t),
     shape: {
-      control: 999,
+      control: CAPSULE,
       field: 16,
       search: 999,
       area: 16,
@@ -865,7 +872,7 @@ function signatureTheme(t: SignatureTokens): AppTheme {
     name: 'signature',
     material: signatureMaterial(t),
     shape: {
-      control: 999,
+      control: CAPSULE,
       field: button,
       search: 999,
       area: 22,
@@ -888,7 +895,7 @@ function onyxTheme(t: OnyxTokens): AppTheme {
     name: 'onyx',
     material: onyxMaterial(t),
     shape: {
-      control: 999,
+      control: CAPSULE,
       field: 16,
       search: 999,
       area: 16,
