@@ -508,6 +508,8 @@ function App() {
         isRevoke={isRevoke}
         onCompleted={async () => {
           clearResumeRequired()
+          // Nothing blocks the sync any more: drop the error it left.
+          void useSyncStore.getState().dismissError()
           if (isRevoke !== false) window.dispatchEvent(new CustomEvent('memlore:devices-changed'))
           // D: When the resumed job was an interrupted phrase reset, nobody
           // has seen the new words yet: the backend kept them, so fetch and

@@ -309,6 +309,18 @@ describe('syncStore', () => {
     expect(useSyncStore.getState().status?.entriesPending).toBe(13)
   })
 
+  it('dismissError drops an error whose cause is gone, but not a running sync', async () => {
+    await useSyncStore.getState().init()
+    const event = { enabled: true, provider: 'local', lastSync: null, entriesPending: 1 }
+    fireStatus({ ...event, state: 'error', error: 'A vault rotation is in progress' })
+    await useSyncStore.getState().dismissError()
+    expect(useSyncStore.getState()).toMatchObject({ phase: 'idle', lastError: null })
+
+    fireStatus({ ...event, state: 'syncing', error: null })
+    await useSyncStore.getState().dismissError()
+    expect(useSyncStore.getState()).toMatchObject({ phase: 'syncing', isSyncing: true })
+  })
+
   it('lifecycle syncing event flips isSyncing and entriesPending in real time', async () => {
     await useSyncStore.getState().init()
     fireStatus({

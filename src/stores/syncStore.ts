@@ -145,6 +145,8 @@ interface SyncStoreState {
   /** Start cloud→local recovery staging (creates/resumes job + backup). */
   beginCloudRecoveryStaging: () => Promise<CloudAuthoritativeStagingResult>
   dismissNotices: () => void
+  /** Drop an error whose cause is gone, and read the status again. */
+  dismissError: () => Promise<void>
 }
 
 const emptySummary: SyncSummary = { pushed: 0, pulled: 0, merged: 0, errors: [] }
@@ -722,6 +724,16 @@ export const useSyncStore = create<SyncStoreState>()((set, get) => ({
   },
 
   dismissNotices: () => set({ notices: [] }),
+
+  dismissError: async () => {
+    set({
+      lastError: null,
+      lastErrorKey: null,
+      lastErrorAction: null,
+      ...(get().phase === 'error' ? { phase: 'idle' as const } : {}),
+    })
+    await get().refresh()
+  },
 
   pushEntry: async (entryId) => {
     await tauriPushEntry(entryId)
