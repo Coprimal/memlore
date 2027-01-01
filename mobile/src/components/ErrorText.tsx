@@ -16,7 +16,8 @@ export function errorMessage(error: VaultError | null): string | null {
   return error === null ? null : t('mobile.error');
 }
 
-export function ErrorText({ message }: { message: string | null }) {
+/** `attempt`: see `NoticeBox`. */
+export function ErrorText({ message, attempt }: { message: string | null; attempt?: number }) {
   if (!message) return null;
-  return <NoticeBox testID="vault-error" tone="danger" text={message} />;
+  return <NoticeBox testID="vault-error" tone="danger" text={message} announce attempt={attempt} />;
 }

@@ -3,6 +3,7 @@ import { Text, useWindowDimensions, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { useAnnounce } from '@/src/hooks/useAnnounce';
 import { useTheme } from '@/src/hooks/useTheme';
 import { FADE_IN } from '@/src/theme/motion';
 
@@ -12,10 +13,16 @@ export function NoticeBox(props: {
   text: string;
   testID?: string;
   numberOfLines?: number;
+  /** Spoken when it appears and when its text changes: an error, not a warning that is always there. */
+  announce?: boolean;
+  /** With `announce`: another number speaks the same text again (a form's count of its submits). */
+  attempt?: number;
 }) {
   const { theme } = useTheme();
   const { fontScale } = useWindowDimensions();
   const warning = props.tone === 'warning';
+  // Here, above the view with the key: another skin does not say it again.
+  useAnnounce(props.announce ? props.text : null, props.attempt);
   return (
     // A new one for another skin: what is under an animated view is not repainted.
     <Animated.View key={theme.name} entering={FADE_IN}>

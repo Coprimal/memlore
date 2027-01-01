@@ -132,7 +132,12 @@ export function RecoveryPhraseInput(props: {
         onPress={() => void importSheet()}
       />
       {importError ? (
-        <NoticeBox testID="import-recovery-sheet-error" tone="danger" text={importError} />
+        <NoticeBox
+          testID="import-recovery-sheet-error"
+          tone="danger"
+          text={importError}
+          announce
+        />
       ) : null}
     </View>
   );

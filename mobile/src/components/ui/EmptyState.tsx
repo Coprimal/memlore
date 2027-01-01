@@ -36,7 +36,7 @@ export function EmptyState(props: {
           <Disc symbol={props.symbol} large />
         ) : null}
         <View style={styles.text}>
-          <Title type="section" header={false} style={styles.title}>
+          <Title type="section" style={styles.title}>
             {props.title}
           </Title>
           {props.hint ? <Text style={styles.hint}>{props.hint}</Text> : null}

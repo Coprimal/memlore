@@ -72,6 +72,8 @@ export function PasswordSheet(props: PasswordSheetProps) {
   const [current, setCurrent] = useState('');
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState<string | null>(null);
+  // Of submits: an error that stays the same is spoken again.
+  const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const spinner = useDelayed(busy);
   const minLength = props.minLength ?? MIN_LOCK_PASSWORD_LEN;
@@ -99,6 +101,7 @@ export function PasswordSheet(props: PasswordSheetProps) {
 
   async function submit() {
     if (busy) return;
+    setAttempt((n) => n + 1);
     if (props.currentPlaceholder !== undefined && current.length === 0) {
       setError(props.currentRequiredMessage ?? t('settings:security.second_lock.current_required'));
       return;
@@ -203,7 +206,7 @@ export function PasswordSheet(props: PasswordSheetProps) {
           disabled={busy}
           onPress={() => void submit()}
         />
-        <FormError message={error} />
+        <FormError message={error} attempt={attempt} />
       </FormCard>
     </Sheet>
   );

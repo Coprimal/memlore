@@ -114,7 +114,13 @@ export function ListRow(props: {
       {/* It animates in a row that is there, not with the row: a list mounts its rows anew. */}
       <LayoutAnimationConfig skipEntering>{props.checked ? <Check /> : null}</LayoutAnimationConfig>
       {props.onPress && props.checked === undefined && !props.trailing ? (
-        <SymbolView name="chevron.right" tintColor={theme.colors.fgMuted} size={14} />
+        // Hidden, as `Disc`: the row's label would end with "Forward".
+        <SymbolView
+          accessibilityElementsHidden
+          name="chevron.right"
+          tintColor={theme.colors.fgMuted}
+          size={14}
+        />
       ) : null}
     </>
   );
@@ -155,7 +161,13 @@ function Check() {
   const reduceMotion = useReduceMotion();
   return (
     <Animated.View entering={reduceMotion ? FADE_IN : MARK_IN}>
-      <SymbolView name="checkmark" tintColor={theme.colors.accentText} size={theme.symbol.sm} />
+      {/* Hidden: its name is "selected", which the row's state says. */}
+      <SymbolView
+        accessibilityElementsHidden
+        name="checkmark"
+        tintColor={theme.colors.accentText}
+        size={theme.symbol.sm}
+      />
     </Animated.View>
   );
 }

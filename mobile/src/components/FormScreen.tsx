@@ -130,9 +130,10 @@ export function useFormReveal() {
 /**
  * The form's error. Put it under the buttons, so that it comes and goes
  * without moving them. On a small phone that can be behind the keyboard: the
- * form then scrolls just enough to show it.
+ * form then scrolls just enough to show it. `attempt` counts the form's submits: the same error
+ * for another one is spoken again.
  */
-export function FormError({ message }: { message: string | null }) {
+export function FormError({ message, attempt }: { message: string | null; attempt?: number }) {
   const { theme } = useTheme();
   const { scrollUp } = useContext(Scroller);
   const box = useRef<ViewInstance>(null);
@@ -153,7 +154,7 @@ export function FormError({ message }: { message: string | null }) {
   if (!message) return null;
   return (
     <View ref={box}>
-      <ErrorText message={message} />
+      <ErrorText message={message} attempt={attempt} />
     </View>
   );
 }

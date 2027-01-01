@@ -236,7 +236,12 @@ function TrashListRow(props: {
       {props.covered ? (
         <View>
           <View style={[styles.lockedTop, large && styles.lockedTopLarge]}>
-            <SymbolView name="lock.fill" tintColor={theme.colors.fgMuted} size={14 * scale} />
+            <SymbolView
+              accessibilityElementsHidden
+              name="lock.fill"
+              tintColor={theme.colors.fgMuted}
+              size={14 * scale}
+            />
             <Text style={styles.lockedTitle} numberOfLines={large ? undefined : 1}>
               {t('editor:entry_card.locked_entry')}
             </Text>

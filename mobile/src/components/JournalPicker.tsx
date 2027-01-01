@@ -201,7 +201,13 @@ function Options(props: { options: Option[] }) {
               }
               trailing={
                 option.locked ? (
-                  <SymbolView name="lock.fill" tintColor={theme.colors.fgMuted} size={14} />
+                  // Hidden: the row's value says "Locked".
+                  <SymbolView
+                    accessibilityElementsHidden
+                    name="lock.fill"
+                    tintColor={theme.colors.fgMuted}
+                    size={14}
+                  />
                 ) : undefined
               }
               onPress={option.onPress}

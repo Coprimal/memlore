@@ -75,6 +75,8 @@ export function RotateKeysSheet(props: { visible: boolean; onClose: () => void }
   const [phrase, setPhrase] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
+  // Of submits: an error that stays the same is spoken again.
+  const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const spinner = useDelayed(busy);
@@ -106,6 +108,7 @@ export function RotateKeysSheet(props: { visible: boolean; onClose: () => void }
 
   async function submit() {
     if (running.current) return;
+    setAttempt((n) => n + 1);
     if (phraseWordCount(phrase) !== PHRASE_WORD_COUNT) {
       setError(t('mobile.account.phrase_incomplete'));
       return;
@@ -217,7 +220,7 @@ export function RotateKeysSheet(props: { visible: boolean; onClose: () => void }
             {busy ? (
               <Text style={styles.description}>{t('mobile.account.keep_open')}</Text>
             ) : null}
-            <FormError message={error} />
+            <FormError message={error} attempt={attempt} />
           </FormCard>
         </>
       )}

@@ -92,6 +92,7 @@ export function SecurityPanel({ vault }: { vault: Vault }) {
             body={t('mobile.auto_lock_description')}
           >
             <PillGroup
+              label={t('mobile.auto_lock_title')}
               options={AUTO_LOCK_OPTIONS.map(({ seconds, spoken }) => ({
                 value: seconds,
                 label:

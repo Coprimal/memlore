@@ -595,7 +595,13 @@ function CoveredRow(props: { row: EntryRow; onPress: () => void }) {
     >
       <View style={styles.rowBody}>
         <View style={[styles.rowTop, large && styles.rowTopLarge]}>
-          <SymbolView name="lock.fill" tintColor={theme.colors.fgMuted} size={14 * scale} />
+          {/* Hidden: the text says it, and the row's label would start with "lock". */}
+          <SymbolView
+            accessibilityElementsHidden
+            name="lock.fill"
+            tintColor={theme.colors.fgMuted}
+            size={14 * scale}
+          />
           <Text
             style={[styles.lockedTitle, large && styles.lockedTitleLarge]}
             numberOfLines={large ? undefined : 1}

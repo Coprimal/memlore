@@ -6,6 +6,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { ActionButton } from '@/src/components/ActionButton';
 import { FormCard } from '@/src/components/ui/FormCard';
 import { Spinner } from '@/src/components/ui/Spinner';
+import { useAnnounce } from '@/src/hooks/useAnnounce';
 import { useDelayed } from '@/src/hooks/useDelayed';
 import { useReduceMotion } from '@/src/hooks/useReduceMotion';
 import { useTheme } from '@/src/hooks/useTheme';
@@ -30,6 +31,8 @@ export function TransferProgress(props: {
   const percent = props.preparing ? null : transferPercent(props.done, props.total);
   const waiting = stopped || percent === null;
   const spinner = useDelayed(waiting);
+  // The start only: the bar has the number, for whoever asks.
+  useAnnounce(props.label);
 
   function stop() {
     setStopped(true);

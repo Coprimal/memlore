@@ -62,6 +62,8 @@ export function ResetPhraseSheet({ visible, onClose }: { visible: boolean; onClo
   const [words, setWords] = useState('');
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Of submits: an error that stays the same is spoken again.
+  const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const slow = useDelayed(busy);
   // Set at once, unlike `busy`: a second tap in the same frame must not end the first one's lock.
@@ -152,6 +154,7 @@ export function ResetPhraseSheet({ visible, onClose }: { visible: boolean; onClo
   }
 
   async function begin() {
+    setAttempt((n) => n + 1);
     if (password.length === 0) {
       setError(t('mobile.account.current_required'));
       return;
@@ -179,6 +182,7 @@ export function ResetPhraseSheet({ visible, onClose }: { visible: boolean; onClo
   }
 
   async function submit() {
+    setAttempt((n) => n + 1);
     if (password.length === 0) {
       setError(t('mobile.account.current_required'));
       return;
@@ -253,7 +257,7 @@ export function ResetPhraseSheet({ visible, onClose }: { visible: boolean; onClo
               disabled={busy}
               onPress={() => void begin()}
             />
-            <FormError message={error} />
+            <FormError message={error} attempt={attempt} />
           </FormCard>
         </>
       );
@@ -318,7 +322,7 @@ export function ResetPhraseSheet({ visible, onClose }: { visible: boolean; onClo
               onPress={() => void submit()}
             />
             {slow ? <NoticeBox tone="warning" text={t('mobile.account.keep_open')} /> : null}
-            <FormError message={error} />
+            <FormError message={error} attempt={attempt} />
           </FormCard>
           <ActionButton
             testID="reset-back-to-words"

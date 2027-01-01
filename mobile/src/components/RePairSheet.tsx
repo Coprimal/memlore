@@ -41,6 +41,8 @@ export function RePairSheet(props: { visible: boolean; onClose: () => void }) {
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState<string | null>(null);
+  // Of submits: an error that stays the same is spoken again.
+  const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const spinner = useDelayed(busy);
 
@@ -60,6 +62,7 @@ export function RePairSheet(props: { visible: boolean; onClose: () => void }) {
 
   async function submit() {
     if (busy) return;
+    setAttempt((n) => n + 1);
     if (phraseWordCount(phrase) !== PHRASE_WORD_COUNT) {
       setError(t('onboard.passphrase_wrong'));
       return;
@@ -147,7 +150,7 @@ export function RePairSheet(props: { visible: boolean; onClose: () => void }) {
           disabled={busy}
           onPress={() => void submit()}
         />
-        <FormError message={error} />
+        <FormError message={error} attempt={attempt} />
       </FormCard>
     </Sheet>
   );

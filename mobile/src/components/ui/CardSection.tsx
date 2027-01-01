@@ -26,7 +26,11 @@ export function CardSection(props: {
     >
       {props.title || props.body ? (
         <View style={styles.text}>
-          {props.title ? <Text style={styles.title}>{props.title}</Text> : null}
+          {props.title ? (
+            <Text accessibilityRole="header" style={styles.title}>
+              {props.title}
+            </Text>
+          ) : null}
           {props.body ? <Text style={styles.body}>{props.body}</Text> : null}
         </View>
       ) : null}

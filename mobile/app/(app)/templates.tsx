@@ -201,11 +201,17 @@ function TemplateForm(props: {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [error, setError] = useState<string | null>(null);
+  // Of submits: an error that stays the same is spoken again.
+  const [attempt, setAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
 
-  // Each opening starts from the template being edited, or empty.
+  // Each opening starts from the template being edited, or empty. The error goes on the way
+  // out too: left until the next opening, it would be spoken there before this effect clears it.
   useEffect(() => {
-    if (target.kind === 'closed') return;
+    if (target.kind === 'closed') {
+      setError(null);
+      return;
+    }
     setName(editing?.name ?? '');
     setDescription(editing?.description ?? '');
     setError(null);
@@ -214,10 +220,13 @@ function TemplateForm(props: {
 
   async function save() {
     if (saving) return;
+    setAttempt((n) => n + 1);
     if (!name.trim()) {
       setError(t('editor:template_form.name_required'));
       return;
     }
+    // Cleared first: the new attempt would speak the old error while the save runs.
+    setError(null);
     setSaving(true);
     const result = editing
       ? await props.update(editing.id, name, description)
@@ -279,7 +288,7 @@ function TemplateForm(props: {
           disabled={saving}
           onPress={() => void save()}
         />
-        <FormError message={error} />
+        <FormError message={error} attempt={attempt} />
       </FormCard>
     </Sheet>
   );

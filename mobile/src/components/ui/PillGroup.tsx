@@ -16,6 +16,8 @@ import { type ChoiceOption, Segmented } from './Segmented';
 export function PillGroup<T extends number>(props: {
   options: readonly ChoiceOption<T>[];
   selected: T | null;
+  /** What is chosen, as VoiceOver's hint on each option: iOS does not speak the name of a group. */
+  label?: string;
   /** Ignores presses. It looks the same: callers set it for the moment a choice takes to store. */
   disabled?: boolean;
   /** Also called for the option that is already selected. */
@@ -44,6 +46,7 @@ export function PillGroup<T extends number>(props: {
         key={labels}
         options={props.options}
         selected={props.selected}
+        label={props.label}
         disabled={props.disabled}
         onSelect={select}
         onTooWide={() => setTooWide(labels)}
@@ -59,8 +62,11 @@ export function PillGroup<T extends number>(props: {
             key={value}
             testID={testID}
             label={label}
+            role="radio"
             accessibilityLabel={spoken}
+            accessibilityHint={props.label}
             selected={selected}
+            // As in `Segmented`.
             accessibilityState={{ selected, disabled: props.disabled }}
             onPress={() => select(value)}
           />

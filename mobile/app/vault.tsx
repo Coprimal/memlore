@@ -125,9 +125,12 @@ function CreateVault({ vault }: { vault: Vault }) {
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [invalid, setInvalid] = useState<string | null>(null);
+  // Of submits: an error that stays the same is spoken again.
+  const [attempt, setAttempt] = useState(0);
 
   async function submit() {
     if (vault.busy) return;
+    setAttempt((n) => n + 1);
     if (password.length < MIN_PASSWORD_LEN) {
       setInvalid(t('mobile.password_too_short', { count: MIN_PASSWORD_LEN }));
       return;
@@ -166,7 +169,7 @@ function CreateVault({ vault }: { vault: Vault }) {
           disabled={vault.busy}
           onPress={submit}
         />
-        <FormError message={invalid ?? errorMessage(vault.error)} />
+        <FormError message={invalid ?? errorMessage(vault.error)} attempt={attempt} />
         <NoticeBox testID="backup-notice" tone="warning" text={t('mobile.backup_notice')} />
       </FormCard>
       {/* Joins the vault another device syncs through Google Drive or iCloud Drive (app/onboard.tsx). */}

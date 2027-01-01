@@ -62,6 +62,8 @@ export default function OnboardScreen() {
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState<string | null>(null);
+  // Of submits: an error that stays the same is spoken again.
+  const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const spinner = useDelayed(busy || step.kind === 'connecting');
   // The onboarding session the connect left (it holds the Drive token or the
@@ -134,6 +136,7 @@ export default function OnboardScreen() {
 
   async function submitPhrase(provider: SyncProvider, sessionId: string) {
     if (busy) return;
+    setAttempt((n) => n + 1);
     if (phraseWordCount(phrase) !== PHRASE_WORD_COUNT) {
       setError(t('onboard.passphrase_wrong'));
       return;
@@ -152,6 +155,7 @@ export default function OnboardScreen() {
 
   async function submitPassword(provider: SyncProvider, sessionId: string) {
     if (busy) return;
+    setAttempt((n) => n + 1);
     if (password.length < MIN_PASSWORD_LEN) {
       setError(t('mobile.password_too_short', { count: MIN_PASSWORD_LEN }));
       return;
@@ -277,7 +281,7 @@ export default function OnboardScreen() {
               disabled={busy}
               onPress={() => void submitPhrase(provider, sessionId)}
             />
-            <FormError message={error} />
+            <FormError message={error} attempt={attempt} />
           </FormCard>
         </>
       );
@@ -314,7 +318,7 @@ export default function OnboardScreen() {
               disabled={busy}
               onPress={() => void submitPassword(provider, sessionId)}
             />
-            <FormError message={error} />
+            <FormError message={error} attempt={attempt} />
           </FormCard>
         </>
       );

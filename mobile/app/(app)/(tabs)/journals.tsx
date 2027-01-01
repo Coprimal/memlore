@@ -388,9 +388,20 @@ export default function JournalsScreen() {
                   trailing={
                     <>
                       {item.isLocked ? (
-                        <SymbolView name="lock.fill" tintColor={theme.colors.fgMuted} size={14} />
+                        // Hidden, and the chevron too: the row's value says "Locked".
+                        <SymbolView
+                          accessibilityElementsHidden
+                          name="lock.fill"
+                          tintColor={theme.colors.fgMuted}
+                          size={14}
+                        />
                       ) : null}
-                      <SymbolView name="chevron.right" tintColor={theme.colors.fgMuted} size={14} />
+                      <SymbolView
+                        accessibilityElementsHidden
+                        name="chevron.right"
+                        tintColor={theme.colors.fgMuted}
+                        size={14}
+                      />
                     </>
                   }
                   onPress={() => openJournal(item)}

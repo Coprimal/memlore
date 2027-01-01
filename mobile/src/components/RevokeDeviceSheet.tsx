@@ -64,6 +64,8 @@ export function RevokeDeviceSheet(props: { device: Device | null; onClose: () =>
   const [phrase, setPhrase] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
+  // Of submits: an error that stays the same is spoken again.
+  const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const spinner = useDelayed(busy);
   // It stays on the sheet while that fades away.
@@ -99,6 +101,7 @@ export function RevokeDeviceSheet(props: { device: Device | null; onClose: () =>
 
   async function submit() {
     if (busy || !device) return;
+    setAttempt((n) => n + 1);
     if (phraseWordCount(phrase) !== PHRASE_WORD_COUNT) {
       setError(t('mobile.account.phrase_incomplete'));
       return;
@@ -222,7 +225,7 @@ export function RevokeDeviceSheet(props: { device: Device | null; onClose: () =>
           onPress={() => void submit()}
         />
         {busy ? <Text style={styles.keepOpen}>{t('mobile.account.keep_open')}</Text> : null}
-        <FormError message={error} />
+        <FormError message={error} attempt={attempt} />
       </FormCard>
     </Sheet>
   );

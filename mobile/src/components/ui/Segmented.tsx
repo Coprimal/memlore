@@ -35,6 +35,8 @@ export type ChoiceOption<T> = {
 export function Segmented<T extends number>(props: {
   options: readonly ChoiceOption<T>[];
   selected: T | null;
+  /** Each option's hint. */
+  label?: string;
   disabled?: boolean;
   onSelect: (value: T) => void;
   onTooWide: () => void;
@@ -70,7 +72,7 @@ export function Segmented<T extends number>(props: {
     <View style={styles.track}>
       <View ref={row} style={styles.row}>
         {measured ? null : (
-          <View pointerEvents="none" style={styles.unsqueezed}>
+          <View accessibilityElementsHidden pointerEvents="none" style={styles.unsqueezed}>
             <View ref={widestLabel} style={styles.segmentText}>
               {props.options.map(({ value, label }) => (
                 <Text
@@ -104,8 +106,10 @@ export function Segmented<T extends number>(props: {
             <Pressable
               key={value}
               testID={testID}
-              accessibilityRole="button"
+              accessibilityRole="radio"
               accessibilityLabel={spoken}
+              accessibilityHint={props.label}
+              // `selected` is a trait on iOS, which the flows read; `checked` too would say it twice.
               accessibilityState={{ selected, disabled: props.disabled }}
               // The groove's edge is part of the segment.
               hitSlop={{ top: 4, bottom: 4 }}

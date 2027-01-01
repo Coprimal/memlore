@@ -38,12 +38,18 @@ export function NameSheet(props: {
   const { visible } = props;
   const [name, setName] = useState(props.initialName);
   const [error, setError] = useState<string | null>(null);
+  // Of submits: an error that stays the same is spoken again.
+  const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const spinner = useDelayed(busy);
 
-  // Each opening starts from the current name.
+  // Each opening starts from the current name. The error goes on the way out too: left until
+  // the next opening, it would be spoken there before this effect clears it.
   useEffect(() => {
-    if (!visible) return;
+    if (!visible) {
+      setError(null);
+      return;
+    }
     setName(props.initialName);
     setError(null);
     setBusy(false);
@@ -51,6 +57,7 @@ export function NameSheet(props: {
 
   async function submit() {
     if (busy) return;
+    setAttempt((n) => n + 1);
     const trimmed = name.trim();
     if (!trimmed) {
       setError(props.requiredMessage);
@@ -109,7 +116,7 @@ export function NameSheet(props: {
           disabled={busy}
           onPress={() => void submit()}
         />
-        <FormError message={error} />
+        <FormError message={error} attempt={attempt} />
       </FormCard>
     </Sheet>
   );

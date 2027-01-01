@@ -10,6 +10,7 @@ import {
   PasswordSheet,
   type PasswordSheetProps,
 } from '@/src/components/PasswordSheet';
+import { SPOKEN_MINUTES } from '@/src/components/SecondLockPanel';
 import { Card } from '@/src/components/ui/Card';
 import { CardSection } from '@/src/components/ui/CardSection';
 import { PillGroup } from '@/src/components/ui/PillGroup';
@@ -143,14 +144,19 @@ export function InvisibleVaultPanel() {
             body={t('settings:security.invisible_lock.auto_lock_description')}
           >
             <PillGroup
-              options={CLOSE_OPTIONS.map((minutes) => ({
-                value: minutes,
-                label:
-                  minutes === 0
-                    ? t('settings:security.second_lock.auto_lock_never')
-                    : t('settings:security.second_lock.auto_lock_minutes', { count: minutes }),
-                testID: `invisible-vault-minutes-${minutes}`,
-              }))}
+              label={t('settings:security.invisible_lock.auto_lock_title')}
+              options={CLOSE_OPTIONS.map((minutes) => {
+                const spoken = SPOKEN_MINUTES[minutes];
+                return {
+                  value: minutes,
+                  label:
+                    minutes === 0
+                      ? t('settings:security.second_lock.auto_lock_never')
+                      : t('settings:security.second_lock.auto_lock_minutes', { count: minutes }),
+                  spoken: spoken && t(spoken),
+                  testID: `invisible-vault-minutes-${minutes}`,
+                };
+              })}
               selected={session.invisibleAutoLockMinutes}
               onSelect={(minutes) => {
                 if (minutes === session.invisibleAutoLockMinutes) return;

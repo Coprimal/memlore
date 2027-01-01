@@ -67,6 +67,8 @@ export function RotationResumeSheet() {
   const [password, setPassword] = useState('');
   const [phrase, setPhrase] = useState('');
   const [error, setError] = useState<string | null>(null);
+  // Of submits: an error that stays the same is spoken again.
+  const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const spinner = useDelayed(busy);
@@ -111,6 +113,7 @@ export function RotationResumeSheet() {
 
   async function submit() {
     if (busy) return;
+    setAttempt((n) => n + 1);
     if (isRevoke.current && phraseWordCount(phrase) !== PHRASE_WORD_COUNT) {
       setError(t('mobile.account.phrase_incomplete'));
       return;
@@ -223,7 +226,7 @@ export function RotationResumeSheet() {
             {spinner ? (
               <Text style={styles.description}>{t('mobile.account.keep_open')}</Text>
             ) : null}
-            <FormError message={error} />
+            <FormError message={error} attempt={attempt} />
           </FormCard>
         </>
       )}

@@ -1,6 +1,12 @@
 import { type SFSymbol, SymbolView } from 'expo-symbols';
 import type { ReactNode } from 'react';
-import { type AccessibilityState, type StyleProp, Text, type ViewStyle } from 'react-native';
+import {
+  type AccessibilityState,
+  type AccessibilityValue,
+  type StyleProp,
+  Text,
+  type ViewStyle,
+} from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { Slab } from './Slab';
@@ -25,7 +31,10 @@ export function Pill(props: {
   /** What it does, when its label is only a value. */
   accessibilityLabel?: string;
   role?: 'button' | 'checkbox' | 'radio';
+  /** Instead of its own: selected, or checked for a checkbox and a radio. */
   accessibilityState?: AccessibilityState;
+  accessibilityValue?: AccessibilityValue;
+  accessibilityHint?: string;
   /** Before the label (a colour dot). */
   leading?: ReactNode;
   /** After the label (a chevron). */
@@ -37,6 +46,7 @@ export function Pill(props: {
   const { theme } = useTheme();
   const slab = props.selected ? 'selected' : props.outline ? 'outline' : 'raised';
   const color = theme.material.slab[slab].label;
+  const checkable = props.role === 'checkbox' || props.role === 'radio';
   return (
     <Slab
       variant={slab}
@@ -44,8 +54,14 @@ export function Pill(props: {
       shape="chip"
       testID={props.testID}
       accessibilityRole={props.role ?? 'button'}
-      accessibilityLabel={props.accessibilityLabel}
-      accessibilityState={props.accessibilityState}
+      // Its text only: iOS would add the name of its symbol ("Journal, go down") and its emoji.
+      accessibilityLabel={props.accessibilityLabel ?? props.label}
+      accessibilityState={
+        props.accessibilityState ??
+        (checkable ? { checked: props.selected } : { selected: props.selected })
+      }
+      accessibilityValue={props.accessibilityValue}
+      accessibilityHint={props.accessibilityHint}
       disabled={props.disabled}
       // 40 pt chips, 44 pt to touch.
       hitSlop={4}

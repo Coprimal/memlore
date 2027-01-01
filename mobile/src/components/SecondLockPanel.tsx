@@ -18,10 +18,18 @@ import { PillGroup } from '@/src/components/ui/PillGroup';
 import { SectionHeader } from '@/src/components/ui/SectionHeader';
 import { type LockSession, useLockSession } from '@/src/hooks/useLockSession';
 import { errorCode } from '@/src/hooks/useVault';
-import { t } from '@/src/i18n';
+import { type AuthKey, t } from '@/src/i18n';
 
 /** 1 / 5 / 15 / 30 minutes, then never (0); the stored default is 5. */
 const RELOCK_OPTIONS: readonly RelockMinutes[] = [1, 5, 15, 30, 0];
+
+/** In full, for VoiceOver: the control shows "5m". */
+export const SPOKEN_MINUTES: Partial<Record<RelockMinutes, AuthKey>> = {
+  1: 'mobile.auto_lock_60',
+  5: 'mobile.auto_lock_300',
+  15: 'mobile.auto_lock_900',
+  30: 'mobile.auto_lock_1800',
+};
 
 type SheetMode = 'set' | 'change' | 'disable' | 'reveal';
 
@@ -179,14 +187,19 @@ function EnabledControls(props: {
         body={t('settings:security.second_lock.auto_lock_hint')}
       >
         <PillGroup
-          options={RELOCK_OPTIONS.map((minutes) => ({
-            value: minutes,
-            label:
-              minutes === 0
-                ? t('settings:security.second_lock.auto_lock_never')
-                : t('settings:security.second_lock.auto_lock_minutes', { count: minutes }),
-            testID: `second-lock-minutes-${minutes}`,
-          }))}
+          label={t('settings:security.second_lock.auto_lock_title')}
+          options={RELOCK_OPTIONS.map((minutes) => {
+            const spoken = SPOKEN_MINUTES[minutes];
+            return {
+              value: minutes,
+              label:
+                minutes === 0
+                  ? t('settings:security.second_lock.auto_lock_never')
+                  : t('settings:security.second_lock.auto_lock_minutes', { count: minutes }),
+              spoken: spoken && t(spoken),
+              testID: `second-lock-minutes-${minutes}`,
+            };
+          })}
           selected={session.autoLockMinutes}
           onSelect={(minutes) => {
             if (minutes === session.autoLockMinutes) return;
