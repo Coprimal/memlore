@@ -96,6 +96,10 @@ export function RecoveryPhraseInput(props: {
           // Secure: masked, and iOS offers no copy or cut. Single line (iOS
           // ignores secure entry on a multiline field).
           secureTextEntry
+          // With a line height iOS draws the 24 words on two lines once the
+          // field has lost the focus, the second one outside the box ("clip"
+          // gives one line that runs out of the box on the right).
+          lineBreakModeIOS="tail"
           autoCapitalize="none"
           autoCorrect={false}
           spellCheck={false}
