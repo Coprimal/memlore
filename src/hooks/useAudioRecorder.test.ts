@@ -108,6 +108,29 @@ describe('useAudioRecorder', () => {
     expect(result.current.error).toMatch(/Mic denied/)
   })
 
+  // macOS asks for the microphone, for as long as the user takes to answer.
+  it.each([
+    { answer: 'allowed', next: 'recording' },
+    { answer: 'refused', next: 'error' },
+  ])('is starting until the start is $answer', async ({ answer, next }) => {
+    let settle = () => {}
+    mockStop.mockResolvedValue({ tempPath: '/tmp/memo.wav', durationSeconds: 0.1 })
+    mockStart.mockReturnValue(
+      new Promise((resolve, reject) => {
+        settle = () => (answer === 'allowed' ? resolve('session-1') : reject('refused'))
+      }),
+    )
+    const { result } = renderHook(() => useAudioRecorder())
+    act(() => result.current.start())
+    expect(result.current.state).toBe('starting')
+    act(() => result.current.start())
+    expect(mockStart).toHaveBeenCalledTimes(1)
+    expect(result.current.state).toBe('starting')
+
+    await act(async () => settle())
+    expect(result.current.state).toBe(next)
+  })
+
   it('keeps the take after a second click on stop', async () => {
     mockStart.mockResolvedValue('session-1')
     mockStop
