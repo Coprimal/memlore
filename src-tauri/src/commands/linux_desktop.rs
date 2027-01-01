@@ -149,6 +149,8 @@ pub(crate) fn reload_after_web_process_crash<R: Runtime>(app: &AppHandle<R>) {
     {
         use std::cell::Cell;
         use std::time::{Duration, Instant};
+
+        use gtk::prelude::WidgetExt;
         use tauri::Manager;
         use webkit2gtk::{WebProcessTerminationReason, WebViewExt};
 
@@ -184,7 +186,13 @@ pub(crate) fn reload_after_web_process_crash<R: Runtime>(app: &AppHandle<R>) {
                         log::error!("the web process ended ({reason:?}), loading the page again");
                         // Once WebKit is done with the end of the old process.
                         let view = view.clone();
-                        gtk::glib::idle_add_local_once(move || view.reload());
+                        gtk::glib::idle_add_local_once(move || {
+                            // Out of its window: a quit has destroyed it meanwhile,
+                            // and a load would start a new web process.
+                            if view.parent().is_some() && !view.in_destruction() {
+                                view.reload();
+                            }
+                        });
                     });
             });
             if let Err(e) = hooked {
