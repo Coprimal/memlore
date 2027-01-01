@@ -60,7 +60,7 @@ describe('useWizardRevoke', () => {
     )
     const { result } = renderHook(() => useWizardRevoke())
 
-    let runPromise!: Promise<void>
+    let runPromise!: Promise<unknown>
     act(() => {
       runPromise = result.current.run(args)
     })
@@ -94,11 +94,37 @@ describe('useWizardRevoke', () => {
     })
 
     expect(result.current.status).toBe('error')
-    expect(result.current.errorKey).toBe('settings:security.secure_wizard.errors.generic')
+    expect(result.current.errorKey).toBe('settings:security.secure_wizard.revoke.unfinished')
     expect(useUiStore.getState().rotationBusy).toBe(false)
     expect(refreshSync).not.toHaveBeenCalled()
     expect(tauri.refreshDevicesFromCloud).not.toHaveBeenCalled()
     expect(dispatchEvent).not.toHaveBeenCalled()
+  })
+
+  // The exact texts of the Rust command. Only a failure from before its first
+  // write may invite another try; a bare network error can come from after it.
+  it.each([
+    ['Invalid password', 'settings:gdrive.errors.invalid_password'],
+    ['Wrong recovery phrase. Check the 24 words.', 'auth:onboard.passphrase_wrong'],
+    [
+      'No cloud provider is connected on this device — connect one first, then retry.',
+      'settings:security.secure_wizard.errors.needs_cloud',
+    ],
+    ['network: connection reset', 'settings:security.secure_wizard.revoke.unfinished'],
+    [
+      'Local rotation commit failed: disk full',
+      'settings:security.secure_wizard.revoke.unfinished',
+    ],
+  ])('maps the failure "%s" to its own message', async (error, key) => {
+    vi.mocked(tauri.revokeDevice).mockRejectedValue(error)
+    const { result } = renderHook(() => useWizardRevoke())
+
+    await act(async () => {
+      expect(await result.current.run(args)).toBe(key)
+    })
+
+    expect(result.current.errorKey).toBe(key)
+    expect(useUiStore.getState().rotationBusy).toBe(false)
   })
 
   it('maps the exact sync_in_progress rejection to the dedicated error key', async () => {
@@ -159,7 +185,7 @@ describe('useWizardRevoke', () => {
     )
     const { result } = renderHook(() => useWizardRevoke())
 
-    let firstRun!: Promise<void>
+    let firstRun!: Promise<unknown>
     await act(async () => {
       firstRun = result.current.run(args)
       await result.current.run({ ...args, deviceId: 'second-device' })
@@ -186,8 +212,8 @@ describe('useWizardRevoke', () => {
     const first = renderHook(() => useWizardRevoke())
     const second = renderHook(() => useWizardRevoke())
 
-    let firstRun!: Promise<void>
-    let secondRun!: Promise<void>
+    let firstRun!: Promise<unknown>
+    let secondRun!: Promise<unknown>
     act(() => {
       firstRun = first.result.current.run(args)
       secondRun = second.result.current.run({ ...args, deviceId: 'second-device' })

@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next'
+import { REVOKE_UNFINISHED_KEY } from '../../../lib/rotationErrorKey'
 import { prevStep, stepCounter, type SecureWizardStep } from '../../../lib/secureWizardGraph'
 import { useSecureWizardStore } from '../../../stores/secureWizardStore'
 import { useUiStore } from '../../../stores/uiStore'
@@ -67,6 +68,7 @@ export function SecureJournalWizard() {
   const open = useSecureWizardStore((store) => store.open)
   const state = useSecureWizardStore((store) => store.state)
   const stepStatus = useSecureWizardStore((store) => store.stepStatus)
+  const errorKey = useSecureWizardStore((store) => store.errorKey)
   const close = useSecureWizardStore((store) => store.close)
   const back = useSecureWizardStore((store) => store.back)
   const rotationBusy = useUiStore((store) => store.rotationBusy)
@@ -75,7 +77,11 @@ export function SecureJournalWizard() {
   const running = stepStatus === 'running'
   const interactionLocked = rotationBusy || running
   const counter = stepCounter(state)
-  const canGoBack = state.step !== 'triage' && prevStep(state).step !== state.step
+  // After a revoke that may be half done, Back would lead to a second rotation.
+  const canGoBack =
+    state.step !== 'triage' &&
+    prevStep(state).step !== state.step &&
+    errorKey !== REVOKE_UNFINISHED_KEY
   const handleClose = () => {
     if (interactionLocked) return
     close()

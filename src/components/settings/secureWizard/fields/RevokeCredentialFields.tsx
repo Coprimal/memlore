@@ -14,14 +14,16 @@ export interface RevokeCredentialValues {
 
 interface Props {
   onChange: (values: RevokeCredentialValues) => void
+  /** Kept after a failed try, so only the password has to be typed again. */
+  initial?: Pick<RevokeCredentialValues, 'phrase' | 'confirmText'>
   disabled?: boolean
 }
 
-export function RevokeCredentialFields({ onChange, disabled = false }: Props) {
+export function RevokeCredentialFields({ onChange, initial, disabled = false }: Props) {
   const { t } = useTranslation('settings')
-  const [phrase, setPhrase] = useState('')
+  const [phrase, setPhrase] = useState(initial?.phrase ?? '')
   const [password, setPassword] = useState('')
-  const [confirmText, setConfirmText] = useState('')
+  const [confirmText, setConfirmText] = useState(initial?.confirmText ?? '')
   const onChangeRef = useRef(onChange)
   const phraseId = useId()
   const passwordId = useId()

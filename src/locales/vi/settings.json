@@ -1141,6 +1141,7 @@
       "revoke": {
         "confirm_body": "Xác nhận bằng cụm từ khôi phục hiện tại và mật khẩu thiết bị để thu hồi {{device}}. Thao tác này xoay master key cho các mục mới.",
         "running": "Đang thu hồi thiết bị và xoay master key…",
+        "unfinished": "Memlore không thể xác nhận thiết bị đã được thu hồi, và việc đổi khóa có thể mới xong một nửa. Chưa nên làm lại ngay. Hãy khóa Memlore rồi mở khóa bằng mật khẩu: nếu còn việc dở dang, Memlore sẽ yêu cầu bạn hoàn tất. Nếu Memlore không yêu cầu gì, bạn có thể làm lại từ đầu.",
         "done_title": "Đã thu hồi thiết bị",
         "done_fact_new_entries": "Thiết bị đó không còn đọc được các mục mới.",
         "done_fact_old_data": "Thiết bị vẫn đọc được mọi mục đã viết trước thời điểm này — cả dữ liệu đã lưu trên đó lẫn dữ liệu nó tải về từ đám mây, vì phần dữ liệu đó vẫn giữ khóa cũ.",

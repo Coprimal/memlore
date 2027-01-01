@@ -10,3 +10,32 @@ export function rotationErrorKey(error: string | undefined, fallback: string): s
   }
   return fallback
 }
+
+/**
+ * A revoke that failed and may have left a half-done rotation behind. Never
+ * answer it with "try again": a second rotation on top of an unfinished one
+ * blocks syncing for good.
+ */
+export const REVOKE_UNFINISHED_KEY = 'settings:security.secure_wizard.revoke.unfinished'
+
+const GENERIC_KEY = 'settings:security.secure_wizard.errors.generic'
+
+// Starts of the errors that `revoke_device` returns before its first write.
+// A bare "network: …" is not one of them: `publish_keyring` can return it too.
+const REVOKE_NOTHING_CHANGED: readonly (readonly [string, string])[] = [
+  ['Invalid password', 'settings:gdrive.errors.invalid_password'],
+  ['Password must be at least', 'settings:gdrive.errors.invalid_password'],
+  ['Wrong recovery phrase', 'auth:onboard.passphrase_wrong'],
+  ['Invalid recovery mnemonic', 'auth:onboard.passphrase_wrong'],
+  ['Could not verify the cloud vault', 'auth:onboard.vault_inconsistent'],
+  ['Cannot revoke the current device', GENERIC_KEY],
+  ['Cloud vault is missing the recovery slot', GENERIC_KEY],
+  ['Cloud vault _meta.json is missing', GENERIC_KEY],
+  ['Cloud vault fingerprint has changed', GENERIC_KEY],
+]
+
+/** The wizard's message for a failed `revoke_device`. */
+export function revokeErrorKey(error: string): string {
+  const known = REVOKE_NOTHING_CHANGED.find(([start]) => error.startsWith(start))
+  return known ? known[1] : rotationErrorKey(error, REVOKE_UNFINISHED_KEY)
+}

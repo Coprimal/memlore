@@ -1144,6 +1144,7 @@
       "revoke": {
         "confirm_body": "Confirm with your current recovery phrase and device password to revoke {{device}}. This rotates the master key for new entries.",
         "running": "Revoking the device and rotating the master key…",
+        "unfinished": "Memlore could not confirm that the device was revoked, and the key change may be half finished. Do not start it again yet. Lock Memlore and unlock it with your password: if something is left to finish, Memlore asks you to complete it. If it asks for nothing, you can start again.",
         "done_title": "Device revoked",
         "done_fact_new_entries": "That device can no longer read new entries.",
         "done_fact_old_data": "It can still read every entry written before now — both what is stored on it and anything it downloads from the cloud, because that data keeps its old key.",

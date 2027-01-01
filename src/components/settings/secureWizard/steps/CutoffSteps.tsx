@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { useForceRePairStore } from '../../../../hooks/useForceRePair'
 import { useWizardRevoke, type WizardRevokeArgs } from '../../../../hooks/useWizardRevoke'
 import { asCloudProviderKind, providerLabel } from '../../../../lib/providerLabel'
+import { REVOKE_UNFINISHED_KEY } from '../../../../lib/rotationErrorKey'
 import { gdriveDisconnect, gdriveGetStatus, verifyPassword } from '../../../../lib/tauri'
 import {
   useGdriveConnectStore,
@@ -41,13 +42,15 @@ const EMPTY_REVOKE_CREDENTIALS: RevokeCredentialValues = {
 
 interface CutoffRevokeStepProps extends SecureWizardStepProps {
   deviceId: string
-  errorKey: string | null
   running: boolean
-  run: (args: WizardRevokeArgs) => Promise<void>
+  run: (args: WizardRevokeArgs) => Promise<string | null | undefined>
 }
 
-function CutoffRevokeStep({ deviceId, errorKey, running, run, render }: CutoffRevokeStepProps) {
+function CutoffRevokeStep({ deviceId, running, run, render }: CutoffRevokeStepProps) {
   const { t } = useTranslation()
+  const errorKey = useSecureWizardStore((store) => store.errorKey)
+  const close = useSecureWizardStore((store) => store.close)
+  const setStepStatus = useSecureWizardStore((store) => store.setStepStatus)
   const [credentials, setCredentials] = useState<RevokeCredentialValues>(EMPTY_REVOKE_CREDENTIALS)
   const [fieldsKey, setFieldsKey] = useState(0)
 
@@ -58,16 +61,32 @@ function CutoffRevokeStep({ deviceId, errorKey, running, run, render }: CutoffRe
       password: credentials.password,
       phrase: credentials.phrase,
     }
-    setCredentials(EMPTY_REVOKE_CREDENTIALS)
+    // The fields start again with the phrase and the typed word, without the
+    // password: a wrong one is the only thing to type again.
+    setCredentials({ ...credentials, password: '', isValid: false })
     setFieldsKey((key) => key + 1)
-    await run(args)
+    setStepStatus('idle')
+    const failure = await run(args)
+    if (failure) setStepStatus('error', failure)
+  }
+
+  if (errorKey === REVOKE_UNFINISHED_KEY) {
+    return render({
+      content: <Callout tone="danger">{t(errorKey)}</Callout>,
+      primaryAction: { label: t('settings:security.how_security_works.close'), onClick: close },
+    })
   }
 
   return render({
     description: t('settings:security.secure_wizard.cutoff.step1_body'),
     content: (
       <div className="flex flex-col gap-4">
-        <RevokeCredentialFields key={fieldsKey} onChange={setCredentials} disabled={running} />
+        <RevokeCredentialFields
+          key={fieldsKey}
+          onChange={setCredentials}
+          initial={credentials}
+          disabled={running}
+        />
         {errorKey && (
           <p role="alert" className="text-danger-text text-sm leading-relaxed">
             {t(errorKey)}
@@ -240,7 +259,7 @@ export function CutoffSteps({ render }: SecureWizardStepProps) {
   const close = useSecureWizardStore((store) => store.close)
   const setStepStatus = useSecureWizardStore((store) => store.setStepStatus)
   const rotationBusy = useUiStore((store) => store.rotationBusy)
-  const { status: revokeStatus, errorKey: revokeErrorKey, run: runRevoke } = useWizardRevoke()
+  const { status: revokeStatus, run: runRevoke } = useWizardRevoke()
   const revokeAdvancedRef = useRef(false)
   const [disconnectStatus, setDisconnectStatus] = useState<DisconnectStatus>('idle')
   const [googleRemoved, setGoogleRemoved] = useState(false)
@@ -309,7 +328,6 @@ export function CutoffSteps({ render }: SecureWizardStepProps) {
       return (
         <CutoffRevokeStep
           deviceId={state.targetDevice.id}
-          errorKey={revokeErrorKey}
           running={revokeStatus === 'running'}
           run={runRevoke}
           render={render}
