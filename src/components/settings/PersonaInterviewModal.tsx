@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { proseAutoCorrect } from '../../lib/platform'
 import { Button } from '../common/Button'
 import { Modal } from '../common/Modal'
 import { RadioOptionPillGroup } from '../common/RadioOptionPill'
@@ -153,6 +154,7 @@ function InterviewTextQuestion({ questionKey, answer, onChange }: InterviewQuest
       <textarea
         value={answer}
         rows={2}
+        autoCorrect={proseAutoCorrect()}
         onChange={(event) =>
           onChange(questionKey, Array.from(event.target.value).slice(0, ANSWER_MAX_CHARS).join(''))
         }

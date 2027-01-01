@@ -16,6 +16,7 @@ import {
 } from '../../lib/tauri'
 import { extractAiErrorCode } from '../../lib/aiErrorCode'
 import { buildEntryImagePrompt } from '../../lib/imageGenPrompt'
+import { proseAutoCorrect } from '../../lib/platform'
 import { toast } from '../../lib/toast'
 
 const knownErrorCodes: Record<string, string> = {
@@ -385,6 +386,7 @@ export function GenerateImageDialog({
                 onChange={(e) => setPrompt(e.target.value)}
                 disabled={busy}
                 rows={4}
+                autoCorrect={proseAutoCorrect()}
                 aria-label={t('image_gen.prompt_label', { defaultValue: 'Prompt' })}
                 placeholder={t('image_gen.prompt_placeholder', {
                   defaultValue: 'Describe the image you want…',
