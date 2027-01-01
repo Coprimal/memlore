@@ -137,8 +137,6 @@ pub(super) fn stop_for_quit() {
 /// Also starts GStreamer and adds the OpenH264 elements to it, so `warm_up`
 /// only has to call this once: a job that comes first or meanwhile waits for
 /// the same start, it never does a second.
-// TODO(later): an Apple Journal import right after launch waits for it with the
-// database locked, see docs/LATER.md → "Linux plan — Phase 4 notes".
 pub(super) fn transcode_availability() -> TranscodeAvailability {
     let mut cached = AVAILABILITY.lock().unwrap_or_else(PoisonError::into_inner);
     *cached.get_or_insert_with(probe_availability)

@@ -605,9 +605,11 @@ pub fn clear_force_re_pair_and_reassert_sync(
 /// 1. Validate mnemonic; unwrap `_recovery.json` → `master_key_new`.
 /// 2. Verify fingerprint matches `_meta.json.master_fingerprint`.
 /// 3. Generate new `kek_salt`, wrap with `new_local_password`.
-/// 4. Write boot file + PRAGMA rekey.
+/// 4. Save the settings rows and the new boot file. The database keeps its
+///    key: it is not re-keyed, so a failure here leaves the old vault openable.
 /// 5. Upload new `devices/<id>.json`.
 /// 6. Clear `force_re_pair_required` and `force_re_pair_reason`.
+/// 7. Remove the old system-unlock key from the OS keystore (best effort).
 ///
 /// The caller validates the new password's length and resolves `provider`
 /// and `boot_path` first (the desktop command does both before calling
@@ -634,7 +636,7 @@ pub async fn complete_force_re_pair_inner<P: crate::sync::keyring_v2::KeyringV2I
     // connection with no schema, so `db::list_devices` blew up with `no
     // such table: devices` and the user saw "no such table" instead of a
     // re-pair flow. Read first, swap second, and migrate the placeholder so
-    // any other code that hits the state lock during the rekey window sees
+    // any other code that hits the state lock while the re-pair runs sees
     // a usable (if empty) DB. `sync_provider` is captured here so the
     // post-success re-assert writes the same value back (skip when unset)
     // instead of hardcoding `"gdrive"`.
@@ -698,6 +700,12 @@ pub async fn complete_force_re_pair_inner<P: crate::sync::keyring_v2::KeyringV2I
                 clear_force_re_pair_and_reassert_sync(&conn, prior_sync_provider.as_deref());
             }
 
+            // The new boot file has no wrap for it: the old OS key opens nothing
+            // now. Last, because a keystore can show a prompt and wait for it.
+            if let Err(e) = hooks.wipe_biometric_keychain() {
+                log::warn!("force_re_pair: old OS key not removed from the keystore: {e}");
+            }
+
             Ok(())
         }
         Err((real_conn, e)) => {
@@ -707,7 +715,8 @@ pub async fn complete_force_re_pair_inner<P: crate::sync::keyring_v2::KeyringV2I
             // allows the user to retry without the app being stuck on an empty
             // placeholder DB. The passphrase was validated before the swap, so
             // wrong-passphrase cases never reach here; any error here is a
-            // post-swap inner error (DB write / rekey). Retry may succeed if
+            // post-swap inner error (a refused re-pair, the one transaction
+            // with the boot file, or a cloud step after it). Retry may succeed if
             // the failure was transient (I/O, Drive timeout, etc.).
             let _ = state.set_connection(real_conn);
             Err(e)

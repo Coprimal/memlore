@@ -1,6 +1,6 @@
 //! Complete recovery-compatible `.memlore.zip` backup, plus the export
 //! manifest/summary types and zip helpers it shares with the user-facing
-//! export in `commands::export`. No Tauri types: the caller supplies the
+//! export in `ops::export`. No Tauri types: the caller supplies the
 //! `app_version` written to `manifest.json` (desktop passes its package
 //! version; the engine passes `ops::app_info::app_version()`).
 
@@ -115,7 +115,7 @@ pub fn is_safe_zip_component(s: &str) -> bool {
 /// This mirrors `write_preserved_device_local_state`'s
 /// `db_key: Option<&[u8; 32]>` pattern, except member-name dispatch is used
 /// instead of a 1-byte envelope so the plaintext path can keep using
-/// `read_optional_json_by_name` unchanged on the import side.
+/// `read_json` unchanged on the import side.
 ///
 /// `manifest.json` and `media/*` are NOT encrypted: `manifest.json` is only
 /// counts/schema metadata, and media originals are copied verbatim from

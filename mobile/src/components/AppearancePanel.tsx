@@ -18,7 +18,7 @@ const LABELS: Record<Skin, TKey> = {
   onyx: 'mobile.design_system_onyx',
 };
 
-/** The app's look: Clay, Clean, Signature or Onyx, each shown as it is in the phone's light or dark. */
+/** The app's look: Clay, Clean, Signature or Onyx, each shown in small. */
 export function AppearancePanel() {
   const selected = useSkin();
   return (
@@ -79,8 +79,7 @@ function SkinTile(props: { skin: Skin; selected: boolean; onPress: () => void })
 
 /** A screen of that skin in small, from its own theme: the canvas, a card with an entry, a main button. */
 function SkinPreview({ skin }: { skin: Skin }) {
-  const { rt } = useTheme();
-  const { colors, material, shape, type } = SKIN_THEMES[skin][rt.themeName ?? 'light'];
+  const { colors, material, shape, type } = SKIN_THEMES[skin];
   const { face, lip, label } = material.slab.primary;
   const button = { borderRadius: Math.min(shape.control * SCALE, BUTTON / 2) };
   return (

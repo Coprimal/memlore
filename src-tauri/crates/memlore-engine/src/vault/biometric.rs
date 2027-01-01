@@ -7,6 +7,7 @@
 
 use std::path::Path;
 
+use super::recovery_slot::{backfill_boot_recovery_slot, BootWrapFields};
 use super::{OsKekError, VaultPlatformHooks, BIOMETRIC_ENABLED_SETTING};
 use crate::db;
 use crate::utils::boot_file::{self, BootFile, UnlockMethod};
@@ -441,14 +442,15 @@ fn self_heal_broken_biometric(db_path: &Path, state: &AppState, hooks: &dyn Vaul
 /// `os_kek_wrapped_master`; the master unwraps the per-device DB key from
 /// `master_wrapped_db_key`; the real SQLCipher DB is opened with it and
 /// replaces the locked placeholder in `state`; the post-unlock sweeps run as
-/// for a password unlock; then `key_state` gets the content keys.
+/// for a password unlock; a boot file without a recovery slot gets it back
+/// (best-effort, see `recovery_slot`); then `key_state` gets the content keys.
 ///
 /// Only the T2 boot-file shape the password unlock opens directly is
 /// accepted (password mode, `wrapped_content_list`, `wrapped_db_key` and
 /// `master_wrapped_db_key` present, no `migration_in_progress`). Anything
 /// else needs the password unlock's migration first, so it is refused with
-/// nothing changed. Unlike the password unlock this runs no T3 migration,
-/// no recovery-slot backfill and no keyring reconcile.
+/// nothing changed. Unlike the password unlock this runs no T3 migration
+/// and no keyring reconcile.
 ///
 /// Errors: [`BiometricUnlockError::Disabled`] when biometric cannot be used
 /// (and, for a permanently broken setup, has been turned off for good: the
@@ -577,6 +579,16 @@ pub fn unlock_with_os_kek(
     // TODO(later): see docs/LATER.md ("Mobile M1 notes", Phase 1 review suggestions).
     state.set_connection(real_conn).map_err(Failed)?;
     super::unlock::run_post_unlock_sweeps(state, hooks);
+    // A rotation by an earlier version, or one killed before its own backfill,
+    // left the boot file without the slot.
+    if boot.recovery_wrapped.is_none() {
+        backfill_boot_recovery_slot(
+            &boot_file::boot_path(db_path),
+            state,
+            &master,
+            BootWrapFields::AsLoaded,
+        );
+    }
     key_state
         .set_content_state(content_keys, latest, db_key, master)
         .map_err(Failed)
@@ -1179,6 +1191,20 @@ mod tests {
     fn created_vault(
         hooks: &FakeKeystoreHooks,
     ) -> (TempDir, std::path::PathBuf, AppState, EncryptionKeyState) {
+        let (dir, db_path, state, key_state, _phrase) = created_vault_with_phrase(hooks);
+        (dir, db_path, state, key_state)
+    }
+
+    /// [`created_vault`] plus its recovery phrase.
+    fn created_vault_with_phrase(
+        hooks: &FakeKeystoreHooks,
+    ) -> (
+        TempDir,
+        std::path::PathBuf,
+        AppState,
+        EncryptionKeyState,
+        String,
+    ) {
         use crate::vault::{setup, startup};
 
         let dir = TempDir::new().unwrap();
@@ -1211,7 +1237,7 @@ mod tests {
             hooks,
         )
         .unwrap();
-        (dir, db_path, state, key_state)
+        (dir, db_path, state, key_state, handle.mnemonic.join(" "))
     }
 
     /// Lock as the app does (clear the keys), then start cold: the live
@@ -1288,6 +1314,97 @@ mod tests {
         assert_eq!(boot.os_kek_wrapped_master, None);
         assert_eq!(hooks.stored_key(), None);
         assert_eq!(setting(&state).as_deref(), Some("false"));
+    }
+
+    /// A rotation by an earlier version left the boot file without its recovery
+    /// slot. A device that only ever unlocks biometrically gets it back, and
+    /// keeps its os_kek wrap and every other field.
+    #[test]
+    fn os_kek_unlock_restores_a_missing_recovery_slot() {
+        let hooks = FakeKeystoreHooks::default();
+        let (_dir, db_path, state, key_state) = created_vault(&hooks);
+        let boot_path = boot_file::boot_path(&db_path);
+        let entry_id = {
+            let conn = state.lock().unwrap();
+            let journal: String = conn
+                .query_row("SELECT id FROM journals LIMIT 1", [], |r| r.get(0))
+                .unwrap();
+            crate::ops::entries::create_entry_impl(
+                &conn,
+                &journal,
+                Some("before the lock"),
+                Some("body"),
+                None,
+                1_700_000_000,
+            )
+            .unwrap()
+            .id
+        };
+        enable_biometric_unlock(&db_path, &state, &key_state, &hooks).unwrap();
+        let complete = boot_file::load(&boot_path).unwrap();
+        assert!(complete.recovery_wrapped.is_some() && complete.os_kek_wrapped_master.is_some());
+        let without_slot = BootFile {
+            recovery_wrapped: None,
+            ..complete.clone()
+        };
+        boot_file::save(&without_slot, &boot_path).unwrap();
+        lock_and_cold_start(&db_path, &state, &key_state, &hooks);
+
+        unlock_with_os_kek(&db_path, &state, &key_state, &hooks).unwrap();
+
+        assert!(
+            boot_file::load(&boot_path).unwrap() == complete,
+            "the slot must be back and nothing else changed"
+        );
+        let entry = db::get_entry(&state.lock().unwrap(), &entry_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(entry.title.as_deref(), Some("before the lock"));
+    }
+
+    /// A password change asks the platform to wipe its keystore item. The
+    /// desktop tests cannot see that request: the command runs it on another
+    /// thread, and test builds have no OS key store.
+    #[test]
+    fn a_password_change_wipes_the_keystore_item() {
+        let hooks = FakeKeystoreHooks::default();
+        let (_dir, db_path, state, key_state) = created_vault(&hooks);
+        enable_biometric_unlock(&db_path, &state, &key_state, &hooks).unwrap();
+        assert!(hooks.stored_key().is_some());
+
+        crate::vault::password::change_password(
+            &db_path,
+            &state,
+            &key_state,
+            &Zeroizing::new(PASSWORD.to_string()),
+            &Zeroizing::new("another horse battery".to_string()),
+            &hooks,
+        )
+        .unwrap();
+
+        assert!(hooks.stored_key().is_none(), "the keystore item was kept");
+    }
+
+    /// A recovery with the phrase, on a locked vault, wipes it too.
+    #[test]
+    fn a_recovery_with_the_phrase_wipes_the_keystore_item() {
+        let hooks = FakeKeystoreHooks::default();
+        let (_dir, db_path, state, key_state, phrase) = created_vault_with_phrase(&hooks);
+        enable_biometric_unlock(&db_path, &state, &key_state, &hooks).unwrap();
+        lock_and_cold_start(&db_path, &state, &key_state, &hooks);
+        assert!(hooks.stored_key().is_some());
+
+        crate::vault::recover::recover_with_passphrase(
+            &db_path,
+            &state,
+            &key_state,
+            &Zeroizing::new(phrase),
+            &Zeroizing::new("another horse battery".to_string()),
+            &hooks,
+        )
+        .unwrap();
+
+        assert!(hooks.stored_key().is_none(), "the keystore item was kept");
     }
 
     /// The os_kek unlock opens only the T2 shape the password unlock opens

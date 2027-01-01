@@ -8,8 +8,11 @@ import { StyleSheet } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { UnistylesRuntime } from 'react-native-unistyles';
 
+import { SkinCover } from '@/src/components/ui/SkinCover';
+import { AccountProvider } from '@/src/hooks/useAccount';
 import { SyncProvider } from '@/src/hooks/useSync';
 import { useTheme } from '@/src/hooks/useTheme';
+import { TransferProvider } from '@/src/hooks/useTransfer';
 import { useVault, VaultProvider } from '@/src/hooks/useVault';
 
 export default function RootLayout() {
@@ -19,9 +22,16 @@ export default function RootLayout() {
       <VaultProvider>
         {/* Outside the unlocked guard: onboarding signs in to Drive at first launch. */}
         <SyncProvider>
-          <RootStack />
+          {/* Here too: a lock must not take it away from a key change that is still running. */}
+          <AccountProvider>
+            {/* Here for the same reason: an export or import outlives its screen. */}
+            <TransferProvider>
+              <RootStack />
+            </TransferProvider>
+          </AccountProvider>
         </SyncProvider>
       </VaultProvider>
+      <SkinCover />
     </GestureHandlerRootView>
   );
 }
@@ -32,10 +42,13 @@ export default function RootLayout() {
  * them. The explicit redirects keep the fallback
  * off the route sort order, which puts groups before `vault`.
  *
- * The lock and unlock swaps never animate. A guard swap is a native replace
- * that runs as a push, so the arriving screen's `animation` decides: with the
- * default slide, `vault` would move in over the protected screen for ~300 ms
- * after the lock screen mounted and the privacy shield came off.
+ * Neither swap animates natively. A guard swap is a native replace that runs as a
+ * push, so the arriving screen's `animation` decides (never set
+ * `animationTypeForReplace: 'pop'`: the leaving one's would). With a slide or a fade on
+ * `vault`, it would come in over the protected screen after the lock screen mounted and
+ * the privacy shield came off, and the journal would show through it. And a native fade
+ * on `(app)` makes a lock that lands inside it wait for its end, with the same result.
+ * So the unlock's fade is the app's own (`(app)/_layout.tsx`): it goes with the tree.
  */
 function RootStack() {
   const { theme } = useTheme();

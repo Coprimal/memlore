@@ -17,7 +17,9 @@ use zeroize::Zeroizing;
 pub(crate) mod hello;
 #[cfg(target_os = "linux")]
 mod linux;
+// Test builds never construct the store: see `backend()`.
 #[cfg(target_os = "macos")]
+#[cfg_attr(test, allow(dead_code))]
 mod macos;
 #[cfg(all(windows, not(test)))]
 mod windows;
@@ -28,7 +30,7 @@ mod windows;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OsKeyStoreKind {
     /// `'touch_id'`: `MacKeychain`.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(any(not(target_os = "macos"), test), allow(dead_code))]
     TouchId,
     /// `'system_keyring'`: `SecretServiceStore`.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -91,13 +93,18 @@ pub(crate) trait OsKeyStore: Send + Sync {
 
 /// The OS key store of the build OS, or `None` where there is none yet.
 ///
-/// Linux and Windows test builds have none either: some tests run whole commands
-/// (recovery wipes the os_kek), and those must never reach the user's real key.
-/// The Secret Service lets any process delete the item; the tests in `linux.rs`
-/// build their own store on a throwaway bus. The Windows Hello rules are tested
-/// in `hello.rs`.
+/// Test builds have none on any OS: some tests run whole commands (a password
+/// change or a recovery wipes the os_kek). On macOS `cargo test` compiles with
+/// the production identifier, so a plain `cargo test` would send a query or a
+/// delete for the user's real Keychain item; on Linux the Secret Service lets
+/// any process delete the item, so it would remove a developer's real key.
+/// The tests in `linux.rs` build their own store on a throwaway bus; the
+/// Windows Hello rules are tested in `hello.rs`.
+/// `cfg(test)` covers this crate's inline tests only: an integration test
+/// under `src-tauri/tests/` or a doctest links the normal lib and reaches the
+/// real store, so tests of account commands stay inline.
 pub(crate) fn backend() -> Option<&'static dyn OsKeyStore> {
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", not(test)))]
     {
         Some(&macos::MacKeychain)
     }
@@ -110,7 +117,7 @@ pub(crate) fn backend() -> Option<&'static dyn OsKeyStore> {
     {
         windows::store().map(|store| store as &dyn OsKeyStore)
     }
-    #[cfg(not(any(target_os = "macos", all(any(target_os = "linux", windows), not(test)))))]
+    #[cfg(not(all(any(target_os = "macos", target_os = "linux", windows), not(test))))]
     {
         None
     }

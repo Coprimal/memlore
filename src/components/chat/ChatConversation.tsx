@@ -42,6 +42,7 @@ import { isDailyChatActionEnabled, type DailyChatReady } from '../../hooks/useAi
 import { cn } from '../../lib/cn'
 import { formatDateRange, formatEntryDate, formatFriendlyRelativeTime } from '../../lib/dates'
 import { escapeHtmlText, markdownToHtml } from '../../lib/markdownToHtml'
+import { proseAutoCorrect } from '../../lib/platform'
 import {
   resolveTranscriptScrollMode,
   scrollTranscriptToBottom,
@@ -1061,6 +1062,7 @@ export function ChatConversation({
                 })}
                 disabled={isStreaming}
                 rows={1}
+                autoCorrect={proseAutoCorrect()}
                 className="border-border-default bg-panel-1 text-fg max-h-40 min-h-9 min-w-0 flex-1 resize-none overflow-y-auto rounded-lg border px-3 py-2 text-sm leading-normal wrap-break-word [-ms-overflow-style:none] [scrollbar-width:none] focus:outline-none disabled:opacity-50 [&::-webkit-scrollbar]:hidden"
               />
               {isStreaming ? (

@@ -32,12 +32,19 @@ export type PasswordSheetProps = {
   /** Adds a confirm field that must match the main one (a new password). */
   confirmPlaceholder?: string;
   submitLabel: string;
+  /** The shortest main password, in code points; default `MIN_LOCK_PASSWORD_LEN`. */
+  minLength?: number;
+  /** Instead of the second lock's "too short", "mismatch" and "current required" texts. */
+  tooShortMessage?: string;
+  mismatchMessage?: string;
+  currentRequiredMessage?: string;
   /**
    * Runs the call. Resolve `false`, or reject with ERR_WRONG_PASSWORD, for a
-   * wrong password: the sheet stays open with an inline error. Anything else
+   * wrong password: the sheet stays open with an inline error. Resolve a string
+   * to show it inline with no haptic (the caller gave its own). Anything else
    * that resolves closes it. `current` is '' without `currentPlaceholder`.
    */
-  onSubmit: (password: string, current: string) => Promise<boolean | void>;
+  onSubmit: (password: string, current: string) => Promise<boolean | string | void>;
   /** Shown when the call rejects with an unexpected error; default `mobile.error`. */
   failedMessage?: string;
   /** Cancel or a successful submit; a tap beside the sheet does nothing. */
@@ -67,6 +74,14 @@ export function PasswordSheet(props: PasswordSheetProps) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const spinner = useDelayed(busy);
+  const minLength = props.minLength ?? MIN_LOCK_PASSWORD_LEN;
+  const tooShort = () =>
+    props.tooShortMessage ?? t('settings:security.second_lock.too_short', { count: minLength });
+
+  // Read-only while the call runs. Not `editable`: that would drop the keyboard.
+  const unlessBusy = (set: (text: string) => void) => (text: string) => {
+    if (!busy) set(text);
+  };
 
   // One place that forgets the values: whenever the sheet is not shown.
   useEffect(() => {
@@ -85,15 +100,15 @@ export function PasswordSheet(props: PasswordSheetProps) {
   async function submit() {
     if (busy) return;
     if (props.currentPlaceholder !== undefined && current.length === 0) {
-      setError(t('settings:security.second_lock.current_required'));
+      setError(props.currentRequiredMessage ?? t('settings:security.second_lock.current_required'));
       return;
     }
-    if ([...password].length < MIN_LOCK_PASSWORD_LEN) {
-      setError(t('settings:security.second_lock.too_short', { count: MIN_LOCK_PASSWORD_LEN }));
+    if ([...password].length < minLength) {
+      setError(tooShort());
       return;
     }
     if (props.confirmPlaceholder !== undefined && password !== confirm) {
-      setError(t('settings:security.second_lock.mismatch'));
+      setError(props.mismatchMessage ?? t('settings:security.second_lock.mismatch'));
       return;
     }
     // The click shows at once: the button disables now, the call runs after.
@@ -104,12 +119,13 @@ export function PasswordSheet(props: PasswordSheetProps) {
     try {
       const ok = await props.onSubmit(password, current);
       wrong = ok === false;
+      if (typeof ok === 'string') message = ok;
     } catch (e) {
       const code = errorCode(e);
       if (code === 'ERR_WRONG_PASSWORD') {
         wrong = true;
       } else if (code === 'ERR_FORMAT') {
-        message = t('settings:security.second_lock.too_short', { count: MIN_LOCK_PASSWORD_LEN });
+        message = tooShort();
       } else if (code !== 'ERR_LOCKED') {
         // ERR_LOCKED: the lock screen covers everything; just close.
         message = props.failedMessage ?? t('mobile.error');
@@ -158,7 +174,7 @@ export function PasswordSheet(props: PasswordSheetProps) {
             testID="password-sheet-current"
             placeholder={props.currentPlaceholder}
             value={current}
-            onChangeText={setCurrent}
+            onChangeText={unlessBusy(setCurrent)}
             autoFocus
           />
         ) : null}
@@ -166,7 +182,7 @@ export function PasswordSheet(props: PasswordSheetProps) {
           testID="password-sheet-input"
           placeholder={props.placeholder}
           value={password}
-          onChangeText={setPassword}
+          onChangeText={unlessBusy(setPassword)}
           autoFocus={props.currentPlaceholder === undefined}
           onSubmitEditing={props.confirmPlaceholder === undefined ? () => void submit() : undefined}
         />
@@ -175,7 +191,7 @@ export function PasswordSheet(props: PasswordSheetProps) {
             testID="password-sheet-confirm"
             placeholder={props.confirmPlaceholder}
             value={confirm}
-            onChangeText={setConfirm}
+            onChangeText={unlessBusy(setConfirm)}
             onSubmitEditing={() => void submit()}
           />
         ) : null}

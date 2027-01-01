@@ -164,7 +164,7 @@ impl CompressionQueue {
                     &state,
                     &moved,
                     crate::app_identity::APP_IDENTIFIER,
-                    crate::commands::import::is_vault_on_disk,
+                    crate::ops::import::is_vault_on_disk,
                 );
             });
         });

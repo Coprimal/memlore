@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { useDeviceList } from '../../../../hooks/useDeviceList'
 import { useWizardRemove } from '../../../../hooks/useWizardRemove'
 import { useWizardRevoke, type WizardRevokeArgs } from '../../../../hooks/useWizardRevoke'
-import { INVALID_PASSWORD_KEY, REVOKE_UNFINISHED_KEY } from '../../../../lib/rotationErrorKey'
+import { INVALID_PASSWORD_KEY, needsResumeDialog } from '../../../../lib/rotationErrorKey'
 import { useSecureWizardStore } from '../../../../stores/secureWizardStore'
 import { useSyncStore } from '../../../../stores/syncStore'
 import { useUiStore } from '../../../../stores/uiStore'
@@ -157,7 +157,7 @@ export function DeviceBranchSteps({ render }: SecureWizardStepProps) {
       return
     }
     setStepStatus('error', failure)
-    if (failure === REVOKE_UNFINISHED_KEY) {
+    if (needsResumeDialog(failure)) {
       setCredentials(EMPTY_CREDENTIALS)
       return
     }

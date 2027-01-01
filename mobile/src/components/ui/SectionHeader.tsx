@@ -1,18 +1,19 @@
 import type { SFSymbol } from 'expo-symbols';
 import type { ReactNode } from 'react';
-import { Text, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { Disc } from './Disc';
+import { Title } from './Title';
 
 /** The title above a `Card`, after a disc with its `symbol`. `right` sits after it (a spinner). */
 export function SectionHeader(props: { title: string; symbol?: SFSymbol; right?: ReactNode }) {
   return (
     <View style={styles.header}>
       {props.symbol ? <Disc symbol={props.symbol} /> : null}
-      <Text accessibilityRole="header" style={styles.title}>
+      <Title type="section" style={styles.title}>
         {props.title}
-      </Text>
+      </Title>
       {props.right}
     </View>
   );
@@ -28,7 +29,5 @@ const styles = StyleSheet.create((theme) => ({
   },
   title: {
     flexShrink: 1,
-    ...theme.type.section,
-    color: theme.colors.fg,
   },
 }));

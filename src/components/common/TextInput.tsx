@@ -1,5 +1,6 @@
 import { forwardRef } from 'react'
 import { cn } from '../../lib/cn'
+import { proseAutoCorrect } from '../../lib/platform'
 
 type BaseProps = {
   value: string
@@ -96,7 +97,7 @@ export const TextInput = forwardRef<HTMLInputElement | HTMLTextAreaElement, Text
           disabled={disabled}
           autoFocus={autoFocus}
           autoComplete={autoComplete}
-          autoCorrect={autoCorrect}
+          autoCorrect={autoCorrect ?? proseAutoCorrect()}
           autoCapitalize={autoCapitalize}
           maxLength={maxLength}
           spellCheck={spellCheck}

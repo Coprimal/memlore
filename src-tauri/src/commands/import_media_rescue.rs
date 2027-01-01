@@ -19,8 +19,8 @@ use std::sync::Mutex;
 
 use rusqlite::Connection;
 
-use crate::commands::import::{live_media_files, open_source_nofollow};
 use crate::db;
+use crate::ops::import::{live_media_files, open_source_nofollow};
 use crate::{AppState, EncryptionKeyState};
 
 /// Two unlocks in a row must not copy the same file at the same time. The
@@ -322,7 +322,7 @@ fn repoint(
 mod tests {
     use super::*;
     use crate::app_identity::PROD_IDENTIFIER;
-    use crate::commands::import::is_vault_on_disk;
+    use crate::ops::import::is_vault_on_disk;
     use tempfile::TempDir;
 
     /// A vault as v0.3.0 left it: media rows that point into the temp folder.

@@ -1,6 +1,7 @@
 import { useRouter } from 'expo-router';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Text, View } from 'react-native';
+import { Text, View } from 'react-native';
+import Animated, { LayoutAnimationConfig } from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { ActionButton } from '@/src/components/ActionButton';
@@ -23,11 +24,13 @@ import { Card } from '@/src/components/ui/Card';
 import { FormCard } from '@/src/components/ui/FormCard';
 import { FadeIn } from '@/src/components/ui/FadeIn';
 import { ListRow } from '@/src/components/ui/ListRow';
+import { Spinner } from '@/src/components/ui/Spinner';
+import { Title } from '@/src/components/ui/Title';
 import { useDelayed } from '@/src/hooks/useDelayed';
 import { useSync } from '@/src/hooks/useSync';
-import { useTheme } from '@/src/hooks/useTheme';
 import { errorCode } from '@/src/hooks/useVault';
 import { t } from '@/src/i18n';
+import { FADE_IN } from '@/src/theme/motion';
 
 // Mirrors MIN_PASSWORD_LEN in memlore-engine (vault/mod.rs), which still
 // validates it (ERR_FORMAT).
@@ -54,7 +57,6 @@ type Step =
 export default function OnboardScreen() {
   const sync = useSync();
   const router = useRouter();
-  const { theme } = useTheme();
   const [step, setStep] = useState<Step>({ kind: 'choose_provider', error: null });
   const [phrase, setPhrase] = useState('');
   const [password, setPassword] = useState('');
@@ -185,13 +187,11 @@ export default function OnboardScreen() {
   // A step with a field: the title at the top, the spinner beside it.
   const title = (
     <View style={styles.titleRow}>
-      <Text accessibilityRole="header" style={styles.title}>
+      <Title type="screenTitle" style={styles.title}>
         {t('onboard.title')}
-      </Text>
+      </Title>
       {/* Its room is always there: the title must not wrap again when it shows. */}
-      <View style={styles.spinner}>
-        {spinner ? <ActivityIndicator color={theme.colors.fgMuted} /> : null}
-      </View>
+      <View style={styles.spinner}>{spinner ? <Spinner /> : null}</View>
     </View>
   );
 
@@ -264,6 +264,7 @@ export default function OnboardScreen() {
           <FormCard>
             <RecoveryPhraseInput
               testID="onboard-phrase-input"
+              disabled={busy}
               value={phrase}
               onChangeText={setPhrase}
               autoFocus
@@ -341,7 +342,12 @@ export default function OnboardScreen() {
 
   return (
     <FormScreen>
-      {body}
+      {/* Each step fades in; the first one comes with the push. */}
+      <LayoutAnimationConfig skipEntering>
+        <Animated.View key={step.kind} entering={FADE_IN}>
+          <View style={styles.step}>{body}</View>
+        </Animated.View>
+      </LayoutAnimationConfig>
       <ActionButton
         testID="onboard-back"
         variant="ghost"
@@ -354,6 +360,10 @@ export default function OnboardScreen() {
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // As `FormScreen` spaces its own children.
+  step: {
+    gap: theme.space(4),
+  },
   titleRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -361,8 +371,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   title: {
     flex: 1,
-    ...theme.type.screenTitle,
-    color: theme.colors.fg,
   },
   spinner: {
     width: theme.space(5),

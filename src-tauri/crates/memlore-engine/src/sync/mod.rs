@@ -14,6 +14,8 @@ pub mod cloud_provider;
 pub mod connect;
 #[doc(hidden)]
 pub mod cycle;
+#[doc(hidden)]
+pub mod devices;
 pub mod embedding_sync;
 pub mod engine;
 pub mod entry_sync;

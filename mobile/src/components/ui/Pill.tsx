@@ -5,6 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { Slab } from './Slab';
 
+import { CONTROL_TEXT_CAP } from '@/src/hooks/useLargeText';
 import { useTheme } from '@/src/hooks/useTheme';
 
 /**
@@ -55,6 +56,7 @@ export function Pill(props: {
       {props.leading}
       <Text
         style={[styles.label, { color }]}
+        maxFontSizeMultiplier={CONTROL_TEXT_CAP}
         numberOfLines={1}
         // Three moods share a narrow phone's line; "Không ổn" was cut there.
         adjustsFontSizeToFit={props.fill}

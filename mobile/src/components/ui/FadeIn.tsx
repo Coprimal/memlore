@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { useReduceMotion } from '@/src/hooks/useReduceMotion';
 import { useTheme } from '@/src/hooks/useTheme';
+import { FADE_MS } from '@/src/theme/motion';
 
 /** A spinner that fades in once `visible` turns true; with Reduce Motion it is there at once. */
 export function FadeIn({ visible }: { visible: boolean }) {
@@ -19,7 +20,7 @@ export function FadeIn({ visible }: { visible: boolean }) {
       opacity.setValue(1);
       return;
     }
-    const fade = Animated.timing(opacity, { toValue: 1, duration: 200, useNativeDriver: true });
+    const fade = Animated.timing(opacity, { toValue: 1, duration: FADE_MS, useNativeDriver: true });
     fade.start();
     return () => fade.stop();
   }, [visible, opacity, reduceMotion]);

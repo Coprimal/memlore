@@ -162,6 +162,8 @@ const styles = StyleSheet.create((theme, rt) => ({
   screen: {
     flex: 1,
     backgroundColor: theme.colors.page,
+    // On the scroll view and not on its content: it stays put while the form scrolls.
+    experimental_backgroundImage: theme.material.backdrop,
   },
   content: {
     flexGrow: 1,

@@ -8,7 +8,7 @@ export type StartupMode = 'first_launch' | 'password_locked' | 'boot_file_corrup
  * ERR_BIOMETRIC_DISABLED: Face ID/Touch ID cannot be used now (not enrolled,
  * locked out, or the unlock found it broken and turned it off); use the
  * password. ERR_BIOMETRIC_CANCELLED: the user dismissed or failed the
- * prompt; nothing changed. ERR_NOT_FOUND: the entry, journal, tag or
+ * prompt; nothing changed. ERR_NOT_FOUND: the entry, journal, tag, device or
  * template does not exist or is not listed on mobile (deleted, locked or
  * invisible; a predefined template for `updateTemplate`/`deleteTemplate`).
  * ERR_NAME_TAKEN: a tag rename onto a name another tag holds, a deleted one
@@ -20,11 +20,12 @@ export type StartupMode = 'first_launch' | 'password_locked' | 'boot_file_corrup
  * ERR_VAULT_NOT_EMPTY: this phone's vault holds entries (trashed ones
  * included), so it never joins another cloud vault: onboarding, and a Drive
  * connect that finds a different vault, are refused and change nothing.
- * ERR_WRONG_PHRASE: the recovery phrase does not open the cloud vault.
+ * ERR_WRONG_PHRASE: the recovery phrase does not open this vault (or the cloud
+ * vault it is checked against).
  * ERR_FOLDER_UNAVAILABLE: the iCloud sync folder is missing, in the Trash, or
  * iCloud is signed out (it is never recreated); pick it again.
  * ERR_NOT_SYNC_FOLDER: the picked folder holds files but no Memlore vault.
- * ERR_CANCELLED: the user closed the folder picker; nothing changed.
+ * ERR_CANCELLED: the user closed the folder or file picker; nothing changed.
  * ERR_NOT_ICLOUD_FOLDER: the picked folder is not in iCloud Drive (another
  * Files location); the previous folder is kept.
  * ERR_MEDIA_TOO_LARGE: the file is over the media size limit.
@@ -33,6 +34,20 @@ export type StartupMode = 'first_launch' | 'password_locked' | 'boot_file_corrup
  * aborted); try again later.
  * ERR_MEDIA_NOT_PREVIEWABLE: `openMedia` refuses a file type the phone does
  * not preview; open it on a computer.
+ * ERR_NO_RECOVERY_SLOT: this phone cannot check a recovery phrase now (an
+ * unfinished rotation drops what it needs); only the password opens it.
+ * ERR_BOOT_FILE_UNREPAIRABLE: the boot file cannot be read, so not even the
+ * phrase opens this vault.
+ * ERR_SYNC_BUSY: a sync or an account action is running, or a recovery on
+ * another device moved the cloud ahead of this phone; the call changed
+ * nothing. Try again after a sync.
+ * ERR_ROTATION_PENDING: a key rotation of this phone is unfinished; finish it
+ * with `resumeRotation` first.
+ * ERR_TRANSFER_CANCELLED: the export, or an import before it added anything,
+ * was stopped by `cancelTransfer` or because the app left the foreground.
+ * ERR_NO_SPACE: an import or export does not fit on this phone.
+ * ERR_SYNC_INCOMPLETE: no export before the first full sync has finished.
+ * ERR_TRANSFER_CHANGED: the vault changed while the export ran; try again.
  */
 export type MemloreErrorCode =
   | 'ERR_LOCKED'
@@ -53,7 +68,15 @@ export type MemloreErrorCode =
   | 'ERR_NOT_ICLOUD_FOLDER'
   | 'ERR_MEDIA_TOO_LARGE'
   | 'ERR_MEDIA_UNAVAILABLE'
-  | 'ERR_MEDIA_NOT_PREVIEWABLE';
+  | 'ERR_MEDIA_NOT_PREVIEWABLE'
+  | 'ERR_NO_RECOVERY_SLOT'
+  | 'ERR_BOOT_FILE_UNREPAIRABLE'
+  | 'ERR_SYNC_BUSY'
+  | 'ERR_ROTATION_PENDING'
+  | 'ERR_TRANSFER_CANCELLED'
+  | 'ERR_NO_SPACE'
+  | 'ERR_SYNC_INCOMPLETE'
+  | 'ERR_TRANSFER_CHANGED';
 
 /** The device's biometric hardware. */
 export type BiometricKind = 'faceID' | 'touchID' | 'none';
@@ -297,7 +320,12 @@ export type SyncBlocked =
   /** Google Drive must be connected again. */
   | { kind: 'needs_reconnect' }
   /** The iCloud folder is gone (moved to the Trash, deleted, iCloud signed out): choose it again. */
-  | { kind: 'needs_folder' };
+  | { kind: 'needs_folder' }
+  /**
+   * A key rotation of this phone is unfinished: `resumeRotation`. `isRevoke`:
+   * that needs the recovery phrase too.
+   */
+  | { kind: 'rotation_pending'; isRevoke: boolean };
 
 export interface SyncStatus {
   phase: SyncPhase;
@@ -315,6 +343,100 @@ export interface SyncStatus {
 export interface SyncProgressEvent {
   /** The desktop progress key (`pushing-entries`, `pulling-entries`, ..., `catch-up`). */
   step: string;
+  done: number;
+  total: number;
+}
+
+/** A key rotation this phone started and has not finished. */
+export interface PendingRotation {
+  /** It revokes a device: `resumeRotation` needs the recovery phrase too. */
+  isRevoke: boolean;
+}
+
+/** A device of this vault, as this phone last saw it. */
+export interface Device {
+  id: string;
+  /**
+   * What the device calls itself, so two can look the same: show the start of
+   * `id` or `lastSeenMs` too where the user picks one to revoke.
+   */
+  name: string;
+  /** Unix milliseconds. */
+  createdAtMs: number;
+  /** Unix milliseconds. */
+  lastSeenMs: number;
+  /** This phone. */
+  isCurrent: boolean;
+  /** Cut off by this phone; gone from the list after a later refresh. */
+  isRevoked: boolean;
+}
+
+/** What an export would hold now. */
+export interface ExportPreview {
+  entries: number;
+  /** Those of these entries, `missing` included. */
+  attachments: number;
+  /** The size of all `attachments`, as recorded for the missing ones. */
+  bytes: number;
+  /** How many of `attachments` have no file on this phone. */
+  missing: number;
+  /** A cloud is connected, so the missing ones can be asked for. */
+  canFetchMissing: boolean;
+  /**
+   * The locked entries left out, only while they are listed as covered. Null
+   * (it may arrive as undefined) when they are readable, and when nothing may
+   * tell of them.
+   */
+  lockedLeftOut: number | null;
+  /** An invisible vault is open: what it holds is in the export too. */
+  openVaultIncluded: boolean;
+}
+
+/** A finished export, as a staged file: `token` names it, never a path. */
+export interface ExportResult {
+  token: string;
+  /** The size of the file. */
+  bytes: number;
+  entries: number;
+  /** Those of these entries, `missing` included. */
+  attachments: number;
+  /** How many of `attachments` are named in the file but are not in it. */
+  missing: number;
+}
+
+/**
+ * What an import reads: a `.memlore.zip`, Day One's or Journey's zip, or a
+ * folder (Apple Journal's unpacked export, `.md` files, `.txt` files).
+ */
+export type ImportSource =
+  | 'memlore'
+  | 'dayOne'
+  | 'journey'
+  | 'appleJournal'
+  | 'markdown'
+  | 'plainText';
+
+/** What the user picked for an import, never a path. */
+export interface PickedImport {
+  token: string;
+}
+
+/** What an import did. */
+export interface ImportResult {
+  /** Entries added or updated. */
+  imported: number;
+  /** Entries left as they are here. Never say which, or why: one can be hidden. */
+  skipped: number;
+  /** Entries and attachments that could not be read or stored. */
+  problems: number;
+  /** It was stopped: the same source can be imported again for the rest. */
+  cancelled: boolean;
+}
+
+/** A running import or export moved on. */
+export interface TransferProgressEvent {
+  /** The desktop's progress key (`reading`, `collecting`, `writing`, `done`). */
+  phase: string;
   done: number;
   total: number;
 }
@@ -357,12 +479,21 @@ export type MemloreCoreEvents = {
   onSyncStatus: (status: SyncStatus) => void;
   /** A sync changed entries under the app (a pull or a web edit): reload lists. */
   onEntriesChanged: () => void;
+  /** At most ten a second, from the start of an import or export to its end. */
+  onTransferProgress: (event: TransferProgressEvent) => void;
 };
 
 declare class MemloreCoreModule extends NativeModule<MemloreCoreEvents> {
   startupMode(): Promise<StartupMode>;
-  /** Creates the vault, leaves it unlocked and resolves with the 24-word phrase. */
+  /**
+   * Creates the vault, leaves it unlocked and resolves with the 24-word phrase.
+   * ERR_SYNC_BUSY as for `unlock`.
+   */
   createVault(password: string): Promise<string>;
+  /**
+   * ERR_WRONG_PASSWORD. ERR_SYNC_BUSY when an account call that a lock could not
+   * end is still running after 10 seconds: nothing changed, try again.
+   */
   unlock(password: string): Promise<void>;
   lock(): Promise<void>;
   /** Answers while locked, and while a Face ID prompt is open. */
@@ -380,7 +511,7 @@ declare class MemloreCoreModule extends NativeModule<MemloreCoreEvents> {
   /**
    * Shows the Face ID/Touch ID prompt and unlocks. Rejects with
    * ERR_BIOMETRIC_CANCELLED or ERR_BIOMETRIC_DISABLED (use the password), and
-   * with ERR_IO while already unlocked.
+   * with ERR_IO while already unlocked. ERR_SYNC_BUSY as for `unlock`.
    */
   unlockWithBiometric(): Promise<void>;
   /** Rejects with ERR_LOCKED while the vault is locked. */
@@ -693,7 +824,8 @@ declare class MemloreCoreModule extends NativeModule<MemloreCoreEvents> {
   /**
    * Joins the cloud vault of `sessionId` at first launch with a new local
    * password; the vault is unlocked afterwards. ERR_VAULT_NOT_EMPTY (nothing
-   * written), ERR_FORMAT for a short password, ERR_WRONG_PHRASE.
+   * written), ERR_FORMAT for a short password, ERR_WRONG_PHRASE, ERR_SYNC_BUSY
+   * as for `unlock`.
    */
   onboardComplete(sessionId: string, phrase: string, password: string): Promise<void>;
   /**
@@ -719,6 +851,187 @@ declare class MemloreCoreModule extends NativeModule<MemloreCoreEvents> {
   syncKick(): Promise<void>;
   /** ERR_LOCKED while the vault is locked. */
   syncStatus(): Promise<SyncStatus>;
+
+  // Account management. Never log the passwords, the phrases, or a device's
+  // name or id. The calls that wait for the cloud (`rotateKeys`,
+  // `resetRecoveryPhrase`, `revokeDevice`, `resumeRotation`, `refreshDevices`,
+  // `removeDevice`) end a running sync first, run one after the other, and end
+  // with ERR_LOCKED when the vault locks meanwhile. ERR_IO also means that one
+  // took too long: read `syncStatus()` again, the vault may be locked by then.
+  /**
+   * Changes the vault password; the vault stays unlocked and the recovery
+   * phrase stays the same. Face ID goes off. A connected vault uploads the
+   * change with the next sync. ERR_LOCKED, ERR_WRONG_PASSWORD for a wrong
+   * current one, ERR_FORMAT for a short new one, ERR_ROTATION_PENDING,
+   * ERR_SYNC_BUSY.
+   */
+  changePassword(currentPassword: string, newPassword: string): Promise<void>;
+  /**
+   * Forgot password: sets `newPassword` with the 24 words, offline, and leaves
+   * the vault unlocked. Only while locked, `boot_file_corrupt` included. The
+   * recovery phrase stays the same; Face ID goes off. ERR_FORMAT for words that
+   * are no recovery phrase or a short password, ERR_WRONG_PHRASE for another
+   * vault's, ERR_NO_RECOVERY_SLOT, ERR_BOOT_FILE_UNREPAIRABLE, ERR_SYNC_BUSY
+   * while an account call or its Face ID prompt still runs. A failure leaves
+   * the vault locked.
+   */
+  recoverWithPhrase(phrase: string, newPassword: string): Promise<void>;
+  /**
+   * The rotation to finish with `resumeRotation`, or null; also null while an
+   * account call works on it. Changes nothing. Ask after every unlock and after
+   * every failed rotation. ERR_LOCKED while the vault is locked.
+   */
+  pendingRotation(): Promise<PendingRotation | null>;
+  /**
+   * Gives the vault new keys. The recovery phrase stays the same, and `phrase`
+   * must be it. Every other device must re-pair with it. With Face ID on, one
+   * prompt follows; a cancel turns Face ID off. Takes up to three minutes.
+   * ERR_LOCKED, ERR_WRONG_PASSWORD, ERR_WRONG_PHRASE, ERR_FORMAT for words that
+   * are no phrase, ERR_SYNC_BUSY, ERR_ROTATION_PENDING while an earlier one is
+   * unfinished, ERR_IO. After ERR_IO or ERR_LOCKED it may have started: ask
+   * `pendingRotation()` (once unlocked).
+   */
+  rotateKeys(password: string, phrase: string): Promise<void>;
+  /**
+   * Checks the vault password and resolves with 24 new words to write down.
+   * Nothing changes yet: the current phrase stays the valid one until
+   * `resetRecoveryPhrase`. The same words until then or until
+   * `cancelPhraseReset`, also after a lock (not after an app kill).
+   * ERR_WRONG_PASSWORD, ERR_LOCKED, ERR_ROTATION_PENDING, ERR_SYNC_BUSY.
+   */
+  beginPhraseReset(password: string): Promise<string>;
+  /**
+   * Forgets the words of `beginPhraseReset`; the current phrase stays valid.
+   * Also while locked. ERR_SYNC_BUSY while an account call runs.
+   */
+  cancelPhraseReset(): Promise<void>;
+  /**
+   * Gives the vault new keys and makes the words of `beginPhraseReset` its
+   * recovery phrase: the old phrase opens nothing any more, and every other
+   * device must re-pair with the new one. ERR_FORMAT when there are no such
+   * words. Needs a connected cloud (ERR_IO). Otherwise as `rotateKeys`. When it
+   * leaves a pending rotation, the new words become valid with
+   * `resumeRotation`: the user keeps both phrases until then.
+   */
+  resetRecoveryPhrase(password: string): Promise<void>;
+  /**
+   * Cuts the device `deviceId` off by giving the vault new keys. The recovery
+   * phrase stays the same, and `phrase` must be it; every other device must
+   * re-pair with it. ERR_NOT_FOUND for a device `listDevices` does not show,
+   * ERR_IO for this phone. Otherwise as `rotateKeys`.
+   */
+  revokeDevice(deviceId: string, password: string, phrase: string): Promise<void>;
+  /**
+   * Finishes the rotation of `pendingRotation`; false when there is none. The
+   * valid phrase is then the one that rotation was started for: the new words
+   * after a reset, else the unchanged one. `phrase` is needed only for a revoke
+   * (ERR_FORMAT without it). Otherwise as `rotateKeys`; after any error ask
+   * `pendingRotation()` again. ERR_SYNC_BUSY that comes back each time: a
+   * recovery on another device moved the cloud ahead, and trying again does not
+   * help.
+   *
+   * ERR_LOCKED also when the rotation is over but this phone still ran on the
+   * old keys: the vault has locked itself. Ask for the password, then call
+   * `recheckRePair()` and read `syncStatus()`.
+   */
+  resumeRotation(password: string, phrase?: string | null): Promise<boolean>;
+  /**
+   * The devices as this phone last saw them, oldest first, this phone included.
+   * No network. ERR_LOCKED while the vault is locked.
+   */
+  listDevices(): Promise<Device[]>;
+  /**
+   * Reads the cloud's device list into the local one and resolves with that.
+   * No key and no phrase changes. Up to 30 seconds, and it ends a running sync:
+   * not on every render. After a rotation the other devices are missing until
+   * they re-pair. ERR_LOCKED, ERR_SYNC_BUSY, ERR_IO without a connected cloud.
+   */
+  refreshDevices(): Promise<Device[]>;
+  /**
+   * Names this phone (stored trimmed); the others see it after the next sync,
+   * which this does not start. ERR_FORMAT for a blank name or one over 80
+   * characters or 128 bytes, ERR_LOCKED while the vault is locked.
+   */
+  renameThisDevice(name: string): Promise<void>;
+  /**
+   * Takes another device off the list, here and in the cloud. No key and no
+   * phrase changes: it still has access and comes back with its next sync;
+   * `revokeDevice` cuts it off. ERR_NOT_FOUND for a device `listDevices` does
+   * not show, ERR_IO for this phone. Otherwise as `refreshDevices`.
+   */
+  removeDevice(deviceId: string): Promise<void>;
+
+  // Import, export and recovery sheet. A file is a token of a staged copy, never
+  // a path. Every copy is deleted at a lock, and those of an export or a sheet
+  // when the app goes to the background: their token is then ERR_NOT_FOUND. Never
+  // log the passwords and phrases these take or give, nor a file's name.
+  /** ERR_LOCKED while the vault is locked. */
+  exportPreview(): Promise<ExportPreview>;
+  /**
+   * Writes what the lists show readably now to a `.memlore.zip`, unencrypted.
+   * `password` is the vault's. `fetchMissing` downloads the attachments that are
+   * not on this phone. Hand the token to `discardStaged` when done with it.
+   * ERR_WRONG_PASSWORD, ERR_TRANSFER_CANCELLED, ERR_TRANSFER_CHANGED,
+   * ERR_SYNC_INCOMPLETE, ERR_NO_SPACE, ERR_SYNC_BUSY. ERR_LOCKED also with the
+   * vault still open: locked entries were covered again or the invisible vault
+   * closed. No file is left after an error.
+   */
+  exportVault(password: string, fetchMissing: boolean): Promise<ExportResult>;
+  /**
+   * Opens the system's picker for a file or folder of `source`. ERR_CANCELLED
+   * when it was closed. The token is for `importArchive`, then `discardStaged`.
+   */
+  pickImport(source: ImportSource): Promise<PickedImport>;
+  /**
+   * Adds what was picked to the vault; nothing here is deleted. `journalId` is
+   * where new entries go (ERR_NOT_FOUND unless listed readably), null the first
+   * journal; ignored for `memlore`. After `cancelTransfer` it resolves with
+   * `cancelled` and what it had added. ERR_FORMAT for a damaged or other file,
+   * ERR_NO_SPACE, ERR_SYNC_BUSY, ERR_LOCKED when the vault locked (then
+   * `lastInterruptedImport`), ERR_IO for a token that is not there.
+   */
+  importArchive(token: string, journalId: string | null): Promise<ImportResult>;
+  /**
+   * Stops the running import or export, which ends with its own call: a download
+   * can keep it for minutes. Nothing when none runs, also while an export still
+   * checks the password.
+   */
+  cancelTransfer(): Promise<void>;
+  /**
+   * How many entries the last import had added when a lock ended it, 0 included;
+   * told once. Null (it may arrive as undefined) when there is none, and while
+   * locked.
+   */
+  lastInterruptedImport(): Promise<number | null>;
+  /**
+   * The recovery sheet (a PDF) of a phrase that is on the screen now; it is not
+   * checked against the vault. ERR_FORMAT for words that are no phrase,
+   * ERR_LOCKED.
+   */
+  makeRecoverySheet(phrase: string): Promise<{ token: string }>;
+  /**
+   * The same for a phrase the user typed, which must be this vault's.
+   * ERR_WRONG_PASSWORD, ERR_WRONG_PHRASE, ERR_FORMAT, ERR_NO_RECOVERY_SLOT,
+   * ERR_ROTATION_PENDING, ERR_SYNC_BUSY, ERR_LOCKED.
+   */
+  makeVaultRecoverySheet(password: string, phrase: string): Promise<{ token: string }>;
+  /**
+   * Opens the system's picker for a recovery sheet (a PDF or a picture) and
+   * resolves with its 24 words; also while locked and without a vault.
+   * ERR_CANCELLED, ERR_FORMAT when the file holds no phrase.
+   */
+  pickRecoverySheet(): Promise<string>;
+  /** Shows a staged file; resolves once the viewer is up. ERR_NOT_FOUND. */
+  previewStaged(token: string): Promise<void>;
+  /**
+   * Opens the share sheet and resolves once it has closed. It does not delete
+   * the file. ERR_NOT_FOUND, and ERR_MEDIA_UNAVAILABLE for a recovery sheet while
+   * the screen is recorded or mirrored; a recording that starts later closes it.
+   */
+  shareStaged(token: string): Promise<{ completed: boolean }>;
+  /** Deletes a staged file, or ends the access to a picked one. Any token is fine. */
+  discardStaged(token: string): Promise<void>;
+
   /**
    * Deletes this phone's vault after checking `password` (ERR_WRONG_PASSWORD
    * changes nothing): ends the sync, locks, removes the vault files and both

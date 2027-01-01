@@ -1,12 +1,15 @@
 import { SymbolView } from 'expo-symbols';
 import { Text, View } from 'react-native';
+import Animated, { LayoutAnimationConfig } from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { Emotion } from '@/modules/memlore-core';
+import { useReduceMotion } from '@/src/hooks/useReduceMotion';
 import { useTheme } from '@/src/hooks/useTheme';
 import { t } from '@/src/i18n';
 import { EMOTION_EMOJI } from '@/src/lib/emotions';
 import { journalChip } from '@/src/lib/journalColors';
+import { FADE_IN, MARK_IN } from '@/src/theme/motion';
 
 /**
  * The first line of an entry's row (Entries, search, trash): when, which
@@ -19,21 +22,16 @@ export function EntryRowTop(props: {
   favorite?: boolean;
   emotion?: Emotion | null;
 }) {
-  const { theme } = useTheme();
   const { journal, emotion } = props;
   return (
     <View style={styles.line}>
       <Text style={styles.when}>{props.when}</Text>
       {journal ? <JournalChip {...journal} /> : null}
       <View style={styles.marks}>
-        {props.favorite ? (
-          <SymbolView
-            accessibilityLabel={t('editor:entry_card.favorite_aria')}
-            name="star.fill"
-            tintColor={theme.material.star}
-            size={15}
-          />
-        ) : null}
+        {/* The star animates in a row that is there, not with the row: a list mounts its rows anew. */}
+        <LayoutAnimationConfig skipEntering>
+          {props.favorite ? <Star /> : null}
+        </LayoutAnimationConfig>
         {emotion ? (
           <View style={styles.mood}>
             <Text
@@ -49,6 +47,21 @@ export function EntryRowTop(props: {
         ) : null}
       </View>
     </View>
+  );
+}
+
+function Star() {
+  const { theme } = useTheme();
+  const reduceMotion = useReduceMotion();
+  return (
+    <Animated.View entering={reduceMotion ? FADE_IN : MARK_IN}>
+      <SymbolView
+        accessibilityLabel={t('editor:entry_card.favorite_aria')}
+        name="star.fill"
+        tintColor={theme.material.star}
+        size={15}
+      />
+    </Animated.View>
   );
 }
 

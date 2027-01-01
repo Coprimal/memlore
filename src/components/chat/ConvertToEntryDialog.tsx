@@ -6,6 +6,7 @@ import { ShimmerText } from '../common/ShimmerText'
 import { InlineOrb } from '../common/ThinkingOrb'
 import { JournalScopePicker } from '../journals/JournalScopePicker'
 import { extractAiErrorCode } from '../../lib/aiErrorCode'
+import { proseAutoCorrect } from '../../lib/platform'
 import { announce } from '../../stores/announcerStore'
 import { renderSimpleMarkdown } from '../../lib/simpleMarkdown'
 import { useJournalStore } from '../../stores/journalStore'
@@ -181,6 +182,7 @@ export function ConvertToEntryDialog({
                 onChange={(e) => setState({ kind: 'editing', markdown: e.target.value })}
                 disabled={state.kind === 'saving'}
                 rows={16}
+                autoCorrect={proseAutoCorrect()}
                 className="border-border-default bg-panel-1 text-fg w-full rounded-lg border px-3 py-2 font-mono text-sm focus:outline-none"
                 aria-label={t('daily_chat.convert_modal.edit_label', {
                   defaultValue: 'Edit',

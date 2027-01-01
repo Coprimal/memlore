@@ -2,12 +2,11 @@ import { useEffect } from 'react';
 import { useLongPressGesture } from 'react-native-gesture-handler';
 import { useSharedValue, withSequence, withSpring, withTiming } from 'react-native-reanimated';
 
+import { PRESS, PRESS_MS, PRESS_SPRING } from '@/src/theme/motion';
+
 import { useReduceMotion } from './useReduceMotion';
 
-const DOWN_MS = 120;
 const NEVER_MS = 3_600_000;
-/** A little past rest and back: the "squish" of a slab let go. */
-const SPRING = { mass: 1, stiffness: 420, damping: 18 };
 
 /**
  * How far a slab is pressed: 0 at rest, 1 sunk, a little under 0 as it springs
@@ -26,7 +25,7 @@ export function usePressDepth(disabled: boolean | undefined, held = false) {
 
   // Also when it is there already: a release may be about to spring a key back that has just come on.
   useEffect(() => {
-    depth.set(reduceMotion ? rest : withTiming(rest, { duration: DOWN_MS }));
+    depth.set(reduceMotion ? rest : withTiming(rest, PRESS));
   }, [rest]);
 
   const gesture = useLongPressGesture({
@@ -36,7 +35,7 @@ export function usePressDepth(disabled: boolean | undefined, held = false) {
     maxDistance: 1000,
     onBegin: () => {
       'worklet';
-      depth.set(reduceMotion ? 1 : withTiming(1, { duration: DOWN_MS }));
+      depth.set(reduceMotion ? 1 : withTiming(1, PRESS));
     },
     onFinalize: () => {
       'worklet';
@@ -48,8 +47,8 @@ export function usePressDepth(disabled: boolean | undefined, held = false) {
       const left = 1 - depth.get();
       depth.set(
         withSequence(
-          withTiming(1, { duration: DOWN_MS * left }),
-          rest === 1 ? withTiming(1, { duration: 0 }) : withSpring(0, SPRING),
+          withTiming(1, { ...PRESS, duration: PRESS_MS * left }),
+          rest === 1 ? withTiming(1, { duration: 0 }) : withSpring(0, PRESS_SPRING),
         ),
       );
     },

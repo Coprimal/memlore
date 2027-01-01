@@ -1,25 +1,27 @@
 import { type SFSymbol, SymbolView } from 'expo-symbols';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
-  Animated,
   AppState,
   FlatList,
   Image,
   Pressable,
+  StyleSheet as NativeStyleSheet,
   Text,
   View,
 } from 'react-native';
+import Animated from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { MediaTheme } from '@/editor/EntryEditorDom';
 import type { MediaLabels } from '@/editor/mediaNodeView';
 import type { EntryMedia, MediaPreview } from '@/modules/memlore-core';
 import { ErrorText } from '@/src/components/ErrorText';
+import { Spinner } from '@/src/components/ui/Spinner';
 import { useDelayed } from '@/src/hooks/useDelayed';
 import type { useEntryMedia } from '@/src/hooks/useEntryMedia';
 import { useTheme } from '@/src/hooks/useTheme';
 import { activeLocale, t } from '@/src/i18n';
+import { FADE_IN, OPACITY_TRANSITION } from '@/src/theme/motion';
 
 /** How long a node without a picture waits for the entry's list, for its shape. */
 const LIST_WAIT_MS = 3000;
@@ -43,7 +45,7 @@ type Props = {
 
 /**
  * The entry's media under its editor, a tray with one row of tiles; nothing when there is
- * no media. A photo or a video shows its picture, anything else its name and
+ * no media. It fades in, as does each picture once it is decoded. A photo or a video shows its picture, anything else its name and
  * size. A tap dims its tile at once; the spinner comes only when the file
  * takes longer. A fade over what lies above it (the editor) ends its last line
  * softly.
@@ -52,42 +54,44 @@ export function AttachmentStrip(props: Props) {
   const compact = props.compact ?? false;
   if (props.media.length === 0 && !props.error) return null;
   return (
-    <View style={props.atBottom && styles.atBottom}>
-      <View pointerEvents="none" style={styles.fade} />
-      {props.error ? (
-        <View style={styles.error}>
-          <ErrorText message={props.error} />
-        </View>
-      ) : null}
-      {props.media.length > 0 ? (
-        <View style={styles.tray}>
-          <FlatList
-            testID="attachment-strip"
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
-            // Only tiles near the screen are mounted, and so load a picture.
-            initialNumToRender={6}
-            windowSize={3}
-            style={styles.list}
-            contentContainerStyle={styles.content}
-            data={props.media}
-            extraData={`${props.openingId}|${compact}`}
-            keyExtractor={(item) => item.id}
-            renderItem={({ item, index }) => (
-              <Tile
-                testID={`attachment-${index}`}
-                item={item}
-                opening={props.openingId === item.id}
-                compact={compact}
-                loadPreview={props.loadPreview}
-                onPress={() => props.onOpen(item.id)}
-              />
-            )}
-          />
-        </View>
-      ) : null}
-    </View>
+    <Animated.View entering={FADE_IN}>
+      <View style={props.atBottom && styles.atBottom}>
+        <View pointerEvents="none" style={styles.fade} />
+        {props.error ? (
+          <View style={styles.error}>
+            <ErrorText message={props.error} />
+          </View>
+        ) : null}
+        {props.media.length > 0 ? (
+          <View style={styles.tray}>
+            <FlatList
+              testID="attachment-strip"
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              // Only tiles near the screen are mounted, and so load a picture.
+              initialNumToRender={6}
+              windowSize={3}
+              style={styles.list}
+              contentContainerStyle={styles.content}
+              data={props.media}
+              extraData={`${props.openingId}|${compact}`}
+              keyExtractor={(item) => item.id}
+              renderItem={({ item, index }) => (
+                <Tile
+                  testID={`attachment-${index}`}
+                  item={item}
+                  opening={props.openingId === item.id}
+                  compact={compact}
+                  loadPreview={props.loadPreview}
+                  onPress={() => props.onOpen(item.id)}
+                />
+              )}
+            />
+          </View>
+        ) : null}
+      </View>
+    </Animated.View>
   );
 }
 
@@ -104,6 +108,7 @@ function Tile(props: {
   const kind = kindOf(item.fileType);
   const pictured = kind === 'image' || kind === 'video';
   const url = usePicture(item, pictured, props.loadPreview);
+  const [decoded, setDecoded] = useState(false);
   const spinner = useDelayed(opening);
   const size = formatSize(item.fileSize);
   const detail = pictured ? t(`nav:media_gallery.badge.${kind}`) : size;
@@ -126,17 +131,24 @@ function Tile(props: {
         <>
           {url ? (
             // Not expo-image, which would keep the decrypted picture in a disk cache.
-            <Image source={{ uri: url }} resizeMode="cover" style={StyleSheet.absoluteFill} />
+            <Animated.View style={[layers.fill, OPACITY_TRANSITION, { opacity: decoded ? 1 : 0 }]}>
+              <Image
+                source={{ uri: url }}
+                resizeMode="cover"
+                style={layers.fill}
+                onLoad={() => setDecoded(true)}
+              />
+            </Animated.View>
           ) : null}
           {spinner ? (
             <View style={styles.badge}>
-              <Spinner />
+              <Spinner testID="media-loading" color={theme.colors.fgSecondary} />
             </View>
           ) : kind === 'video' ? (
             <View style={styles.badge}>
               <SymbolView name={SYMBOLS.video} tintColor={theme.colors.fg} size={12} />
             </View>
-          ) : url ? null : (
+          ) : decoded ? null : (
             <SymbolView name={SYMBOLS.image} tintColor={theme.colors.fgSecondary} size={22} />
           )}
         </>
@@ -144,7 +156,7 @@ function Tile(props: {
         <>
           <View style={styles.fileIcon}>
             {spinner ? (
-              <Spinner />
+              <Spinner testID="media-loading" color={theme.colors.fgSecondary} />
             ) : (
               <SymbolView name={SYMBOLS[kind]} tintColor={theme.colors.fgSecondary} size={22} />
             )}
@@ -324,21 +336,10 @@ function formatSize(bytes: number | null): string | null {
   return `${sizeFormat.format(value)} ${SIZE_UNITS[unit]}`;
 }
 
-/** Mounted once the delay has passed; it fades in. */
-function Spinner() {
-  const { theme } = useTheme();
-  const opacity = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    const fade = Animated.timing(opacity, { toValue: 1, duration: 200, useNativeDriver: true });
-    fade.start();
-    return () => fade.stop();
-  }, [opacity]);
-  return (
-    <Animated.View testID="media-loading" style={{ opacity }}>
-      <ActivityIndicator color={theme.colors.fgSecondary} />
-    </Animated.View>
-  );
-}
+// Unistyles does not mix with an animated style in one array.
+const layers = NativeStyleSheet.create({
+  fill: { ...NativeStyleSheet.absoluteFill },
+});
 
 const styles = StyleSheet.create((theme, rt) => ({
   atBottom: {

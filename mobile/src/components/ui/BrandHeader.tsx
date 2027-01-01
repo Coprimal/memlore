@@ -1,6 +1,8 @@
 import { Image, Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { Title } from './Title';
+
 /** The top of the screens shown before the vault opens: the mascot, the wordmark, what to do here. */
 export function BrandHeader(props: { title: string; subtitle: string; subtitleTestID?: string }) {
   return (
@@ -13,11 +15,13 @@ export function BrandHeader(props: { title: string; subtitle: string; subtitleTe
         style={styles.mascot}
       />
       {/* The product name, never translated. */}
-      <Text style={styles.wordmark}>Memlore</Text>
+      <Title type="wordmark" header={false}>
+        Memlore
+      </Title>
       <View style={styles.text}>
-        <Text accessibilityRole="header" style={styles.title}>
+        <Title type="section" style={styles.title}>
           {props.title}
-        </Text>
+        </Title>
         <Text testID={props.subtitleTestID} style={styles.subtitle}>
           {props.subtitle}
         </Text>
@@ -36,18 +40,12 @@ const styles = StyleSheet.create((theme) => ({
     width: theme.space(28),
     height: theme.space(28),
   },
-  wordmark: {
-    ...theme.type.wordmark,
-    color: theme.colors.fg,
-  },
   text: {
     alignItems: 'center',
     gap: theme.space(0.5),
   },
   title: {
-    ...theme.type.section,
     textAlign: 'center',
-    color: theme.colors.fg,
   },
   subtitle: {
     ...theme.type.label,
