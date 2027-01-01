@@ -141,6 +141,9 @@ pub(crate) fn kill_web_process_for_quit<R: Runtime>(app: &AppHandle<R>) {
 /// window blank, and its close button dead, because Tauri waits for the page to
 /// answer a close request. Quits when it crashes again soon after. Call it once
 /// at setup, when the windows exist. Does nothing off Linux.
+///
+/// Locks the vault first: the key is in this process, a page locks when it goes
+/// away, and a crashed one cannot. The new page would find the vault open.
 pub(crate) fn reload_after_web_process_crash<R: Runtime>(app: &AppHandle<R>) {
     #[cfg(target_os = "linux")]
     {
@@ -160,6 +163,12 @@ pub(crate) fn reload_after_web_process_crash<R: Runtime>(app: &AppHandle<R>) {
                     .connect_web_process_terminated(move |view, reason| {
                         // Our own `terminate_web_process` at quit.
                         if reason == WebProcessTerminationReason::TerminatedByApi {
+                            return;
+                        }
+                        let key_state = app.state::<crate::EncryptionKeyState>();
+                        if let Err(e) = crate::commands::crypto::lock_vault(&app, &key_state) {
+                            log::error!("no lock after a crash of the web process, quitting: {e}");
+                            app.exit(0);
                             return;
                         }
                         let now = Instant::now();
