@@ -362,6 +362,18 @@ export function DeviceBranchSteps({ render }: SecureWizardStepProps) {
               ))}
             </ul>
             <CloudAccessGuidance />
+            <Button
+              variant="secondary"
+              size="sm"
+              className="self-start"
+              onClick={state.needsPhraseReset ? close : () => choose('cutoff_google')}
+            >
+              {t(
+                state.needsPhraseReset
+                  ? 'settings:security.secure_wizard.close'
+                  : 'settings:security.secure_wizard.revoke.cutoff_google',
+              )}
+            </Button>
           </div>
         ),
         primaryAction: state.needsPhraseReset
@@ -370,8 +382,8 @@ export function DeviceBranchSteps({ render }: SecureWizardStepProps) {
               onClick: () => choose('next'),
             }
           : {
-              label: t('settings:security.secure_wizard.revoke.cutoff_google'),
-              onClick: () => choose('cutoff_google'),
+              label: t('settings:security.secure_wizard.done'),
+              onClick: close,
             },
       })
 
