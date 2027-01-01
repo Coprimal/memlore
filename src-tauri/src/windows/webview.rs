@@ -386,7 +386,8 @@ unsafe fn remove_browser_items(items: &ICoreWebView2ContextMenuItemCollection) -
 }
 
 /// A submenu goes as a whole when one of its items is the browser's. An item
-/// whose name is not in the list stays; the log of a dev build names it.
+/// whose name is not in the list stays; only a debug log line names it, and the
+/// log file starts at Info.
 ///
 /// "Import passwords" (it opens Edge) has no name of its own. Going by kind alone
 /// would also take "Save video frame as", so its place is the mark: a command
@@ -417,8 +418,9 @@ unsafe fn is_browser_item(item: &ICoreWebView2ContextMenuItem, above: &str) -> R
     Ok(false)
 }
 
-/// For the log of a dev build. The label only where the name says nothing: the
-/// label of a spelling suggestion is a word of the entry.
+/// For the debug log lines, which the log file (Info) leaves out. The label only
+/// where the name says nothing: the label of a spelling suggestion is a word of
+/// the entry.
 unsafe fn describe(item: &ICoreWebView2ContextMenuItem) -> String {
     let name = name_of(item).unwrap_or_default();
     let kind = kind_of(item).unwrap_or_default().0;
