@@ -9,7 +9,6 @@
     "core:window:allow-close",
     "mcp-bridge:default",
     "dialog:allow-open",
-    "dialog:allow-save",
     "notification:default",
     "autostart:allow-enable",
     "autostart:allow-disable",

@@ -333,6 +333,7 @@ pub fn run() {
             app.manage(commands::audio::MicrophoneSlot::default());
             app.manage(commands::audio::Recorder::default());
             app.manage(commands::export::LastExportPath::default());
+            app.manage(commands::export::ExportFolder::default());
             app.manage(commands::updater::PendingUpdate::default());
             #[cfg(windows)]
             {
@@ -932,6 +933,8 @@ pub fn run() {
             commands::audio::read_audio_memo_bytes,
             commands::audio::get_recording_levels,
             // Export (E1/E2)
+            commands::export::get_export_folder,
+            commands::export::pick_export_folder,
             commands::export::export_data,
             commands::export::reveal_last_export,
             commands::export::list_markdown_export_entries,

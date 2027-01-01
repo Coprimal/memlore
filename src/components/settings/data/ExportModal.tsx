@@ -2,10 +2,16 @@ import { useState, useEffect, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Folder } from 'lucide-react'
 import { listen } from '@tauri-apps/api/event'
-import { downloadDir } from '@tauri-apps/api/path'
-import { open as openDialog } from '@tauri-apps/plugin-dialog'
-import { exportData, getSyncStatus, revealLastExport, type ExportFormat } from '../../../lib/tauri'
+import {
+  exportData,
+  getExportFolder,
+  getSyncStatus,
+  pickExportFolder,
+  revealLastExport,
+  type ExportFormat,
+} from '../../../lib/tauri'
 import { exportMarkdownZip } from '../../../lib/bulkMarkdownExport'
+import { errMsg } from '../../../lib/errMsg'
 import {
   parseSyncCatchupIncompleteError,
   useSyncCatchup,
@@ -58,7 +64,8 @@ export function ExportModal() {
   const { t } = useTranslation('export')
 
   const [format, setFormat] = useState<ExportFormat>('memlore_json')
-  const [dest, setDest] = useState('')
+  // Only for display: the backend keeps the folder and names the file.
+  const [folder, setFolder] = useState('')
   const [phase, setPhase] = useState<ExportPhase>('idle')
   const [progress, setProgress] = useState(0)
   const [progressLabel, setProgressLabel] = useState('')
@@ -68,11 +75,10 @@ export function ExportModal() {
   const [exportCatchupError, setExportCatchupError] = useState<SyncCatchupProgress | null>(null)
   const catchup = useSyncCatchup()
 
-  // Resolve default destination on mount.
   useEffect(() => {
-    downloadDir()
-      .then((dir) => setDest(dir))
-      .catch(() => setDest(''))
+    getExportFolder()
+      .then((current) => setFolder(current ?? ''))
+      .catch(() => setFolder(''))
   }, [])
 
   useEffect(() => {
@@ -111,7 +117,7 @@ export function ExportModal() {
   const catchupIncomplete = exportCatchupError !== null || (syncConfigured && !catchup.complete)
 
   const handleExport = useCallback(async () => {
-    if (!dest.trim() || catchupIncomplete) return
+    if (!folder || catchupIncomplete) return
 
     setPhase('running')
     setProgress(0)
@@ -120,21 +126,15 @@ export function ExportModal() {
     setExportedCount(null)
     setExportCatchupError(null)
 
-    // Build the output file path.
-    const timestamp = new Date().toISOString().slice(0, 10)
-    const ext = format === 'markdown' ? 'zip' : format === 'plain_text' ? 'zip' : 'memlore.zip'
-    const filename = `memlore-export-${timestamp}.${ext}`
-    const filePath = dest.trim().replace(/\/+$/, '') + '/' + filename
-
     try {
       let count: number
       if (format === 'markdown') {
-        count = await exportMarkdownZip(filePath, (percent) => {
+        count = await exportMarkdownZip((percent) => {
           setProgress(percent)
           setProgressLabel(t('progress.writing'))
         })
       } else {
-        count = (await exportData(filePath, format, { kind: 'all' })).entry_count
+        count = (await exportData(format, { kind: 'all' })).entry_count
       }
       setExportedCount(count)
       setPhase('success')
@@ -148,7 +148,7 @@ export function ExportModal() {
       setError(err instanceof Error ? err.message : String(err))
       setPhase('error')
     }
-  }, [catchupIncomplete, dest, format, t])
+  }, [catchupIncomplete, folder, format, t])
 
   const handleReveal = useCallback(async () => {
     try {
@@ -168,16 +168,17 @@ export function ExportModal() {
   }, [])
 
   const handleBrowse = useCallback(async () => {
-    const selected = await openDialog({
-      directory: true,
-      multiple: false,
-      defaultPath: dest || undefined,
-    })
-    if (typeof selected === 'string') setDest(selected)
-  }, [dest])
+    try {
+      const picked = await pickExportFolder()
+      if (picked) setFolder(picked)
+    } catch (err) {
+      console.error('[export] choosing the folder failed', err)
+      toast(errMsg(err))
+    }
+  }, [])
 
   const isIdle = phase === 'idle'
-  const actionDisabled = !isIdle || !dest.trim() || catchupIncomplete
+  const actionDisabled = !isIdle || !folder || catchupIncomplete
   const actionLabel = phase === 'running' ? t('modal.exporting') : t('modal.export_button')
 
   return (
@@ -209,8 +210,9 @@ export function ExportModal() {
         <div className="flex items-center gap-2">
           <TextInput
             id="export-dest"
-            value={dest}
-            onChange={setDest}
+            value={folder}
+            onChange={setFolder}
+            readOnly
             placeholder={t('modal.no_destination')}
             aria-label={t('modal.destination_label')}
           />

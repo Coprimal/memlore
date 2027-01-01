@@ -83,6 +83,22 @@ pub(super) async fn ask_save_path<R: Runtime>(
     chosen_path(answered.await)
 }
 
+/// Ask the user for a folder, starting in `start`. `None` is a cancel.
+pub(super) async fn ask_folder<R: Runtime>(
+    window: Window<R>,
+    start: Option<PathBuf>,
+) -> Result<Option<String>, String> {
+    let mut dialog = window.dialog().file().set_parent(&window);
+    if let Some(start) = start.filter(|start| start.is_dir()) {
+        dialog = dialog.set_directory(start);
+    }
+    let (answer, answered) = oneshot::channel();
+    dialog.pick_folder(move |path| {
+        let _ = answer.send(path);
+    });
+    chosen_path(answered.await)
+}
+
 /// The path of a dialog's answer, exactly as the user chose it.
 fn chosen_path(
     answer: Result<Option<FilePath>, oneshot::error::RecvError>,

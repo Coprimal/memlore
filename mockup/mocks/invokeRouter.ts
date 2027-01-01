@@ -417,6 +417,7 @@ const SAFE_DEFAULTS: Record<string, unknown | ((args: Record<string, unknown>) =
   get_media_cache_stats: { usedBytes: 0, maxBytes: 512 * 1024 * 1024 },
   preview_apple_journal_import: APPLE_JOURNAL_IMPORT_PREVIEW,
   export_stats_file: null,
+  get_export_folder: '/Users/preview/Downloads',
   // User Memory (MemoriesSettings + Daily Chat "N memories used" chips).
   // `list_memory_items` is dereffed (`memory.items.length`) on mount, so null
   // crashes the picker. Seeded with fixtures so assistant rows that carry

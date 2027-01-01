@@ -1988,11 +1988,16 @@ export interface ExportSummary {
   media_skipped: number
 }
 
-export const exportData = (
-  dest: string,
-  format?: ExportFormat,
-  scope?: ExportScope,
-): Promise<ExportSummary> => invoke('export_data', { dest, format, scope })
+/** The folder the exports go to, for display; `null` when there is none. The
+ *  backend keeps it, so the webview never names one. */
+export const getExportFolder = (): Promise<string | null> => invoke('get_export_folder')
+
+/** Let the user pick the export folder. `null` is a cancel: the folder stays. */
+export const pickExportFolder = (): Promise<string | null> => invoke('pick_export_folder')
+
+/** Write a new file into the export folder. The backend picks a free name. */
+export const exportData = (format?: ExportFormat, scope?: ExportScope): Promise<ExportSummary> =>
+  invoke('export_data', { format, scope })
 
 /** Show the last exported file in the OS file manager. The backend remembers
  *  the path, so the webview never names one. */
@@ -2011,8 +2016,9 @@ export interface MarkdownExportEntry {
 export const listMarkdownExportEntries = (): Promise<MarkdownExportEntry[]> =>
   invoke('list_markdown_export_entries')
 
-export const writeMarkdownZip = (dest: string, entries: [string, string][]): Promise<number> =>
-  invoke('write_markdown_zip', { dest, entries })
+/** Write a new zip into the export folder. The backend picks a free name. */
+export const writeMarkdownZip = (entries: [string, string][]): Promise<number> =>
+  invoke('write_markdown_zip', { entries })
 
 // Import (E3)
 

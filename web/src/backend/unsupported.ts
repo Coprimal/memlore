@@ -296,8 +296,10 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   // TODO(later): see docs/LATER.md - Import and export
   'export_data',
   'export_media_to_path',
+  'get_export_folder',
   'import_data',
   'list_markdown_export_entries',
+  'pick_export_folder',
   'preview_apple_journal_import',
   'reveal_last_export',
   'write_apple_journal_import_report',
