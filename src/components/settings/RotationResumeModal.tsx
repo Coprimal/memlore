@@ -23,7 +23,8 @@ interface Props {
 }
 
 /**
- * Modal shown on startup when a crash-interrupted rotation is detected.
+ * Modal shown on startup when a crash-interrupted rotation is detected, and
+ * after a revoke that failed and may be half done (then there can be no job).
  *
  * - ROTATE job: user supplies only their current device password.
  * - REVOKE job: user must also supply the 24-word recovery phrase.
@@ -56,6 +57,11 @@ export function RotationResumeModal({ open, isRevoke, onCompleted }: Props) {
       // For ROTATE jobs the backend resumes from the stash — no phrase needed.
       // For REVOKE jobs the mnemonic is required to reconstruct the device key.
       await resumeRotation(password, isRevoke ? phrase.trim().toLowerCase() : undefined)
+      // The dialog stays mounted and can open again in the same session: it must
+      // not keep the password, the words or its busy state.
+      setPassword('')
+      setPhrase('')
+      setIsBusy(false)
       onCompleted()
     } catch (err) {
       // Tauri v2 rejects `Result<_, String>` commands with a plain string, not
@@ -90,6 +96,11 @@ export function RotationResumeModal({ open, isRevoke, onCompleted }: Props) {
               ? t('security.rotation_resume.warning')
               : t('security.rotation_resume.warning_rotate')}
           </Callout>
+          {isRevoke && (
+            <p className="text-fg-muted text-sm leading-relaxed">
+              {t('security.rotation_resume.nothing_left')}
+            </p>
+          )}
 
           {/* Busy state is surfaced by the footer button's loading spinner. */}
           {!isBusy && (

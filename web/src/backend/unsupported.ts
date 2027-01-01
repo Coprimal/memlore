@@ -286,6 +286,8 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   'open_media_externally',
   // The Linux desktop app's picture paste.
   'save_clipboard_pictures',
+  // The Windows desktop app's copy of a secret (`copySecret`).
+  'copy_without_history',
   // TODO(later): see docs/LATER.md - Reminders and notifications
   'create_reminder',
   'delete_reminder',

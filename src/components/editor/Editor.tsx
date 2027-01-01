@@ -37,6 +37,7 @@ import { downloadAttachment } from '../../lib/attachmentDownload'
 import { toast } from '../../lib/toast'
 import { isLinux, isMacOS, isWeb } from '../../lib/platform'
 import { dropsPicture, pictureSource } from '../../lib/pastedPicture'
+import { focusInPlace } from '../../lib/overlayFocus'
 import { insertTemplate } from '../../lib/selectedMedia'
 import {
   createInlineMediaDeletionTracker,
@@ -598,6 +599,10 @@ export function Editor({
       }
       attachments.refetch()
       refreshAllMedia()
+      // The click on "Attach" took the focus: without it no caret shows, and the
+      // next key still acts on the entry. Not from a field that got it meanwhile.
+      const elsewhere = document.activeElement?.matches('input, textarea, [contenteditable="true"]')
+      if (editor && !editor.isDestroyed && !elsewhere) focusInPlace(editor.view)
     }
     pasteSelectionRef.current = null
     setPastePopoverAnchor(null)

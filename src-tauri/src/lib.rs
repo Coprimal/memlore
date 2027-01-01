@@ -596,6 +596,8 @@ pub fn run() {
             }
             commands::linux_desktop::kill_web_process_on_destroy(app.handle());
             commands::linux_desktop::reload_after_web_process_crash(app.handle());
+            #[cfg(target_os = "macos")]
+            macos::page_process::install(app.handle());
 
             // Phase 6 v2: idle-eviction tasks for the on-device embedder
             // and summary LLM are gone. Remote providers don't keep
@@ -1130,6 +1132,8 @@ pub fn run() {
             commands::updater::app_version,
             #[cfg(windows)]
             windows::webview::webview_problems,
+            #[cfg(windows)]
+            windows::clipboard::copy_without_history,
             commands::quit::quit_app,
         ])
         .build(tauri::generate_context!())

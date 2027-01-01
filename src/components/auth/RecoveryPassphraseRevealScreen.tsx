@@ -8,6 +8,8 @@ import { AuthPageCard } from '../common/AuthPageCard'
 import { useRecoverySheet } from '../../hooks/useRecoverySheet'
 import { toast } from '../../lib/toast'
 import { cn } from '../../lib/cn'
+import { copySecret } from '../../lib/copySecret'
+import { isWindows } from '../../lib/platform'
 
 interface Props {
   mnemonic: string[]
@@ -34,11 +36,15 @@ export function RecoveryPassphraseRevealScreen({
 
   const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(mnemonic.join(' '))
+      await copySecret(mnemonic.join(' '))
       setCopied(true)
       setTimeout(() => setCopied(false), 2000)
     } catch {
       // Clipboard API unavailable (non-HTTPS in dev, sandboxed context, etc.)
+      // On Windows the words cannot be selected either, so say it.
+      if (isWindows()) {
+        toast(t('recovery.copy_failed'), { position: 'bottom-right', duration: 6000 })
+      }
     }
   }
 
@@ -96,9 +102,10 @@ export function RecoveryPassphraseRevealScreen({
         {t('recovery.write_down_warning')}
       </Callout>
 
-      {/* 24-word grid — 4 columns × 6 rows */}
+      {/* 24-word grid — 4 columns × 6 rows. Not selectable on Windows: a copy by hand
+          would stay in the clipboard history (see `copySecret`). */}
       <div
-        className="mb-6 grid grid-cols-4 gap-2"
+        className={cn('mb-6 grid grid-cols-4 gap-2', isWindows() && 'select-none')}
         aria-label={t('recovery.words_aria')}
         role="list"
       >

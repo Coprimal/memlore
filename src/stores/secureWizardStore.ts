@@ -60,9 +60,9 @@ export const useSecureWizardStore = create<SecureWizardStore>((set, get) => ({
   },
 
   close: () => {
-    // In-modal running steps (routine rotation, phrase reset, …) stay locked.
-    // Confirm actions close immediately and finish in the background, so
-    // rotationBusy / deviceRemovalBusy must not keep the dialog open.
+    // In-modal running steps (revoke, routine rotation, phrase reset, …) stay
+    // locked. A plain removal closes at once and finishes in the background,
+    // so deviceRemovalBusy must not keep the dialog open.
     if (get().stepStatus === 'running') return
     set({ open: false, ...initialSession() })
   },

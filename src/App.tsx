@@ -509,6 +509,7 @@ function App() {
         isRevoke={isRevoke}
         onCompleted={async () => {
           clearResumeRequired()
+          if (isRevoke) window.dispatchEvent(new CustomEvent('memlore:devices-changed'))
           // D: When the resumed job was an interrupted phrase reset, nobody
           // has seen the new words yet: the backend kept them, so fetch and
           // reveal them now. A resumed routine rotation returns nothing.

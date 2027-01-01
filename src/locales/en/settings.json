@@ -847,6 +847,7 @@
     },
     "errors": {
       "already_connected": "Disconnect the current cloud service before connecting another.",
+      "other_vault": "Another journal already syncs there. Nothing was changed. Choose another folder, account or service. To open that journal, use its 24 recovery words on the welcome screen of a Memlore that has no journal yet.",
       "permission_denied": "Grant Memlore access to iCloud Drive in System Settings › Privacy & Security › Files and Folders, then retry.",
       "permission_denied_windows": "Windows does not let Memlore write to your iCloud Drive folder. Check the folder's permissions, and Controlled folder access in Windows Security › Virus & threat protection › Manage ransomware protection, then retry.",
       "folder_required": "Choose a folder before connecting."
@@ -1122,9 +1123,9 @@
         "words_no": "No, the recovery words are safe",
         "scope_title": "How completely do you need to cut off this device?",
         "scope_revoke_title": "Stop it reading new entries",
-        "scope_revoke_hint": "Rotate the master key. The device keeps old local data and its Google access.",
-        "scope_cutoff_title": "Cut it off from Google completely",
-        "scope_cutoff_hint": "Revoke it, disconnect Memlore, remove Google access, then reconnect this device.",
+        "scope_revoke_hint": "Rotate the master key. The device keeps old local data and its access to your cloud files.",
+        "scope_cutoff_title": "Cut it off from your cloud completely",
+        "scope_cutoff_hint": "Revoke it, disconnect Memlore, end its cloud access, then reconnect this device.",
         "words_remove_title": "Nothing happened — just remove it from the list",
         "words_remove_hint": "No keys change and no credentials are needed. Use this when the device is retired or wiped and still in your hands."
       },
@@ -1143,30 +1144,31 @@
       "revoke": {
         "confirm_body": "Confirm with your current recovery phrase and device password to revoke {{device}}. This rotates the master key for new entries.",
         "running": "Revoking the device and rotating the master key…",
+        "unfinished": "Memlore could not confirm that the device was revoked, and the key change may be half finished. Do not start it again yet. When you close this, Memlore asks for your password and your 24 recovery words again, checks whether something is left to finish, and finishes it. If the device is still in the list after that, you can start again.",
         "done_title": "Device revoked",
         "done_fact_new_entries": "That device can no longer read new entries.",
         "done_fact_old_data": "It can still read every entry written before now — both what is stored on it and anything it downloads from the cloud, because that data keeps its old key.",
-        "done_fact_cloud_access": "Its Google access is still live, so it can delete or overwrite cloud files through Google Drive.",
-        "cutoff_google": "Cut it off from Google too"
+        "done_fact_cloud_access": "Its cloud access is still live, so it can delete or overwrite your files in the cloud.",
+        "cutoff_google": "Cut it off from your cloud too"
       },
       "cutoff": {
         "step1_body": "First, rotate the master key so the affected device cannot read new entries.",
-        "step2_body": "Disconnect Google Drive inside Memlore, then remove Memlore's access from your Google Account.",
-        "step2_not_sufficient": "Disconnecting inside Memlore may not cancel the login token stored on the other device. Both the in-app disconnect and removing access at Google are required.",
-        "step2_no_delete_reassurance": "Nothing is deleted from this device or Google Drive. Step 3 reconnects this device and will not ask for your 24 recovery words.",
+        "step2_body": "Disconnect the cloud inside Memlore, then end the other device's access to it as described below.",
+        "step2_not_sufficient": "Disconnecting inside Memlore does not end the access saved on the other device. You need both: disconnect here, and end that device's access with the steps below.",
+        "step2_no_delete_reassurance": "Nothing is deleted from this device or from your cloud. Step 3 reconnects this device and will not ask for your 24 recovery words.",
         "disconnect_button": "Disconnect in Memlore",
         "disconnect_done": "Disconnected in Memlore",
         "open_google_button": "Open Google account permissions",
-        "step2_confirm_gate": "I've removed access at Google",
-        "step3_title": "Reconnect Google Drive",
-        "step3_body": "Reconnect this device with its current password. Your journal data stays in Google Drive, so no full re-upload or recovery phrase is expected.",
+        "step2_confirm_gate": "I've ended the other device's cloud access",
+        "step3_title": "Reconnect this device",
+        "step3_body": "Reconnect this device with its current password. Your journal data stays in your cloud, so no full re-upload or recovery phrase is expected.",
         "password_label": "Your current password",
         "password_placeholder": "Current password",
         "connect": "Connect",
         "connecting": "Connecting…",
         "skip": "Skip for now",
         "step3_open_sync_settings": "Open Sync settings",
-        "done_body": "It cannot read new entries and its saved Google access has been removed. Data already stored locally on that device may still be readable."
+        "done_body": "It cannot read new entries and you have ended its cloud access. Data already stored locally on that device may still be readable."
       },
       "routine": {
         "intro_body": "Nothing is wrong. This creates a fresh master key that encrypts only the entries you write from now on — entries you already have keep the old key and are not re-encrypted. Your 24 recovery words do not change, and other devices must re-pair with them.",
@@ -1421,6 +1423,7 @@
       "modal_title": "Resume interrupted key rotation",
       "warning": "A key rotation was interrupted (e.g. by an app crash) and must be completed before the vault is fully secured. Enter your password and recovery phrase to finish.",
       "warning_rotate": "A key rotation was interrupted (e.g. by an app crash) and must be completed before the vault is fully secured. Enter your password to finish.",
+      "nothing_left": "If nothing is left to finish, this window closes and nothing changes.",
       "password_label": "Your current password",
       "password_placeholder": "Current password",
       "passphrase_label": "Recovery phrase",
