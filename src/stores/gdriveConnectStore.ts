@@ -127,7 +127,7 @@ const initialState = {
 }
 
 /** Map a backend error message to a namespaced i18n key. */
-function errorKeyForMessage(msg: string): string {
+export function errorKeyForMessage(msg: string): string {
   if (msg.includes(CLOUD_HOLDS_OTHER_VAULT_MARKER)) return 'settings:cloud.errors.other_vault'
   if (msg.includes('timed out')) return 'settings:gdrive.errors.timed_out'
   if (msg.includes('KEYRING_MISMATCH') || msg.includes('Wrong password for cloud keyring'))

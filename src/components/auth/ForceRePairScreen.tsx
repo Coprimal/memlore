@@ -5,6 +5,7 @@ import { BIP39_EN } from '../../lib/bip39-wordlist-en'
 import { cn } from '../../lib/cn'
 import { MIN_PASSWORD_LEN } from '../../lib/passwordStrength'
 import { errMsg } from '../../lib/errMsg'
+import { asCloudProviderKind, providerLabel } from '../../lib/providerLabel'
 import { rePairErrorKey } from '../../lib/rotationErrorKey'
 import { completeForceRePair } from '../../lib/tauri'
 import { useStaleForceRePairRecheck } from '../../hooks/useStaleForceRePairRecheck'
@@ -34,6 +35,7 @@ interface Props {
  */
 export function ForceRePairScreen({ onCompleted }: Props) {
   const { t } = useTranslation('auth')
+  const { t: tSettings } = useTranslation('settings')
   const { setEncryptionMode } = useSettingsStore()
 
   const [phrase, setPhrase] = useState('')
@@ -45,10 +47,20 @@ export function ForceRePairScreen({ onCompleted }: Props) {
   // Trigger that opened the explainer — focus is restored here on close.
   const explainerTriggerRef = useRef<HTMLButtonElement>(null)
 
-  // Drive reconnect escape hatch: the mnemonic re-pair itself needs a live Drive
-  // session, so an expired refresh token would otherwise dead-end this screen.
-  // Collapsed by default — the phrase is the expected action here.
+  // Cloud reconnect escape hatch: the mnemonic re-pair itself reads the cloud, so
+  // an expired Drive token or a folder that moved would otherwise dead-end this
+  // screen. Collapsed by default — the phrase is the expected action here.
   const [reconnectOpen, setReconnectOpen] = useState(false)
+  const [reconnected, setReconnected] = useState(false)
+  // Null when the sync settings of this device are gone.
+  const provider = useSyncStore((s) => asCloudProviderKind(s.status?.provider))
+  const i18nProvider = {
+    provider: provider
+      ? providerLabel(provider, tSettings)
+      : t('force_re_pair.reconnect.your_cloud'),
+  }
+  const hintKey =
+    provider === 'gdrive' ? 'hint' : provider === null ? 'hint_unknown' : 'hint_folder'
 
   useStaleForceRePairRecheck(onCompleted)
 
@@ -102,7 +114,10 @@ export function ForceRePairScreen({ onCompleted }: Props) {
 
   return (
     <>
-      <AuthPageCard className="max-w-120 p-8">
+      {/* The provider cards need the width. */}
+      <AuthPageCard
+        className={cn('p-8', reconnectOpen && provider !== 'gdrive' ? 'max-w-180' : 'max-w-120')}
+      >
         <div className="mb-6 flex flex-col items-center gap-3 text-center">
           <div className="bg-danger/10 flex items-center justify-center rounded-full p-3">
             <AlertTriangle className="text-danger size-6" strokeWidth={1.75} />
@@ -217,11 +232,16 @@ export function ForceRePairScreen({ onCompleted }: Props) {
           </Button>
         </form>
 
-        {/* Drive reconnect escape hatch — see the state block above for why. */}
+        {/* Cloud reconnect escape hatch — see the state block above for why. */}
         <div className="border-border-default mt-6 border-t pt-4">
+          {!reconnectOpen && reconnected && (
+            <Callout tone="warning" className="mb-3">
+              {t('force_re_pair.reconnect.still_required')}
+            </Callout>
+          )}
           {!reconnectOpen ? (
             <p className="text-fg-muted text-center text-xs">
-              {t('force_re_pair.reconnect.prompt')}{' '}
+              {t('force_re_pair.reconnect.prompt', i18nProvider)}{' '}
               <button
                 type="button"
                 onClick={() => setReconnectOpen(true)}
@@ -230,14 +250,20 @@ export function ForceRePairScreen({ onCompleted }: Props) {
                   'rounded-sm',
                 )}
               >
-                {t('force_re_pair.reconnect.toggle')}
+                {t('force_re_pair.reconnect.toggle', i18nProvider)}
               </button>
             </p>
           ) : (
             <DriveReconnectForm
-              hint={t('force_re_pair.reconnect.hint')}
+              provider={provider}
+              hint={t(`force_re_pair.reconnect.${hintKey}`, i18nProvider)}
               onResolved={onCompleted}
               stillRequiredMessage={t('force_re_pair.reconnect.still_required')}
+              // Closed again, because the re-pair button waits for that.
+              onStillRequired={() => {
+                setReconnectOpen(false)
+                setReconnected(true)
+              }}
               disabled={isBusy}
               onCancel={() => setReconnectOpen(false)}
             />
