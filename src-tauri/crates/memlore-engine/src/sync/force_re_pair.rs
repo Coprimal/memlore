@@ -605,7 +605,8 @@ pub fn clear_force_re_pair_and_reassert_sync(
 /// 1. Validate mnemonic; unwrap `_recovery.json` → `master_key_new`.
 /// 2. Verify fingerprint matches `_meta.json.master_fingerprint`.
 /// 3. Generate new `kek_salt`, wrap with `new_local_password`.
-/// 4. Write boot file + PRAGMA rekey.
+/// 4. Save the settings rows and the new boot file. The database keeps its
+///    key: it is not re-keyed, so a failure here leaves the old vault openable.
 /// 5. Upload new `devices/<id>.json`.
 /// 6. Clear `force_re_pair_required` and `force_re_pair_reason`.
 ///
