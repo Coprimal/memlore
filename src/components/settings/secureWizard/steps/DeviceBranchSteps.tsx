@@ -325,6 +325,7 @@ export function DeviceBranchSteps({ render }: SecureWizardStepProps) {
         }),
         content: (
           <div className="flex flex-col gap-4">
+            <Callout tone="warning">{t('settings:security.revoke.warning_repair')}</Callout>
             <RevokeCredentialFields
               onChange={setCredentials}
               initial={credentials}
