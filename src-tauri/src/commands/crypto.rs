@@ -1106,8 +1106,8 @@ pub async fn onboard_validate_passphrase(
 /// frontend behavior — the unlock-method picker UI is a later phase). See
 /// `resolve_unlock_method_with_os_kek` for accepted values.
 #[tauri::command]
-pub async fn onboard_complete(
-    app: tauri::AppHandle,
+pub async fn onboard_complete<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: tauri::State<'_, AppState>,
     key_state: tauri::State<'_, crate::EncryptionKeyState>,
     mnemonic: String,
@@ -1119,6 +1119,12 @@ pub async fn onboard_complete(
     use tauri::Manager;
     let mnemonic = Zeroizing::new(mnemonic);
     let new_local_password = Zeroizing::new(new_local_password);
+
+    // Before the connection is taken out. A device with a journal re-pairs.
+    if db::get_encryption_mode(&*state.lock()?).map_err(|e| e.to_string())? != EncryptionMode::Unset
+    {
+        return Err(memlore_engine::vault::setup::ALREADY_SET_UP_ERROR.to_string());
+    }
 
     let data_dir = app
         .path()

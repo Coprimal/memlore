@@ -770,6 +770,45 @@ async fn a_lock_during_a_rotation_holds_and_an_unlock_waits_for_its_end() {
     }
 }
 
+/// A join is for a device without a journal. It used to take the connection out
+/// before it found out.
+#[tokio::test]
+async fn a_join_on_a_device_with_a_journal_changes_nothing() {
+    let vault = Vault::create().await;
+    let rows = || {
+        let state = vault.state();
+        let conn = state.lock().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT key, value FROM settings ORDER BY key")
+            .unwrap();
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap();
+        rows.collect::<Result<Vec<(String, String)>, _>>().unwrap()
+    };
+    let devices = || format!("{:?}", vault.devices());
+    let before = (vault.boot_bytes(), rows(), devices());
+
+    let result = crate::commands::crypto::onboard_complete(
+        vault.app.handle().clone(),
+        vault.app.state(),
+        vault.app.state(),
+        vault.phrase.clone(),
+        NEW_PASSWORD.to_string(),
+        "Joined".to_string(),
+        None,
+        None,
+    )
+    .await;
+
+    assert_eq!(
+        result,
+        Err(memlore_engine::vault::setup::ALREADY_SET_UP_ERROR.to_string())
+    );
+    assert!((vault.boot_bytes(), rows(), devices()) == before);
+    vault.assert_entry_reads();
+}
+
 #[tokio::test]
 async fn refused_rotations_leave_no_job_and_change_nothing() {
     let vault = Vault::create().await;
