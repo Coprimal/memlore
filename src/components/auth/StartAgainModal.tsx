@@ -4,9 +4,21 @@ import { Button } from '../common/Button'
 import { Modal } from '../common/Modal'
 import { TextInput } from '../common/TextInput'
 import { useSetJournalAside } from '../../hooks/useSetJournalAside'
+import { osTraits, unlockLabelKeys } from '../../lib/platform'
 
 /** Typed to arm the button, as in `UninstallModal`. Not localized, as there. */
 const CONFIRM_TOKEN = 'Memlore'
+
+const UNLOCK_LABELS = unlockLabelKeys(osTraits.unlockKind)
+
+/** Exact on purpose: SQLite writes a `-wal` of the new journal that is left
+ *  beside the old database over it. */
+const UNDO_STEP_KEYS = [
+  'boot_file_corrupt.start_again_undo_quit',
+  'boot_file_corrupt.start_again_undo_clear',
+  'boot_file_corrupt.start_again_undo_move',
+  'boot_file_corrupt.start_again_undo_boot',
+] as const
 
 interface Props {
   onClose: () => void
@@ -63,9 +75,17 @@ export function StartAgainModal({ onClose }: Props) {
           {t('boot_file_corrupt.start_again_next')}
         </p>
         <p className="text-fg text-sm leading-relaxed">{t('boot_file_corrupt.start_again_lost')}</p>
-        <p className="text-fg-secondary text-sm leading-relaxed">
-          {t('boot_file_corrupt.start_again_undo')}
-        </p>
+        <p className="text-fg text-sm leading-relaxed">{t(UNLOCK_LABELS.setAside)}</p>
+        <div className="text-fg-secondary space-y-1.5 text-sm leading-relaxed">
+          <p>{t('boot_file_corrupt.start_again_undo')}</p>
+          <ol className="flex list-decimal flex-col gap-1.5 ps-5">
+            {UNDO_STEP_KEYS.map((key) => (
+              <li key={key} className="ps-1">
+                {t(key)}
+              </li>
+            ))}
+          </ol>
+        </div>
         <div>
           <label htmlFor={confirmId} className="text-fg-secondary text-sm">
             {t('boot_file_corrupt.start_again_confirm_hint', { token: CONFIRM_TOKEN })}
