@@ -57,6 +57,11 @@ export function RotationResumeModal({ open, isRevoke, onCompleted }: Props) {
       // For ROTATE jobs the backend resumes from the stash — no phrase needed.
       // For REVOKE jobs the mnemonic is required to reconstruct the device key.
       await resumeRotation(password, isRevoke ? phrase.trim().toLowerCase() : undefined)
+      // The dialog stays mounted and can open again in the same session: it must
+      // not keep the password, the words or its busy state.
+      setPassword('')
+      setPhrase('')
+      setIsBusy(false)
       onCompleted()
     } catch (err) {
       // Tauri v2 rejects `Result<_, String>` commands with a plain string, not
