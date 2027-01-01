@@ -316,7 +316,7 @@ fn quarantine_db_files(db_path: &Path) -> Result<(), String> {
 /// lock and without `-wal` / `-shm` files. It sees the database as of its last
 /// checkpoint, which is enough to tell whose key it is on. Every doubt (an
 /// unreadable file, a path that makes no URL) counts as a journal.
-fn holds_no_journal(db_path: &Path) -> bool {
+pub(super) fn holds_no_journal(db_path: &Path) -> bool {
     match fs::symlink_metadata(db_path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
         Err(_) => return false,
@@ -378,7 +378,7 @@ thread_local! {
 }
 
 #[cfg(test)]
-mod startup_tests {
+pub(super) mod startup_tests {
     use super::*;
     use crate::db;
     use tempfile::TempDir;
@@ -386,7 +386,7 @@ mod startup_tests {
 
     /// The startup tests exercise the DB and boot-file logic only; every
     /// platform hook is a no-op so no test touches the OS keystore.
-    struct NoopHooks;
+    pub(in crate::vault) struct NoopHooks;
 
     impl VaultPlatformHooks for NoopHooks {
         fn wipe_biometric_keychain(&self) -> Result<(), String> {
