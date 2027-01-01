@@ -23,8 +23,9 @@ pub enum StartupMode {
     FirstLaunch,
     /// Password mode is active — key_state stays empty, LockScreen handles unlock.
     PasswordLocked,
-    /// Boot file exists but is invalid/unreadable. Vault on disk is left untouched;
-    /// frontend shows recovery instructions (24-word phrase). Never set aside.
+    /// Boot file exists but is invalid/unreadable. Start-up leaves the vault on disk
+    /// untouched; the frontend shows recovery instructions (24-word phrase). It is
+    /// set aside only when the user asks for it (`vault::set_aside`).
     BootFileCorrupt,
 }
 

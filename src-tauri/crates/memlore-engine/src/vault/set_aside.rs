@@ -126,10 +126,11 @@ fn move_back(
 
 /// The names in `dir` that belong to the journal, in the order they are moved.
 ///
-/// The database goes last and the boot file right before it. After a crash in
-/// between, the next start-up finds either the damaged boot file beside the
-/// database (this page again) or the database alone (`quarantine_db_files`
-/// renames it). The other way round it could write a new boot file over this one.
+/// The boot file, then the database with its `-shm` and `-wal` as the last ones:
+/// the WAL can hold the newest entries. After a crash in between, the next
+/// start-up finds either the damaged boot file (this page again) or the database
+/// without one (`quarantine_db_files` renames it with its siblings). With the
+/// database first it could write a new boot file over this one.
 fn journal_items(dir: &Path, db_name: &str) -> io::Result<Vec<String>> {
     let boot = boot_file::boot_path(Path::new(db_name));
     let mut items = Vec::new();
@@ -140,7 +141,16 @@ fn journal_items(dir: &Path, db_name: &str) -> io::Result<Vec<String>> {
             }
         }
     }
-    items.sort_by_key(|name| (name == db_name, Path::new(name) == boot, name.clone()));
+    items.sort_by_key(|name| {
+        let rank = match name.strip_prefix(db_name) {
+            Some("") => 4,
+            Some("-wal") => 3,
+            Some("-shm") => 2,
+            _ if Path::new(name) == boot => 1,
+            _ => 0,
+        };
+        (rank, name.clone())
+    });
     Ok(items)
 }
 
@@ -187,12 +197,11 @@ mod tests {
     const DB_KEY: [u8; 32] = [0x5a; 32];
 
     /// What a start-up may leave beside a journal, each with its own bytes.
-    const MOVED: [&str; 8] = [
+    const MOVED: [&str; 7] = [
         "media/photo.jpg",
         "media/.apple-import-1.manifest.json",
         "media.cloud-restore-rollback/old.jpg",
         "memlore.db-shm",
-        "memlore.db-wal",
         "memlore.db.boot.tmp",
         "memlore.db.cloud-restore-rollback",
         "sync_recovery/local_to_cloud/memlore-recovery-1.memlore.zip",
@@ -239,8 +248,17 @@ mod tests {
         }
     }
 
+    /// A journal as a crash leaves it: its one entry is only in the `-wal` file.
     fn write_journal(db_path: &Path, boot: &str) -> String {
-        let conn = db::open_with_key(&db_path.to_string_lossy(), &DB_KEY).unwrap();
+        let open_dir = TempDir::new().unwrap();
+        let open_path = open_dir.path().join("memlore.db");
+        let conn = db::open_with_key(&open_path.to_string_lossy(), &DB_KEY).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA wal_checkpoint(TRUNCATE);
+             PRAGMA wal_autocheckpoint = 0;",
+        )
+        .unwrap();
         let journal_id = db::list_journals(&conn, None).unwrap()[0].id.clone();
         let params = db::CreateEntryParams {
             journal_id: &journal_id,
@@ -250,6 +268,11 @@ mod tests {
             entry_date: 1_700_000_000,
         };
         let entry_id = db::create_entry(&conn, params).unwrap().id;
+        // The connection is still open: closing it would empty the WAL.
+        for suffix in ["", "-wal"] {
+            let name = format!("memlore.db{suffix}");
+            fs::copy(open_dir.path().join(&name), db_path.with_file_name(&name)).unwrap();
+        }
         fs::write(boot_file::boot_path(db_path), boot).unwrap();
         entry_id
     }
@@ -322,9 +345,16 @@ mod tests {
                 assert!(started.get(name) == Some(bytes), "{}", name.display());
             }
 
-            let db_path = folder.join("memlore.db");
-            let conn = db::open_with_key(&db_path.to_string_lossy(), &DB_KEY).unwrap();
-            assert!(db::get_entry(&conn, &journal.entry_id).unwrap().is_some());
+            let has_entry = |db_path: &Path| {
+                let conn = db::open_with_key(&db_path.to_string_lossy(), &DB_KEY).unwrap();
+                db::get_entry(&conn, &journal.entry_id).unwrap().is_some()
+            };
+            // Without the WAL it is not there, so the WAL came along intact.
+            let alone = TempDir::new().unwrap();
+            let without_wal = alone.path().join("memlore.db");
+            fs::copy(folder.join("memlore.db"), &without_wal).unwrap();
+            assert!(!has_entry(&without_wal));
+            assert!(has_entry(&folder.join("memlore.db")));
         }
     }
 
@@ -377,10 +407,18 @@ mod tests {
     fn a_failed_move_puts_everything_back() {
         let journal = Journal::with_boot_file("");
         let before = journal.files();
-        let count = journal_items(journal.dir.path(), "memlore.db")
-            .unwrap()
-            .len();
-        assert!(count > 2);
+        let items = journal_items(journal.dir.path(), "memlore.db").unwrap();
+        let count = items.len();
+        // A crash in between must leave the database with its WAL.
+        assert_eq!(
+            items[count - 4..],
+            [
+                "memlore.db.boot",
+                "memlore.db-shm",
+                "memlore.db-wal",
+                "memlore.db"
+            ]
+        );
 
         for failing in 0..count {
             let mut calls = 0;
@@ -410,6 +448,55 @@ mod tests {
             assert_eq!(folders, 0, "an empty folder was left");
         }
         assert_eq!(journal.start(), StartupMode::BootFileCorrupt);
+    }
+
+    /// The fourth move fails, and what moved before cannot all go back: a name is
+    /// taken again (by a file, which a rename would replace), or the disk refuses.
+    #[test]
+    fn an_undo_that_fails_says_so_and_overwrites_nothing() {
+        for name_is_taken in [true, false] {
+            let journal = Journal::with_boot_file("");
+            let before = journal.files();
+            let third = "memlore.db.boot.tmp";
+            let items = journal_items(journal.dir.path(), "memlore.db").unwrap();
+            assert_eq!(items[2], third);
+            let mut calls = 0;
+
+            let result = set_aside_with(
+                &journal.db_path,
+                &EncryptionKeyState::new(),
+                chrono::Utc::now(),
+                |from, to| {
+                    calls += 1;
+                    if calls == 4 && name_is_taken {
+                        fs::write(journal.dir.path().join(third), "somebody else's").unwrap();
+                    }
+                    if calls == 4 || (calls > 4 && !name_is_taken) {
+                        return Err(io::ErrorKind::PermissionDenied.into());
+                    }
+                    fs::rename(from, to)
+                },
+            );
+
+            let error = result.unwrap_err();
+            assert!(error.contains(SET_ASIDE_INCOMPLETE_ERROR), "{error}");
+            let mut after = journal.files();
+            if name_is_taken {
+                let other = after.remove(Path::new(third));
+                assert_eq!(other.as_deref(), Some(&b"somebody else's"[..]));
+            }
+            let contents = |files: &BTreeMap<PathBuf, Vec<u8>>| {
+                let mut all: Vec<_> = files.values().cloned().collect();
+                all.sort();
+                all
+            };
+            assert!(contents(&after) == contents(&before), "a file is gone");
+            assert_eq!(
+                after.contains_key(Path::new("media/photo.jpg")),
+                name_is_taken
+            );
+            assert!(journal.db_path.is_file());
+        }
     }
 
     #[test]
