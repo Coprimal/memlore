@@ -246,7 +246,7 @@ impl Recorder {
     /// Ends the memo being recorded or started, if any, and throws it away: for a
     /// page that is gone, and the session id with it. The microphone is free after
     /// that, or once the device of a memo being started has opened.
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(target_os = "linux", windows, test))]
     pub(crate) fn discard(&self) {
         let memo = {
             let mut recording = self.lock();

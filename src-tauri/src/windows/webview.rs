@@ -1,12 +1,13 @@
 //! WebView2 starts with a browser's defaults: it stores what is typed into
-//! fields, reloads on F5, offers "Refresh" on right-click and sends its crash
-//! dumps to Microsoft.
+//! fields, reloads on F5, offers "Refresh" on right-click, sends its crash dumps to
+//! Microsoft and shows its own error page after a crash.
 
 use std::{
     fmt::Display,
     fs, io,
     path::Path,
     sync::{mpsc, Mutex},
+    time::{Duration, Instant},
 };
 
 use ::windows::{
@@ -32,7 +33,15 @@ use webview2_com::{
         COREWEBVIEW2_BROWSING_DATA_KINDS_GENERAL_AUTOFILL,
         COREWEBVIEW2_BROWSING_DATA_KINDS_PASSWORD_AUTOSAVE, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND,
         COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU,
+        COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
     },
+    ProcessFailedEventHandler,
+};
+
+use crate::{
+    commands::{audio::Recorder, crypto::lock_vault},
+    EncryptionKeyState,
 };
 
 /// Menu items that leave, reload, print or share the page, open Edge, send a
@@ -57,6 +66,9 @@ const BROWSER_MENU_ITEMS: [&str; 12] = [
     "copyLinkToHighlight",
     "getImageDescriptionsFromMicrosoft",
 ];
+
+/// A page that crashes again this soon after a reload would crash every time.
+const CRASH_LOOP: Duration = Duration::from_secs(15);
 
 /// The arguments wry passes when it makes the environment itself.
 const BROWSER_ARGUMENTS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
@@ -167,10 +179,11 @@ fn create_environment(profile: &Path) -> webview2_com::Result<ICoreWebView2Envir
 /// event, which cannot arrive until setup gives the thread back.
 fn disable_browser_features<R: Runtime>(app: &AppHandle<R>) {
     for window in app.webview_windows().values() {
-        let reached = window.with_webview(|platform| {
+        let app = app.clone();
+        let reached = window.with_webview(move |platform| {
             // SAFETY: a live controller, used on the thread that made it.
             match unsafe { platform.controller().CoreWebView2() } {
-                Ok(webview) => harden(&webview),
+                Ok(webview) => harden(&app, &webview),
                 Err(e) => note("webview", Err(e)),
             }
         });
@@ -179,7 +192,7 @@ fn disable_browser_features<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// Each step on its own: one that fails must not skip the others.
-fn harden(webview: &ICoreWebView2) {
+fn harden<R: Runtime>(app: &AppHandle<R>, webview: &ICoreWebView2) {
     // SAFETY: plain COM calls on a live webview, on its own thread.
     unsafe {
         note(
@@ -200,6 +213,62 @@ fn harden(webview: &ICoreWebView2) {
     }
     note("stored-form-data", clear_stored_form_data(webview));
     note("context-menu", trim_context_menu(webview));
+    note("page-crash", lock_after_page_crash(app, webview));
+}
+
+/// Locks the vault and loads the page again when the page's process is gone, as
+/// `reload_after_web_process_crash` does on Linux. Left alone, WebView2 shows its
+/// error page in a window without our title bar, and "Refresh" there finds the
+/// vault open: the key is in this process.
+///
+/// Quits when it happens again soon, and when WebView2's main process is gone,
+/// which closes the webview for good. WebView2 replaces its other processes (GPU,
+/// utility) by itself.
+fn lock_after_page_crash<R: Runtime>(app: &AppHandle<R>, webview: &ICoreWebView2) -> Result<()> {
+    let app = app.clone();
+    let mut last_crash = None;
+    let handler = ProcessFailedEventHandler::create(Box::new(move |webview, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+        // SAFETY: WebView2 calls this on the webview's thread with live objects.
+        unsafe { args.ProcessFailedKind(&mut kind)? };
+        let webview_closed = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+        if !webview_closed && kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+            log::warn!("webview: a process failed ({kind:?}), left to WebView2");
+            return Ok(());
+        }
+        if let Err(e) = lock_vault(&app, &app.state::<EncryptionKeyState>()) {
+            log::error!("webview: no lock after a crash ({kind:?}), quitting: {e}");
+            app.exit(0);
+            return Ok(());
+        }
+        // Its session id is lost with the page: nothing else could end it.
+        app.state::<Recorder>().discard();
+        let now = Instant::now();
+        let again = is_crash_loop(last_crash.replace(now), now);
+        if webview_closed || again {
+            log::error!("webview: crashed ({kind:?}, again: {again}), quitting");
+            app.exit(0);
+            return Ok(());
+        }
+        log::error!("webview: crashed ({kind:?}), loading the page again");
+        // SAFETY: as above. With the window gone this only returns an error.
+        let reloaded = webview
+            .ok_or_else(|| Error::from(E_POINTER))
+            .and_then(|webview| unsafe { webview.Reload() });
+        if let Err(e) = reloaded {
+            log::error!("webview: no reload after a crash, quitting: {e}");
+            app.exit(0);
+        }
+        Ok(())
+    }));
+    let mut token = 0;
+    // SAFETY: as in `harden`.
+    unsafe { webview.add_ProcessFailed(&handler, &mut token) }
+}
+
+fn is_crash_loop(last_crash: Option<Instant>, now: Instant) -> bool {
+    last_crash.is_some_and(|at| now.duration_since(at) < CRASH_LOOP)
 }
 
 unsafe fn settings<T: Interface>(webview: &ICoreWebView2) -> Result<T> {
@@ -311,4 +380,20 @@ unsafe fn name_of(item: &ICoreWebView2ContextMenuItem) -> Result<String> {
     let mut name = PWSTR::null();
     item.Name(&mut name)?;
     Ok(take_pwstr(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_second_crash_soon_after_the_first_is_a_crash_loop() {
+        let first = Instant::now();
+        assert!(!is_crash_loop(None, first));
+        assert!(is_crash_loop(
+            Some(first),
+            first + CRASH_LOOP - Duration::from_millis(1)
+        ));
+        assert!(!is_crash_loop(Some(first), first + CRASH_LOOP));
+    }
 }
