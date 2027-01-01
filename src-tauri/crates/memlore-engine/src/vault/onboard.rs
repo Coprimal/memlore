@@ -790,8 +790,10 @@ pub fn unwrap_master_with_recovery_key(
 ) -> Result<Zeroizing<[u8; 32]>, String> {
     use crate::utils::encryption::KEY_SIZE;
     let blob = hex::decode(wrapped_hex).map_err(|e| format!("Invalid wrapped hex: {e}"))?;
-    let plaintext = crate::utils::encryption::decrypt_data(recovery_key, &blob)
-        .map_err(|_| "AES-GCM tag check failed".to_string())?;
+    let plaintext = Zeroizing::new(
+        crate::utils::encryption::decrypt_data(recovery_key, &blob)
+            .map_err(|_| "AES-GCM tag check failed".to_string())?,
+    );
     if plaintext.len() != KEY_SIZE {
         return Err(format!(
             "Unwrapped key has wrong size: expected {KEY_SIZE}, got {}",
@@ -826,7 +828,7 @@ pub fn recover_master_and_rewrap(
     let parsed = crate::utils::recovery::validate_recovery_mnemonic(mnemonic)?;
     let recovery_key = crate::utils::recovery::derive_recovery_key(&parsed);
     let master_key = unwrap_master_with_recovery_key(recovery_wrapped_hex, &recovery_key)
-        .map_err(|_| "Recovery phrase does not match this vault".to_string())?;
+        .map_err(|_| super::recover::RECOVERY_PHRASE_MISMATCH_ERROR.to_string())?;
 
     // Wrap the recovered master under a fresh password KEK, preserving the
     // vault's KDF strength (`params`, derived by the caller from the existing

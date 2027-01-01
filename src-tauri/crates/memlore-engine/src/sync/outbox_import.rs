@@ -50,7 +50,7 @@
 //!   - **Key rotation `publish_keyring` (`rotation/publish.rs:198-216`):**
 //!     `kio::delete_device_slot(provider, &slot.device_id)` deletes every non-rotator device slot
 //!     under `.meta/keyring/devices/`. Web slots are dropped, revoking decryption of new content.
-//!   - **Remove device (`commands/crypto.rs:3933-3953`):**
+//!   - **Remove device (`sync/devices.rs`):**
 //!     `remove_device_inner` calls `delete_device_slot` on the cloud provider and deletes the
 //!     local device record, leaving cloud outbox files untouched until cloud cleanup.
 //!
@@ -64,8 +64,8 @@
 //!   folder without an outbox cleanly returns empty.
 //! - **Device slot discovery:**
 //!   `KeyringV2Io::list_device_slots` (`keyring_v2/io.rs:318`) lists `.meta/keyring/devices/*.json`.
-//!   In `commands/sync.rs:880` and `commands/crypto.rs:3747`, `refresh_devices_from_cloud_impl`
-//!   calls `list_device_slots(&provider)` to discover registered devices.
+//!   `refresh_devices_inner` (`sync/devices.rs`) calls `list_device_slots(&provider)` to
+//!   discover registered devices.
 //!
 //! ---
 //!

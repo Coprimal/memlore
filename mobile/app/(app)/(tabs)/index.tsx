@@ -2,6 +2,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, RefreshControl, SectionList, Text, View } from 'react-native';
+import Animated from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { EntryRow, Template } from '@/modules/memlore-core';
@@ -31,6 +32,8 @@ import { type DayKey, groupByDay } from '@/src/lib/dayGroups';
 import { tapLight } from '@/src/lib/haptics';
 import { journalColors } from '@/src/lib/journalColors';
 import { notedPreviewLines, notePreviewLines, thumbEpoch } from '@/src/lib/thumbCache';
+import { closeGap, FADE_IN } from '@/src/theme/motion';
+import { typeCap } from '@/src/theme/unistyles';
 
 /** The lines a row's preview may take. */
 const PREVIEW_LINES = 2;
@@ -259,6 +262,7 @@ export default function EntriesScreen() {
           >
             <Text
               style={styles.filterLabel}
+              maxFontSizeMultiplier={typeCap(theme.type.screenTitle.fontSize)}
               numberOfLines={1}
               adjustsFontSizeToFit
               minimumFontScale={0.6}
@@ -276,13 +280,15 @@ export default function EntriesScreen() {
         right={
           <>
             {vaultShown ? (
-              <IconButton
-                testID="invisible-vault-indicator"
-                symbol="eye"
-                variant="accent"
-                accessibilityLabel={t('nav:sidebar.lock_invisible')}
-                onPress={() => void closeVault()}
-              />
+              <Animated.View entering={FADE_IN}>
+                <IconButton
+                  testID="invisible-vault-indicator"
+                  symbol="eye"
+                  variant="accent"
+                  accessibilityLabel={t('nav:sidebar.lock_invisible')}
+                  onPress={() => void closeVault()}
+                />
+              </Animated.View>
             ) : null}
             <IconButton
               testID="search-button"
@@ -321,7 +327,10 @@ export default function EntriesScreen() {
             );
           }
           const onFavorite = () => void list.toggleFavorite(row.id);
-          const onTrash = () => void list.trash(row.id);
+          const onTrash = () => {
+            closeGap(reduceMotion);
+            void list.trash(row.id);
+          };
           return (
             <EntrySwipe
               favorite={row.isFavorite}
@@ -655,7 +664,7 @@ const styles = StyleSheet.create((theme, rt) => ({
   },
   // Room for the picture, which is absolute.
   rowBodyPictured: {
-    paddingRight: theme.space(20) + theme.space(3.5),
+    paddingRight: theme.layout.thumb + theme.space(3.5),
   },
   rowTop: {
     flexDirection: 'row',

@@ -7,7 +7,8 @@
 #   pnpm mobile:ios:release
 #   pnpm mobile:e2e
 # clearState wipes the app's container, so the flow creates its own vault.
-# The photo is a generated test picture (fixtures/attach-photo.jpg).
+# The photo is a free stock picture, dated 22 December 2026 (fixtures/attach-photo.jpg; its author
+# is in fixtures/samples/SOURCES.md).
 appId: app.memlore.mobile
 ---
 - launchApp:

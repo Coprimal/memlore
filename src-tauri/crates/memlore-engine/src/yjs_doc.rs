@@ -378,6 +378,372 @@ fn any_dump(value: &yrs::Any, depth: usize) -> Option<String> {
     })
 }
 
+fn decode_update(yjs_doc: &[u8]) -> Result<yrs::Update, String> {
+    use yrs::updates::decoder::Decode;
+
+    yrs::Update::decode_v1(yjs_doc).map_err(|e| format!("decode document: {e}"))
+}
+
+fn load_doc(update: yrs::Update) -> Result<Doc, String> {
+    let doc = Doc::new();
+    doc.transact_mut()
+        .apply_update(update)
+        .map_err(|e| format!("apply document: {e}"))?;
+    Ok(doc)
+}
+
+/// Looks at the blocks of a document while yrs decodes them. What its marks can
+/// cost: how many different ones there are, and how many pieces they can cut its
+/// texts into. And whether it is written in a way that no editor of ours does.
+struct BlockInspector<'a> {
+    decoder: yrs::updates::decoder::DecoderV1<'a>,
+    /// Content kind of the block that is being decoded.
+    kind: u8,
+    marks: std::collections::HashSet<Arc<str>>,
+    pieces: usize,
+    clients: std::collections::HashSet<yrs::block::ClientID>,
+    refused: Option<&'static str>,
+}
+
+type Decoded<T> = Result<T, yrs::encoding::read::Error>;
+
+impl yrs::encoding::read::Read for BlockInspector<'_> {
+    fn read_exact(&mut self, len: usize) -> Decoded<&[u8]> {
+        self.decoder.read_exact(len)
+    }
+}
+
+impl yrs::updates::decoder::Decoder for BlockInspector<'_> {
+    fn read_info(&mut self) -> Decoded<u8> {
+        use yrs::block::{
+            BLOCK_ITEM_DOC_REF_NUMBER, BLOCK_ITEM_EMBED_REF_NUMBER, BLOCK_ITEM_FORMAT_REF_NUMBER,
+            BLOCK_ITEM_JSON_REF_NUMBER, BLOCK_ITEM_MOVE_REF_NUMBER, BLOCK_ITEM_TYPE_REF_NUMBER,
+        };
+        let info = self.decoder.read_info()?;
+        // The upper bits say which fields follow.
+        self.kind = info & 0b1111;
+        // A text goes on in one piece up to a mark or an embed.
+        if matches!(
+            self.kind,
+            BLOCK_ITEM_EMBED_REF_NUMBER | BLOCK_ITEM_FORMAT_REF_NUMBER | BLOCK_ITEM_TYPE_REF_NUMBER
+        ) {
+            self.pieces += 1;
+        }
+        // yrs does not encode the first of them as it decoded it.
+        if matches!(
+            self.kind,
+            BLOCK_ITEM_JSON_REF_NUMBER | BLOCK_ITEM_DOC_REF_NUMBER | BLOCK_ITEM_MOVE_REF_NUMBER
+        ) {
+            self.refused = Some("a kind of content that no entry has");
+        }
+        Ok(info)
+    }
+
+    fn read_key(&mut self) -> Decoded<Arc<str>> {
+        let key = self.decoder.read_key()?;
+        if self.kind == yrs::block::BLOCK_ITEM_FORMAT_REF_NUMBER {
+            self.marks.insert(key.clone());
+        }
+        Ok(key)
+    }
+
+    /// Called for each section of blocks, not for the delete set. yrs writes one
+    /// section per client: of several it would make one whose blocks have other
+    /// ids, hence other parents.
+    fn read_client(&mut self) -> Decoded<yrs::block::ClientID> {
+        let client = self.decoder.read_client()?;
+        if !self.clients.insert(client) {
+            self.refused = Some("a client has several sections of blocks");
+        }
+        Ok(client)
+    }
+
+    fn reset_ds_cur_val(&mut self) {
+        self.decoder.reset_ds_cur_val()
+    }
+    fn read_ds_clock(&mut self) -> Decoded<u32> {
+        self.decoder.read_ds_clock()
+    }
+    fn read_ds_len(&mut self) -> Decoded<u32> {
+        self.decoder.read_ds_len()
+    }
+    fn read_left_id(&mut self) -> Decoded<yrs::ID> {
+        self.decoder.read_left_id()
+    }
+    fn read_right_id(&mut self) -> Decoded<yrs::ID> {
+        self.decoder.read_right_id()
+    }
+    fn read_parent_info(&mut self) -> Decoded<bool> {
+        self.decoder.read_parent_info()
+    }
+    fn read_type_ref(&mut self) -> Decoded<u8> {
+        self.decoder.read_type_ref()
+    }
+    fn read_len(&mut self) -> Decoded<u32> {
+        self.decoder.read_len()
+    }
+    fn read_any(&mut self) -> Decoded<yrs::Any> {
+        self.decoder.read_any()
+    }
+    fn read_json(&mut self) -> Decoded<yrs::Any> {
+        self.decoder.read_json()
+    }
+    fn read_to_end(&mut self) -> Decoded<&[u8]> {
+        self.decoder.read_to_end()
+    }
+}
+
+/// [`decode_update`], and `Err` for what [`BlockInspector`] refuses, or when the
+/// marks could take more memory than the document is worth. For every piece of a text yrs copies all marks that are on
+/// there, and so does [`replace_entry_body`], as blocks of the new document.
+fn decode_inspected(yjs_doc: &[u8]) -> Result<yrs::Update, String> {
+    use yrs::updates::decoder::Decode;
+
+    /// The editor has about ten marks, so an entry gets here with some 100 000
+    /// pieces of text. At a block each, the copy stays in the hundreds of MB.
+    const MAX_MARK_COPIES: usize = 1_000_000;
+
+    let mut inspector = BlockInspector {
+        decoder: yjs_doc.into(),
+        kind: 0,
+        marks: Default::default(),
+        pieces: 0,
+        clients: Default::default(),
+        refused: None,
+    };
+    let update = yrs::Update::decode(&mut inspector);
+    if let Some(reason) = inspector.refused {
+        return Err(reason.into());
+    }
+    let update = update.map_err(|e| format!("decode document: {e}"))?;
+    if inspector.marks.len().saturating_mul(inspector.pieces) > MAX_MARK_COPIES {
+        return Err("too many marks".into());
+    }
+    Ok(update)
+}
+
+/// `Err` when `yjs_doc` does not load whole, is not written as our editors write
+/// one ([`BlockInspector`]), has too many marks, or nests deeper
+/// than 256 levels in any root, or when its body (the `default` fragment) is
+/// none that [`replace_entry_body`] can copy or remove: a nested fragment, a
+/// node that is not XML, or a shared type as an attribute or inside a text. A
+/// document without a body passes.
+///
+/// yrs removes a node with a call per level, and a deep one overflows the stack,
+/// which aborts the app. So this goes level by level instead, and leaves out the
+/// document's own deletions, which yrs would apply while it loads: what they
+/// delete has to pass too. A document that refers to blocks it lacks is refused,
+/// for yrs sets those that depend on them aside, where nothing sees them until
+/// another document brings what is missing.
+pub fn check_entry_body(yjs_doc: &[u8]) -> Result<(), String> {
+    use yrs::branch::{Branch, BranchPtr};
+    use yrs::types::text::YChange;
+    use yrs::types::xml::XmlOut;
+    use yrs::updates::encoder::Encode;
+    use yrs::{Map, MapRef, Out, Text, TextRef, Xml};
+
+    /// Deeper than any editor document.
+    const MAX_DEPTH: usize = 256;
+
+    fn children(of: &impl XmlFragment, txn: &impl ReadTxn) -> Result<Vec<XmlOut>, String> {
+        let nodes: Vec<XmlOut> = of.children(txn).collect();
+        // `children` stops at the first node that is not XML.
+        if nodes.len() != of.len(txn) as usize {
+            return Err("a node is not XML".into());
+        }
+        Ok(nodes)
+    }
+
+    fn check_attributes(node: &impl Xml, txn: &impl ReadTxn) -> Result<(), String> {
+        let plain = |(_, value)| matches!(value, Out::Any(_));
+        if node.attributes(txn).all(plain) {
+            Ok(())
+        } else {
+            Err("an attribute holds a shared type".into())
+        }
+    }
+
+    /// Adds the shared types right inside `of` to `below`. Whatever type a
+    /// branch says it is, it can hold both keys and a sequence, and seen as a
+    /// text it shows every type in the latter.
+    fn add_nested(
+        of: BranchPtr,
+        txn: &impl ReadTxn,
+        below: &mut Vec<BranchPtr>,
+    ) -> Result<(), String> {
+        let mut add = |value: &Out| below.extend(value.try_branch().map(BranchPtr::from));
+        let map = MapRef::from(of);
+        for key in map.keys(txn) {
+            // yrs's iterators over values make a call for each such key.
+            let value = map.get(txn, key).ok_or("a key has no value")?;
+            add(&value);
+        }
+        for run in TextRef::from(of).diff(txn, YChange::identity) {
+            add(&run.insert);
+        }
+        Ok(())
+    }
+
+    let update = decode_inspected(yjs_doc)?;
+    // An update ends with its delete set. 0 is an empty one.
+    let mut blocks = update.encode_v1();
+    blocks.truncate(blocks.len() - update.delete_set().encode_v1().len());
+    blocks.push(0);
+    let without_deletions = decode_update(&blocks)?;
+    // What passes is `yjs_doc`, so what is checked has to be the same blocks.
+    if without_deletions.insertions(true) != update.insertions(true) {
+        return Err("the document has other blocks once encoded again".into());
+    }
+    let doc = load_doc(without_deletions)?;
+
+    let txn = doc.transact();
+    let state = txn.state_vector();
+    let deletes_unknown = update
+        .delete_set()
+        .iter()
+        .any(|(client, ranges)| ranges.iter().any(|range| range.end > state.get(client)));
+    if txn.has_missing_updates() || deletes_unknown {
+        return Err("the document lacks blocks it refers to".into());
+    }
+
+    let mut level: Vec<BranchPtr> = txn
+        .root_refs()
+        .filter_map(|(_, root)| root.try_branch().map(|root: &Branch| root.into()))
+        .collect();
+    // The roots are above the first level.
+    for _ in 0..=MAX_DEPTH {
+        let mut below = Vec::new();
+        for branch in level {
+            add_nested(branch, &txn, &mut below)?;
+        }
+        level = below;
+    }
+    if !level.is_empty() {
+        return Err(format!("nested deeper than {MAX_DEPTH} levels"));
+    }
+
+    let Some(body) = txn.get_xml_fragment("default") else {
+        return Ok(());
+    };
+    let mut level = children(&body, &txn)?;
+    while !level.is_empty() {
+        let mut below = Vec::new();
+        for node in &level {
+            match node {
+                XmlOut::Text(text) => {
+                    check_attributes(text, &txn)?;
+                    let runs = text.diff(&txn, YChange::identity);
+                    if runs.iter().any(|run| !matches!(run.insert, Out::Any(_))) {
+                        return Err("a text holds a shared type".into());
+                    }
+                }
+                XmlOut::Element(el) => {
+                    check_attributes(el, &txn)?;
+                    below.extend(children(el, &txn)?);
+                }
+                XmlOut::Fragment(_) => return Err("a fragment is nested in the body".into()),
+            }
+        }
+        level = below;
+    }
+    Ok(())
+}
+
+/// The full state of `stored` after an edit that replaces its whole body (the
+/// `default` fragment) with a copy of `source`'s. The result descends from
+/// `stored`, so a peer that holds `stored` ends with the new body alone, where
+/// the document `source` itself would add a second one beside the old.
+///
+/// `Err` when either document fails [`check_entry_body`]. Other roots of
+/// `source` (an Apple Journal import's provenance) are not copied.
+pub fn replace_entry_body(stored: &[u8], source: &[u8]) -> Result<Vec<u8>, String> {
+    use yrs::branch::BranchPtr;
+    use yrs::types::text::YChange;
+    use yrs::types::xml::XmlOut;
+    use yrs::types::Delta;
+    use yrs::{Out, Text, TextRef, TransactionMut, Xml};
+
+    fn copy_attributes(
+        from: &impl Xml,
+        from_txn: &impl ReadTxn,
+        to: &impl Xml,
+        txn: &mut TransactionMut<'_>,
+    ) {
+        for (key, value) in from.attributes(from_txn) {
+            // `check_entry_body` refused every other kind.
+            if let Out::Any(value) = value {
+                to.insert_attribute(txn, key, value);
+            }
+        }
+    }
+
+    /// Puts copies of `from`'s children before those of `to`. Returns how many.
+    ///
+    /// yrs finds an index from the first sibling on, so an insert per child
+    /// takes a time that grows with their square, and at index 0 it lets the
+    /// client ids decide on which side of the old nodes a new one goes. Seen as
+    /// a text, the siblings take all of them in one pass, in order.
+    fn copy_children(
+        from: &impl XmlFragment,
+        from_txn: &impl ReadTxn,
+        to: &impl XmlFragment,
+        txn: &mut TransactionMut<'_>,
+    ) -> u32 {
+        let nodes: Vec<XmlOut> = from.children(from_txn).collect();
+        let empty_copies = nodes.iter().map(|node| {
+            let copy = match node {
+                XmlOut::Element(el) => XmlElementPrelim::empty(el.tag().clone()).into(),
+                _ => XmlIn::from(XmlTextPrelim::new("")),
+            };
+            Delta::Inserted(copy, None)
+        });
+        TextRef::from(BranchPtr::from(to.as_ref())).apply_delta(txn, empty_copies);
+        let copies: Vec<XmlOut> = to.children(&*txn).take(nodes.len()).collect();
+        for pair in nodes.iter().zip(&copies) {
+            match pair {
+                (XmlOut::Text(text), XmlOut::Text(copy)) => {
+                    let runs = text.diff(from_txn, YChange::identity);
+                    let runs = runs.into_iter().filter_map(|run| match run.insert {
+                        Out::Any(insert) => Some(Delta::Inserted(insert, run.attributes)),
+                        _ => None,
+                    });
+                    copy.apply_delta(txn, runs);
+                    copy_attributes(text, from_txn, copy, txn);
+                }
+                (XmlOut::Element(el), XmlOut::Element(copy)) => {
+                    copy_attributes(el, from_txn, copy, txn);
+                    copy_children(el, from_txn, copy, txn);
+                }
+                _ => {}
+            }
+        }
+        nodes.len() as u32
+    }
+
+    check_entry_body(source)?;
+    check_entry_body(stored)?;
+    let source = load_doc(decode_update(source)?)?;
+    let doc = load_doc(decode_update(stored)?)?;
+    let body = doc.get_or_insert_xml_fragment("default");
+    {
+        let source_txn = source.transact();
+        let mut txn = doc.transact_mut();
+        let old_len = body.len(&txn);
+        // An entry without a body has no fragment.
+        let new_len = source_txn
+            .get_xml_fragment("default")
+            .map_or(0, |from| copy_children(&from, &source_txn, &body, &mut txn));
+        if old_len > 0 {
+            body.remove_range(&mut txn, new_len, old_len);
+        }
+    }
+    // After the commit, which drops the content of what was removed.
+    let state = doc
+        .transact()
+        .encode_state_as_update_v1(&StateVector::default());
+    Ok(state)
+}
+
 /// `None` once the text read back from a doc passes [`MAX_TEXT_BYTES`].
 fn within_budget(out: &str) -> Option<()> {
     (out.len() <= MAX_TEXT_BYTES).then_some(())
@@ -837,6 +1203,157 @@ mod tests {
             assert_eq!(a == b, same, "{case}: {a} / {b}");
         }
         assert!(extract_structure_dump(&[0xff, 0x00, 0x13]).is_none());
+    }
+
+    /// The document of the golden archive's entry with headings, marks, lists,
+    /// tasks and a photo.
+    fn golden_rich_doc() -> Vec<u8> {
+        use base64::Engine as _;
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/transfer/golden-v2.memlore.zip");
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+        let lines = std::io::read_to_string(archive.by_name("entries.jsonl").unwrap()).unwrap();
+        let rich = lines
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|entry| entry["title"] == "Along the river")
+            .unwrap();
+        base64::engine::general_purpose::STANDARD
+            .decode(rich["yjs_doc_b64"].as_str().unwrap())
+            .unwrap()
+    }
+
+    /// The replaced body is the source's, node for node, and a peer that still
+    /// holds the old document ends with it too. A fresh document under an old
+    /// id would show both bodies there.
+    #[test]
+    fn replace_entry_body_shows_the_source_once_on_every_peer() {
+        use crate::sync::entry_sync::merge_yjs_full_state_updates;
+
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let read = |name: &str| std::fs::read(fixtures.join(name)).unwrap();
+        let sources = [
+            ("golden", golden_rich_doc()),
+            (
+                "apple",
+                read("apple-journal/expected/rich-entry.update.bin"),
+            ),
+            ("mobile", read("mobile-editor/append-paragraph.update.bin")),
+            ("empty", vec![0, 0]),
+        ];
+        let (stored, _, _) = build_entry_yjs(&["Old text.", "More."], &[("old-photo", "image")]);
+        for (name, source) in &sources {
+            let wanted = extract_structure_dump(source).unwrap_or_default();
+
+            let replaced = replace_entry_body(&stored, source).unwrap();
+
+            for (holder, doc) in [
+                ("here", replaced.clone()),
+                (
+                    "peer",
+                    merge_yjs_full_state_updates(&stored, &replaced).unwrap(),
+                ),
+            ] {
+                assert_eq!(
+                    extract_structure_dump(&doc).as_deref(),
+                    Some(wanted.as_str()),
+                    "{name}, {holder}"
+                );
+            }
+        }
+    }
+
+    /// The new nodes keep their order and end alone, whichever client wrote the
+    /// old body: where yrs puts a node of another client depends on the ids. Many
+    /// nodes side by side take no time that grows with their square.
+    #[test]
+    fn replace_entry_body_copies_a_long_flat_body_in_order_and_in_time() {
+        const NODES: u32 = 100_000;
+        let flat = |client: u64| {
+            let doc = Doc::with_client_id(client);
+            let fragment = doc.get_or_insert_xml_fragment("default");
+            {
+                let mut txn = doc.transact_mut();
+                for n in (0..NODES).rev() {
+                    let block = fragment.push_front(&mut txn, XmlElementPrelim::empty("p"));
+                    block.insert_attribute(&mut txn, "n", i64::from(n));
+                }
+            }
+            let update = doc
+                .transact()
+                .encode_state_as_update_v1(&StateVector::default());
+            update
+        };
+        let source = flat(2);
+        let wanted = extract_structure_dump(&source).unwrap();
+        for old_client in [1, u64::from(u32::MAX)] {
+            let stored = flat(old_client);
+            let started = std::time::Instant::now();
+
+            let replaced = replace_entry_body(&stored, &source).unwrap();
+
+            let took = started.elapsed();
+            assert!(took.as_secs() < 20, "took {took:?}");
+            assert!(
+                extract_structure_dump(&replaced).as_ref() == Some(&wanted),
+                "old client {old_client}: another body"
+            );
+        }
+    }
+
+    /// What the copy cannot reproduce is refused, never dropped in silence.
+    #[test]
+    fn replace_entry_body_refuses_what_it_cannot_copy() {
+        use yrs::{MapPrelim, Text, TextPrelim, XmlFragmentPrelim};
+
+        fn source(
+            fill: impl FnOnce(&yrs::XmlFragmentRef, &mut yrs::TransactionMut<'_>),
+        ) -> Vec<u8> {
+            let doc = Doc::new();
+            let fragment = doc.get_or_insert_xml_fragment("default");
+            fill(&fragment, &mut doc.transact_mut());
+            let update = doc
+                .transact()
+                .encode_state_as_update_v1(&StateVector::default());
+            update
+        }
+        let (stored, _, _) = build_entry_yjs(&["Old text."], &[]);
+        for (case, source) in [
+            (
+                "shared type in an attribute",
+                source(|fragment, txn| {
+                    let block = fragment.push_back(txn, XmlElementPrelim::empty("paragraph"));
+                    block.insert_attribute(txn, "data", MapPrelim::default());
+                }),
+            ),
+            (
+                "shared type in a text",
+                source(|fragment, txn| {
+                    let block = fragment.push_back(txn, XmlElementPrelim::empty("paragraph"));
+                    let text = block.push_back(txn, XmlTextPrelim::new("Hello"));
+                    text.insert_embed(txn, 5, TextPrelim::new("inner"));
+                }),
+            ),
+            (
+                "fragment in an element",
+                source(|fragment, txn| {
+                    let block = fragment.push_back(txn, XmlElementPrelim::empty("paragraph"));
+                    block.push_back(txn, XmlIn::Fragment(XmlFragmentPrelim::default()));
+                }),
+            ),
+            (
+                "past the depth limit",
+                source(|fragment, txn| {
+                    let mut block = fragment.push_back(txn, XmlElementPrelim::empty("blockquote"));
+                    for _ in 0..256 {
+                        block = block.push_back(txn, XmlElementPrelim::empty("blockquote"));
+                    }
+                }),
+            ),
+            ("not a document", vec![0xff, 0x00, 0x13]),
+        ] {
+            assert!(replace_entry_body(&stored, &source).is_err(), "{case}");
+        }
     }
 
     /// Every element in document order: tag plus its attributes, sorted.

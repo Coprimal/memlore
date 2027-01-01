@@ -5,6 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { useTheme } from '@/src/hooks/useTheme';
 import type { EntryThumb as Thumb } from '@/src/lib/thumbCache';
+import { FADE_MS } from '@/src/theme/motion';
 
 /** Thumbnails that have faded in once: a row scrolled back shows its own at once. */
 const shown = new WeakSet<Thumb>();
@@ -32,7 +33,11 @@ export function EntryThumb({ thumb, reduceMotion }: { thumb: Thumb; reduceMotion
               opacity.setValue(1);
               return;
             }
-            Animated.timing(opacity, { toValue: 1, duration: 150, useNativeDriver: true }).start();
+            Animated.timing(opacity, {
+              toValue: 1,
+              duration: FADE_MS,
+              useNativeDriver: true,
+            }).start();
           }}
         />
         {thumb.isVideo ? (
@@ -46,16 +51,17 @@ export function EntryThumb({ thumb, reduceMotion }: { thumb: Thumb; reduceMotion
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // Closer to the row's edges than its text: at its full size beside one line of preview too.
   slot: {
     position: 'absolute',
-    top: theme.space(3.5),
-    bottom: theme.space(3.5),
+    top: theme.space(2),
+    bottom: theme.space(2),
     right: 0,
     justifyContent: 'center',
   },
   square: {
     height: '100%',
-    maxHeight: theme.space(20),
+    maxHeight: theme.layout.thumb,
     aspectRatio: 1,
     alignItems: 'center',
     justifyContent: 'center',

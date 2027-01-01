@@ -25,8 +25,9 @@ required-features = ["uniffi-cli"]
 # Proc-macro mode. `default-features = false` keeps `cargo_metadata` out of
 # the static library; the bindgen turns it back on through `uniffi-cli`.
 uniffi = { version = "=0.32.2", default-features = false }
-# No `fastembed` on mobile. Never enable `test-support` here.
-memlore-engine = { path = "../memlore-engine", default-features = false }
+# No `fastembed` on mobile. Never enable `test-support` here. `recovery-sheet`:
+# the printable recovery sheet and its QR reader (pure Rust, no rasterizer).
+memlore-engine = { path = "../memlore-engine", default-features = false, features = ["recovery-sheet"] }
 memlore-core = { path = "../memlore-core" }
 # Own runtime for the engine's async code (`MemloreEngine::new`).
 tokio = { version = "1", features = ["rt", "rt-multi-thread"] }

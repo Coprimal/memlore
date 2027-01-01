@@ -241,9 +241,10 @@ pub async fn commit_local_inner(
                 // Rotation generates a NEW master key. The old recovery slot
                 // would unwrap the dead key, so it must NOT be carried forward.
                 // Drop it here; the post-rotation publish_keyring stage refreshes
-                // the recovery slot (cloud + DB), and the next unlock backfills
-                // it into the boot file. None = offline recovery temporarily
-                // absent (safe); stale = lockout (catastrophic).
+                // the recovery slot (cloud + DB), and the rotation then backfills
+                // it into the boot file (`vault::recovery_slot`; the next unlock
+                // is the fallback). None = offline recovery temporarily absent
+                // (safe); stale = lockout (catastrophic).
                 recovery_wrapped: None,
                 // Re-wrapped under master_key_new (computed above). Provides the
                 // canonical source for the next unlock's T2 arm. If None (pre-Phase-3

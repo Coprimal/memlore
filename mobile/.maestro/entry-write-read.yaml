@@ -71,6 +71,12 @@ appId: app.memlore.mobile
 # is locked, the editor is gone, and after the unlock the list shows the text.
 - tapOn:
     id: settings-tab
+# Under the floating tab bar at first: a tap there would hit a tab.
+- scrollUntilVisible:
+    element:
+      id: auto-lock-0
+    direction: DOWN
+    centerElement: true
 - tapOn:
     id: auto-lock-0
 - tapOn:
@@ -110,6 +116,12 @@ appId: app.memlore.mobile
 # Leave the vault on the 1-minute default.
 - tapOn:
     id: settings-tab
+# Under the floating tab bar at first: a tap there would hit a tab.
+- scrollUntilVisible:
+    element:
+      id: auto-lock-60
+    direction: DOWN
+    centerElement: true
 - tapOn:
     id: auto-lock-60
 - tapOn:

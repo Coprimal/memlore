@@ -9,8 +9,8 @@
  * TODO(later): the text does not follow Dynamic Type (docs/LATER.md "Mobile M8a — finishing notes").
  */
 export const EDITOR_CSS = `
-/* What the browser draws itself follows light and dark. */
-:root { color-scheme: light dark }
+/* What the browser draws itself is dark too, whatever the phone's appearance. */
+:root { color-scheme: dark }
 body { margin: 0 }
 .memlore-editor {
   flex: 1; min-width: 0; padding: 12px 20px 28px;

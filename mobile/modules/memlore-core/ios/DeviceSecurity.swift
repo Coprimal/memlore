@@ -6,8 +6,9 @@ import UIKit
 /// foreground sync triggers (`SyncDriver`, ADR §13). Main thread only. It
 /// never calls the engine itself: `lockVault` queues `lock()`,
 /// `endLockSession` the second-lock and invisible-vault re-lock, `kickSync`
-/// the `syncKick` and `cancelSync` the `syncCancel` on the one serial engine
-/// queue in `MemloreCoreModule.swift`, like every other engine call.
+/// the `syncKick`, `cancelSync` the `syncCancel` and `endExports` the end of
+/// what was exported on the one serial engine queue in
+/// `MemloreCoreModule.swift`, like every other engine call.
 @MainActor
 final class DeviceSecurity {
   /// Whether the engine holds the keys, as seen from the main thread.
@@ -44,6 +45,9 @@ final class DeviceSecurity {
     var acked = false
   }
 
+  /// The started instance, for `engineFoundLocked`.
+  private static weak var current: DeviceSecurity?
+
   private let sendEvent: (String, [String: Any?]) -> Void
   /// Queues the engine's `lock()`; `done` runs on the main thread after it.
   private let lockVault: (@escaping @MainActor () -> Void) -> Void
@@ -55,6 +59,9 @@ final class DeviceSecurity {
   /// Queues the engine's `syncCancel()` (ends a running sync, at most 2 s;
   /// keys untouched).
   private let cancelSync: () -> Void
+  /// Queues the cancel of a running export and the deletion of every staged
+  /// export and recovery sheet. An import goes on.
+  private let endExports: () -> Void
 
   private var observers: [NSObjectProtocol] = []
   private var shields: [UIView] = []
@@ -79,16 +86,19 @@ final class DeviceSecurity {
     lockVault: @escaping (@escaping @MainActor () -> Void) -> Void,
     endLockSession: @escaping (@escaping @MainActor () -> Void) -> Void,
     kickSync: @escaping () -> Void,
-    cancelSync: @escaping () -> Void
+    cancelSync: @escaping () -> Void,
+    endExports: @escaping () -> Void
   ) {
     self.sendEvent = sendEvent
     self.lockVault = lockVault
     self.endLockSession = endLockSession
     self.kickSync = kickSync
     self.cancelSync = cancelSync
+    self.endExports = endExports
   }
 
   func start() {
+    Self.current = self
     observe(UIApplication.willResignActiveNotification) { $0.willResignActive() }
     observe(UIApplication.didEnterBackgroundNotification) { $0.didEnterBackground() }
     observe(UIApplication.willEnterForegroundNotification) { $0.willEnterForeground() }
@@ -97,6 +107,7 @@ final class DeviceSecurity {
   }
 
   func stop() {
+    if Self.current === self { Self.current = nil }
     observers.forEach(NotificationCenter.default.removeObserver)
     observers = []
     // A reload during the wait: lock now if it was due (fail closed).
@@ -104,6 +115,28 @@ final class DeviceSecurity {
     shieldTimeout?.cancel()
     shieldTimeout = nil
     hideShield()
+  }
+
+  /// The engine answered `Locked` to a call that expected an open vault. When
+  /// the flag still says unlocked, the engine locked itself (an account call
+  /// that ended on the keys from before a rotation, perhaps after its caller
+  /// gave up) and JS does not know: the rest is an auto-lock. The shield goes
+  /// up, the engine's full `lock()` runs and JS gets `onAutoLock`, so nothing
+  /// of the journal stays on screen. Nothing when a lock already cleared the
+  /// flag: that lock told JS itself.
+  static func engineFoundLocked() {
+    guard vaultUnlocked else { return }
+    vaultUnlocked = false
+    current?.lockAfterEngine()
+  }
+
+  private func lockAfterEngine() {
+    autoLockPending = true
+    showShield()
+    lockVault {}
+    sendEvent("onAutoLock", [:])
+    // Inactive or in the background: `didBecomeActive` starts the timeout.
+    if UIApplication.shared.applicationState == .active { startShieldTimeout() }
   }
 
   /// JS has swapped to the lock screen after `onAutoLock`.
@@ -196,6 +229,9 @@ final class DeviceSecurity {
     // CLOCK_UPTIME_RAW, mach_absolute_time and systemUptime stop, so a phone
     // that slept in a pocket would come back unlocked (fail open).
     backgroundedAt = clock_gettime_nsec_np(CLOCK_MONOTONIC)
+    // Before the flush wait can close a picker: its copy may be on its way, and it
+    // deletes that itself.
+    if !DocumentPicker.isPending { TransferStaging.emptyInbox() }
     // Every interval waits for the saves before the process is suspended; an
     // ack earlier in this spell counts (nothing can be typed since).
     guard Self.vaultUnlocked else { return }
@@ -235,6 +271,11 @@ final class DeviceSecurity {
       hideShield()
       return
     }
+    startShieldTimeout()
+  }
+
+  /// The shield comes off after `shieldSafetyTimeout` when JS never answers.
+  private func startShieldTimeout() {
     let timeout = DispatchWorkItem { [weak self] in
       MainActor.assumeIsolated { self?.releasePrivacyShield() }
     }
@@ -245,6 +286,11 @@ final class DeviceSecurity {
 
   private func capturedDidChange() {
     let captured = Self.isScreenCaptured()
+    // It can be a recovery sheet.
+    if captured {
+      MediaViewer.closeStaged()
+      TransferScreen.closeHiddenFromCapture()
+    }
     sendEvent("onScreenCaptureChange", ["captured": captured])
   }
 
@@ -299,12 +345,16 @@ final class DeviceSecurity {
   /// itself. The queue is serial, so the task ends only after the cancel
   /// returned. A foreground return during the wait cancels too; the next
   /// tick starts a fresh cycle.
+  /// Exports end before all that, for every interval: a file can hold what was
+  /// revealed, and an export must not fetch again what the sync cancel aborts.
+  /// A running import goes on, unless the vault locks: `lockVault` ends it.
   private func finishFlushWait() {
     guard let end = endFlushWait else { return }
     endFlushWait = nil
     flushTimeout?.cancel()
     flushTimeout = nil
     let lockDue = Self.vaultUnlocked && AutoLockCache.seconds == 0
+    endExports()
     if !lockDue { cancelSync() }
     Self.dismissAll()
     let send = self.sendEvent

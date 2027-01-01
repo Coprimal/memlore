@@ -1,0 +1,135 @@
+# Import and export (M7 task 7.6): the export sheet up to a finished file and
+# its deletion, then the import sheet's six sources.
+#
+# The system picker and the share sheet run outside the app, so this flow opens
+# neither: the FFI tests, the manual steps of the plan and its live checks
+# cover the files themselves.
+#
+# Runs against the Release simulator build (see vault-create-unlock.yaml):
+#   pnpm mobile:ios:release
+#   pnpm mobile:e2e
+# clearState wipes the app's container, so the flow creates its own vault.
+appId: app.memlore.mobile
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible:
+      id: backup-notice
+    timeout: 15000
+- tapOn:
+    id: password-input
+- inputText: "12345678"
+- tapOn:
+    id: confirm-password-input
+- inputText: "12345678"
+- tapOn:
+    id: create-vault-button
+- extendedWaitUntil:
+    visible:
+      id: recovery-phrase
+    timeout: 30000
+- tapOn:
+    id: phrase-saved-button
+- extendedWaitUntil:
+    visible:
+      id: entry-count
+    timeout: 15000
+
+# One entry, so the export has something to count.
+- tapOn:
+    id: new-entry-button
+- extendedWaitUntil:
+    notVisible:
+      id: entry-placeholder
+    timeout: 15000
+- tapOn:
+    id: entry-title-input
+- inputText: "Export 7.6"
+- tapOn:
+    point: "10%,7%"
+- extendedWaitUntil:
+    visible:
+      text: ".*Export 7.6.*"
+    timeout: 10000
+- assertVisible:
+    id: entry-count
+    text: "1 entry"
+
+# Export: the counts, a wrong password, then the right one.
+- tapOn:
+    id: settings-tab
+- scrollUntilVisible:
+    element:
+      id: export-row
+    direction: DOWN
+    centerElement: true
+- tapOn:
+    id: export-row
+- extendedWaitUntil:
+    visible:
+      id: export-password
+    timeout: 10000
+- assertVisible:
+    text: ".*1 entry.*"
+- tapOn:
+    id: export-password
+- inputText: "wrong-password"
+- tapOn:
+    id: export-submit
+- extendedWaitUntil:
+    visible:
+      id: export-error
+    timeout: 15000
+- tapOn:
+    id: export-password
+- eraseText: 20
+- inputText: "12345678"
+- tapOn:
+    id: export-submit
+- extendedWaitUntil:
+    visible:
+      id: export-ready
+    timeout: 30000
+- assertVisible:
+    id: export-share
+- tapOn:
+    id: export-delete
+- extendedWaitUntil:
+    notVisible:
+      id: export-ready
+    timeout: 10000
+
+# Import: the six sources are offered; closing it changes nothing.
+- scrollUntilVisible:
+    element:
+      id: import-row
+    direction: DOWN
+    centerElement: true
+- tapOn:
+    id: import-row
+- extendedWaitUntil:
+    visible:
+      id: import-source-memlore
+    timeout: 10000
+- assertVisible:
+    id: import-source-dayone
+- assertVisible:
+    id: import-source-journey
+- assertVisible:
+    id: import-source-apple
+- assertVisible:
+    id: import-source-markdown
+- assertVisible:
+    id: import-source-text
+- tapOn:
+    id: import-close
+- extendedWaitUntil:
+    notVisible:
+      id: import-source-memlore
+    timeout: 10000
+- tapOn:
+    id: entries-tab
+- assertVisible:
+    id: entry-count
+    text: "1 entry"

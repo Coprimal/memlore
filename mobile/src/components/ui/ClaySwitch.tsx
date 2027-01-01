@@ -5,8 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { useReduceMotion } from '@/src/hooks/useReduceMotion';
 import { useTheme } from '@/src/hooks/useTheme';
-
-const SLIDE_MS = 180;
+import { STATE } from '@/src/theme/motion';
 
 /** A switch, in clay a cream knob in a groove, with the props the app uses of React Native's `Switch`. */
 export function ClaySwitch(props: {
@@ -22,7 +21,7 @@ export function ClaySwitch(props: {
   const on = useSharedValue(target);
 
   useEffect(() => {
-    on.set(reduceMotion ? target : withTiming(target, { duration: SLIDE_MS }));
+    on.set(reduceMotion ? target : withTiming(target, STATE));
   }, [target]);
 
   const travel = theme.space(6);

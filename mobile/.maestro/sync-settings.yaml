@@ -2,7 +2,8 @@
 # disconnected ("Connect Google Drive" and "Connect iCloud Drive", no account);
 # pull-to-refresh with no cloud is harmless; deleting the phone vault with its
 # password goes back to the first-launch screen, whose "I already use Memlore
-# on another device" asks Google Drive or iCloud Drive first.
+# on another device" asks Google Drive or iCloud Drive first. The key and device
+# rows of Security stay closed without a cloud (M2d).
 # No Google sign-in, no folder picker: STOP 2 covers the connected states by hand.
 #
 # Runs against the Release simulator build (see vault-create-unlock.yaml).
@@ -35,9 +36,42 @@ appId: app.memlore.mobile
       id: entry-count
     timeout: 15000
 
-# Settings > Sync: not connected, so both connect buttons and no account.
+# Settings > Security: without a cloud, new keys, a new recovery phrase and the
+# device list stay closed (M2d): the rows say why, and a tap opens nothing.
 - tapOn:
     id: settings-tab
+- scrollUntilVisible:
+    element:
+      id: rotate-keys
+    direction: DOWN
+    centerElement: true
+- assertVisible:
+    id: account-needs-sync
+- tapOn:
+    id: rotate-keys
+- waitForAnimationToEnd:
+    timeout: 2000
+- assertNotVisible:
+    id: rotate-keys-sheet
+- tapOn:
+    id: reset-phrase
+- waitForAnimationToEnd:
+    timeout: 2000
+- assertNotVisible:
+    id: reset-phrase-sheet
+- scrollUntilVisible:
+    element:
+      id: devices-row
+    direction: DOWN
+    centerElement: true
+- tapOn:
+    id: devices-row
+- waitForAnimationToEnd:
+    timeout: 2000
+- assertNotVisible:
+    id: devices-screen
+
+# Settings > Sync: not connected, so both connect buttons and no account.
 - scrollUntilVisible:
     element:
       id: sync-connect

@@ -29,6 +29,7 @@ import { EntryMeta } from '@/src/components/EntryMeta';
 import { EntryPlaceholder, placeholderBody } from '@/src/components/EntryPlaceholder';
 import { ErrorText } from '@/src/components/ErrorText';
 import { PasswordSheet } from '@/src/components/PasswordSheet';
+import { FadeAway } from '@/src/components/ui/FadeAway';
 import { IconButton } from '@/src/components/ui/IconButton';
 import { type Menu, MenuSheet } from '@/src/components/ui/MenuSheet';
 import {
@@ -1090,7 +1091,7 @@ export default function EntryScreen() {
                   }}
                 />
               ) : null}
-              {overlay ? (
+              <FadeAway visible={overlay}>
                 <EntryPlaceholder
                   body={body}
                   media={inlineMedia}
@@ -1102,7 +1103,7 @@ export default function EntryScreen() {
                     else pendingFocus.current = true;
                   }}
                 />
-              ) : null}
+              </FadeAway>
               <View pointerEvents="none" style={styles.fade} />
             </View>
             <AttachmentStrip
