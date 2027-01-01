@@ -14,7 +14,7 @@ use tokio::sync::oneshot;
 use crate::ai::speech::recognizer::{contain_panics, Dictation, LiveEvent, Recognizer};
 use crate::ai::speech::SpeechError;
 use crate::ai::speech_assets::{PackLease, SpeechAssetManager};
-use crate::commands::audio::{Capture, MicrophoneSlot};
+use crate::commands::audio::{is_microphone_allowed, Capture, MicrophoneSlot};
 use crate::commands::media::require_media_unlocked;
 use crate::commands::speech::{acquire_pack, Code, BUSY, LOCKED, SPEECH_THREAD};
 use crate::{AppState, EncryptionKeyState};
@@ -188,8 +188,8 @@ impl Drop for Session {
 /// Digital silence before the user is warned, and before the end once the
 /// microphone has worked.
 const NO_SOUND: Duration = Duration::from_secs(5);
-/// Before the end when nothing was ever heard: macOS delivers silence while its
-/// first permission prompt is open.
+/// Before the end when nothing was ever heard. Chosen when a stream could be open
+/// behind macOS's first permission prompt; now none opens before the answer.
 const NO_SOUND_FROM_START: Duration = Duration::from_secs(30);
 const NO_TEXT: Duration = Duration::from_secs(5 * 60);
 
@@ -239,20 +239,26 @@ impl Watch {
 
 // ─── The worker ─────────────────────────────────────────────────────────────
 
-/// Runs a whole dictation. `ready` gets the result of the start; events follow
-/// only after a start that worked.
+/// Runs a whole dictation. `is_allowed` waits for the user's answer, `start` opens
+/// the microphone. `ready` gets the result of the start; events follow only after a
+/// start that worked.
 fn work(
     session: Session,
     lease: PackLease,
     language: &str,
+    is_allowed: impl FnOnce() -> bool,
     start: impl FnOnce() -> Result<Capture, String>,
     ready: oneshot::Sender<Result<(), Code>>,
     sink: Sink,
 ) {
     let mut ready = Some(ready);
-    let result =
-        contain_panics(|| Ok(dictate(&session, &lease, language, start, &mut ready, sink)))
-            .unwrap_or_else(|error| Err(error.code()));
+    let result = contain_panics(|| {
+        let ready = &mut ready;
+        Ok(dictate(
+            &session, &lease, language, is_allowed, start, ready, sink,
+        ))
+    })
+    .unwrap_or_else(|error| Err(error.code()));
     // Everything is free before the caller hears about the end, but for a device
     // that took too long to open.
     drop(lease);
@@ -272,11 +278,18 @@ fn dictate(
     session: &Session,
     lease: &PackLease,
     language: &str,
+    is_allowed: impl FnOnce() -> bool,
     start: impl FnOnce() -> Result<Capture, String>,
     ready: &mut Option<oneshot::Sender<Result<(), Code>>>,
     sink: Sink,
 ) -> Result<Reason, Code> {
     session.fail_if_ended()?;
+    let is_allowed = is_allowed();
+    // The answer can take long: a cancel meanwhile must not open the microphone.
+    session.fail_if_ended()?;
+    if !is_allowed {
+        return Err(MICROPHONE_UNAVAILABLE);
+    }
     // Before the models, so that words spoken while they load are kept.
     let capture = start().map_err(|e| {
         log::warn!("dictation: microphone not opened: {e}");
@@ -400,8 +413,16 @@ pub async fn start_dictation<R: Runtime>(
             let sink = |payload: &Payload<'_>| {
                 let _ = app.emit(EVENT, payload);
             };
-            let start = || Capture::start(slot);
-            work(session, lease, &language, start, ready, &sink);
+            let start = || Capture::open(slot);
+            work(
+                session,
+                lease,
+                &language,
+                is_microphone_allowed,
+                start,
+                ready,
+                &sink,
+            );
         })
         .map_err(|_| SpeechError::Panicked.code())?;
     let started = started.await;
@@ -579,23 +600,32 @@ mod tests {
         let dictations = Arc::new(Dictations::default());
         let microphone = MicrophoneSlot::default();
         type Start = Box<dyn FnOnce() -> Result<Capture, String>>;
-        let run = |start: Start| {
+        let run = |is_allowed: &dyn Fn() -> bool, start: Start| {
             let session = dictations.try_register("a").unwrap().unwrap();
             let lease = acquire_pack(&manager, "vi").unwrap();
             let (ready, mut started) = oneshot::channel();
             let sink = |_: &Payload<'_>| panic!("an event of a failed start");
-            work(session, lease, "vi", start, ready, &sink);
+            work(session, lease, "vi", is_allowed, start, ready, &sink);
             started.try_recv().unwrap().unwrap_err()
         };
 
+        let yes = &|| true;
         assert_eq!(
-            run(Box::new(|| Err("no device".into()))),
+            run(yes, Box::new(|| Err("no device".into()))),
             "microphone_unavailable"
         );
-        assert_eq!(run(Box::new(|| panic!("a bug"))), "speech_panicked");
+        assert_eq!(run(yes, Box::new(|| panic!("a bug"))), "speech_panicked");
+        // Neither opens the microphone.
+        let opens = || -> Start { Box::new(|| panic!("opened")) };
+        assert_eq!(run(&|| false, opens()), "microphone_unavailable");
+        let cancel_then_allow = || {
+            dictations.advance("a", Phase::Ended);
+            true
+        };
+        assert_eq!(run(&cancel_then_allow, opens()), CANCELLED);
         let slot = microphone.reserve().unwrap();
         let open = move || Capture::start_with(slot, |_| Ok(((), 48_000)));
-        assert_eq!(run(Box::new(open)), "speech_model_load");
+        assert_eq!(run(yes, Box::new(open)), "speech_model_load");
 
         assert!(microphone.reserve().is_some());
         assert!(dictations.try_register("b").unwrap().is_some());
@@ -661,7 +691,7 @@ mod tests {
             };
             let (ready, started) = oneshot::channel();
             std::thread::scope(|scope| {
-                scope.spawn(|| work(session, lease, language, start, ready, &sink));
+                scope.spawn(|| work(session, lease, language, || true, start, ready, &sink));
                 started.blocking_recv().unwrap().expect("start");
                 let buffer = buffer.recv().unwrap();
                 user(&|chunk| {

@@ -89,6 +89,11 @@ impl Capture {
         Self::start_if_allowed(slot, is_microphone_allowed, open_default_input)
     }
 
+    /// For a caller that has asked [`is_microphone_allowed`] itself.
+    pub fn open(slot: MicrophoneGuard) -> Result<Self, String> {
+        Self::start_with(slot, open_default_input)
+    }
+
     /// `is_allowed` takes as long as the user does: only the device has a deadline.
     fn start_if_allowed<S>(
         slot: MicrophoneGuard,
@@ -174,8 +179,9 @@ impl Drop for Capture {
 }
 
 /// macOS opens no device before its question is answered, and delivers only silence
-/// after a refusal. The other systems ask nothing.
-fn is_microphone_allowed() -> bool {
+/// after a refusal. The other systems ask nothing. Never call it on the main thread: it
+/// waits for the user's answer.
+pub fn is_microphone_allowed() -> bool {
     #[cfg(target_os = "macos")]
     return crate::macos::microphone::is_allowed();
     #[cfg(not(target_os = "macos"))]
