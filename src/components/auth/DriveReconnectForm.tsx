@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { useForceRePairStore } from '../../hooks/useForceRePair'
 import { useIcloudAvailability } from '../../hooks/useIcloudAvailability'
 import { usePickFolder } from '../../hooks/usePickFolder'
+import { reconnectCloud, type CloudPlace } from '../../lib/cloudReconnect'
 import { errMsg } from '../../lib/errMsg'
 import { capabilities, isWeb } from '../../lib/platform'
 import { pickerIcloudAvailable, providerLabel } from '../../lib/providerLabel'
@@ -108,23 +109,18 @@ export function DriveReconnectForm({
 
   const stillRequired = () => (onStillRequired ?? (() => setInfo(stillRequiredMessage)))()
 
-  /** Connects `to`, or returns null when this device is connected there already. */
-  const connect = async (to: CloudProviderKind): Promise<GdriveConnectOutcome | null> => {
-    if (to === 'gdrive') {
-      // Connected elsewhere. Not on the web, whose popup needs the click gesture.
-      if (!isWeb && provider !== 'gdrive') await gdriveDisconnect()
-      const begin = await gdriveBeginConnect()
-      // Web: begin already opened the sign-in popup inside the click gesture.
-      if (!isWeb) await openUrl(begin.authUrl)
-      return gdriveCompleteConnect(begin.sessionId, password)
+  const i18nProvider = { provider: providerLabel(target, tSettings) }
+
+  const connect = async ({ provider, path }: CloudPlace): Promise<GdriveConnectOutcome> => {
+    if (provider !== 'gdrive') {
+      // The backend knows where iCloud Drive is.
+      const root = provider === 'local' ? path : null
+      return cloudFolderConnect(crypto.randomUUID(), provider, root, password)
     }
-    const status = await gdriveGetStatus()
-    if (status.connected) {
-      if (to === status.provider && (to === 'icloud' || localPath === status.rootPath)) return null
-      // A folder connect is refused while anything is connected.
-      await gdriveDisconnect()
-    }
-    return cloudFolderConnect(crypto.randomUUID(), to, to === 'local' ? localPath : null, password)
+    const begin = await gdriveBeginConnect()
+    // Web: begin already opened the sign-in popup inside the click gesture.
+    if (!isWeb) await openUrl(begin.authUrl)
+    return gdriveCompleteConnect(begin.sessionId, password)
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -143,33 +139,44 @@ export function DriveReconnectForm({
         setError(t(INVALID_PASSWORD_KEY))
         return
       }
-      const outcome = await connect(target)
-      if (outcome?.outcome === 'needs_force_re_pair') {
-        // Token persisted, vault genuinely rotated — re-pair is now possible.
-        // Routes to ForceRePairScreen when the caller had no phrase form.
-        useForceRePairStore.getState().setForceRePair(outcome.reason)
-        stillRequired()
-        return
+      const result = await reconnectCloud(
+        { provider: target, path: target === 'icloud' ? icloud.path : localPath },
+        {
+          getStatus: gdriveGetStatus,
+          disconnect: gdriveDisconnect,
+          connect,
+          wait: () => new Promise((resolve) => setTimeout(resolve, 1000)),
+        },
+      )
+      if (result.kind !== 'unchanged' && result.rePairReason) {
+        // The vault was genuinely rotated. Routes to ForceRePairScreen when the
+        // caller had no phrase form.
+        useForceRePairStore.getState().setForceRePair(result.rePairReason)
+        if (result.kind === 'connected') {
+          stillRequired()
+          return
+        }
       }
-      if (outcome && outcome.outcome !== 'ready') {
-        // Cloud vault is in a state this screen cannot recover from (mode
-        // mismatch, V1 wipe). Surface it rather than pretend.
-        setError(t('force_re_pair.reconnect.unexpected_outcome', { outcome: outcome.outcome }))
+      if (result.kind === 'failed') {
+        // The backend's own text goes to the console.
+        console.error('Cloud reconnect failed:', result.error)
+        setError(
+          result.disconnected
+            ? t('force_re_pair.reconnect.disconnected', i18nProvider)
+            : t(errorKeyForMessage(errMsg(result.error)), i18nProvider),
+        )
         return
       }
       // Connected and the fingerprint check passed inside the connect flow —
       // but the connect flow never clears the flag itself (see gdrive.rs), so
       // run the recheck to clear a stale flag and dismiss.
       const cleared = await recheckForceRePair()
-      if (cleared) {
-        onResolved()
-      } else {
-        stillRequired()
-      }
+      if (cleared) onResolved()
+      else if (result.kind === 'unchanged') setInfo(t('force_re_pair.reconnect.unchanged'))
+      else stillRequired()
     } catch (err) {
-      // The backend's own text goes to the console.
-      console.error('Cloud reconnect failed:', err)
-      setError(t(errorKeyForMessage(errMsg(err)), { provider: providerLabel(target, tSettings) }))
+      console.error('Checking the cloud failed:', err)
+      setError(t('force_re_pair.reconnect.check_failed', i18nProvider))
     } finally {
       // What the host says about the provider comes from there.
       void useSyncStore.getState().refresh()
