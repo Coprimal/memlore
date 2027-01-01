@@ -103,6 +103,22 @@
         "addsSchema": false
       },
       {
+        "export": "UnfocusedEditGuard",
+        "module": "/src/components/editor/extensions/UnfocusedEditGuard",
+        "name": "unfocusedEditGuard",
+        "type": "extension",
+        "conditional": false,
+        "addsSchema": false
+      },
+      {
+        "export": "PastedMediaGuard",
+        "module": "/src/components/editor/extensions/PastedMediaGuard",
+        "name": "pastedMediaGuard",
+        "type": "extension",
+        "conditional": false,
+        "addsSchema": false
+      },
+      {
         "export": "ControlCharGuard",
         "module": "/src/components/editor/extensions/ControlCharGuard",
         "name": "controlCharGuard",
