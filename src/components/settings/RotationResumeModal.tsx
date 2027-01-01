@@ -123,6 +123,9 @@ export function RotationResumeModal({ open, isRevoke, onCompleted }: Props) {
                     placeholder={t('security.rotation_resume.passphrase_placeholder')}
                     rows={3}
                     disabled={isBusy}
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="off"
                     spellCheck={false}
                     className="resize-none"
                   />

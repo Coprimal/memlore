@@ -85,6 +85,9 @@ export function PasswordInput({
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
         autoComplete={autoComplete}
+        autoCorrect="off"
+        autoCapitalize="off"
+        spellCheck={false}
         autoFocus={autoFocus}
         disabled={disabled}
         className={inputClassName ?? baseClass}
