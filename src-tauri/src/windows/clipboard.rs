@@ -1,23 +1,24 @@
 //! Windows keeps a history of what is copied (Win+V) and can send it to the
 //! user's other devices. A copied secret must not end up there.
 
-use std::{thread, time::Duration};
+use std::{slice, thread, time::Duration};
 
 use ::windows::{
     core::{w, Error, Result, PCWSTR},
     Win32::{
-        Foundation::{GlobalFree, HANDLE, HWND},
+        Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND},
         System::{
             DataExchange::{
                 CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW,
                 SetClipboardData,
             },
-            Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE},
+            Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GHND},
             Ole::CF_UNICODETEXT,
         },
     },
 };
 use tauri::WebviewWindow;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Formats that Windows looks for in a copy. The first alone keeps it out of the
 /// history and off other devices, whatever its data; a zero in the other two says
@@ -36,6 +37,7 @@ pub fn copy_without_history(
     window: WebviewWindow,
     text: String,
 ) -> std::result::Result<(), String> {
+    let text = Zeroizing::new(text);
     let owner = window.hwnd().map_err(|e| e.to_string())?;
     copy(owner, &text).map_err(|e| format!("clipboard: {e}"))
 }
@@ -53,12 +55,10 @@ fn copy(owner: HWND, text: &str) -> Result<()> {
             }
             put(format, &0u32.to_le_bytes())?;
         }
-        let text: Vec<u8> = text
-            .encode_utf16()
-            .chain([0])
-            .flat_map(u16::to_le_bytes)
-            .collect();
-        put(CF_UNICODETEXT.0.into(), &text)
+        // Room for all of it at once: growing would leave parts of it behind.
+        let mut utf16 = Zeroizing::new(Vec::with_capacity(2 * text.len() + 2));
+        utf16.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+        put(CF_UNICODETEXT.0.into(), &utf16)
     }
 }
 
@@ -88,21 +88,26 @@ fn open_clipboard(owner: HWND) -> Result<OpenedClipboard> {
 /// # Safety
 /// The clipboard must be open and emptied by this thread.
 unsafe fn put(format: u32, bytes: &[u8]) -> Result<()> {
-    let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
-    let target = GlobalLock(memory);
-    let done = if target.is_null() {
-        Err(Error::from_win32())
-    } else {
-        target
-            .cast::<u8>()
-            .copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
-        // An error here only says that the lock count is zero now.
-        let _ = GlobalUnlock(memory);
-        // The clipboard owns the memory from here on.
-        SetClipboardData(format, Some(HANDLE(memory.0))).map(drop)
-    };
+    let memory = GlobalAlloc(GHND, bytes.len())?;
+    let done = with_memory(memory, bytes.len(), |target| target.copy_from_slice(bytes))
+        // The clipboard owns the memory once this succeeds.
+        .and_then(|()| SetClipboardData(format, Some(HANDLE(memory.0))).map(drop));
     if done.is_err() {
+        let _ = with_memory(memory, bytes.len(), |target| target.zeroize());
         let _ = GlobalFree(Some(memory));
     }
     done
+}
+
+/// # Safety
+/// `memory` must be ours, initialized and at least `len` bytes long.
+unsafe fn with_memory(memory: HGLOBAL, len: usize, run: impl FnOnce(&mut [u8])) -> Result<()> {
+    let target = GlobalLock(memory);
+    if target.is_null() {
+        return Err(Error::from_win32());
+    }
+    run(slice::from_raw_parts_mut(target.cast(), len));
+    // An error here only says that the lock count is zero now.
+    let _ = GlobalUnlock(memory);
+    Ok(())
 }
