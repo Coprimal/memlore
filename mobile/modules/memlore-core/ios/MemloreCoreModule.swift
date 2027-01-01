@@ -2056,13 +2056,18 @@ public class MemloreCoreModule: Module {
     }.runOnQueue(engineQueue)
 
     AsyncFunction("setEntryLocked") { (entryId: String, locked: Bool) throws in
-      try withEngine { engine in try engine.setEntryLocked(entryId: entryId, locked: locked) }
+      try withEngine { engine in
+        try engine.setEntryLocked(entryId: entryId, locked: locked)
+        // A finished export can hold what is locked from now on.
+        if locked { dropExports(engine) }
+      }
       if locked { dismissHiddenMedia() }
     }.runOnQueue(engineQueue)
 
     AsyncFunction("setJournalLocked") { (journalId: String, locked: Bool) throws in
       try withEngine { engine in
         try engine.setJournalLocked(journalId: journalId, locked: locked)
+        if locked { dropExports(engine) }
       }
       if locked { dismissHiddenMedia() }
     }.runOnQueue(engineQueue)
@@ -2097,6 +2102,7 @@ public class MemloreCoreModule: Module {
     AsyncFunction("setEntryInvisible") { (entryId: String, invisible: Bool) throws in
       try withEngine { engine in
         try engine.setEntryInvisible(entryId: entryId, invisible: invisible)
+        if invisible { dropExports(engine) }
       }
       if invisible { dismissHiddenMedia() }
     }.runOnQueue(engineQueue)
@@ -2104,6 +2110,7 @@ public class MemloreCoreModule: Module {
     AsyncFunction("setJournalInvisible") { (journalId: String, invisible: Bool) throws in
       try withEngine { engine in
         try engine.setJournalInvisible(journalId: journalId, invisible: invisible)
+        if invisible { dropExports(engine) }
       }
       if invisible { dismissHiddenMedia() }
     }.runOnQueue(engineQueue)
