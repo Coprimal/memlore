@@ -72,6 +72,7 @@ are appended to it:
   2026-12-05).
 - The minisign key never leaves the Mac: build machines and VMs build
   unsigned, the Mac signs.
+- Windows: `release-windows-local.sh`, see [Windows append](#windows-append).
 - `MEMLORE_UPDATE_ENDPOINT_TEST` is never set for a build that a release script
   signs or publishes.
 
@@ -280,6 +281,103 @@ Never `cat` the file or `echo` a value to check it. A `missing:` line stops
 `/cf-ship`; it never falls back to GitHub Actions. The remaining
 materials (`AuthKey.p8`, profile, identity, updater key) are checked at the
 start of `release-mac-local.sh`, before any build or GitHub call.
+
+## Windows append
+
+`release-windows-local.sh` (in `.coding-friend/skills/cf-ship-custom/scripts/`)
+runs on this Mac, from `main`, after macOS `vX` is published. No GitHub Actions
+job builds, tests or releases Windows, and there is no cloud fallback.
+
+```bash
+S=.coding-friend/skills/cf-ship-custom/scripts/release-windows-local.sh
+bash $S vX.Y.Z --dry-run --ref <ref>   # builds and signs <ref>, publishes nothing
+
+bash $S vX.Y.Z            # the real run
+bash $S vX.Y.Z --resume   # continues a run whose installers are already signed
+```
+
+A dry run takes its version from `tauri.conf.json` at `<ref>`, not from the tag
+argument. Its two installers **are** signed with the real updater key, and stay
+in the work dir (`vX.Y.Z-dry-run/release`): delete that folder after the smoke
+test, and never share those files.
+
+**When a real run is allowed.** Before the first Windows release the script stops
+with `not armed: STOP 1 not approved`, unless
+`docs/plans/2026-12-03-windows-desktop/README.md` has a line
+`STOP 1 approved: <yyyy-mm-dd>` and a line `Smoke-tested head: <40-digit sha>`,
+and the tag contains that commit. Once `website/updates/windows-latest.json` is
+committed, Windows has shipped and that check always passes.
+
+**No Authenticode.** The installers have no Microsoft code-signing certificate, so
+SmartScreen warns about them. The script adds a note on this to the release body,
+between two HTML comments; do not edit those by hand. The minisign signature is
+for the in-app updater only and does not change what SmartScreen says.
+
+**Setup, once**
+
+- `bash scripts/windows/vm.sh setup --arch arm64`: cargo-xwin, Homebrew llvm and
+  makensis, the Rust targets, the ONNX Runtime for arm64, and the pinned OpenSSL.
+  Only OpenSSL needs the Windows VM; a release build does not use the VM.
+- Homebrew bash 5 or newer, `jq`, `gh`, `minisign` (`brew install minisign`), the
+  updater key and `release.secrets` described above.
+
+**What a run does**
+
+1. It checks that Windows is armed, the tag, the version, that macOS `vX` is
+   published and its `latest.json` has exactly the 6 `darwin-*` keys, that the
+   version is not lower than the committed feed's, and that `main` equals
+   `origin/main` with a clean tree. It then runs
+   `pnpm install --frozen-lockfile`, so that the locked Tauri CLI signs, and
+   signs and verifies one dummy file.
+2. It cross-builds arm64, then x64, with `vm.sh build-release --ref`, from a
+   `git archive` of the commit in `/Volumes/Thi2TB/cargo-target/memlore-ref/`.
+   Do not run another `vm.sh … --ref` build meanwhile: it uses the same folder
+   (the script stops if the tree no longer matches the commit).
+3. It checks each raw `memlore.exe`: ARM64 or x64, all four build variables
+   present, the live Windows feed URL, no update-test endpoint. The `setup.exe`
+   itself is always an x86 program, for both architectures.
+4. The Mac signs the 2 installers and verifies each signature with `minisign`.
+5. It checks the tag and the macOS release again, uploads 2 installers and 2
+   `.sig` files, downloads each one back and compares it. It never overwrites an
+   asset, and only reads `latest.json`.
+6. It commits and pushes `website/updates/windows-latest.json`, then waits until
+   `https://memlore.app/updates/windows/latest.json` serves it.
+
+**Work dir and `--resume`**
+
+Each build has its own dir under
+`/Volumes/Thi2TB/cargo-target/memlore-release/windows/` (`vX.Y.Z`,
+`vX.Y.Z-dry-run`); `MEMLORE_RELEASE_DIR` replaces
+`/Volumes/Thi2TB/cargo-target/memlore-release` and must not be in the home
+folder. `--resume` never builds or signs: it checks the hashes, signatures and
+commit of the signed set in `release/`, uploads only what is missing, and writes
+the same feed again, byte for byte, when that feed is already committed. Keep the
+dir until the feed is live: without it there is nothing to resume.
+
+**When a run fails**
+
+- Before the upload: Windows users keep their current feed. Fix the cause and run
+  it again, with `--resume` once the installers are signed.
+- An upload was cut short: the script names the asset. If the live feed does not
+  name `vX`, delete that one asset with the printed command, then `--resume`.
+  Once the feed is pushed the script prints no such command: the feed names those
+  assets, so never delete one then.
+- The feed is pushed but the work dir is gone: do not rebuild and do not delete
+  the assets. Repair the website deploy if needed and check by hand that the live
+  feed equals `website/updates/windows-latest.json` on `main`. If the installers
+  themselves are wrong, take the release back (below).
+- The feed commit was not pushed: run the
+  `git push --no-follow-tags origin <commit>:refs/heads/main` command the script
+  prints, then `--resume`. Never a plain `git push`.
+- The website deploy failed: repair it, then `--resume`, which only checks the
+  live feed.
+- To take a Windows release back, in this order:
+  1. Restore the previous feed on `main` (remove the file if this was the first
+     Windows release). The deploy of that push fails: its guard refuses a lower
+     or missing feed, so the bad feed is still live.
+  2. Run `deploy-website.yml` by hand on `main` with `allow_feed_rollback`
+     checked, and wait until the live feed no longer names `vX`.
+  3. Only then delete the 4 Windows assets.
 
 ## Required secrets
 

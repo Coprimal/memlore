@@ -36,7 +36,8 @@ The snapshot has these settings, all `true`, and no other:
 - `sync_v3_journals_first_push`
 - `voice_memos_v2_attachments_only_migrated`
 
-One test compares a fresh export of that vault with this file. The vault's
+One test compares a fresh export of that vault with this file, apart from the
+five fields that exports after v0.3.0 add to each attachment. The vault's
 documents and texts are built with today's Markdown import and text extraction,
 so a change there (or in how `yrs` encodes a document) fails that test too,
 though the archive format did not change: look at the fixture builder first.

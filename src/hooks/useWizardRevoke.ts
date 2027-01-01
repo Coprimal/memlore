@@ -3,6 +3,7 @@ import { errMsg } from '../lib/errMsg'
 import * as tauri from '../lib/tauri'
 import { useSyncStore } from '../stores/syncStore'
 import { useUiStore } from '../stores/uiStore'
+import { refreshBiometricEnabled } from './useAuth'
 
 const GENERIC_ERROR_KEY = 'settings:security.secure_wizard.errors.generic'
 const SYNC_IN_PROGRESS_ERROR_KEY = 'settings:security.secure_wizard.errors.sync_in_progress'
@@ -63,6 +64,7 @@ export function useWizardRevoke(): UseWizardRevokeReturn {
       window.dispatchEvent(new CustomEvent('memlore:devices-changed'))
       setStatus('done')
     } finally {
+      await refreshBiometricEnabled()
       runningRef.current = false
       if (activeRunOwner === runOwner) {
         activeRunOwner = null

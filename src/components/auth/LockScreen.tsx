@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '../../hooks/useAuth'
+import { useMoveWindowsHello } from '../../hooks/useMoveWindowsHello'
 import { PasswordInput } from '../common/PasswordInput'
 import { IconCustom } from '../common/IconCustom'
 import { Button } from '../common/Button'
@@ -29,6 +30,7 @@ const UNLOCK_LABELS = unlockLabelKeys(osTraits.unlockKind)
 export function LockScreen() {
   const { t } = useTranslation('auth')
   const { isBiometricAvailable, isBiometricEnabled, unlock, unlockWithBiometric } = useAuth()
+  const { inOtherInstall } = useMoveWindowsHello()
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [isLoading, setIsLoading] = useState(false)
@@ -39,8 +41,9 @@ export function LockScreen() {
   const canSubmit = password.length >= 1 && !isLoading && !isBiometricLoading
 
   // Touch ID shows when the backend confirms availability and the user has
-  // previously enabled biometric.
-  const showBiometric = isBiometricAvailable && isBiometricEnabled
+  // previously enabled biometric. Windows Hello set up in the other install
+  // cannot unlock this one, and until that is known (`null`) it is not offered.
+  const showBiometric = isBiometricAvailable && isBiometricEnabled && inOtherInstall === false
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -76,11 +79,15 @@ export function LockScreen() {
     setIsBiometricLoading(true)
     try {
       const result = await unlockWithBiometric()
-      if (!result.success) {
+      // The keyring's text also covers a locked keyring, which asks for nothing
+      // and counts as cancelled.
+      if (!result.success && (result.reason !== 'cancelled' || UNLOCK_LABELS.failed)) {
         setError(
-          UNLOCK_LABELS.failed
-            ? t(UNLOCK_LABELS.failed)
-            : result.error || t('lock.biometric_failed'),
+          t(
+            result.reason === 'turned_off'
+              ? UNLOCK_LABELS.turnedOff
+              : (UNLOCK_LABELS.failed ?? 'lock.biometric_failed'),
+          ),
         )
       }
     } finally {

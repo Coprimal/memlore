@@ -60,11 +60,31 @@ describe('holdPageBehind', () => {
   }
   const giveEntryAnEditor = () => {
     const focus = vi.fn(() => get('entry').focus())
-    Object.assign(get('entry'), { editor: { view: { focus } } })
+    const dom = get('entry')
+    const view = { dom, focus, editable: true, hasFocus: () => document.activeElement === dom }
+    Object.assign(dom, { editor: { view } })
     get('entry').tabIndex = 0
     document.getSelection()!.collapse(get('nested'), 0)
     return focus
   }
+
+  // WebKit scrolls to the text after a selected video as the entry gets the focus: the
+  // video was out of sight after its enlarged view closed, and the next letter replaced it.
+  it('leaves the entry where it was scrolled to', () => {
+    const scroller = document.createElement('div')
+    scroller.toggleAttribute('data-editor-scroll-container')
+    get('entry').replaceWith(scroller)
+    scroller.innerHTML = '<div id="entry" contenteditable="true"><p id="nested"></p></div>'
+    const focus = giveEntryAnEditor()
+    focus.mockImplementation(() => {
+      get('entry').focus()
+      scroller.scrollTop = 1496
+    })
+    scroller.scrollTop = 330
+    close(openOverlay('upper', 'field'))
+    expect(document.activeElement).toBe(get('entry'))
+    expect(scroller.scrollTop).toBe(330)
+  })
 
   it.each([
     { name: 'the upper overlay closes first', upperFirst: true, between: ['entry'] },

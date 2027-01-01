@@ -1,10 +1,31 @@
 import { save } from '@tauri-apps/plugin-dialog'
 
 import { ensureMediaCached } from '../components/media/mediaCache'
-import { isWeb } from './platform'
+import { isWeb, isWindows } from './platform'
 import { exportMediaToPath, readMediaBytes, type MediaRow } from './tauri'
 
 export type DownloadResult = 'saved' | 'cancelled' | 'error'
+
+/**
+ * The name a stored file gets in the Windows save dialog, without the
+ * characters Windows forbids. As `windows_cache_filename` in
+ * `memlore-engine/src/ops/media.rs` (`export_media_to_path` refuses a name with
+ * another extension), except device names: the dialog itself refuses `NUL`.
+ */
+function windowsFileName(name: string): string {
+  return name.replace(/[<>:"/\\|?*\p{Cc}]/gu, '_').replace(/[. ]+$/, '') || '_'
+}
+
+/** Windows adds the filter's extension when the user types a name without one. */
+function windowsSaveOptions(name: string) {
+  const defaultPath = windowsFileName(name)
+  const dot = defaultPath.lastIndexOf('.')
+  const extension = dot < 0 ? '' : defaultPath.slice(dot + 1)
+  return {
+    defaultPath,
+    filters: extension ? [{ name: extension.toUpperCase(), extensions: [extension] }] : undefined,
+  }
+}
 
 /**
  * Save a non-media attachment. Desktop drives the OS "Save As…" dialog and
@@ -23,7 +44,7 @@ export async function downloadAttachment(media: MediaRow): Promise<DownloadResul
     if (isWeb) {
       // `read_media_bytes` downloads, verifies and caches on its own, so
       // `ensureMediaCached` would only read the file a second time.
-      const bytes = new Uint8Array(await readMediaBytes(media.id))
+      const bytes = await readMediaBytes(media.id)
       const type = media.file_type || 'application/octet-stream'
       downloadBlob(new Blob([bytes], { type }), media.file_name)
       return 'saved'
@@ -36,8 +57,8 @@ export async function downloadAttachment(media: MediaRow): Promise<DownloadResul
     if (!cached) return 'error'
 
     const destPath = await save({
-      defaultPath: media.file_name,
       title: 'Save attachment',
+      ...(isWindows() ? windowsSaveOptions(media.file_name) : { defaultPath: media.file_name }),
     })
     if (destPath === null || destPath === undefined) return 'cancelled'
 

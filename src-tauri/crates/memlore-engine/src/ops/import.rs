@@ -16,6 +16,9 @@
 //!   are deleted before the import runs. Journals are preserved and will be
 //!   upserted from the archive's `journals.json` if present.
 //!
+//! Both modes remove the empty journal a new vault starts with, when nobody used
+//! it and the archive brings another one (`db::untouched_starter_journal`).
+//!
 //! The frontend wraps Replace-all in a "type DELETE to confirm" modal
 //! (see `src/components/settings/data/ImportModal.tsx`); the backend does
 //! not re-verify that gate — it trusts the caller.
@@ -295,6 +298,33 @@ struct ImportedMedia {
     size_bytes: Option<i64>,
     #[serde(default)]
     sha256: Option<String>,
+    // Absent from archives of v0.3.0 and older.
+    #[serde(default)]
+    insertion_mode: Option<String>,
+    #[serde(default)]
+    sort_order: Option<i64>,
+    #[serde(default)]
+    width: Option<i64>,
+    #[serde(default)]
+    height: Option<i64>,
+    #[serde(default)]
+    duration_seconds: Option<f64>,
+}
+
+impl ImportedMedia {
+    fn valid_insertion_mode(&self) -> Option<&str> {
+        self.insertion_mode
+            .as_deref()
+            .filter(|mode| matches!(*mode, "inline" | "attached"))
+    }
+
+    fn valid_duration(&self) -> Option<f64> {
+        self.duration_seconds.filter(is_usable_duration)
+    }
+}
+
+fn is_usable_duration(seconds: &f64) -> bool {
+    seconds.is_finite() && *seconds > 0.0
 }
 
 // ─── Day One 2023+ format structs ─────────────────────────────────────────────
@@ -902,6 +932,12 @@ trait EntrySource {
     /// and how many bytes it was read from.
     fn next(&mut self) -> Result<Option<(Self::Item, usize)>, String>;
 
+    /// Before the import changes anything, also before a "replace all" wipes the
+    /// vault. Called again when that first transaction was rolled back.
+    fn before_import(&mut self, _conn: &rusqlite::Connection) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Before the entries of every transaction: what the last one learned of the
     /// vault may be out of date, or was rolled back. `is_first` until one has
     /// been committed.
@@ -1131,6 +1167,7 @@ impl ImportJob<'_> {
     ) -> Result<(), String> {
         with_vault(self.vault, |conn| {
             let tx = begin(conn)?;
+            source.before_import(&tx)?;
             if self.mode == ImportMode::ReplaceAll {
                 db::hard_wipe_user_data(&tx).map_err(|e| format!("wipe user data: {e}"))?;
             }
@@ -1223,6 +1260,9 @@ impl ImportJob<'_> {
             attachments.files.undo();
             let result = with_vault(self.vault, |conn| {
                 let tx = begin(conn)?;
+                if is_first {
+                    source.before_import(&tx)?;
+                }
                 source.begin(&tx, self.mode, is_first)?;
                 let dedup = match dedup {
                     Some(dedup) => dedup,
@@ -1364,7 +1404,7 @@ fn import_memlore_zip(
             // A "replace all" removes the rows.
             let has_row =
                 mode == ImportMode::MergeNewer && db::media_exists(conn, &m.id).unwrap_or(false);
-            !has_row && !is_file_of_size(&env.media_root.join(&m.name), m.size)
+            !has_row && !is_file_of_size(&env.media_root.join(stored_name(&m.name)), m.size)
         });
         Ok(absent.map(|m| m.size).fold(0, u64::saturating_add))
     })?;
@@ -1383,6 +1423,7 @@ fn import_memlore_zip(
         lost_import_dir: env.lost_import_dir,
         journal_ids: std::collections::HashMap::new(),
         default_journal_id: String::new(),
+        starter_journal: None,
     };
     job.run(
         Attachments::new(env, limits, job.steps, Some(archive)),
@@ -1408,6 +1449,8 @@ struct MemloreEntries<'z> {
     /// deleted: those are skipped. No error names such a journal.
     journal_ids: std::collections::HashMap<String, (String, db::JournalTakes)>,
     default_journal_id: String,
+    /// The untouched journal of a new vault, from before the import.
+    starter_journal: Option<String>,
 }
 
 impl MemloreEntries<'_> {
@@ -1477,6 +1520,13 @@ impl EntrySource for MemloreEntries<'_> {
     fn next(&mut self) -> Result<Option<(Self::Item, usize)>, String> {
         let line = self.lines.next()?;
         Ok(line.map(|entry| (entry, self.lines.line.len())))
+    }
+
+    /// Before the wipe: a journal that had entries was used.
+    fn before_import(&mut self, conn: &rusqlite::Connection) -> Result<(), String> {
+        self.starter_journal = db::untouched_starter_journal(conn)
+            .map_err(|e| format!("find starter journal: {e}"))?;
+        Ok(())
     }
 
     fn begin(
@@ -1585,8 +1635,16 @@ impl EntrySource for MemloreEntries<'_> {
         // Copy media blobs out of the archive. Blobs are plaintext inside
         // the export zip, so we do not re-encrypt — the app's media
         // pipeline stores plaintext media on disk already.
+        let mode_missing = |m: &ImportedMedia| m.valid_insertion_mode().is_none();
+        let inline_ids = if imported_entry.media.iter().any(mode_missing) {
+            inline_media_ids(imported_entry)
+        } else {
+            None
+        };
         for (number, m) in imported_entry.media.iter().enumerate() {
-            if let Err(e) = import_archived_media(step, number, &chosen_id, m, self.lost_import_dir)
+            let is_inline = inline_ids.as_ref().is_none_or(|ids| ids.contains(&m.id));
+            if let Err(e) =
+                import_archived_media(step, number, &chosen_id, m, is_inline, self.lost_import_dir)
             {
                 step.result.errors.push(format!(
                     "media {} for entry {}: {e}",
@@ -1601,6 +1659,21 @@ impl EntrySource for MemloreEntries<'_> {
         for name in &self.unnamed_tags {
             let color = self.tag_colors.get(name).and_then(Option::as_deref);
             upsert_tag_by_name(conn, name, color)?;
+        }
+        // The archive's journals take the place of the empty one a new vault
+        // starts with. Not when the archive holds that same journal, or an entry
+        // fell back to it.
+        if let Some(starter) = &self.starter_journal {
+            let replaced =
+                !self.journals.is_empty() && self.journals.iter().all(|j| &j.id != starter);
+            if replaced
+                && db::starter_journal_is_replaceable(conn, starter)
+                    .map_err(|e| format!("check starter journal: {e}"))?
+            {
+                // No entries, so no media files to unlink.
+                db::delete_journal_in_tx(conn, starter)
+                    .map_err(|e| format!("remove starter journal: {e}"))?;
+            }
         }
         Ok(())
     }
@@ -1782,7 +1855,7 @@ fn restore_snapshot(
     for m in &media_refs {
         // The file from before the restore: at the path in the backup, or named
         // after the row when the temp-folder rescue moved it since.
-        let named_after_row = media_root.join(restored_media_name(m));
+        let named_after_row = media_root.join(stored_name(&restored_media_name(m)));
         kept_files.push(
             [PathBuf::from(&m.storage_path), named_after_row]
                 .into_iter()
@@ -2174,6 +2247,17 @@ pub fn is_vault_on_disk(conn: &rusqlite::Connection) -> bool {
     conn.path().is_some_and(|path| !path.is_empty())
 }
 
+/// The name of `name` in the media folder. On Windows a name from another OS can
+/// be one Windows forbids (`<id>.pdf?`): the file gets the name a downloaded one
+/// would get.
+fn stored_name(name: &str) -> String {
+    if cfg!(windows) {
+        crate::ops::media::windows_cache_filename(name)
+    } else {
+        name.to_owned()
+    }
+}
+
 /// Stores imported attachments in the media folder, next to live ones and
 /// under names that come from the archive. Two rules hold for any archive: a
 /// file that is already there is never written to or replaced, not even when
@@ -2254,8 +2338,8 @@ impl<'a> ImportedFiles<'a> {
             .join(format!("{}-{name}", uuid::Uuid::new_v4()))
     }
 
-    /// Write `src` to `<media_root>/<name>` and return where it went: a fresh
-    /// `<uuid>-<name>` when that name is taken. `create_new` lets the file
+    /// Write `src` to `<media_root>/<name>` (see [`stored_name`]) and return where
+    /// it went: a fresh `<uuid>-<name>` when that name is taken. `create_new` lets the file
     /// system decide what is taken, in one step, so nothing can appear in
     /// between. A failed write leaves no file.
     ///
@@ -2278,8 +2362,9 @@ impl<'a> ImportedFiles<'a> {
             self.take_room(written);
             return Ok(dest);
         }
-        let wanted = self.media_root.join(name);
-        let fresh = self.fresh_path(name);
+        let name = stored_name(name);
+        let wanted = self.media_root.join(&name);
+        let fresh = self.fresh_path(&name);
         let claimed = self.claim(&wanted);
         let created = if claimed {
             std::fs::File::create_new(&wanted)
@@ -2332,7 +2417,8 @@ impl<'a> ImportedFiles<'a> {
         name: &str,
         staged: &UnpackedFile,
     ) -> Result<PathBuf, String> {
-        let wanted = self.media_root.join(name);
+        let name = stored_name(name);
+        let wanted = self.media_root.join(&name);
         if staged.twin.as_deref() == Some(wanted.as_path()) {
             // A row can have got it since the live files were listed.
             let is_live = db::media_path_is_referenced(conn, &wanted.to_string_lossy())
@@ -2345,7 +2431,7 @@ impl<'a> ImportedFiles<'a> {
         let dest = if is_free {
             wanted
         } else {
-            self.fresh_path(name)
+            self.fresh_path(&name)
         };
         self.moves.push((staged.path.clone(), dest.clone()));
         Ok(dest)
@@ -2412,6 +2498,8 @@ struct WantedFile {
     sha256: Option<String>,
     /// Whether a file that does not match `sha256` is refused.
     must_match: bool,
+    /// Whether to look for the length of a voice memo.
+    read_duration: bool,
 }
 
 impl WantedFile {
@@ -2428,6 +2516,7 @@ struct UnpackedFile {
     ext: String,
     mime: Option<String>,
     size: Option<i64>,
+    duration_seconds: Option<f64>,
     /// For a staged one: the file of the media folder that has its name and its
     /// bytes. An import that was killed before its commit left it there.
     twin: Option<PathBuf>,
@@ -2487,7 +2576,7 @@ fn unpack_file(
         if let Some(expected) = &wanted.sha256 {
             check_sha256(archive, files, wanted, expected)?;
         }
-        let here = files.media_root.join(wanted.name(&ext));
+        let here = files.media_root.join(stored_name(&wanted.name(&ext)));
         if files.staging_dir.is_none()
             && files.claim_existing(&here)
             && is_copy_of_member(archive, &wanted.member, cap, &here)?
@@ -2503,10 +2592,14 @@ fn unpack_file(
     };
     let twin = files
         .staging_dir
-        .map(|_| files.media_root.join(wanted.name(&ext)))
+        .map(|_| files.media_root.join(stored_name(&wanted.name(&ext))))
         .filter(|here| same_content(here, &path).unwrap_or(false));
     Ok(Some(UnpackedFile {
         size: std::fs::metadata(&path).map(|meta| meta.len() as i64).ok(),
+        duration_seconds: wanted
+            .read_duration
+            .then(|| wav_duration_seconds(&path))
+            .flatten(),
         path,
         ext,
         mime,
@@ -2837,6 +2930,22 @@ fn body_on_stored_lineage(
     Ok(doc)
 }
 
+/// The media the entry's document shows; every other one is an attachment, also in
+/// an archive that does not say so. `None` when the document cannot be read.
+fn inline_media_ids(e: &ImportedEntry) -> Option<std::collections::BTreeSet<String>> {
+    match e.yjs_doc_b64.as_deref() {
+        None => Some(Default::default()),
+        Some(doc) => extract_inline_media_ids(&B64.decode(doc).ok()?),
+    }
+}
+
+/// The length of a voice memo, for an archive that does not carry it.
+fn wav_duration_seconds(path: &Path) -> Option<f64> {
+    let reader = hound::WavReader::open(path).ok()?;
+    Some(f64::from(reader.duration()) / f64::from(reader.spec().sample_rate))
+        .filter(is_usable_duration)
+}
+
 /// `<id>.<ext>`: the name of an attachment in the archive's `media/` folder, and
 /// the one it gets in the media folder.
 fn archived_media_name(m: &ImportedMedia) -> Result<String, String> {
@@ -2851,12 +2960,14 @@ fn archived_media_name(m: &ImportedMedia) -> Result<String, String> {
 }
 
 /// Gives the entry its attachment `number` of a `.memlore.zip`, unless the vault
-/// has it.
+/// has it. `is_inline`: whether the entry's document shows `m`, used when the
+/// archive does not say how it is attached.
 fn import_archived_media(
     step: &mut Step<'_, '_>,
     number: usize,
     entry_id: &str,
     m: &ImportedMedia,
+    is_inline: bool,
     lost_import_dir: Option<&Path>,
 ) -> Result<(), String> {
     let conn = step.conn;
@@ -2879,6 +2990,7 @@ fn import_archived_media(
         photo: None,
         sha256: m.sha256.clone(),
         must_match: existing.is_some(),
+        read_duration: m.mime_type == "audio/wav" && m.valid_duration().is_none(),
     };
     let Some(file) = step.unpack(number, wanted)? else {
         return Ok(());
@@ -2887,15 +2999,27 @@ fn import_archived_media(
         return db::update_media_storage_path(conn, &m.id, &file.path.to_string_lossy())
             .map_err(|e| format!("update media row: {e}"));
     }
-    db::insert_imported_media(
+    let guessed_mode = if is_inline { "inline" } else { "attached" };
+    db::insert_apple_imported_media(
         conn,
-        &m.id,
-        entry_id,
-        &m.file_name,
-        &m.mime_type,
-        &file.path.to_string_lossy(),
-        m.size_bytes,
-        "inline",
+        db::AppleImportedMediaParams {
+            id: &m.id,
+            entry_id,
+            file_name: &m.file_name,
+            file_type: &m.mime_type,
+            storage_path: &file.path.to_string_lossy(),
+            thumbnail_path: None,
+            file_size: m.size_bytes,
+            sort_order: m.sort_order.unwrap_or(0),
+            insertion_mode: m.valid_insertion_mode().unwrap_or(guessed_mode),
+            width: m.width,
+            height: m.height,
+            duration_seconds: m.valid_duration().or(file.duration_seconds),
+            // TODO(later): not in the archive, see docs/LATER.md.
+            exif_date: None,
+            exif_latitude: None,
+            exif_longitude: None,
+        },
     )
     .map_err(|e| format!("insert media row: {e}"))
 }
@@ -3013,6 +3137,7 @@ fn import_photo(
         photo: Some((photo.mime.to_string(), compression)),
         sha256: None,
         must_match: false,
+        read_duration: false,
     };
     let Some(file) = step.unpack(number, wanted)? else {
         return Ok(());
@@ -8924,6 +9049,18 @@ mod tests {
     /// A Memlore ZIP with one entry and one attachment, as a hostile archive
     /// would carry it.
     fn write_crafted_zip(zip: &Path, id: &str, file_name: &str, sha256: Option<&str>, blob: &[u8]) {
+        write_crafted_zip_with_journals(zip, "[]", id, file_name, sha256, blob);
+    }
+
+    /// `journals` is the text of `journals.json`; the entry names none of them.
+    fn write_crafted_zip_with_journals(
+        zip: &Path,
+        journals: &str,
+        id: &str,
+        file_name: &str,
+        sha256: Option<&str>,
+        blob: &[u8],
+    ) {
         use std::io::Write as _;
         let entry = serde_json::json!({
             "id": "crafted-entry", "journal_id": "any", "entry_date": 1_700_000_500,
@@ -8938,7 +9075,7 @@ mod tests {
         let mut zw = zip::ZipWriter::new(fs::File::create(zip).unwrap());
         for (name, bytes) in [
             ("manifest.json", manifest as &[u8]),
-            ("journals.json", b"[]"),
+            ("journals.json", journals.as_bytes()),
             ("tags.json", b"[]"),
             ("entries.jsonl", entry.as_bytes()),
             (&format!("media/{id}.{ext}"), blob),
@@ -8948,6 +9085,228 @@ mod tests {
             zw.write_all(bytes).unwrap();
         }
         zw.finish().unwrap();
+    }
+
+    /// A document that shows one picture.
+    fn yjs_with_media(media_id: &str) -> Vec<u8> {
+        use yrs::{ReadTxn, StateVector, Transact, WriteTxn, Xml, XmlElementPrelim, XmlFragment};
+        let doc = yrs::Doc::new();
+        let mut txn = doc.transact_mut();
+        let fragment = txn.get_or_insert_xml_fragment("default");
+        let image = fragment.push_back(&mut txn, XmlElementPrelim::empty("image"));
+        image.insert_attribute(&mut txn, "data-media-id", media_id);
+        txn.encode_state_as_update_v1(&StateVector::default())
+    }
+
+    /// Two seconds of silence.
+    fn wav_bytes() -> Vec<u8> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 8_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::new(&mut bytes, spec).unwrap();
+        (0..16_000).for_each(|_| writer.write_sample(0i16).unwrap());
+        writer.finalize().unwrap();
+        bytes.into_inner()
+    }
+
+    // A backup import turned every attached file into an inline one ("not visible in
+    // the editor") and lost the length of voice memos.
+    #[test]
+    fn memlore_zip_merge_keeps_how_media_is_attached() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = make_state();
+        seed_entry(
+            &state,
+            &make_key_state(),
+            "host",
+            "host body",
+            1_700_000_000,
+        );
+        let rows = |state: &AppState| -> Vec<_> {
+            let conn = state.lock().unwrap();
+            let entry_id = db::list_all_entries(&conn).unwrap()[0].id.clone();
+            let media = db::get_media_for_entry(&conn, &entry_id).unwrap();
+            let row = |m: db::Media| {
+                let size = (m.width, m.height);
+                (
+                    m.id,
+                    m.insertion_mode,
+                    m.sort_order,
+                    size,
+                    m.duration_seconds,
+                )
+            };
+            media.into_iter().map(row).collect()
+        };
+        {
+            let conn = state.lock().unwrap();
+            let entry_id = db::list_all_entries(&conn).unwrap()[0].id.clone();
+            // The entry has no document, so "inline" and 83.5 cannot be a guess.
+            for (index, (mode, ext)) in
+                [("attached", "wav"), ("inline", "png"), ("attached", "wav")]
+                    .into_iter()
+                    .enumerate()
+            {
+                let path = dir.path().join(format!("m{index}.{ext}"));
+                fs::write(&path, wav_bytes()).unwrap();
+                db::insert_apple_imported_media(
+                    &conn,
+                    db::AppleImportedMediaParams {
+                        id: &format!("m{index}"),
+                        entry_id: &entry_id,
+                        file_name: &format!("m{index}.{ext}"),
+                        file_type: if ext == "wav" {
+                            "audio/wav"
+                        } else {
+                            "image/png"
+                        },
+                        storage_path: &path.to_string_lossy(),
+                        thumbnail_path: None,
+                        file_size: Some(1),
+                        sort_order: 5 - index as i64,
+                        insertion_mode: mode,
+                        width: (ext == "png").then_some(40),
+                        height: (ext == "png").then_some(30),
+                        // Not the length of the file: it must come from the archive.
+                        duration_seconds: (ext == "wav").then_some(83.5),
+                        exif_date: None,
+                        exif_latitude: None,
+                        exif_longitude: None,
+                    },
+                )
+                .unwrap();
+            }
+        }
+        let zip = dir.path().join("backup.zip");
+        export_zip(&state, &zip, ExportScope::All);
+
+        let fresh = make_state();
+        let root = tempfile::tempdir().unwrap();
+        let summary = import_zip(&fresh, root.path(), &zip, ImportMode::MergeNewer);
+        assert!(summary.errors.is_empty(), "{:?}", summary.errors);
+        assert_eq!(rows(&fresh), rows(&state));
+        assert_eq!(rows(&fresh).len(), 3);
+    }
+
+    // Archives of v0.1.0 to v0.3.0 do not say how a file is attached.
+    #[test]
+    fn memlore_zip_of_an_old_version_infers_how_media_is_attached() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = dir.path().join("old.zip");
+        let wav = wav_bytes();
+        let sha256 = hex::encode(Sha256::digest(&wav));
+        let entry = |id: &str, yjs: Option<Vec<u8>>, media: &[(&str, &str, &str)]| {
+            let media: Vec<_> = media
+                .iter()
+                .map(|(id, file_name, mime_type)| {
+                    serde_json::json!({
+                        "id": id, "file_name": file_name, "mime_type": mime_type,
+                        "size_bytes": wav.len(), "sha256": sha256,
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "id": id, "journal_id": "old-journal", "entry_date": 1_700_000_500,
+                "title": null, "content_text": id, "yjs_doc_b64": yjs.map(|doc| B64.encode(doc)),
+                "preview_text": null, "emotion": null, "location_label": null,
+                "location_address": null, "weather_summary": null, "weather_icon": null,
+                "latitude": null, "longitude": null, "is_favorite": false,
+                "created_at": 1_700_000_500, "updated_at": 1_700_000_500, "tags": [],
+                "media": media,
+            })
+            .to_string()
+        };
+        let entries = [
+            entry(
+                "entry-doc",
+                Some(yjs_with_media("shown")),
+                &[
+                    ("shown", "a.png", "image/png"),
+                    ("memo", "b.wav", "audio/wav"),
+                    ("file", "c.pdf", "application/pdf"),
+                ],
+            ),
+            entry(
+                "entry-no-doc",
+                None,
+                &[("alone", "d.pdf", "application/pdf")],
+            ),
+            entry(
+                "entry-empty-doc",
+                Some(Vec::new()),
+                &[("lonely", "f.pdf", "application/pdf")],
+            ),
+            // Refused as a whole, so there is nothing to infer for its file.
+            entry(
+                "entry-bad-doc",
+                Some(b"not a document".to_vec()),
+                &[("unknown", "e.pdf", "application/pdf")],
+            ),
+        ]
+        .join("\n");
+        let journals = r##"[{"id":"old-journal","name":"Old","color":"#4F46E5","created_at":1,"updated_at":1,"sort_order":0,"is_deleted":false}]"##;
+        let manifest = r#"{"schema_version":2,"exported_at":"","app_version":"0.3.0","entry_count":4,"journal_count":1,"tag_count":0,"media_count":6}"#;
+        {
+            use std::io::Write as _;
+            let mut zw = zip::ZipWriter::new(fs::File::create(&zip).unwrap());
+            for (name, bytes) in [
+                ("journals.json", journals.as_bytes()),
+                ("tags.json", b"[]"),
+                ("entries.jsonl", entries.as_bytes()),
+                ("media/shown.png", &wav),
+                ("media/memo.wav", &wav),
+                ("media/file.pdf", &wav),
+                ("media/alone.pdf", &wav),
+                ("media/lonely.pdf", &wav),
+                ("media/unknown.pdf", &wav),
+                ("manifest.json", manifest.as_bytes()),
+            ] {
+                zw.start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                zw.write_all(bytes).unwrap();
+            }
+            zw.finish().unwrap();
+        }
+
+        // In steps, the file is not in the media folder yet when its row is written.
+        for entries_per_step in [None, Some(1), Some(4)] {
+            let root = tempfile::tempdir().unwrap();
+            let state = make_state();
+            let summary = match entries_per_step {
+                None => import_zip(&state, root.path(), &zip, ImportMode::MergeNewer),
+                Some(n) => {
+                    let format = ImportFormat::MemloreZip;
+                    let control = TransferControl::default();
+                    import_stepped(&state, control, root.path(), &zip, &format, n).unwrap()
+                }
+            };
+            let case = format!("{entries_per_step:?}: {summary:?}");
+            assert_eq!(summary.imported, 3, "{case}");
+            assert_eq!(summary.errors.len(), 1, "{case}");
+            assert!(
+                summary.errors[0].starts_with("insert entry entry-bad-doc: "),
+                "{case}"
+            );
+            let conn = state.lock().unwrap();
+            for (id, mode, duration) in [
+                ("shown", "inline", None),
+                ("memo", "attached", Some(2.0)),
+                ("file", "attached", None),
+                ("alone", "attached", None),
+                // Nothing to infer from: as before.
+                ("lonely", "inline", None),
+            ] {
+                let row = db::get_media(&conn, id).unwrap().unwrap();
+                assert_eq!(row.insertion_mode, mode, "{id}, {case}");
+                assert_eq!(row.duration_seconds, duration, "{id}, {case}");
+                assert!(Path::new(&row.storage_path).exists(), "{id}, {case}");
+            }
+            assert!(!db::media_exists(&conn, "unknown").unwrap(), "{case}");
+        }
     }
 
     fn import_zip(state: &AppState, root: &Path, zip: &Path, mode: ImportMode) -> ImportSummary {
@@ -9242,6 +9601,217 @@ mod tests {
         }
     }
 
+    /// A backup of a vault with one entry. Returns the id of its journal.
+    fn write_backup_zip(zip: &Path, whole_vault: bool) -> String {
+        let source = make_state();
+        seed_entry(&source, &make_key_state(), "old", "old body", 1_700_000_000);
+        let journal_id = default_journal_id(&source);
+        let scope = if whole_vault {
+            ExportScope::All
+        } else {
+            ExportScope::Journal {
+                journal_id: journal_id.clone(),
+            }
+        };
+        export_zip(&source, zip, scope);
+        journal_id
+    }
+
+    fn live_journal_ids(state: &AppState) -> Vec<String> {
+        // Every live one, also one that `list_journals` hides.
+        let conn = state.lock().unwrap();
+        let mut ids = conn
+            .prepare("SELECT id FROM journals WHERE is_deleted = 0")
+            .unwrap();
+        let ids = ids.query_map([], |row| row.get(0)).unwrap();
+        ids.collect::<Result<_, _>>().unwrap()
+    }
+
+    #[test]
+    fn backup_import_removes_the_untouched_starter_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        for mode in [ImportMode::MergeNewer, ImportMode::ReplaceAll] {
+            // With and without the full snapshot that only "replace all" reads.
+            for whole_vault in [true, false] {
+                for onboarded in [true, false] {
+                    let case = format!("{mode:?}, {whole_vault}, {onboarded}");
+                    let zip = dir.path().join("backup.zip");
+                    let imported = write_backup_zip(&zip, whole_vault);
+                    let state = make_state();
+                    if onboarded {
+                        // The onboarding step saves the journal, also unchanged.
+                        let starter = default_journal_id(&state);
+                        let conn = state.lock().unwrap();
+                        db::update_journal(&conn, &starter, "My Journal", Some("#10B981")).unwrap();
+                    }
+
+                    let summary = import_zip(&state, dir.path(), &zip, mode);
+
+                    assert!(summary.errors.is_empty(), "{case}: {:?}", summary.errors);
+                    assert_eq!(summary.imported, 1, "{case}");
+                    assert_eq!(live_journal_ids(&state), [imported], "{case}");
+                }
+            }
+        }
+    }
+
+    /// The removal is a normal journal delete: a tombstone that waits for sync.
+    #[test]
+    fn removed_starter_journal_leaves_a_pending_tombstone() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = dir.path().join("backup.zip");
+        let imported = write_backup_zip(&zip, true);
+        let state = make_state();
+        let starter = default_journal_id(&state);
+        let before = db::get_journal(&state.lock().unwrap(), &starter)
+            .unwrap()
+            .unwrap();
+
+        import_zip(&state, dir.path(), &zip, ImportMode::MergeNewer);
+
+        let conn = state.lock().unwrap();
+        let row = db::get_journal(&conn, &starter).unwrap().unwrap();
+        assert!(row.is_deleted);
+        assert!(row.updated_at > before.updated_at);
+        let mut pending = db::list_pending_journal_ids(&conn).unwrap();
+        pending.sort();
+        let mut expected = vec![starter.clone(), imported];
+        expected.sort();
+        assert_eq!(pending, expected);
+        let published = db::list_local_journal_summaries_for_push(&conn).unwrap();
+        assert!(published
+            .iter()
+            .any(|j| j.journal_id == starter && j.is_deleted));
+    }
+
+    #[test]
+    fn backup_import_keeps_a_starter_journal_that_was_used() {
+        type Use = fn(&Connection, &str);
+        fn add_entry(conn: &Connection, journal_id: &str) -> String {
+            let params = db::CreateEntryParams {
+                journal_id,
+                title: None,
+                content_text: Some("mine"),
+                preview_text: None,
+                entry_date: 1_700_000_900,
+            };
+            db::create_entry(conn, params).unwrap().id
+        }
+        let uses: [(&str, Use); 12] = [
+            ("entry", |conn, id| {
+                add_entry(conn, id);
+            }),
+            ("trashed entry", |conn, id| {
+                let entry = add_entry(conn, id);
+                db::trash_entry(conn, &entry, now_unix()).unwrap();
+            }),
+            ("purged entry", |conn, id| {
+                let entry = add_entry(conn, id);
+                db::soft_delete_entry(conn, &entry).unwrap();
+            }),
+            ("renamed", |conn, id| {
+                db::update_journal(conn, id, "Diary", None).unwrap();
+            }),
+            ("changed after onboarding", |conn, id| {
+                db::update_journal(conn, id, "My Journal", Some("#10B981")).unwrap();
+                db::update_journal(conn, id, "My Journal", Some("#4F46E5")).unwrap();
+            }),
+            ("locked", |conn, id| {
+                db::set_journal_locked(conn, id, true).unwrap();
+            }),
+            ("auto tag", |conn, id| {
+                let tag = db::upsert_tag_by_name(conn, "daily", None).unwrap();
+                db::set_journal_auto_tags(conn, id, &[tag]).unwrap();
+            }),
+            ("named in a setting", |conn, id| {
+                let key = crate::ai::provider::settings_keys::MCP_DEFAULT_JOURNAL_ID;
+                db::set_setting(conn, key, id).unwrap();
+            }),
+            ("second journal", |conn, _| {
+                db::create_journal(conn, "Work", None).unwrap();
+            }),
+            // Its tombstone would delete what another device wrote in it.
+            ("synced", |conn, id| {
+                db::mark_journal_synced(conn, id, 1).unwrap();
+            }),
+            ("synced, then pending again", |conn, id| {
+                db::mark_journal_synced(conn, id, 1).unwrap();
+                db::reset_all_journal_sync_state_to_pending(conn).unwrap();
+            }),
+            // Other devices may know the journal although its own push never
+            // got an answer.
+            ("only the metadata was pushed", |conn, _| {
+                db::set_surface_push_hash(conn, "metadata", "hash").unwrap();
+            }),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        // An archive without a full snapshot, so both modes keep the journals.
+        let zip = dir.path().join("backup.zip");
+        let imported = write_backup_zip(&zip, false);
+        for (case, use_it) in uses {
+            for mode in [ImportMode::MergeNewer, ImportMode::ReplaceAll] {
+                let state = make_state();
+                let starter = default_journal_id(&state);
+                use_it(&state.lock().unwrap(), &starter);
+
+                import_zip(&state, dir.path(), &zip, mode);
+
+                let live = live_journal_ids(&state);
+                assert!(live.contains(&starter), "{case}, {mode:?}");
+                assert!(live.contains(&imported), "{case}, {mode:?}");
+            }
+        }
+    }
+
+    /// The archive brings a journal, but its entry names one that is missing
+    /// there and lands in the starter: removing that would delete the entry.
+    #[test]
+    fn backup_import_keeps_a_starter_journal_that_received_an_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = dir.path().join("backup.zip");
+        // Sorted after the starter, which is therefore the fallback journal.
+        let journals = r##"[{"id":"other-journal","name":"Other","color":"#4F46E5","created_at":1,"updated_at":1,"sort_order":1,"is_deleted":false}]"##;
+        write_crafted_zip_with_journals(&zip, journals, "media-1", "a.jpg", None, b"blob");
+        for mode in [ImportMode::MergeNewer, ImportMode::ReplaceAll] {
+            let state = make_state();
+            let starter = default_journal_id(&state);
+
+            import_zip(&state, dir.path(), &zip, mode);
+
+            let live = live_journal_ids(&state);
+            assert!(live.contains(&starter), "{mode:?}: {live:?}");
+            assert!(
+                live.contains(&"other-journal".to_string()),
+                "{mode:?}: {live:?}"
+            );
+            let conn = state.lock().unwrap();
+            let entry = db::get_entry(&conn, "crafted-entry").unwrap().unwrap();
+            assert_eq!(entry.journal_id, starter, "{mode:?}");
+            assert!(!entry.is_deleted, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn backup_import_keeps_the_starter_journal_when_none_replaces_it() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // No journal in the archive: its entry falls back to the starter.
+        let zip = dir.path().join("no-journal.zip");
+        write_crafted_zip(&zip, "media-1", "a.jpg", None, b"blob");
+        let state = make_state();
+        let starter = default_journal_id(&state);
+        import_zip(&state, dir.path(), &zip, ImportMode::MergeNewer);
+        assert_eq!(live_journal_ids(&state), [starter]);
+
+        // The archive is a backup of this same empty vault.
+        let state = make_state();
+        let starter = default_journal_id(&state);
+        let zip = dir.path().join("same-vault.zip");
+        export_zip(&state, &zip, ExportScope::All);
+        import_zip(&state, dir.path(), &zip, ImportMode::MergeNewer);
+        assert_eq!(live_journal_ids(&state), [starter]);
+    }
+
     fn export_zip(state: &AppState, zip: &Path, scope: ExportScope) {
         export_data_inner(
             None,
@@ -9442,6 +10012,19 @@ mod tests {
         assert!(files.store("photo.jpg", &mut &b"four"[..]).is_err());
 
         assert_eq!(file_names(root.path()), Vec::<String>::new());
+    }
+
+    /// An archive from macOS or Linux can hold such a name.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_name_windows_forbids_is_stored_under_a_clean_one() {
+        let root = tempfile::tempdir().unwrap();
+        let mut files = ImportedFiles::new(root.path(), &TransferLimits::desktop());
+
+        let path = files.store("m1.pdf?", &mut &b"bytes"[..]).unwrap();
+
+        assert_eq!(path, root.path().join("m1.pdf_"));
+        assert_eq!(fs::read(path).unwrap(), b"bytes");
     }
 
     // ─── An import in steps ──────────────────────────────────────────────────
@@ -9861,6 +10444,133 @@ mod tests {
         let conn = state.lock().unwrap();
         let journal = db::get_journal(&conn, "ARCHIVED").unwrap().unwrap();
         assert!(journal.is_deleted);
+    }
+
+    /// The vault is free between two steps, so the starter journal goes at the end
+    /// only when it is still the one nobody used, and another one is there. A
+    /// stopped import keeps it.
+    #[test]
+    fn an_import_in_steps_removes_the_starter_journal_last_and_only_if_still_unused() {
+        type Change = fn(&Connection, &str);
+        const STOP: &str = "stopped";
+        let changes: [(&str, Change, bool); 9] = [
+            ("nothing", |_, _| {}, false),
+            (STOP, |_, _| {}, true),
+            (
+                "an entry",
+                |conn, id| {
+                    let params = db::CreateEntryParams {
+                        journal_id: id,
+                        title: None,
+                        content_text: Some("mine"),
+                        preview_text: None,
+                        entry_date: 1_700_000_900,
+                    };
+                    db::create_entry(conn, params).unwrap();
+                },
+                true,
+            ),
+            (
+                "renamed",
+                |conn, id| {
+                    db::update_journal(conn, id, "Diary", None).unwrap();
+                },
+                true,
+            ),
+            (
+                "locked",
+                |conn, id| {
+                    db::set_journal_locked(conn, id, true).unwrap();
+                },
+                true,
+            ),
+            (
+                "hidden",
+                |conn, id| {
+                    db::set_journal_invisible(conn, id, true, Some("vault")).unwrap();
+                },
+                true,
+            ),
+            (
+                "synced",
+                |conn, id| {
+                    db::mark_journal_synced(conn, id, 1).unwrap();
+                },
+                true,
+            ),
+            (
+                "the metadata was pushed",
+                |conn, _| {
+                    db::set_surface_push_hash(conn, "metadata", "hash").unwrap();
+                },
+                true,
+            ),
+            (
+                "the archive's journal was deleted",
+                |conn, _| {
+                    db::delete_journal(conn, "ARCHIVED").unwrap();
+                },
+                true,
+            ),
+        ];
+        for (case, change, is_kept) in changes {
+            let dir = tempfile::tempdir().unwrap();
+            let root = tempfile::tempdir().unwrap();
+            let state = make_state();
+            let starter = default_journal_id(&state);
+            let format = ImportFormat::MemloreZip;
+            let entries = ["THE-FIRST-ONE", "THE-LAST-ONE"].map(|id| SourceEntry {
+                photo: true,
+                ..source_entry(id, id)
+            });
+            let src = write_source(&format, dir.path(), &entries);
+            replace_member(&src, "journals.json", |_| {
+                r#"[{"id":"ARCHIVED","name":"A","created_at":1,"updated_at":1}]"#.to_string()
+            });
+            replace_member(&src, "entries.jsonl", |text| {
+                text.replace("not-in-the-archive", "ARCHIVED")
+            });
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            let is_done = std::cell::Cell::new(false);
+            let vault = WatchedVault {
+                state: &state,
+                before: &|conn| {
+                    // Once every entry is there, only the end of the import is left.
+                    if !is_done.get() && db::entry_exists(conn, "THE-LAST-ONE").unwrap() {
+                        let row = db::get_journal(conn, &starter).unwrap().unwrap();
+                        assert!(!row.is_deleted, "{case}: removed too early");
+                        change(conn, &starter);
+                        is_done.set(true);
+                    }
+                },
+            };
+            let stop_at_end = || {
+                let conn = state.lock().unwrap();
+                if case == STOP && db::entry_exists(&conn, "THE-LAST-ONE").unwrap() {
+                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            };
+            let progress = WhileWriting(&stop_at_end);
+            let control = TransferControl {
+                progress: Some(&progress),
+                cancel: Some(&stop),
+                ..Default::default()
+            };
+
+            let summary = import_stepped(&vault, control, root.path(), &src, &format, 1).unwrap();
+
+            assert_eq!(summary.imported, 2, "{case}: {summary:?}");
+            assert_eq!(summary.cancelled, case == STOP, "{case}: {summary:?}");
+            assert_eq!(summary.errors, Vec::<String>::new(), "{case}");
+            assert_eq!(is_done.get(), case != STOP, "{case}");
+            let conn = state.lock().unwrap();
+            let row = db::get_journal(&conn, &starter).unwrap().unwrap();
+            assert_eq!(row.is_deleted, !is_kept, "{case}");
+            if !is_kept {
+                let pending = db::list_pending_journal_ids(&conn).unwrap();
+                assert!(pending.contains(&starter), "{case}: {pending:?}");
+            }
+        }
     }
 
     /// Security: the archive's tags say what an entry is about that the user has
@@ -13047,6 +13757,7 @@ span.sPaint {{color: #c41e3a}}
         let symlink_target = outside.path().join("target.bin");
         fs::write(&symlink_target, b"symlink-target").unwrap();
         let leaf_link = media_root.path().join("leaf-link.bin");
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&symlink_target, &leaf_link).unwrap();
 
         let manifest = media_root
@@ -13083,6 +13794,7 @@ span.sPaint {{color: #c41e3a}}
             symlink_target.exists(),
             "symlink targets outside media_root must survive"
         );
+        #[cfg(unix)]
         assert!(
             leaf_link.exists(),
             "leaf symlinks must not be followed or deleted"
@@ -13248,6 +13960,7 @@ span.sPaint {{color: #c41e3a}}
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn stage_apple_resources_rejects_post_scan_leaf_symlink_to_outside() {
         let export = tempfile::tempdir().unwrap();
@@ -14083,6 +14796,7 @@ span.sPaint {{color: #c41e3a}}
         assert!(!dest.exists(), "refused dest must not be written");
     }
 
+    #[cfg(unix)]
     #[test]
     fn write_apple_journal_import_report_refuses_dest_under_source_symlink_prefix() {
         let tmp = tempfile::tempdir().unwrap();
@@ -15384,6 +16098,7 @@ mod apple_journal_import_tests {
         count
     }
 
+    #[cfg(unix)]
     fn peak_rss_bytes() -> Option<u64> {
         let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
         let rc = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
@@ -15399,6 +16114,11 @@ mod apple_journal_import_tests {
         {
             Some((usage.ru_maxrss as u64).saturating_mul(1024))
         }
+    }
+
+    #[cfg(not(unix))]
+    fn peak_rss_bytes() -> Option<u64> {
+        None
     }
 
     fn macos_heic_decode_sample(scan: &AppleJournalFolder) -> Option<bool> {
@@ -15429,6 +16149,7 @@ mod apple_journal_import_tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn classify_export_disk_fails_closed_on_unreadable_subtree() {
         let tmp = tempfile::tempdir().unwrap();

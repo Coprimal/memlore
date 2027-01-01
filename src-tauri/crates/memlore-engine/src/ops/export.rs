@@ -270,6 +270,12 @@ pub struct ExportedMedia {
     pub mime_type: String,
     pub size_bytes: Option<i64>,
     pub sha256: Option<String>,
+    // Not in archives of v0.3.0 and older; those builds ignore them.
+    pub insertion_mode: Option<String>,
+    pub sort_order: Option<i64>,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub duration_seconds: Option<f64>,
 }
 
 // ─── Core export logic ────────────────────────────────────────────────────────
@@ -1049,6 +1055,11 @@ fn entry_line(
             mime_type: m.file_type,
             size_bytes: m.file_size,
             sha256,
+            insertion_mode: Some(m.insertion_mode),
+            sort_order: Some(m.sort_order),
+            width: m.width,
+            height: m.height,
+            duration_seconds: m.duration_seconds,
         });
     }
     let exported = ExportedEntry {
@@ -1353,14 +1364,14 @@ pub fn write_markdown_zip(
         p
     };
 
-    let result = write_markdown_zip_to_path(app, &tmp_path, &entries);
-
-    match result {
+    emit_progress(app, 5, "writing");
+    match write_markdown_zip_inner(&tmp_path, &entries) {
         Ok(count) => {
             std::fs::rename(&tmp_path, &dest_path).map_err(|e| {
                 let _ = std::fs::remove_file(&tmp_path);
                 format!("Failed to finalize markdown zip: {e}")
             })?;
+            emit_progress(app, 100, "done");
             Ok(count)
         }
         Err(e) => {
@@ -1368,17 +1379,6 @@ pub fn write_markdown_zip(
             Err(e)
         }
     }
-}
-
-fn write_markdown_zip_to_path(
-    app: &dyn TransferProgress,
-    dest_path: &PathBuf,
-    entries: &[(String, String)],
-) -> Result<u64, String> {
-    emit_progress(app, 5, "writing");
-    let count = write_markdown_zip_inner(dest_path, entries)?;
-    emit_progress(app, 100, "done");
-    Ok(count)
 }
 
 /// Core zip writer — no AppHandle dependency, safe to call from tests.

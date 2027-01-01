@@ -40,8 +40,10 @@ import {
   detachMustAwaitSave,
   emitEntryDocDetached,
   emitEntryDocSaved,
+  ENTRY_MEDIA_DELETED_EVENT,
+  type EntryMediaDeletedDetail,
 } from '../../lib/inlineMediaDeletionTracker'
-import { insertMediaNodes } from '../../lib/insertMediaNodes'
+import { inlineMediaNodeType, insertMediaNodes } from '../../lib/insertMediaNodes'
 import { bumpSaveGeneration, isLatestSaveGenerationForEntry } from '../../lib/saveGeneration'
 import type { RestoreEntryVersionDetail } from '../../lib/versionEvents'
 import { setPendingRestore, getPendingRestore } from '../../lib/pendingRestore'
@@ -1360,7 +1362,9 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
       .then((inlineMedia) => {
         if (cancelled || inlineMedia.length === 0) return
         const docMediaIds = extractMediaIdsFromYDoc(doc)
-        const orphans = inlineMedia.filter((r) => !docMediaIds.has(r.id))
+        const orphans = inlineMedia.filter(
+          (r) => inlineMediaNodeType(r.file_type) !== null && !docMediaIds.has(r.id),
+        )
         if (!cancelled) setOrphanedMedia(orphans)
       })
       .catch(() => {})
@@ -1377,11 +1381,7 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
     insertMediaNodes(
       editor,
       orphanedMedia.map((row) => ({
-        type: row.file_type.startsWith('video/')
-          ? 'video'
-          : row.file_type.startsWith('audio/')
-            ? 'audio'
-            : 'image',
+        type: inlineMediaNodeType(row.file_type) ?? 'image',
         src: convertFileSrc(row.storage_path),
         mediaId: row.id,
       })),
@@ -1597,6 +1597,28 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
       // Best-effort refresh — failure just means the card stays stale
       // until the next entry-list reload.
     }
+  }, [activeVaultId])
+
+  // Removed media is deleted only once its entry is left, so the refresh above
+  // reads the entry that is open now: patch the card of the entry it was in.
+  useEffect(() => {
+    const onMediaDeleted = async (event: Event) => {
+      const { entryId: id } = (event as CustomEvent<EntryMediaDeletedDetail>).detail
+      if (id === entryIdRef.current) return
+      try {
+        const updated = await getEntry(id, activeVaultId)
+        if (!updated) return
+        useEntryStore.getState().updateEntry(updated)
+        emitEntryPatched(id, {
+          cover_media_id: updated.cover_media_id,
+          media_count: updated.media_count,
+        })
+      } catch {
+        // Best-effort, as above.
+      }
+    }
+    window.addEventListener(ENTRY_MEDIA_DELETED_EVENT, onMediaDeleted)
+    return () => window.removeEventListener(ENTRY_MEDIA_DELETED_EVENT, onMediaDeleted)
   }, [activeVaultId])
 
   // Phase 6 v2 R10 — place a generated image. Inline mode inserts a

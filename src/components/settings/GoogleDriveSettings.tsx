@@ -131,7 +131,12 @@ function recoveryStatusLabelKey(status: string): string {
 export function GoogleDriveSettings() {
   const { t } = useTranslation('settings')
   const caps = useCapabilities()
-  const { available: icloudAvailable, loading: icloudLoading } = useIcloudAvailability()
+  const {
+    available: icloudAvailable,
+    path: icloudPath,
+    loading: icloudLoading,
+    refresh: refreshIcloud,
+  } = useIcloudAvailability()
   const pickFolder = usePickFolder()
   const lastErrorAction = useSyncStore((s) => s.lastErrorAction)
   const lastError = useSyncStore((s) => s.lastError)
@@ -877,6 +882,8 @@ export function GoogleDriveSettings() {
               void handlePickFolder()
             }}
             icloudAvailable={pickerIcloud}
+            icloudPath={icloudPath}
+            onIcloudRootChange={refreshIcloud}
             disabled={isBusy}
           />
           <PasswordInput

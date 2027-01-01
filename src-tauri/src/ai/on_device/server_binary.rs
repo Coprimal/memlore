@@ -19,18 +19,19 @@
 //! - Every `sha256` below is the per-asset digest published on the GitHub
 //!   release (the `digest` field on each release asset), cross-validated at
 //!   pin time by re-downloading the asset and matching `shasum -a 256` for
-//!   every platform whose CDN was reachable (3 of 4 matched byte-for-byte;
-//!   the 4th uses the published digest, which matched for the other 3).
+//!   every platform whose CDN was reachable (3 of the first 4 matched
+//!   byte-for-byte; the 4th uses the published digest, which matched for the
+//!   other 3). The Windows arm64 asset was matched the same way on 2026-12-28.
 //! - Asset names use llama.cpp's actual release naming: the macOS/Linux
 //!   builds are `.tar.gz` with a top-level `llama-b<tag>/` dir; Windows is a
 //!   flat `.zip` (`llama-server.exe` at the archive root).
 //! - Extraction strategy is encoded per-asset in [`ServerBinaryAsset::archive_member`],
-//!   which is `None` for **every** platform — all four archives are extracted
+//!   which is `None` for **every** platform — all archives are extracted
 //!   whole into `bin/{SERVER_VERSION_TAG}/`. On Windows the `llama-server.exe`
 //!   is a thin (~9 KB) launcher shim that depends on a large DLL bundle
 //!   shipped alongside it in the same flat archive (`llama-server-impl.dll`,
 //!   `llama.dll`, `ggml-base.dll`, the `ggml-cpu-*.dll` variants,
-//!   `libomp140.x86_64.dll`, `mtmd.dll`, ...). On macOS/Linux `llama-server`
+//!   `libomp140.<arch>.dll`, `mtmd.dll`, ...). On macOS/Linux `llama-server`
 //!   is likewise dynamically linked against companion shared libraries
 //!   shipped in the same archive dir (`libllama.dylib`/`.so`,
 //!   `libggml.dylib`/`.so`, `libggml-base`, `libggml-cpu`, `libmtmd`, ...).
@@ -109,7 +110,8 @@ pub struct ServerBinaryAsset {
 }
 
 /// The full per-platform catalog, one asset per supported (os, arch) combo:
-/// macos-aarch64, macos-x86_64, windows-x86_64, linux-x86_64, linux-aarch64.
+/// macos-aarch64, macos-x86_64, windows-x86_64, windows-aarch64, linux-x86_64,
+/// linux-aarch64.
 pub const CATALOG: &[ServerBinaryAsset] = &[
     // macOS (Apple Silicon). Archive layout: llama-b10107/{llama-server,
     // lib*.dylib}. Whole-archive extraction (with top-dir strip) — see
@@ -147,6 +149,16 @@ pub const CATALOG: &[ServerBinaryAsset] = &[
         sha256: "52133a0a5a8f6035b1bdd2f89c3425ea8b742413d9bdb9a2dee30e3a1681b18c",
         archive_member: None,
         display_name: "Windows (x64)",
+        min_glibc: None,
+    },
+    // Windows arm64 (CPU build). Same flat zip layout as x64.
+    ServerBinaryAsset {
+        os: "windows",
+        arch: "aarch64",
+        asset_url: "https://github.com/ggml-org/llama.cpp/releases/download/b10107/llama-b10107-bin-win-cpu-arm64.zip",
+        sha256: "5fc3757d28de88902665091c27d34011fa4fe569d7b57b19fcc9c3431bb02a06",
+        archive_member: None,
+        display_name: "Windows (ARM64)",
         min_glibc: None,
     },
     // Linux x64 (Ubuntu CPU build). Same tar.gz layout as macOS.
@@ -216,8 +228,8 @@ impl From<HostRefusal> for String {
 /// Linux archives also need OpenSSL 3 from the system, which is not checked:
 /// see [`has_libgomp`].
 ///
-/// TODO(later): tell the user why in a sentence, not only by the code
-/// (docs/LATER.md, "Linux plan — Phase 2 notes").
+/// `OnDeviceLlmModelPicker.tsx` has a sentence for each refusal code of a
+/// download.
 pub fn host_asset() -> Result<&'static ServerBinaryAsset, HostRefusal> {
     asset_for(
         std::env::consts::OS,
@@ -319,6 +331,7 @@ mod tests {
         ("macos", "aarch64"),
         ("macos", "x86_64"),
         ("windows", "x86_64"),
+        ("windows", "aarch64"),
         ("linux", "x86_64"),
         ("linux", "aarch64"),
     ];

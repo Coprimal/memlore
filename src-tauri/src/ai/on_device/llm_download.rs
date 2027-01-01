@@ -1413,13 +1413,17 @@ mod tests {
         }
 
         // Drive it through the manager end-to-end too: binary_path()
-        // resolves and is_binary_installed() is true.
-        let mgr = LlmAssetManager::new(tmp.path().to_path_buf());
-        assert_eq!(mgr.binary_path(), dest_binary);
-        assert!(
-            mgr.is_binary_installed(),
-            "is_binary_installed() must be true once llama-server exists at binary_path()"
-        );
+        // resolves and is_binary_installed() is true. Unix only: on Windows
+        // binary_path() is llama-server.exe, which no .tar.gz asset ships.
+        #[cfg(unix)]
+        {
+            let mgr = LlmAssetManager::new(tmp.path().to_path_buf());
+            assert_eq!(mgr.binary_path(), dest_binary);
+            assert!(
+                mgr.is_binary_installed(),
+                "is_binary_installed() must be true once llama-server exists at binary_path()"
+            );
+        }
     }
 
     // ─── 8c. tar.gz single-member extraction (kept for a future standalone

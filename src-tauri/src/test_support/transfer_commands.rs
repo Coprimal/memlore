@@ -232,6 +232,7 @@ impl Vault {
             self.app.handle().clone(),
             self.app.state(),
             self.app.state(),
+            self.app.state(),
             path_text(dest),
             None,
             Some(scope),
@@ -861,6 +862,8 @@ fn markdown_zip_holds_the_files_it_was_given() {
     let one = wait_to_export();
     let written = write_markdown_zip(
         vault.app.handle().clone(),
+        vault.app.state(),
+        vault.app.state(),
         path_text(&dest),
         vec![
             ("first.md".to_string(), "# First\n".to_string()),
@@ -920,7 +923,7 @@ fn export_writes_what_the_golden_archive_holds() {
 
     vault.export(&dest, ExportScope::All).unwrap();
 
-    let [written, golden] = [dest, transfer_fixture(GOLDEN_ARCHIVE)].map(|archive| {
+    let [mut written, golden] = [dest, transfer_fixture(GOLDEN_ARCHIVE)].map(|archive| {
         members(&archive)
             .into_iter()
             .map(|(name, bytes)| {
@@ -929,6 +932,33 @@ fn export_writes_what_the_golden_archive_holds() {
             })
             .collect::<BTreeMap<_, _>>()
     });
+    // What exports say of an attachment since v0.3.0; the golden one does not.
+    let state = vault.app.state::<AppState>();
+    let conn = state.lock().unwrap();
+    let mut attachments = 0;
+    for entry in written
+        .get_mut("entries.jsonl")
+        .unwrap()
+        .as_array_mut()
+        .unwrap()
+    {
+        for media in entry["media"].as_array_mut().unwrap() {
+            let row = db::get_media(&conn, media["id"].as_str().unwrap());
+            let row = serde_json::to_value(row.unwrap().unwrap()).unwrap();
+            for added in [
+                "insertion_mode",
+                "sort_order",
+                "width",
+                "height",
+                "duration_seconds",
+            ] {
+                let value = media.as_object_mut().unwrap().remove(added).unwrap();
+                assert_eq!(value, row[added], "{added}");
+            }
+            attachments += 1;
+        }
+    }
+    assert_eq!(attachments, 4);
     assert_eq!(written, golden);
 }
 

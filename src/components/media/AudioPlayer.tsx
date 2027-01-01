@@ -3,6 +3,8 @@ import { Pause, Play } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '../../lib/cn'
 import { DEFAULT_ACCENT_HEX } from '../../lib/accentPresets'
+import { osTraits } from '../../lib/platform'
+import { freeOnceRemoved, playOnceLoaded, reloadInPlace } from '../../lib/linuxMediaLoad'
 import { useUiStore } from '../../stores/uiStore'
 
 const SPEEDS = [0.5, 1, 1.5, 2] as const
@@ -118,6 +120,12 @@ export function AudioPlayer({ src, alt, variant = 'inline', className }: AudioPl
     }
   }, [])
 
+  useEffect(() => {
+    const audio = audioRef.current
+    if (osTraits.os !== 'linux' || !audio) return
+    return () => freeOnceRemoved(audio)
+  }, [])
+
   // Tear the audio graph down on unmount. The carousel can churn through many
   // players as the user navigates; browsers cap concurrent AudioContexts.
   useEffect(() => {
@@ -168,6 +176,11 @@ export function AudioPlayer({ src, alt, variant = 'inline', className }: AudioPl
       source.connect(analyser)
       analyser.connect(ctx.destination)
       analyserRef.current = analyser
+      // WebKitGTK never starts an element that had already loaded when
+      // `createMediaElementSource` took over its sound: play reports success and
+      // the time stays at 0:00 until a later pause and play, or a seek. A source
+      // loaded after that plays.
+      if (osTraits.os === 'linux') reloadInPlace(audio)
     } catch {
       // Older engine or unexpected state: drop the bars but keep audio audible.
       graphFailedRef.current = true
@@ -185,11 +198,15 @@ export function AudioPlayer({ src, alt, variant = 'inline', className }: AudioPl
     if (audio.paused) {
       ensureGraph()
       if (ctxRef.current?.state === 'suspended') await ctxRef.current.resume()
-      await audio.play().catch(() => setErrored(true))
+      const isLinux = osTraits.os === 'linux'
+      if (isLinux && errored) reloadInPlace(audio)
+      // The first press makes Linux load the source again, see `ensureGraph`.
+      const played = isLinux ? playOnceLoaded(audio) : audio.play()
+      await played.catch(() => setErrored(true))
     } else {
       audio.pause()
     }
-  }, [ensureGraph])
+  }, [ensureGraph, errored])
 
   const handleSeek = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const audio = audioRef.current

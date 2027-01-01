@@ -37,7 +37,8 @@ pub struct TransferControl<'a> {
     /// Tests pass `None`.
     pub progress: Option<&'a dyn TransferProgress>,
     /// Set to stop the transfer, and never reset. It belongs to this one, but the
-    /// desktop's export gets the flag that is set once the app quits.
+    /// desktop's export gets the flag that is set once the app quits (on Windows
+    /// it is reset when the installer of an update does not start).
     pub cancel: Option<&'a AtomicBool>,
     /// Stops the transfer too, with the error it answers. It may take a lock of
     /// the vault, so it is for an export only: an import looks at its control

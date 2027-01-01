@@ -24,6 +24,15 @@ export function useSearch(query: string, filters?: SearchFilters) {
   // useSemanticSearch's filtersKey pattern.
   const filtersKey = useMemo(() => JSON.stringify(filters ?? {}), [filters])
 
+  // "Keep results" leaves this mounted while the overlay is closed: search
+  // again when entries changed meanwhile (an import, a delete).
+  const [entriesVersion, setEntriesVersion] = useState(0)
+  useEffect(() => {
+    const onEntriesChanged = () => setEntriesVersion((v) => v + 1)
+    window.addEventListener('memlore:entries-changed', onEntriesChanged)
+    return () => window.removeEventListener('memlore:entries-changed', onEntriesChanged)
+  }, [])
+
   useEffect(() => {
     const trimmed = query.trim()
     // Blank query + no filters → empty results (preserves existing
@@ -61,7 +70,7 @@ export function useSearch(query: string, filters?: SearchFilters) {
       clearTimeout(handle)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- filtersKey is the stable proxy for filters
-  }, [query, filtersKey, lockedView, activeVaultId])
+  }, [query, filtersKey, lockedView, activeVaultId, entriesVersion])
 
   return { results, isLoading, error }
 }

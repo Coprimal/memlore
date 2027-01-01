@@ -64,6 +64,11 @@ APT_PACKAGES="build-essential pkg-config ca-certificates curl xz-utils procps xa
 # libheif). Every `setup` writes the libraries of their closure to
 # listings/test-only-libs.txt, which `bundle` keeps out of the AppImage.
 TEST_ONLY_PACKAGES="gnome-keyring dbus-x11 gstreamer1.0-plugins-ugly gstreamer1.0-libav libheif1"
+# The GTK 3 input modules of IBus and Fcitx 5, installed without their daemons.
+# The GTK plugin of linuxdeploy copies every input module of the build VM: without
+# these no input method (Vietnamese, Chinese, ...) works in the AppImage, which runs
+# as an X11 client. The .deb uses the modules of the system.
+INPUT_METHOD_PACKAGES="ibus-gtk3 fcitx5-frontend-gtk3"
 # The packages whose GStreamer plugins a bundle may ship: the ones APT_PACKAGES
 # installs or pulls in (core, base, good, bad, x, gl). The build VMs are shared,
 # so a plugin another project installed is skipped, never staged.
@@ -365,6 +370,18 @@ sync_src() {
     [ "$got" -eq "$n" ] || { echo "error: unpacked $got files, the Mac sent $n" >&2; exit 1; }
     dotenv="$(find src.new \( -name .env -o -name ".env.*" -o -name "*.env" \))"
     [ -z "$dotenv" ] || { echo "error: a dotenv file is in the copied sources: $dotenv" >&2; exit 1; }
+    # Another worktree may have built here since: its build is newer than the Mac
+    # mtime of a file that differs, and cargo would keep it. So such a file counts
+    # as changed now, and an equal one keeps the later time of the two.
+    if [ -d src ]; then
+      find src.new -type f -printf "%P\0" | while IFS= read -r -d "" f; do
+        if ! cmp -s "src/$f" "src.new/$f"; then
+          touch "src.new/$f"
+        elif [ "src/$f" -nt "src.new/$f" ]; then
+          touch -r "src/$f" "src.new/$f"
+        fi
+      done
+    fi
     # build.rs watches the repo-root dotenv (rerun-if-changed): a missing file
     # would rerun it, and rebuild the app crate, on every run. Empty reads as
     # missing; an old mtime keeps cargo fresh.
@@ -421,14 +438,15 @@ setup_steps() {
   echo "==> 3/9 apt packages"
   # shellcheck disable=SC2016 # expanded inside the VM
   as_root '
-    # $1 is the space-separated package list (word splitting intended).
-    if dpkg -s $1 >/dev/null 2>&1; then
+    # $1 and $2 are space-separated package lists (word splitting intended).
+    if dpkg -s $1 $2 >/dev/null 2>&1; then
       echo "apt packages already installed"
     else
       apt-get update -qq
       DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $1
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends $2
     fi
-  ' "$APT_PACKAGES"
+  ' "$APT_PACKAGES" "$INPUT_METHOD_PACKAGES"
 
   echo "==> 4/9 Rust $RUST_TOOLCHAIN"
   # shellcheck disable=SC2016 # expanded inside the VM
@@ -510,7 +528,7 @@ setup_steps() {
 
   echo "==> 9/9 test-only closure -> $VM_BASE/listings/test-only-libs.txt, copied to $M/listings"
   local p others=""
-  for p in $APT_PACKAGES libwebkit2gtk-4.1-0 libgtk-3-0; do
+  for p in $APT_PACKAGES $INPUT_METHOD_PACKAGES libwebkit2gtk-4.1-0 libgtk-3-0; do
     case " $TEST_ONLY_PACKAGES " in *" $p "*) ;; *) others="$others $p" ;; esac
   done
   # shellcheck disable=SC2016 # expanded inside the VM
@@ -675,35 +693,30 @@ do_test() {
     export DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/memlore-test-bus
     filter="$1"
     set -- test --locked --workspace --manifest-path src-tauri/Cargo.toml
-    # Build first, and once more when that fails: with 8 GB and one compiler
-    # per core the kernel sometimes kills rustc on the big test crates
-    # (signal 9). What was built stays, so the second build needs less memory.
-    # The failed build is shown indented, or its "warning: build failed" line
-    # would fail the zero-warnings rule below; a build that works is shown as
-    # it is, warnings included.
-    err="$(mktemp)"
-    if cargo "$@" --no-run 2>"$err"; then
-      cat "$err" >&2
-      rm -f "$err"
-    else
-      echo "==> the test build failed; its output, then one more build:"
-      sed "s/^/  | /" "$err"
-      rm -f "$err"
-      cargo "$@" --no-run || exit 101
+    # Build first: with 8 GB and one compiler per core the kernel sometimes
+    # kills rustc on the big test crates (signal 9). Only then build once more,
+    # with fewer jobs; what was built stays. Any other failure ends the run.
+    out="$(mktemp)"
+    trap '\''rm -f "$out"'\'' EXIT
+    if ! cargo "$@" --no-run 2>&1 | tee "$out"; then
+      grep -qE "signal:? 9" "$out" || exit 101
+      echo "==> a compiler was killed (signal 9); one more build with 2 jobs"
+      cargo "$@" --no-run --jobs 2 || exit 101
     fi
     [ -z "$filter" ] || set -- "$@" "$filter"
     cargo "$@"
   ' "$filter" || rc=$?
-  # Green means: cargo exit 0, zero warnings, no failed and at least one passed run.
+  # Green means: cargo exit 0, zero warnings, no failed run and at least one
+  # passed test. Cargo's own line about a killed build is not a warning.
   if [ "$rc" -eq 0 ] &&
-    ! grep -q '^warning' "$log" &&
+    LC_ALL=C awk '/^warning/ && !/^warning: build failed, waiting/ { f = 1 } END { exit f }' "$log" &&
     ! grep -q 'test result: FAILED' "$log" &&
-    grep -q 'test result: ok\.' "$log"; then
+    grep -qE 'test result: ok\. [1-9][0-9]* passed' "$log"; then
     vm_finish
     say "LINUX OK test $arch"
     return 0
   fi
-  die "test is not green in $role_name (cargo exit $rc; a ^warning line, a FAILED result or no passed result fails it); full log: \"$log\""
+  die "test is not green in $role_name (cargo exit $rc; a ^warning line, a FAILED result or no passed test fails it); full log: \"$log\""
 }
 
 # --- test-keyring ------------------------------------------------------------

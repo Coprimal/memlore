@@ -19,6 +19,7 @@ import {
   type StepDirection,
 } from './extensions/EditorDropIndicator'
 import { getEditorScrollTarget } from './bubbleMenuPositioning'
+import { focusInPlace } from '../../lib/overlayFocus'
 
 interface VideoBubbleMenuProps {
   editor: Editor
@@ -68,7 +69,7 @@ export function VideoBubbleMenu({ editor, scrollTarget }: VideoBubbleMenuProps) 
     const pos = videoPos()
     if (pos == null) return
     editor.view.dispatch(editor.state.tr.setNodeAttribute(pos, 'data-width', w))
-    editor.view.focus()
+    focusInPlace(editor.view)
   }
 
   const setVideoAlign = (a: VideoAlign) => {
@@ -82,7 +83,7 @@ export function VideoBubbleMenu({ editor, scrollTarget }: VideoBubbleMenuProps) 
       tr.setNodeAttribute(pos, 'data-width', 50)
     }
     editor.view.dispatch(tr)
-    editor.view.focus()
+    focusInPlace(editor.view)
   }
 
   const videoFloated = align === 'left' || align === 'right'
@@ -96,7 +97,7 @@ export function VideoBubbleMenu({ editor, scrollTarget }: VideoBubbleMenuProps) 
     const tr = editor.state.tr.setNodeAttribute(pos, 'data-width', videoIsFull ? null : 100)
     if (!videoIsFull) tr.setNodeAttribute(pos, 'data-align', null)
     editor.view.dispatch(tr)
-    editor.view.focus()
+    focusInPlace(editor.view)
   }
 
   // Swap the selected video with its previous/next sibling block. Dispatched as

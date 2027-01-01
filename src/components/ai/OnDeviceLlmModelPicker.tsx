@@ -143,9 +143,13 @@ export function OnDeviceLlmModelPicker({
         <div className="bg-panel-2 border-border-default mt-3 flex shrink-0 items-center gap-2 rounded-lg border px-3 py-2 text-xs">
           <AlertCircle className="text-danger size-3.5 shrink-0" />
           <span className="text-danger-text">
-            {t('on_device_llm.binary_failed', {
-              defaultValue: 'On-device engine download failed',
-            })}
+            {binaryState.code === 'unsupported_host'
+              ? t('on_device_llm.binary_unsupported_host')
+              : binaryState.code === 'missing_libgomp1'
+                ? t('on_device_llm.binary_missing_libgomp1')
+                : t('on_device_llm.binary_failed', {
+                    defaultValue: 'On-device engine download failed',
+                  })}
           </span>
           {binaryState.code && (
             <span className="text-fg-muted text-2xs ml-auto font-mono">({binaryState.code})</span>

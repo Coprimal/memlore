@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde_json::Value;
-use tokio::process::Command;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
@@ -14,7 +13,7 @@ use crate::ai::error::AiError;
 use crate::ai::provider::{AIProvider, ChatOpts, EndpointClass, Message};
 use crate::ai::providers::cli::{
     prompt::build_prompt,
-    runtime::{resolve_binary, spawn_jsonl},
+    runtime::{resolve_binary, spawn_jsonl, CliBinary},
 };
 
 pub use crate::ai::provider_ids::CLAUDE_CLI_ID as PROVIDER_ID;
@@ -31,7 +30,7 @@ pub use crate::ai::provider_ids::CLAUDE_CLI_ID as PROVIDER_ID;
 pub struct ClaudeCliProvider {
     chat_model: String,
     concurrency: Arc<Semaphore>,
-    binary_override: Option<std::path::PathBuf>,
+    binary_override: Option<CliBinary>,
 }
 
 impl ClaudeCliProvider {
@@ -44,17 +43,17 @@ impl ClaudeCliProvider {
     }
 
     #[cfg(test)]
-    pub fn with_binary(chat_model: impl Into<String>, path: std::path::PathBuf) -> Self {
+    pub fn with_binary(chat_model: impl Into<String>, binary: CliBinary) -> Self {
         Self {
             chat_model: chat_model.into(),
             concurrency: Arc::new(Semaphore::new(1)),
-            binary_override: Some(path),
+            binary_override: Some(binary),
         }
     }
 
-    fn resolve_binary(&self) -> Result<std::path::PathBuf, AiError> {
-        if let Some(p) = &self.binary_override {
-            return Ok(p.clone());
+    fn resolve_binary(&self) -> Result<CliBinary, AiError> {
+        if let Some(b) = &self.binary_override {
+            return Ok(b.clone());
         }
         resolve_binary("claude")
     }
@@ -145,7 +144,7 @@ impl AIProvider for ClaudeCliProvider {
             .clone()
             .unwrap_or_else(|| self.chat_model.clone());
 
-        let mut cmd = Command::new(binary);
+        let mut cmd = binary.command();
         cmd.arg("-p")
             .arg("--output-format")
             .arg("stream-json")
@@ -159,6 +158,9 @@ impl AIProvider for ClaudeCliProvider {
             .arg("--model")
             .arg(&model);
         if !parts.system.is_empty() {
+            // TODO(later): a system prompt over Windows' 32,767-character
+            // command line fails to spawn. See docs/LATER.md, "Windows plan —
+            // Phase 4 notes".
             cmd.arg("--system-prompt").arg(&parts.system);
         }
 
@@ -327,6 +329,7 @@ impl ClaudeCliProvider {
 mod tests {
     use super::*;
     use crate::ai::provider::MessageRole;
+    #[cfg(unix)]
     use std::io::Write;
 
     fn msg(role: MessageRole, content: &str) -> Message {
@@ -338,7 +341,8 @@ mod tests {
 
     /// Build a temporary `claude`-replacement script that emits a canned
     /// stream-json sequence on stdout and exits cleanly.
-    fn write_stub_script(tmp_dir: &tempfile::TempDir, stdout_lines: &[&str]) -> std::path::PathBuf {
+    #[cfg(unix)]
+    fn write_stub_script(tmp_dir: &tempfile::TempDir, stdout_lines: &[&str]) -> CliBinary {
         let path = tmp_dir.path().join("claude-stub");
         let mut f = std::fs::File::create(&path).unwrap();
         writeln!(f, "#!/bin/bash").unwrap();
@@ -350,9 +354,17 @@ mod tests {
         let mut perms = std::fs::metadata(&path).unwrap().permissions();
         perms.set_mode(0o755);
         std::fs::set_permissions(&path, perms).unwrap();
-        path
+        CliBinary::direct(path)
     }
 
+    #[cfg(windows)]
+    fn write_stub_script(tmp_dir: &tempfile::TempDir, stdout_lines: &[&str]) -> CliBinary {
+        let steps: Vec<String> = stdout_lines.iter().map(|l| format!("out {l}")).collect();
+        let steps: Vec<&str> = steps.iter().map(String::as_str).collect();
+        crate::ai::providers::cli::test_stub::write(tmp_dir.path(), &steps)
+    }
+
+    #[cfg(unix)]
     fn shell_escape(s: &str) -> String {
         format!("'{}'", s.replace('\'', "'\\''"))
     }

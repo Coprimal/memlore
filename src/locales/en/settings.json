@@ -76,12 +76,22 @@
       "title": "Automatically check for updates",
       "hint": "When Memlore starts, it contacts GitHub to see whether a newer version exists. Turn this off and Memlore will not contact GitHub by itself — you can still check any time from the Memlore menu."
     },
+    "store_updates": {
+      "title": "Updates",
+      "hint": "Updates come from the Microsoft Store."
+    },
     "uninstall": {
       "title": "Uninstall Memlore",
       "hint": "Permanently erase every journal, entry, photo and setting stored on this computer.",
       "button": "Uninstall…",
       "modal_title": "Uninstall Memlore?",
       "modal_body": "This deletes your encrypted vault and everything in it. There is no undo, and no copy is kept anywhere on this computer.",
+      "modal_body_kept": "Your encrypted vault stays on this computer. Nothing in your journal is deleted.",
+      "kept_store_version": "Your journal stays for the Microsoft Store version.",
+      "kept_installer_version": "Your journal stays, because the version of Memlore from its own installer is on this computer too and uses the same journal.",
+      "kept_unknown": "Your journal stays, because Memlore could not check whether another version on this computer uses the same journal.",
+      "kept_label": "Stays on this computer",
+      "kept_remove_app": "To remove this version of Memlore, go to Settings → Apps → Installed apps.",
       "export_first": "Export your journals first",
       "removes_label": "Will be deleted ({{size}})",
       "also_remove_app": "Also delete the application itself",
@@ -94,8 +104,11 @@
       "cloud_note": "Data synced to Google Drive or iCloud is left untouched — other devices keep working. Disconnect sync first if you want it gone too.",
       "skipped_label": "Will NOT be deleted — outside the area Memlore is allowed to erase",
       "stalled": "Memlore could not quit on its own. Your data is being erased in the background — please quit the app manually.",
+      "stalled_kept": "Memlore could not quit on its own. Please quit the app manually.",
       "confirm_hint": "To confirm, type {{token}} below.",
       "confirm_button": "Erase everything and quit",
+      "confirm_button_kept": "Uninstall and quit",
+      "close": "Close",
       "cancel": "Cancel",
       "running": "Erasing…",
       "loading": "Checking what is stored on this computer…"
@@ -811,7 +824,8 @@
       },
       "icloud": {
         "name": "iCloud Drive",
-        "description": "Sync through iCloud Drive on this Mac."
+        "description": "Sync through iCloud Drive on this Mac.",
+        "description_windows": "Sync through iCloud Drive on this computer."
       },
       "local": {
         "name": "Local folder",
@@ -821,9 +835,19 @@
     "choose_folder": "Choose folder…",
     "folder_path_label": "Folder",
     "icloud_unavailable_hint": "Sign in to iCloud Drive in System Settings to use this option",
+    "icloud_unavailable_hint_windows": "Memlore did not find an iCloud Drive folder on this computer",
+    "icloud_setup": {
+      "title": "Install iCloud for Windows",
+      "body": "Get iCloud from the Microsoft Store, sign in and turn on iCloud Drive. If it is already set up and its folder is somewhere else, choose the iCloud Drive folder itself, not a folder inside it.",
+      "choose_folder": "Choose iCloud Drive folder…",
+      "folder_current": "Current folder: {{path}}",
+      "folder_missing": "Not found: {{path}}",
+      "refused": "Memlore can't use this folder. Choose the iCloud Drive folder itself, not the Memlore folder inside it, and check that you can create files in it."
+    },
     "errors": {
       "already_connected": "Disconnect the current cloud service before connecting another.",
       "permission_denied": "Grant Memlore access to iCloud Drive in System Settings › Privacy & Security › Files and Folders, then retry.",
+      "permission_denied_windows": "Windows does not let Memlore write to your iCloud Drive folder. Check the folder's permissions, and Controlled folder access in Windows Security › Virus & threat protection › Manage ransomware protection, then retry.",
       "folder_required": "Choose a folder before connecting."
     },
     "connect_with": "Connect {{provider}}",
@@ -1051,6 +1075,7 @@
       "close": "Close",
       "done": "Done",
       "errors": {
+        "needs_cloud": "This needs a cloud connection. Connect a cloud provider in Settings, under Sync, then try again. Nothing was changed.",
         "generic": "Something went wrong. Please try again.",
         "sync_in_progress": "A sync is currently running. Wait for it to finish, then try again."
       },
@@ -1289,6 +1314,10 @@
       "aria": "Biometric unlock",
       "failed": "Failed to update biometric unlock",
       "unavailable": "Biometric unlock is not available on this device.",
+      "warning_hello": "When you turn this on or move it here, Windows asks you to confirm twice: confirm both. Another program running under your Windows account could ask Windows Hello for Memlore's key. One confirmation is enough for it to open your journal, so confirm only requests you started in Memlore. Memlore can't tell whether this PC protects the key with a security chip: choose a long PIN, because a short one could be guessed from a copy of your disk.",
+      "other_install_hello": "Windows Hello is set up in the other Memlore on this PC (the installer version or the Microsoft Store version). Here you unlock with your password. Moving it here turns it off there.",
+      "move_hello": "Move Windows Hello here",
+      "move_failed_hello": "Windows Hello could not be moved. Your password still works. Try again.",
       "title_keyring": "System keyring unlock",
       "failed_keyring": "Could not update system keyring unlock. Check that your keyring is unlocked, then try again.",
       "unavailable_keyring": "No system keyring found. Use your password.",
@@ -1495,6 +1524,9 @@
       "aggressive": "Downscale to 640 × 480 H.264 .mp4. Smallest files, more visible compression — good for sync-bandwidth-constrained setups.",
       "custom": "Set your own maximum edge below; it maps to the nearest H.264 preset."
     },
+    "hevc_note": "This computer can't decode HEVC, the format of most iPhone videos, so new HEVC videos are kept as they are. Microsoft sells an extension that adds it.",
+    "hevc_get_extension": "Get the extension",
+    "hevc_open_failed": "The Microsoft Store could not be opened",
     "video_unavailable_note": "Video compression isn't available on this computer. Videos are kept as they are.",
     "openh264": {
       "title": "H.264 video codec",

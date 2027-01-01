@@ -76,12 +76,22 @@
       "title": "Tự động kiểm tra cập nhật",
       "hint": "Khi Memlore khởi động, ứng dụng sẽ kết nối tới GitHub để xem có phiên bản mới hơn hay không. Tắt tuỳ chọn này thì Memlore sẽ không tự kết nối tới GitHub nữa — bạn vẫn có thể kiểm tra bất cứ lúc nào từ menu Memlore."
     },
+    "store_updates": {
+      "title": "Cập nhật",
+      "hint": "Bản cập nhật đến từ Microsoft Store."
+    },
     "uninstall": {
       "title": "Gỡ cài đặt Memlore",
       "hint": "Xóa vĩnh viễn mọi nhật ký, mục viết, ảnh và cài đặt được lưu trên máy này.",
       "button": "Gỡ cài đặt…",
       "modal_title": "Gỡ cài đặt Memlore?",
       "modal_body": "Thao tác này xóa kho dữ liệu đã mã hóa và toàn bộ nội dung bên trong. Không thể hoàn tác, và không có bản sao nào được giữ lại trên máy này.",
+      "modal_body_kept": "Kho dữ liệu đã mã hóa của bạn vẫn ở lại trên máy này. Không có nội dung nhật ký nào bị xóa.",
+      "kept_store_version": "Nhật ký của bạn được giữ lại cho phiên bản Microsoft Store.",
+      "kept_installer_version": "Nhật ký của bạn được giữ lại, vì trên máy này còn có phiên bản Memlore cài bằng bộ cài riêng và cả hai dùng chung một nhật ký.",
+      "kept_unknown": "Nhật ký của bạn được giữ lại, vì Memlore không kiểm tra được trên máy này có phiên bản khác đang dùng chung nhật ký hay không.",
+      "kept_label": "Được giữ lại trên máy này",
+      "kept_remove_app": "Để gỡ phiên bản Memlore này, hãy vào Settings → Apps → Installed apps.",
       "export_first": "Xuất nhật ký của bạn trước đã",
       "removes_label": "Sẽ bị xóa ({{size}})",
       "also_remove_app": "Xóa luôn cả ứng dụng",
@@ -94,8 +104,11 @@
       "cloud_note": "Dữ liệu đã đồng bộ lên Google Drive hoặc iCloud vẫn được giữ nguyên — các thiết bị khác vẫn hoạt động. Hãy ngắt đồng bộ trước nếu bạn muốn xóa cả phần đó.",
       "skipped_label": "SẼ KHÔNG bị xóa — nằm ngoài phạm vi Memlore được phép xóa",
       "stalled": "Memlore không tự thoát được. Dữ liệu của bạn vẫn đang được xóa ở chế độ nền — hãy tự thoát ứng dụng.",
+      "stalled_kept": "Memlore không tự thoát được. Hãy tự thoát ứng dụng.",
       "confirm_hint": "Để xác nhận, hãy nhập {{token}} bên dưới.",
       "confirm_button": "Xóa tất cả và thoát",
+      "confirm_button_kept": "Gỡ cài đặt và thoát",
+      "close": "Đóng",
       "cancel": "Hủy",
       "running": "Đang xóa…",
       "loading": "Đang kiểm tra dữ liệu lưu trên máy này…"
@@ -808,7 +821,8 @@
       },
       "icloud": {
         "name": "iCloud Drive",
-        "description": "Đồng bộ qua iCloud Drive trên máy Mac này."
+        "description": "Đồng bộ qua iCloud Drive trên máy Mac này.",
+        "description_windows": "Đồng bộ qua iCloud Drive trên máy tính này."
       },
       "local": {
         "name": "Thư mục cục bộ",
@@ -818,9 +832,19 @@
     "choose_folder": "Chọn thư mục…",
     "folder_path_label": "Thư mục",
     "icloud_unavailable_hint": "Đăng nhập iCloud Drive trong Cài đặt hệ thống để dùng tùy chọn này",
+    "icloud_unavailable_hint_windows": "Memlore không tìm thấy thư mục iCloud Drive trên máy tính này",
+    "icloud_setup": {
+      "title": "Cài đặt iCloud cho Windows",
+      "body": "Tải iCloud từ Microsoft Store, đăng nhập và bật iCloud Drive. Nếu bạn đã cài và thư mục nằm ở nơi khác, hãy chọn chính thư mục iCloud Drive, không chọn thư mục con bên trong.",
+      "choose_folder": "Chọn thư mục iCloud Drive…",
+      "folder_current": "Thư mục hiện tại: {{path}}",
+      "folder_missing": "Không tìm thấy: {{path}}",
+      "refused": "Memlore không dùng được thư mục này. Hãy chọn chính thư mục iCloud Drive, không chọn thư mục Memlore bên trong, và kiểm tra rằng bạn tạo được tệp trong đó."
+    },
     "errors": {
       "already_connected": "Hãy ngắt kết nối dịch vụ đám mây hiện tại trước khi kết nối dịch vụ khác.",
       "permission_denied": "Cấp quyền cho Memlore truy cập iCloud Drive trong Cài đặt hệ thống › Quyền riêng tư và Bảo mật › Tệp và thư mục, rồi thử lại.",
+      "permission_denied_windows": "Windows không cho Memlore ghi vào thư mục iCloud Drive của bạn. Kiểm tra quyền của thư mục và mục Controlled folder access trong Windows Security › Virus & threat protection › Manage ransomware protection, rồi thử lại.",
       "folder_required": "Hãy chọn một thư mục trước khi kết nối."
     },
     "connect_with": "Kết nối {{provider}}",
@@ -1048,6 +1072,7 @@
       "close": "Đóng",
       "done": "Hoàn tất",
       "errors": {
+        "needs_cloud": "Thao tác này cần kết nối đám mây. Hãy kết nối một nhà cung cấp đám mây trong Cài đặt, mục Đồng bộ, rồi thử lại. Chưa có gì thay đổi.",
         "generic": "Đã xảy ra lỗi. Vui lòng thử lại.",
         "sync_in_progress": "Đang có một phiên đồng bộ chạy. Đợi nó hoàn tất rồi thử lại."
       },
@@ -1286,6 +1311,10 @@
       "aria": "Mở khóa sinh trắc học",
       "failed": "Cập nhật mở khóa sinh trắc học thất bại",
       "unavailable": "Mở khóa sinh trắc học không có sẵn trên thiết bị này.",
+      "warning_hello": "Khi bạn bật Windows Hello hoặc chuyển sang đây, Windows sẽ hỏi xác nhận hai lần: hãy xác nhận cả hai. Một chương trình khác chạy dưới tài khoản Windows của bạn có thể yêu cầu Windows Hello cấp khóa của Memlore. Chỉ cần bạn xác nhận một lần là chương trình đó có thể mở nhật ký, nên hãy chỉ xác nhận yêu cầu do chính bạn bắt đầu trong Memlore. Memlore không biết được máy này có bảo vệ khóa bằng chip bảo mật hay không: hãy đặt mã PIN dài, vì người có bản sao ổ đĩa có thể đoán ra mã PIN ngắn.",
+      "other_install_hello": "Windows Hello đang được thiết lập ở bản Memlore còn lại trên máy này (bản cài từ trình cài đặt hoặc bản Microsoft Store). Ở bản này bạn mở khóa bằng mật khẩu. Chuyển sang đây thì bản kia sẽ không dùng Windows Hello nữa.",
+      "move_hello": "Chuyển Windows Hello sang đây",
+      "move_failed_hello": "Không thể chuyển Windows Hello. Mật khẩu của bạn vẫn dùng được. Hãy thử lại.",
       "title_keyring": "Mở khóa bằng keyring hệ thống",
       "failed_keyring": "Không thể cập nhật mở khóa bằng keyring hệ thống. Hãy kiểm tra keyring đã mở khóa rồi thử lại.",
       "unavailable_keyring": "Không tìm thấy keyring hệ thống. Hãy dùng mật khẩu của bạn.",
@@ -1511,6 +1540,9 @@
     "video_help": "Chuyển mã sang H.264 .mp4 bằng bộ xử lý video của hệ điều hành. Nếu máy tính không có bộ xử lý video, video được lưu nguyên vẹn. Đoạn phim không nhỏ đi được sẽ giữ tệp gốc.",
     "video_hint": "Thu nhỏ video được chèn vào để tiết kiệm dung lượng đĩa và đồng bộ.",
     "video_max_edge_hint": "Được quy về preset H.264 gần nhất (480p, 540p, 720p, 1080p).",
+    "hevc_note": "Máy tính này không giải mã được HEVC, định dạng của phần lớn video iPhone, nên video HEVC mới được giữ nguyên. Microsoft có bán tiện ích mở rộng để máy đọc được định dạng này.",
+    "hevc_get_extension": "Tải tiện ích mở rộng",
+    "hevc_open_failed": "Không mở được Microsoft Store",
     "video_unavailable_note": "Máy tính này không hỗ trợ nén video. Video được giữ nguyên.",
     "video_title": "Nén video"
   },

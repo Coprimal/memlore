@@ -21,8 +21,8 @@ use std::time::Duration;
 use rusqlite::Connection;
 use tauri::{AppHandle, Manager, Runtime};
 
-use crate::commands::media::{read_media_bytes, read_media_thumbnail_bytes};
-use crate::{db, AppState};
+use crate::commands::media::{media_bytes, media_thumbnail_bytes};
+use crate::{db, AppState, EncryptionKeyState};
 
 /// `<app cache dir>/heic-previews`. Set once at startup.
 static HEIC_PREVIEW_DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -43,6 +43,21 @@ fn is_media_id(id: &str) -> bool {
     id.len() == 36 && uuid::Uuid::parse_str(id).is_ok()
 }
 
+/// Whether the photo of a HEIC row is really a picture that the webview shows as
+/// it is. The stored type is only a guess from the file name: a JPEG can be
+/// called `IMG_1234.HEIC`.
+#[cfg(any(target_os = "linux", test))]
+fn is_plain_picture(photo: &Path) -> bool {
+    use image::ImageFormat::{Gif, Jpeg, Png, WebP};
+    use std::io::Read;
+
+    let mut head = Vec::new();
+    std::fs::File::open(photo)
+        .and_then(|file| file.take(12).read_to_end(&mut head))
+        .is_ok()
+        && matches!(image::guess_format(&head), Ok(Jpeg | Png | Gif | WebP))
+}
+
 /// The bytes to show for a media item. On Linux that is a JPEG preview for a
 /// HEIC photo, the same one for both values of `thumbnail`, since HEIC has no
 /// thumbnail file. Everything else is what `read_media_bytes` and
@@ -51,6 +66,17 @@ fn is_media_id(id: &str) -> bool {
 /// An error that starts with `heic_` means that there is no preview.
 #[tauri::command]
 pub async fn read_display_media_bytes<R: Runtime>(
+    app: AppHandle<R>,
+    media_id: String,
+    thumbnail: bool,
+) -> Result<tauri::ipc::Response, String> {
+    display_media_bytes(app, media_id, thumbnail)
+        .await
+        .map(tauri::ipc::Response::new)
+}
+
+/// The bytes of [`read_display_media_bytes`].
+async fn display_media_bytes<R: Runtime>(
     app: AppHandle<R>,
     media_id: String,
     thumbnail: bool,
@@ -64,10 +90,11 @@ pub async fn read_display_media_bytes<R: Runtime>(
             .await
             .map_err(String::from);
     }
+    let (state, key_state) = (app.state::<AppState>(), app.state::<EncryptionKeyState>());
     if thumbnail {
-        read_media_thumbnail_bytes(app.state(), app.state(), media_id)
+        media_thumbnail_bytes(&state, &key_state, &media_id)
     } else {
-        read_media_bytes(app.state(), app.state(), media_id)
+        media_bytes(&state, &key_state, &media_id)
     }
 }
 
@@ -221,8 +248,8 @@ mod linux {
     use tokio::sync::Semaphore;
 
     use super::{
-        attempt_marker, is_real_dir, preview_file, remove_if_present, HEIC_PREVIEW_DIR,
-        MAX_ATTEMPTS, TEMP_PREFIX,
+        attempt_marker, is_plain_picture, is_real_dir, preview_file, remove_if_present,
+        HEIC_PREVIEW_DIR, MAX_ATTEMPTS, TEMP_PREFIX,
     };
     use crate::commands::media::require_media_unlocked;
     use crate::ops::import::open_source_nofollow;
@@ -296,8 +323,9 @@ mod linux {
         HeicError::Storage
     }
 
-    /// The original of a HEIC photo, `None` for any other media. The checks and
-    /// errors of `read_media_bytes`. The database is free again on return.
+    /// The original of a HEIC photo, `None` for any other media, also for a JPEG
+    /// with the name of a HEIC. The checks and errors of `read_media_bytes`. The
+    /// database is free again on return.
     pub(super) fn heic_source<R: Runtime>(
         app: &AppHandle<R>,
         media_id: &str,
@@ -314,6 +342,9 @@ mod linux {
         let source = PathBuf::from(media.storage_path);
         if !source.is_file() {
             return Err(format!("Media file not cached locally: {media_id}"));
+        }
+        if is_plain_picture(&source) {
+            return Ok(None);
         }
         Ok(Some(source))
     }
@@ -851,7 +882,7 @@ mod tests {
     use crate::commands::media::delete_media;
     use crate::ops::import::is_vault_on_disk;
     use crate::test_support::mock_app::mock_app_with_state;
-    use crate::{EncryptionKeyState, StartupMode};
+    use crate::StartupMode;
     use std::time::SystemTime;
     use tauri::test::MockRuntime;
     use tauri::App;
@@ -924,9 +955,31 @@ mod tests {
             "urn:uuid:67e55044-10b1-426f-9247-bb680e5fe0c8",
             "67e55044-10b1-426f-9247-bb680e5fe0/8",
         ] {
-            let result = read_display_media_bytes(app.handle().clone(), id.into(), false).await;
+            let result = display_media_bytes(app.handle().clone(), id.into(), false).await;
             assert_eq!(result, Err("Invalid media id".to_string()), "{id}");
         }
+    }
+
+    /// On Linux libheif refused such a photo, and a placeholder hid it.
+    #[tokio::test]
+    async fn heic_name_on_a_jpeg_shows_the_jpeg_itself() {
+        let jpeg = b"\xff\xd8\xff\xe0\0\x10JFIF\0\x01the rest of the picture";
+        let photo = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(photo.path(), jpeg).unwrap();
+        let (conn, id) = vault_with(photo.path());
+        let app = app_with(conn);
+
+        for thumbnail in [false, true] {
+            let shown = display_media_bytes(app.handle().clone(), id.clone(), thumbnail).await;
+            assert_eq!(shown.as_deref(), Ok(&jpeg[..]), "thumbnail: {thumbnail}");
+        }
+        assert!(files_of(preview_dir(), &id).is_empty());
+
+        // What Linux decides by. A real HEIC and a damaged file still go to libheif.
+        assert!(is_plain_picture(photo.path()));
+        assert!(!is_plain_picture(&fixture()));
+        std::fs::write(photo.path(), [0; 64]).unwrap();
+        assert!(!is_plain_picture(photo.path()));
     }
 
     #[tokio::test]
@@ -935,8 +988,13 @@ mod tests {
         db::set_encryption_mode(&conn, db::EncryptionMode::Password).unwrap();
         let app = app_with(conn);
 
-        let original = read_media_bytes(app.state(), app.state(), id.clone()).unwrap_err();
-        let display = read_display_media_bytes(app.handle().clone(), id.clone(), false).await;
+        let original = media_bytes(
+            &app.state::<AppState>(),
+            &app.state::<EncryptionKeyState>(),
+            &id,
+        )
+        .unwrap_err();
+        let display = display_media_bytes(app.handle().clone(), id.clone(), false).await;
 
         assert_eq!(display, Err(original));
         assert!(files_of(preview_dir(), &id).is_empty());
@@ -1035,8 +1093,7 @@ mod tests {
         async fn heic_fixture_decodes_to_capped_jpeg() {
             let (conn, id) = vault_with(&fixture());
             let app = app_with(conn);
-            let read =
-                |thumbnail| read_display_media_bytes(app.handle().clone(), id.clone(), thumbnail);
+            let read = |thumbnail| display_media_bytes(app.handle().clone(), id.clone(), thumbnail);
 
             // As the editor and a cover do it.
             let (full, thumbnail) = tokio::join!(read(false), read(true));
@@ -1086,7 +1143,7 @@ mod tests {
             let (conn, id) = vault_with(photo.path());
             let app = app_with(conn);
 
-            let result = read_display_media_bytes(app.handle().clone(), id.clone(), false).await;
+            let result = display_media_bytes(app.handle().clone(), id.clone(), false).await;
 
             assert_eq!(result, Err("heic_too_large".to_string()));
             assert!(files_of(preview_dir(), &id).is_empty());
@@ -1205,7 +1262,7 @@ mod tests {
             let app = app_with(conn);
 
             // Without libheif the error is another one.
-            read_display_media_bytes(app.handle().clone(), id.clone(), false)
+            display_media_bytes(app.handle().clone(), id.clone(), false)
                 .await
                 .unwrap_err();
 

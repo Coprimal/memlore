@@ -23,7 +23,7 @@ export const WINDOW_CONTROLS_WIDTH: Record<WindowControlsVariant, number> = {
 const ROW_CLASS: Record<WindowControlsVariant, string> = {
   // GNOME: round buttons, vertically centred in the bar, with a gap.
   adwaita: 'items-center gap-2 px-2',
-  // Windows: flush rectangles in the top-right corner (finished by the Windows plan).
+  // Windows: flush rectangles in the top-right corner.
   windows: 'items-start',
 }
 
@@ -55,8 +55,9 @@ function ControlButton({ kind, label, icon, variant, onClick }: ControlButtonPro
         icon={icon}
         aria-label={label}
         onClick={onClick}
-        // Stable hook for the Windows plan (Snap Layouts on `maximize`): the
-        // value never changes with the maximized state.
+        // Stable hook for Snap Layouts on `maximize`: the value never changes
+        // with the maximized state. TODO(later): WebView2 keeps the hit test, so
+        // hovering shows no flyout; see docs/LATER.md, "Snap Layouts flyout".
         data-window-control={kind}
         // Window controls are OS chrome, not app buttons: dropping
         // `data-variant` (Button spreads props after setting it) keeps the

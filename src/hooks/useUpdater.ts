@@ -3,8 +3,10 @@ import { listen } from '@tauri-apps/api/event'
 import { useMemo, useSyncExternalStore } from 'react'
 import { flushEditors } from '../lib/editorFlush'
 import i18n from '../lib/i18n'
+import { detectPlatform, updaterLabelKeys } from '../lib/platform'
 import { toast } from '../lib/toast'
 import { useUiStore } from '../stores/uiStore'
+import { usePackagedApp } from './usePackagedApp'
 import { flushTabSession } from './useTabSessionRestore'
 
 /**
@@ -34,8 +36,9 @@ export type UpdaterStatus =
   /** Installing in the background. No modal: the user asked for an update,
    *  not for their session to be blocked. The footer shows `progress`. */
   | 'downloading'
-  /** Installed on disk, waiting for the user to relaunch. `UpdateReadyCard`
-   *  offers Restart / Later; nothing is forced. */
+  /** Installed on disk (Windows: downloaded and held in memory), waiting for
+   *  the user to relaunch. `UpdateReadyCard` offers Restart / Later; nothing is
+   *  forced. */
   | 'ready-to-restart'
   /** The *check* failed — a network problem in practice. */
   | 'error'
@@ -287,7 +290,8 @@ export async function installPendingUpdate(): Promise<void> {
  *
  * The process ends without unmounting React, so the editors' debounced saves
  * are stored first. A save that fails or never settles keeps the app running,
- * with the update still offered.
+ * with the update still offered. On Windows this is also where the update
+ * installs.
  */
 export async function restartApp(): Promise<void> {
   if (restarting) return
@@ -314,8 +318,10 @@ async function flushAndRestart(): Promise<void> {
     await invoke('restart_app')
   } catch (e) {
     // The card stays up so the user can retry or just quit normally — the
-    // update is already on disk either way.
+    // update is already on disk either way (Windows: still held in memory).
     console.error('[updater] restart_app failed', e)
+    const { restartFailed } = updaterLabelKeys(detectPlatform())
+    if (restartFailed) restartToast(restartFailed)
   }
 }
 
@@ -366,17 +372,22 @@ export async function runStartupUpdateCheck(): Promise<void> {
 
 export function useUpdater() {
   const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  // The Microsoft Store updates the packaged build: `check_for_update` answers
+  // `null` there, so nothing is ever offered, and the UI says where updates
+  // come from instead of "you're up to date".
+  const storeManaged = usePackagedApp()
 
   return useMemo(
     () => ({
       ...state,
+      storeManaged,
       check: checkForUpdates,
       install: installUpdate,
       installPending: installPendingUpdate,
       restart: restartApp,
       dismiss: dismissUpdate,
     }),
-    [state],
+    [state, storeManaged],
   )
 }
 

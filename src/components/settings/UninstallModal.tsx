@@ -56,6 +56,11 @@ export function UninstallModal({ onClose }: UninstallModalProps) {
   }, [load])
 
   const appRemovable = preview?.appRemovable ?? false
+  // Windows: another install uses this vault, so the data stays. Nothing is left
+  // to do here for an app that cannot remove itself: the packaged build, which
+  // Windows removes, and a portable copy beside the Microsoft Store build.
+  const dataKept = preview?.dataKept ?? null
+  const nothingToDo = dataKept != null && !appRemovable
   const armed = typed === CONFIRM_TOKEN && preview != null && !running
   // While the wipe is in flight there is nothing to cancel and the app is
   // about to vanish — but if exit stalls, give the escape hatches back rather
@@ -69,7 +74,11 @@ export function UninstallModal({ onClose }: UninstallModalProps) {
 
   return (
     <Modal onClose={onClose} maxWidth={560} disableBackdrop={locked} disableEsc={locked}>
-      <Modal.Header description={t('general.uninstall.modal_body')}>
+      <Modal.Header
+        description={t(
+          dataKept != null ? 'general.uninstall.modal_body_kept' : 'general.uninstall.modal_body',
+        )}
+      >
         <span className="flex items-center gap-2">
           <AlertTriangle className="text-danger size-5 shrink-0" strokeWidth={1.75} aria-hidden />
           <span className="font-title text-xl font-semibold">
@@ -87,7 +96,7 @@ export function UninstallModal({ onClose }: UninstallModalProps) {
 
         {stalled && (
           <p className="text-danger-text text-sm" role="alert">
-            {t('general.uninstall.stalled')}
+            {t(dataKept != null ? 'general.uninstall.stalled_kept' : 'general.uninstall.stalled')}
           </p>
         )}
 
@@ -95,22 +104,47 @@ export function UninstallModal({ onClose }: UninstallModalProps) {
 
         {preview != null && (
           <>
-            <div>
-              <p className="text-fg-secondary mb-1.5 text-xs font-medium">
-                {t('general.uninstall.removes_label', { size: formatBytes(preview.totalBytes) })}
-              </p>
-              <ul className="bg-panel-2 border-border-subtle max-h-40 overflow-y-auto rounded-lg border px-3 py-2">
-                {preview.paths.map((p) => (
-                  <li key={p} className="text-fg-muted font-mono text-xs wrap-break-word">
-                    {p}
-                  </li>
-                ))}
-              </ul>
-            </div>
+            {dataKept != null ? (
+              <div className="space-y-2">
+                <p className="text-fg text-sm">{t(`general.uninstall.kept_${dataKept}`)}</p>
+                {/* Not for a portable copy: the Memlore in that list is the
+                    Microsoft Store build. */}
+                {nothingToDo && dataKept !== 'store_version' && (
+                  <p className="text-fg-secondary text-sm">
+                    {t('general.uninstall.kept_remove_app')}
+                  </p>
+                )}
+                <div>
+                  <p className="text-fg-secondary mb-1.5 text-xs font-medium">
+                    {t('general.uninstall.kept_label')}
+                  </p>
+                  <ul className="bg-panel-2 border-border-subtle max-h-40 overflow-y-auto rounded-lg border px-3 py-2">
+                    {preview.skipped.map((p) => (
+                      <li key={p} className="text-fg-muted font-mono text-xs wrap-break-word">
+                        {p}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            ) : (
+              <div>
+                <p className="text-fg-secondary mb-1.5 text-xs font-medium">
+                  {t('general.uninstall.removes_label', { size: formatBytes(preview.totalBytes) })}
+                </p>
+                <ul className="bg-panel-2 border-border-subtle max-h-40 overflow-y-auto rounded-lg border px-3 py-2">
+                  {preview.paths.map((p) => (
+                    <li key={p} className="text-fg-muted font-mono text-xs wrap-break-word">
+                      {p}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
 
             {/* The wipe is knowingly incomplete — say so instead of letting the
                 header's "no copy is kept" promise stand unqualified. */}
-            {preview.skipped.length > 0 && (
+            {dataKept == null && preview.skipped.length > 0 && (
               <div>
                 <p className="text-danger-text mb-1.5 text-xs font-medium">
                   {t('general.uninstall.skipped_label')}
@@ -137,7 +171,8 @@ export function UninstallModal({ onClose }: UninstallModalProps) {
                   ariaLabel={t('general.uninstall.also_remove_app')}
                   checked={removeApp}
                   onChange={setRemoveApp}
-                  disabled={locked}
+                  // With the data kept, the app is all there is to remove.
+                  disabled={locked || dataKept != null}
                 />
               </div>
             ) : preview.packageManagerHint != null ? (
@@ -150,38 +185,44 @@ export function UninstallModal({ onClose }: UninstallModalProps) {
                 </code>
               </div>
             ) : (
-              <p className="text-fg-muted text-sm">{t(notRemovableKey(preview.platform))}</p>
+              dataKept == null && (
+                <p className="text-fg-muted text-sm">{t(notRemovableKey(preview.platform))}</p>
+              )
             )}
 
-            <p className="text-fg-muted text-xs">{t('general.uninstall.cloud_note')}</p>
+            {!nothingToDo && (
+              <>
+                <p className="text-fg-muted text-xs">{t('general.uninstall.cloud_note')}</p>
 
-            <button
-              type="button"
-              onClick={goToExport}
-              disabled={locked}
-              className="text-accent cursor-pointer text-sm underline underline-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {t('general.uninstall.export_first')}
-            </button>
+                <button
+                  type="button"
+                  onClick={goToExport}
+                  disabled={locked}
+                  className="text-accent cursor-pointer text-sm underline underline-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {t('general.uninstall.export_first')}
+                </button>
 
-            <div>
-              {/* The label IS the instruction, so it is the accessible name.
-                  No `aria-describedby` back to it — that would make a screen
-                  reader announce the same sentence twice. */}
-              <label htmlFor={confirmId} className="text-fg-secondary text-sm">
-                {t('general.uninstall.confirm_hint', { token: CONFIRM_TOKEN })}
-              </label>
-              <TextInput
-                id={confirmId}
-                className="mt-1.5"
-                value={typed}
-                onChange={setTyped}
-                disabled={locked}
-                autoComplete="off"
-                spellCheck={false}
-                placeholder={CONFIRM_TOKEN}
-              />
-            </div>
+                <div>
+                  {/* The label IS the instruction, so it is the accessible name.
+                      No `aria-describedby` back to it — that would make a screen
+                      reader announce the same sentence twice. */}
+                  <label htmlFor={confirmId} className="text-fg-secondary text-sm">
+                    {t('general.uninstall.confirm_hint', { token: CONFIRM_TOKEN })}
+                  </label>
+                  <TextInput
+                    id={confirmId}
+                    className="mt-1.5"
+                    value={typed}
+                    onChange={setTyped}
+                    disabled={locked}
+                    autoComplete="off"
+                    spellCheck={false}
+                    placeholder={CONFIRM_TOKEN}
+                  />
+                </div>
+              </>
+            )}
           </>
         )}
       </Modal.Body>
@@ -192,17 +233,23 @@ export function UninstallModal({ onClose }: UninstallModalProps) {
             button's bordered capsule. The visible edge makes the two boxes
             match. */}
         <Button variant="outline" size="sm" onClick={onClose} disabled={locked}>
-          {t('general.uninstall.cancel')}
+          {t(nothingToDo ? 'general.uninstall.close' : 'general.uninstall.cancel')}
         </Button>
-        <Button
-          variant="destructive"
-          size="sm"
-          disabled={!armed}
-          loading={locked}
-          onClick={() => void run(appRemovable && removeApp)}
-        >
-          {running ? t('general.uninstall.running') : t('general.uninstall.confirm_button')}
-        </Button>
+        {!nothingToDo && (
+          <Button
+            variant="destructive"
+            size="sm"
+            disabled={!armed}
+            loading={locked}
+            onClick={() => void run(appRemovable && removeApp)}
+          >
+            {dataKept != null
+              ? t('general.uninstall.confirm_button_kept')
+              : running
+                ? t('general.uninstall.running')
+                : t('general.uninstall.confirm_button')}
+          </Button>
+        )}
       </Modal.Footer>
     </Modal>
   )

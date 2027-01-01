@@ -133,7 +133,12 @@ export function WelcomeScreen({ onSetupSuccess, initialScreen = 'language' }: Pr
 
   const setEncryptionMode = useSettingsStore((s) => s.setEncryptionMode)
 
-  const { available: icloudAvailable, loading: icloudLoading } = useIcloudAvailability()
+  const {
+    available: icloudAvailable,
+    path: icloudPath,
+    loading: icloudLoading,
+    refresh: refreshIcloud,
+  } = useIcloudAvailability()
   const pickFolder = usePickFolder()
   const [selected, setSelected] = useState<CloudProviderKind>(() =>
     defaultSelectedProvider(
@@ -712,6 +717,8 @@ export function WelcomeScreen({ onSetupSuccess, initialScreen = 'language' }: Pr
                   })()
                 }}
                 icloudAvailable={pickerIcloud}
+                icloudPath={icloudPath}
+                onIcloudRootChange={refreshIcloud}
                 disabled={actionsDisabled}
               />
               <p className="text-fg-muted text-center text-xs">

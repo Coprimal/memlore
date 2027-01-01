@@ -111,6 +111,11 @@
     "insert": "Insert",
     "cancel": "Cancel"
   },
+  "paste": {
+    "failed": "This picture can’t be pasted. It is too large, or its format isn’t supported.",
+    "lost": "A picture in the pasted content was left out, because only its address was copied. Copy the picture on its own, or add it with the + menu.",
+    "linked": "This picture stays on the web: it needs a connection to show, and it is not kept in your journal."
+  },
   "image_mode": {
     "inline": "Inline",
     "inline_desc": "Insert at cursor position in the text.",
@@ -376,6 +381,7 @@
     "error": "Could not open this attachment.",
     "too_large_to_preview": "File too large to preview ({{sizeMb}} MB). Download instead.",
     "download_button": "Download",
+    "download_error": "The file could not be saved. Try again, or choose another folder and keep the suggested name.",
     "close_button": "Close",
     "unsupported": "This file type cannot be previewed."
   },
@@ -527,6 +533,10 @@
     "heic_no_preview": "No preview for this HEIC photo",
     "heic_open": "Open in image viewer",
     "heic_open_failed": "The photo could not be opened",
+    "video_unplayable": "This video can't play here",
+    "video_unplayable_hint": "The video is kept unchanged. The .deb version of Memlore uses the system's codecs and plays more formats than the AppImage.",
+    "video_unplayable_hint_system": "The video is kept unchanged. It may be damaged, or this system has no codec for it.",
+    "video_try_again": "Try again",
     "not_found": "Media not found"
   },
   "metadata_suggestion": {

@@ -1025,6 +1025,7 @@ fn acquire_drive_provider_with_pending<R: tauri::Runtime>(
 
     let conn = state.lock()?;
     crate::commands::sync::configured_cloud_provider(&conn)?.ok_or_else(|| {
+        // `src/lib/rotationErrorKey.ts` matches the start of this text.
         "No cloud provider is connected on this device — connect one first, then retry.".to_string()
     })
 }
@@ -4335,7 +4336,7 @@ mod tests {
 
     // ─── C3: confirm_first_time_setup_inner rollback on boot-file failure ────
 
-    /// C3: when boot_path points to a read-only location, the boot file write
+    /// C3: when boot_path's parent directory does not exist, the boot file write
     /// fails. All settings written before the boot file step must be reverted
     /// so the DB stays in the pre-call state (bootstrap-keyed, no wrapped key,
     /// pending row still present).
@@ -4354,9 +4355,9 @@ mod tests {
 
         let key_state = EncryptionKeyState::new();
 
-        // Use a path guaranteed to fail (root dir, not writable on macOS/Linux).
-        let bad_boot_path =
-            std::path::Path::new("/this-path-does-not-exist-for-rollback-test.boot");
+        // A path guaranteed to fail on every OS: its parent does not exist.
+        let dir = tempfile::tempdir().unwrap();
+        let bad_boot_path = dir.path().join("missing").join("memlore.db.boot");
 
         let result = confirm_first_time_setup_inner(
             conn,
@@ -4365,7 +4366,7 @@ mod tests {
             &answers,
             password,
             std::path::Path::new("/tmp/unused.db"),
-            Some(bad_boot_path),
+            Some(&bad_boot_path),
             None,
             None,
         );

@@ -181,13 +181,18 @@ pub async fn preview_apple_journal_import<R: Runtime>(
 
 /// Write a user-chosen Apple Journal import report; see
 /// [`crate::ops::import::write_apple_journal_import_report_inner`].
+/// Refuses while the app is locked, before anything touches the paths.
 #[tauri::command]
 pub fn write_apple_journal_import_report(
     app: AppHandle,
+    key_state: tauri::State<'_, EncryptionKeyState>,
     source: String,
     dest: String,
     text: String,
 ) -> Result<(), String> {
+    key_state.with_key(|_key| Ok(()))?;
+    #[cfg(windows)]
+    super::media::check_windows_page_export(dest.trim(), &["txt"])?;
     let media_root = app_media_root(&app)?;
     crate::ops::import::write_apple_journal_import_report_inner(
         &source,
