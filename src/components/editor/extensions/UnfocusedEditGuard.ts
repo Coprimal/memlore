@@ -1,5 +1,5 @@
 import { Extension } from '@tiptap/core'
-import { Plugin, TextSelection } from '@tiptap/pm/state'
+import { NodeSelection, Plugin, TextSelection } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 import { focusInPlace } from '../../../lib/overlayFocus'
 
@@ -47,10 +47,18 @@ export function guardUnfocusedEdit(view: EditorView, event: InputEvent): boolean
     if (!key && !text) return false
     const isStale = isPageCaretStale(view)
     focusInPlace(view)
-    const press = key && new KeyboardEvent('keydown', { key, cancelable: true })
-    const isHandled = press && view.someProp('handleKeyDown', (handle) => handle(view, press))
+    const { selection } = view.state
+    const { from, to } = selection
+    const insert = () => view.state.tr.insertText(text || '')
+    let isHandled = false
+    if (key) {
+      const press = new KeyboardEvent('keydown', { key, cancelable: true })
+      isHandled = !!view.someProp('handleKeyDown', (handle) => handle(view, press))
+    } else if (text && (isStale || selection instanceof NodeSelection)) {
+      isHandled = !!view.someProp('handleTextInput', (h) => h(view, from, to, text, insert))
+    }
     if (!isHandled && !isStale) return false
-    if (text) view.dispatch(view.state.tr.insertText(text))
+    if (!isHandled && text) view.dispatch(insert())
   }
   event.preventDefault()
   return true

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { Editor } from '@tiptap/core'
 import { buildSharedExtensions } from '../sharedExtensions'
+import { NodeSelectionClick } from './NodeSelectionClick'
 import { UnfocusedEditGuard } from './UnfocusedEditGuard'
 
 // WebKit: a click on a button outside, then Backspace on the empty line under some
@@ -13,12 +14,13 @@ describe('UnfocusedEditGuard', () => {
   })
 
   // <p>Hello</p>(0-7) <video/>(7-8) <video/>(8-9) <p></p>(9-11) <p>World</p>(11-18)
+  const VIDEO = 7
   const EMPTY_LINE = 10
   const IN_WORD = 14
   const setUp = () => {
     editor = new Editor({
       element: document.body,
-      extensions: [...buildSharedExtensions(), UnfocusedEditGuard],
+      extensions: [...buildSharedExtensions(), NodeSelectionClick, UnfocusedEditGuard],
       content: '<p>Hello</p><video src="x"></video><video src="x"></video><p></p><p>World</p>',
       editorProps: { handleScrollToSelection: () => true }, // jsdom has no layout
     })
@@ -47,6 +49,8 @@ describe('UnfocusedEditGuard', () => {
     { edit: 'insertCompositionText', at: IN_WORD, cancelled: false },
     { edit: 'deleteCompositionText', at: IN_WORD, cancelled: false },
     { edit: 'insertFromComposition', at: IN_WORD, cancelled: false },
+    // A selected video stays: the letter goes to the next text.
+    { edit: 'insertText', at: VIDEO, cancelled: true },
     // With the focus in the entry nothing changes.
     { edit: 'deleteContentBackward', at: EMPTY_LINE, focus: 'entry', cancelled: false },
     // A key for the controls of a video never edits.
@@ -54,8 +58,9 @@ describe('UnfocusedEditGuard', () => {
     { edit: 'deleteContentBackward', at: EMPTY_LINE, focus: 'video', cancelled: true },
   ])('$edit at $at, focus on $focus: cancelled $cancelled', ({ edit, at, focus, cancelled }) => {
     const fire = setUp()
-    editor.commands.setTextSelection(at)
-    const focused = { entry: editor.view.dom, video: editor.view.nodeDOM(7) as HTMLElement }
+    if (at === VIDEO) editor.commands.setNodeSelection(at)
+    else editor.commands.setTextSelection(at)
+    const focused = { entry: editor.view.dom, video: editor.view.nodeDOM(VIDEO) as HTMLElement }
     if (focus) {
       const el = focused[focus as keyof typeof focused]
       el.tabIndex = 0

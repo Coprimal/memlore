@@ -53,7 +53,8 @@ function typeAfterSelectedMedia(view: EditorView, text: string): boolean {
   const { selection, tr, doc } = view.state
   if (!(selection instanceof NodeSelection)) return false
   if (!['image', 'video', 'audio'].includes(selection.node.type.name)) return false
-  const next = Selection.findFrom(doc.resolve(selection.to), 1, true)
+  const $end = doc.resolve(selection.to)
+  const next = Selection.findFrom($end, 1, true) ?? Selection.findFrom($end, -1, true)
   if (next && text.trim()) view.dispatch(tr.setSelection(next).insertText(text).scrollIntoView())
   return true
 }
