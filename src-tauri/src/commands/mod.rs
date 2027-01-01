@@ -37,6 +37,7 @@ pub mod search;
 pub mod second_lock;
 #[cfg(debug_assertions)]
 pub mod seed_demo;
+pub mod set_aside;
 pub mod settings;
 pub mod speech;
 pub mod stats;

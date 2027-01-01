@@ -870,6 +870,12 @@ export async function recoverWithPassphrase(
 ): Promise<void> {
   return invoke('recover_with_passphrase', { recoveryMnemonic, newPassword })
 }
+/**
+ * Move a journal with a damaged unlock file into a `set-aside-<time>` folder in
+ * the app's data folder. Nothing is deleted. Refused for a journal that can be
+ * unlocked. Restart the app afterwards.
+ */
+export const setJournalAside = (): Promise<void> => invoke('set_journal_aside')
 export async function lockEncryption(): Promise<void> {
   return invoke('lock_encryption')
 }

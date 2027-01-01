@@ -385,6 +385,7 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   'enable_biometric_unlock',
   'move_windows_hello_here',
   'recover_with_passphrase',
+  'set_journal_aside',
   'unlock_with_biometric',
   'verify_password',
   // Entry and media writes and Drive connection: Phases 9-16 move these into the handler table (registerHandlers).
