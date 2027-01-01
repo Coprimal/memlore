@@ -79,14 +79,6 @@ describe('insertMediaNodes', () => {
     ['the start of a text', [p('hello')], caret(1), undefined, ['#m1', '#m2', '#m3', 'hello']],
     ['a text range', [p('hello')], caret(2, 4), undefined, ['h', '#m1', '#m2', '#m3', 'lo']],
     ['a list item', [list], caret(4), undefined, ['x', '#m1', '#m2', '#m3', '']],
-    // A deliberate replace: only the selected `old` may go.
-    [
-      'a selected image',
-      [p('a'), oldImage, p('b')],
-      node(3),
-      undefined,
-      ['a', '#m1', '#m2', '#m3', 'b'],
-    ],
     [
       'the end of the entry (Recover)',
       [p('a'), oldImage],

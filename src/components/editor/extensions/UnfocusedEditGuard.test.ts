@@ -95,7 +95,10 @@ describe('UnfocusedEditGuard', () => {
   it('gives the entry the focus at a paste', () => {
     setUp()
     editor.commands.setTextSelection(IN_WORD)
-    const clipboardData = { getData: (type: string) => (type === 'text/plain' ? 'xy' : '') }
+    const clipboardData = {
+      types: ['text/plain'],
+      getData: (type: string) => (type === 'text/plain' ? 'xy' : ''),
+    }
     const paste = Object.assign(new Event('paste', { bubbles: true, cancelable: true }), {
       clipboardData,
     })

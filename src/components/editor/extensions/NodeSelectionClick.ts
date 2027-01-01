@@ -1,7 +1,9 @@
 import { Extension } from '@tiptap/core'
-import { NodeSelection, Plugin, Selection, TextSelection, type EditorState } from '@tiptap/pm/state'
+import { NodeSelection, Plugin, Selection, TextSelection } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 import { focusInPlace } from '../../../lib/overlayFocus'
+import { isLinux } from '../../../lib/platform'
+import { isMediaSelected, leaveSelectedMedia, textAfterSelection } from '../../../lib/selectedMedia'
 
 /**
  * A plain press on the picture or the controls of a video. ProseMirror must not
@@ -45,21 +47,14 @@ export function dropNodeSelectionOnClick(view: EditorView, event: MouseEvent): v
   if (text) view.dispatch(tr.setSelection(TextSelection.create(doc, text.$head.end())))
 }
 
-/** Whether a photo, video or audio clip is selected, as a whole. */
-export function isMediaSelected({ selection }: EditorState): boolean {
-  if (!(selection instanceof NodeSelection)) return false
-  return ['image', 'video', 'audio'].includes(selection.node.type.name)
-}
-
 /**
  * A letter typed with a photo, video or audio clip selected goes to the start of the next
  * text, and a space goes nowhere: neither replaces the clip.
  */
 function typeAfterSelectedMedia(view: EditorView, text: string): boolean {
   if (!isMediaSelected(view.state)) return false
-  const { selection, tr, doc } = view.state
-  const $end = doc.resolve(selection.to)
-  const next = Selection.findFrom($end, 1, true) ?? Selection.findFrom($end, -1, true)
+  const next = textAfterSelection(view.state)
+  const { tr } = view.state
   if (next && text.trim()) view.dispatch(tr.setSelection(next).insertText(text).scrollIntoView())
   return true
 }
@@ -131,6 +126,15 @@ export const NodeSelectionClick = Extension.create({
             },
             click: (view, event) => {
               selectVideoOnClick(view, event, press)
+              return false
+            },
+            // Before anything reads the clipboard: every kind of paste then finds the
+            // caret there, also a picture that is saved first.
+            paste: (view, event) => {
+              // Nothing to paste. On Linux a copied picture looks the same.
+              const data = event.clipboardData
+              const isEmpty = !data?.types.length && !data?.items.length && !isLinux()
+              if (view.editable && !isEmpty) leaveSelectedMedia(view)
               return false
             },
           },

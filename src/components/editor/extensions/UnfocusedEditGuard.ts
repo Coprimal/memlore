@@ -2,7 +2,7 @@ import { Extension, type Editor } from '@tiptap/core'
 import { NodeSelection, Plugin, TextSelection } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 import { focusInPlace } from '../../../lib/overlayFocus'
-import { isMediaSelected } from './NodeSelectionClick'
+import { isMediaSelected } from '../../../lib/selectedMedia'
 
 /** The key that ProseMirror binds for an edit, or nothing for text, pastes and input methods. */
 function keyOf(inputType: string): string | null {

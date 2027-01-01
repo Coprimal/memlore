@@ -1,5 +1,6 @@
 import type { Editor } from '@tiptap/core'
 import { NodeSelection, Selection } from '@tiptap/pm/state'
+import { leaveSelectedMedia } from './selectedMedia'
 
 export interface InlineMediaItem {
   type: 'image' | 'video' | 'audio'
@@ -23,11 +24,13 @@ export function inlineMediaNodeType(fileType: string): InlineMediaItem['type'] |
  * Insert the media items of one user action, in order, at the selection (or at
  * the end of the entry), and leave the caret behind them. Every inline media
  * insert goes through here: `insertContent` leaves its last node selected, so
- * the next insert or key press would replace it, and the replaced media is
- * deleted when the entry is left (`inlineMediaDeletionTracker`).
+ * the next insert would replace it, and it would disappear from the entry
+ * without the user asking for it. Media that is selected before the insert
+ * stays as well.
  */
 export function insertMediaNodes(editor: Editor, items: InlineMediaItem[], position?: 'end'): void {
   if (items.length === 0) return
+  if (!position) leaveSelectedMedia(editor.view)
   // One insert for all items, or each would replace the one before.
   editor
     .chain()
