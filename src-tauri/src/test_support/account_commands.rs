@@ -716,6 +716,60 @@ async fn a_rotation_publishes_a_new_keyring_and_drops_the_peers() {
     }
 }
 
+/// A lock while the keys change stays a lock, and an unlock waits until they have
+/// changed: in between it could load the old ones.
+#[tokio::test]
+async fn a_lock_during_a_rotation_holds_and_an_unlock_waits_for_its_end() {
+    use crate::commands::crypto::{lock_vault, vault_keys_turn};
+
+    for rotation in [
+        Some(Rotation::Rotate),
+        Some(Rotation::Reset),
+        Some(Rotation::Revoke),
+        None, // the resume of an interrupted rotation
+    ] {
+        let vault = Vault::create().await;
+        if rotation.is_none() {
+            vault.block_cloud_file(CONTENT_PATH);
+            let stopped = vault.run(Rotation::Rotate, PASSWORD, &vault.phrase).await;
+            vault.unblock_cloud_file(CONTENT_PATH);
+            assert!(stopped.is_err() && vault.latest_job().is_some());
+        }
+        let command = async {
+            match rotation {
+                Some(rotation) => vault
+                    .run(rotation, PASSWORD, &vault.phrase)
+                    .await
+                    .map(|_| ()),
+                None => vault.resume(None).await.map(|_| ()),
+            }
+        };
+        let lock_then_unlock = async {
+            // The command is past its checks once it holds the sync guard and has a job.
+            while vault.latest_job().is_none() || SyncInProgressGuard::try_acquire().is_some() {
+                tokio::task::yield_now().await;
+            }
+            lock_vault(vault.app.handle(), &vault.key_state()).unwrap();
+            let _turn = vault_keys_turn().await;
+            let job = vault.latest_job().unwrap().state;
+            (job, vault.key_state().is_initialized().unwrap())
+        };
+
+        let (result, (job, unlocked)) = tokio::join!(command, lock_then_unlock);
+
+        result.unwrap_or_else(|e| panic!("{rotation:?}: {e}"));
+        assert_eq!(
+            job,
+            job_state::DONE,
+            "{rotation:?}: the unlock did not wait"
+        );
+        assert!(!unlocked, "{rotation:?}: the lock was undone");
+        vault.lock();
+        vault.unlock(PASSWORD).unwrap();
+        vault.assert_entry_reads();
+    }
+}
+
 #[tokio::test]
 async fn refused_rotations_leave_no_job_and_change_nothing() {
     let vault = Vault::create().await;
