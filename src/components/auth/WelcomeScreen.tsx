@@ -24,6 +24,8 @@ import {
 } from '../../stores/gdriveConnectStore'
 import { useForceRePairStore } from '../../hooks/useForceRePair'
 import {
+  disconnectAbandonedConnect,
+  isJournalExistsError,
   planExistingCloudConnect,
   shouldShowExistingCloudCancel,
 } from '../../lib/existingCloudConnect'
@@ -39,7 +41,6 @@ import {
   gdriveBeginConnect,
   gdriveCancelConnect,
   gdriveCompleteConnect,
-  gdriveDisconnect,
   gdriveGetStatus,
   type CloudProviderKind,
   type GdriveConnectOutcome,
@@ -156,6 +157,7 @@ export function WelcomeScreen({ onSetupSuccess, initialScreen = 'language' }: Pr
   // the input does not match any known sentinel — callers fall back to the
   // generic error renderer.
   const mapTypedError = (raw: string): string | null => {
+    if (isJournalExistsError(raw)) return t('welcome_first_run.journal_exists')
     if (raw.includes(NOT_A_SYNC_FOLDER_MARKER)) return tSettings('cloud.errors.not_empty')
     if (raw.includes(UNSAFE_SETUP_MARKER))
       return t('welcome_first_run.existing_cloud_error_unsafe_setup', i18nProvider)
@@ -218,7 +220,7 @@ export function WelcomeScreen({ onSetupSuccess, initialScreen = 'language' }: Pr
           if (cancelled) return
           // Drive was left connected by an abandoned cloud-onboarding flow.
           // Force-disconnect so first-run starts from a clean slate.
-          await gdriveDisconnect().catch(() => {})
+          await disconnectAbandonedConnect()
         }
       } catch {
         // Best-effort — if status probe fails, leave state alone.
@@ -240,13 +242,10 @@ export function WelcomeScreen({ onSetupSuccess, initialScreen = 'language' }: Pr
   // encryption mode, which is the exact state that risks contaminating an
   // existing cloud vault on the next setup attempt.
   const abandonCloudOnboarding = async () => {
-    try {
-      await gdriveDisconnect()
-    } catch {
-      // Non-fatal; the user can still restart. Worst case the next
-      // gdrive_complete_connect attempt finds stale state and the backend's own
-      // reconcile cleans it up.
-    }
+    // Non-fatal when it fails; the user can still restart. Worst case the next
+    // gdrive_complete_connect attempt finds stale state and the backend's own
+    // reconcile cleans it up.
+    await disconnectAbandonedConnect()
     setOnboardSessionId(null)
     setOnboardProviderKind(null)
     setScreen('intro')
@@ -266,7 +265,7 @@ export function WelcomeScreen({ onSetupSuccess, initialScreen = 'language' }: Pr
     try {
       const status = await gdriveGetStatus()
       if (status.connected) {
-        await gdriveDisconnect().catch(() => {})
+        await disconnectAbandonedConnect()
       }
     } catch {
       // Best-effort.

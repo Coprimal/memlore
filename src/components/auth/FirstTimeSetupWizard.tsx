@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { useSettingsStore } from '../../stores/settingsStore'
 import { useFirstTimeSetup } from '../../hooks/useFirstTimeSetup'
+import { isJournalExistsError } from '../../lib/existingCloudConnect'
 import type { UnlockMethod } from '../../lib/tauri'
 import { UnlockMethodStep } from './UnlockMethodStep'
 import { SetPasswordScreen } from './SetPasswordScreen'
@@ -46,6 +48,7 @@ interface Props {
  * component; the wizard owns the hook state machine.
  */
 export function FirstTimeSetupWizard({ onSetupComplete, onCancel, sessionId }: Props) {
+  const { t } = useTranslation('auth')
   const setEncryptionMode = useSettingsStore((s) => s.setEncryptionMode)
   const { stage, beginSetup, proceedToConfirm, cancelSetup, submitConfirmation } =
     useFirstTimeSetup(sessionId)
@@ -128,7 +131,11 @@ export function FirstTimeSetupWizard({ onSetupComplete, onCancel, sessionId }: P
       <SetPasswordScreen
         onPasswordSubmitted={(password, deviceName) => beginSetup(password, deviceName)}
         onCancel={onCancel}
-        setupError={stage.message}
+        setupError={
+          isJournalExistsError(stage.message)
+            ? t('welcome_first_run.journal_exists')
+            : stage.message
+        }
       />
     )
   }

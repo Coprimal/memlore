@@ -845,24 +845,30 @@ mod tests {
 
     #[tokio::test]
     #[serial]
-    async fn already_connected_refuses() {
+    async fn already_connected_refuses_and_changes_nothing() {
         let _lock = SYNC_GUARD_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         pending_drive_session::reset();
-        let app = password_app();
+        let (app, _) = vault_app();
         let _guard = guard_app_data_dir(&app);
         let dir = TempDir::new().unwrap();
-        {
-            let state = app.state::<AppState>();
-            let conn = state.lock().unwrap();
-            db::set_setting(&conn, "sync_connected", "true").unwrap();
+        connect_local(&app, "sess-first", dir.path(), "12345678")
+            .await
+            .expect("first connect");
+        let settings = settings_of(&app);
+        let other = TempDir::new().unwrap();
+
+        // The welcome page asks without a password.
+        for password in ["12345678", ""] {
+            let err = connect_local(&app, "sess-already", other.path(), password)
+                .await
+                .expect_err("already connected must fail");
+            assert_eq!(err, ALREADY_CONNECTED);
         }
 
-        let err = connect_local(&app, "sess-already", dir.path(), "12345678")
-            .await
-            .expect_err("already connected must fail");
-        assert_eq!(err, ALREADY_CONNECTED);
+        assert_eq!(settings_of(&app), settings);
+        assert!(tree_of(other.path()).is_empty());
     }
 
     /// The variable the iCloud Drive folder is looked up from.

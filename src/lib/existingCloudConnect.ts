@@ -1,4 +1,32 @@
-import type { CloudProviderKind, GdriveConnectOutcome } from './tauri'
+import {
+  gdriveDisconnect,
+  getEncryptionMode,
+  type CloudProviderKind,
+  type GdriveConnectOutcome,
+} from './tauri'
+
+/**
+ * Disconnect a cloud that an abandoned join left connected on a device without
+ * a journal. Only there: for a journal this would throw its sync settings away
+ * (and revoke the Google sign-in), so the backend is asked first. Best effort.
+ */
+export async function disconnectAbandonedConnect(): Promise<void> {
+  try {
+    if ((await getEncryptionMode()) === 'unset') await gdriveDisconnect()
+  } catch (err) {
+    console.warn('disconnectAbandonedConnect failed:', err)
+  }
+}
+
+/** A set-up or join refused because this device has a journal already. */
+export function isJournalExistsError(raw: string): boolean {
+  return (
+    // `ALREADY_SET_UP_ERROR` in the engine's `vault/setup.rs`.
+    raw.includes('encryption is already configured') ||
+    // `ALREADY_CONNECTED` in `commands/cloud.rs`: only a journal stays connected.
+    raw.includes('Disconnect the current provider first')
+  )
+}
 
 /** How WelcomeScreen should start an "I already have a journal" connect. */
 export type ExistingCloudConnectPlan =
