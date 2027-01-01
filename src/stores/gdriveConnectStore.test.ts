@@ -288,6 +288,19 @@ describe('gdriveConnectStore.connect', () => {
     expect(s.errorKey).toBe('settings:cloud.errors.already_connected')
   })
 
+  it('reports a folder that holds another vault without asking for a re-pair', async () => {
+    folderConnect.mockRejectedValue(
+      'CLOUD_HOLDS_OTHER_VAULT: another journal already syncs here; nothing was changed',
+    )
+
+    await useGdriveConnectStore.getState().connect('pw', { provider: 'local', rootPath: '/other' })
+
+    const s = useGdriveConnectStore.getState()
+    expect(s.status).toBe('error')
+    expect(s.errorKey).toBe('settings:cloud.errors.other_vault')
+    expect(setForceRePairMock).not.toHaveBeenCalled()
+  })
+
   it('maps "Grant Memlore access" to permission_denied', async () => {
     folderConnect.mockRejectedValue(
       new Error(

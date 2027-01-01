@@ -28,9 +28,36 @@ pub fn request_quit<R: Runtime>(app: &AppHandle<R>) {
     });
 }
 
+/// Whether the page's process ended so soon after the last time that loading the page
+/// again would most likely end the same way: the app quits then. `None`: the first
+/// time.
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+pub(crate) fn is_crash_loop(since_last: Option<Duration>) -> bool {
+    since_last.is_some_and(|time| time < Duration::from_secs(15))
+}
+
 /// Quit now. Called by the page once unsaved text is stored.
 #[tauri::command]
 pub fn quit_app<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     app.exit(0);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_second_end_of_the_page_within_15_s_is_a_crash_loop() {
+        for (since_last_ms, expected) in [
+            (None, false),
+            (Some(0), true),
+            (Some(14_999), true),
+            (Some(15_000), false),
+            (Some(3_600_000), false),
+        ] {
+            let since_last = since_last_ms.map(Duration::from_millis);
+            assert_eq!(is_crash_loop(since_last), expected, "{since_last:?}");
+        }
+    }
 }

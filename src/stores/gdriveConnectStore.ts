@@ -35,6 +35,10 @@ interface ConnectProgressPayload {
 // `src-tauri/src/commands/gdrive.rs`.
 const OAUTH_CANCELLED_MARKER = 'OAUTH_CANCELLED'
 
+// Code of the error for a cloud that already holds another vault. Mirrors
+// `CLOUD_HOLDS_OTHER_VAULT` in `src-tauri/src/commands/gdrive.rs`.
+export const CLOUD_HOLDS_OTHER_VAULT_MARKER = 'CLOUD_HOLDS_OTHER_VAULT'
+
 // Namespaced i18n key for the generic connect failure, used both for outcomes
 // that shouldn't reach the onboarding path (mode mismatch / re-pair) and for
 // unrecognised errors. Namespaced so any component can render it via `t()`
@@ -121,6 +125,7 @@ const initialState = {
 
 /** Map a backend error message to a namespaced i18n key. */
 function errorKeyForMessage(msg: string): string {
+  if (msg.includes(CLOUD_HOLDS_OTHER_VAULT_MARKER)) return 'settings:cloud.errors.other_vault'
   if (msg.includes('timed out')) return 'settings:gdrive.errors.timed_out'
   if (msg.includes('KEYRING_MISMATCH') || msg.includes('Wrong password for cloud keyring'))
     return 'settings:gdrive.errors.keyring_mismatch'

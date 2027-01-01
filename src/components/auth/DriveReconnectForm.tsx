@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { useForceRePairStore } from '../../hooks/useForceRePair'
 import { isWeb } from '../../lib/platform'
 import { gdriveBeginConnect, gdriveCompleteConnect, recheckForceRePair } from '../../lib/tauri'
+import { CLOUD_HOLDS_OTHER_VAULT_MARKER } from '../../stores/gdriveConnectStore'
 import { Button } from '../common/Button'
 import { Callout } from '../common/Callout'
 import { PasswordInput } from '../common/PasswordInput'
@@ -56,7 +57,7 @@ export function DriveReconnectForm({
   disabled = false,
   onCancel,
 }: Props) {
-  const { t } = useTranslation('auth')
+  const { t } = useTranslation(['auth', 'settings'])
   const [password, setPassword] = useState('')
   const [isReconnecting, setIsReconnecting] = useState(false)
   const [error, setError] = useState('')
@@ -100,7 +101,10 @@ export function DriveReconnectForm({
     } catch (err) {
       const msg = typeof err === 'string' ? err : err instanceof Error ? err.message : String(err)
       console.error('Drive reconnect failed:', err)
-      setError(msg)
+      // No way to join from here: this form reconnects the vault this device has.
+      setError(
+        msg.includes(CLOUD_HOLDS_OTHER_VAULT_MARKER) ? t('settings:cloud.errors.other_vault') : msg,
+      )
     } finally {
       // Clear the plaintext password on every exit path (success AND error) —
       // it is a secret; do not let it linger in component state for a retry.
