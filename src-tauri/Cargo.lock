@@ -4183,6 +4183,7 @@ dependencies = [
  "chrono",
  "core-foundation 0.10.1",
  "cpal",
+ "dispatch2",
  "dom_query",
  "dunce",
  "fastembed",

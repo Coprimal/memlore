@@ -1,5 +1,6 @@
-//! Quit from the macOS app menu (Cmd+Q). The page stores unsaved text first,
-//! then calls [`quit_app`].
+//! Quit from the macOS app menu (Cmd+Q), the Dock or a logout
+//! (`macos::terminate`). The page stores unsaved text first, then calls
+//! [`quit_app`].
 
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Runtime};

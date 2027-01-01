@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { Editor } from '@tiptap/core'
+import Collaboration from '@tiptap/extension-collaboration'
+import * as Y from 'yjs'
 import { buildSharedExtensions } from '../sharedExtensions'
+import { NodeSelectionClick } from './NodeSelectionClick'
 import { UnfocusedEditGuard } from './UnfocusedEditGuard'
 
 // WebKit: a click on a button outside, then Backspace on the empty line under some
@@ -13,12 +16,13 @@ describe('UnfocusedEditGuard', () => {
   })
 
   // <p>Hello</p>(0-7) <video/>(7-8) <video/>(8-9) <p></p>(9-11) <p>World</p>(11-18)
+  const VIDEO = 7
   const EMPTY_LINE = 10
   const IN_WORD = 14
   const setUp = () => {
     editor = new Editor({
       element: document.body,
-      extensions: [...buildSharedExtensions(), UnfocusedEditGuard],
+      extensions: [...buildSharedExtensions(), NodeSelectionClick, UnfocusedEditGuard],
       content: '<p>Hello</p><video src="x"></video><video src="x"></video><p></p><p>World</p>',
       editorProps: { handleScrollToSelection: () => true }, // jsdom has no layout
     })
@@ -47,6 +51,8 @@ describe('UnfocusedEditGuard', () => {
     { edit: 'insertCompositionText', at: IN_WORD, cancelled: false },
     { edit: 'deleteCompositionText', at: IN_WORD, cancelled: false },
     { edit: 'insertFromComposition', at: IN_WORD, cancelled: false },
+    // A selected video stays: the letter goes to the next text.
+    { edit: 'insertText', at: VIDEO, cancelled: true },
     // With the focus in the entry nothing changes.
     { edit: 'deleteContentBackward', at: EMPTY_LINE, focus: 'entry', cancelled: false },
     // A key for the controls of a video never edits.
@@ -54,8 +60,9 @@ describe('UnfocusedEditGuard', () => {
     { edit: 'deleteContentBackward', at: EMPTY_LINE, focus: 'video', cancelled: true },
   ])('$edit at $at, focus on $focus: cancelled $cancelled', ({ edit, at, focus, cancelled }) => {
     const fire = setUp()
-    editor.commands.setTextSelection(at)
-    const focused = { entry: editor.view.dom, video: editor.view.nodeDOM(7) as HTMLElement }
+    if (at === VIDEO) editor.commands.setNodeSelection(at)
+    else editor.commands.setTextSelection(at)
+    const focused = { entry: editor.view.dom, video: editor.view.nodeDOM(VIDEO) as HTMLElement }
     if (focus) {
       const el = focused[focus as keyof typeof focused]
       el.tabIndex = 0
@@ -95,5 +102,73 @@ describe('UnfocusedEditGuard', () => {
     editor.view.dom.dispatchEvent(paste)
     expect(editor.getText()).toContain('Woxyrld')
     expect(document.activeElement).toBe(editor.view.dom)
+  })
+})
+
+// WebKit's own undo left a deleted video away and took the text typed before instead.
+describe('undo with the focus outside the entry', () => {
+  let editor: Editor
+  afterEach(() => {
+    editor.destroy()
+    document.body.innerHTML = ''
+  })
+
+  /** <p>Hello</p>, then a video inserted and the focus taken away. */
+  const setUp = () => {
+    editor = new Editor({
+      element: document.body,
+      extensions: [
+        ...buildSharedExtensions(),
+        Collaboration.configure({ document: new Y.Doc() }),
+        UnfocusedEditGuard,
+      ],
+      editorProps: { handleScrollToSelection: () => true }, // jsdom has no layout
+    })
+    const { dom } = editor.view
+    dom.tabIndex = 0 // jsdom focuses no contenteditable
+    editor.commands.insertContent('<video src="x"></video>')
+    document.getSelection()!.collapse(dom, 0)
+    return dom
+  }
+  const hasVideo = () => editor.getHTML().includes('<video')
+  const menu = (inputType: string) =>
+    new InputEvent('beforeinput', { inputType, bubbles: true, cancelable: true })
+  const key = (init: KeyboardEventInit) =>
+    new KeyboardEvent('keydown', { ctrlKey: true, bubbles: true, cancelable: true, ...init })
+
+  it.each([
+    { by: 'the page', at: 'entry', undo: menu('historyUndo'), redo: menu('historyRedo') },
+    {
+      by: 'the keys',
+      at: 'page',
+      undo: key({ key: 'z' }),
+      redo: key({ key: 'Z', keyCode: 90, shiftKey: true }),
+    },
+  ])('runs the undo of the entry for $by', ({ at, undo, redo }) => {
+    const dom = setUp()
+    const target = at === 'entry' ? dom : document.body
+    target.dispatchEvent(undo)
+    expect(undo.defaultPrevented).toBe(true)
+    expect(hasVideo()).toBe(false)
+    expect(document.activeElement).toBe(dom)
+    ;(at === 'entry' ? dom : document.activeElement!).dispatchEvent(redo)
+    expect(redo.defaultPrevented).toBe(true)
+    expect(hasVideo()).toBe(true)
+  })
+
+  // WebKit goes on from the text of the title to that of the entry.
+  it('leaves the entry and the focus alone for the undo of a field', () => {
+    const dom = setUp()
+    const title = document.body.appendChild(document.createElement('input'))
+    title.focus()
+    document.getSelection()!.collapse(dom, 0) // a focused field can leave the caret there
+    const inTitle = key({ key: 'z' })
+    title.dispatchEvent(inTitle)
+    expect(inTitle.defaultPrevented).toBe(false)
+    const inEntry = menu('historyUndo')
+    dom.dispatchEvent(inEntry)
+    expect(inEntry.defaultPrevented).toBe(true)
+    expect(hasVideo()).toBe(true)
+    expect(document.activeElement).toBe(title)
   })
 })
