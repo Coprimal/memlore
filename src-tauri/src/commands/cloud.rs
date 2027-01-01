@@ -607,6 +607,60 @@ mod tests {
         );
     }
 
+    /// Only a cloud that surely holds another vault is refused. In doubt the
+    /// connect goes on, as it did before the check.
+    #[tokio::test]
+    #[serial]
+    async fn a_doubtful_other_vault_is_not_refused() {
+        let _lock = SYNC_GUARD_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        type Doubt = fn(&Path, &str);
+        let doubts: [(&str, Doubt); 4] = [
+            ("no content list", |root, _| {
+                std::fs::remove_file(root.join(".meta/keyring/_content.json")).unwrap()
+            }),
+            ("a content list that cannot be parsed", |root, _| {
+                std::fs::write(root.join(".meta/keyring/_content.json"), b"{not json").unwrap()
+            }),
+            ("an empty content list", |root, _| {
+                let path = root.join(".meta/keyring/_content.json");
+                let mut list: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                list["entries"] = serde_json::json!([]);
+                list["latest_epoch"] = serde_json::json!(0);
+                std::fs::write(&path, serde_json::to_vec(&list).unwrap()).unwrap()
+            }),
+            ("a folder of this device", |root, device_id| {
+                std::fs::create_dir_all(root.join("generations/g-0").join(device_id)).unwrap()
+            }),
+        ];
+        for (name, doubt) in doubts {
+            pending_drive_session::reset();
+            let dir = TempDir::new().unwrap();
+            let (other, _) = vault_app();
+            let _other_guard = guard_app_data_dir(&other);
+            connect_local(&other, "sess-other", dir.path(), "12345678")
+                .await
+                .expect("the other vault claims the empty folder");
+            let (app, _) = vault_app();
+            let _guard = guard_app_data_dir(&app);
+            doubt(dir.path(), &device_id_of(&app));
+
+            let outcome = connect_local(&app, "sess-doubt", dir.path(), "12345678")
+                .await
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+
+            assert!(
+                matches!(
+                    &outcome,
+                    GdriveConnectOutcome::NeedsForceRePair { reason, .. } if reason == "vault_rotated"
+                ),
+                "{name}: {outcome:?}"
+            );
+        }
+    }
+
     #[tokio::test]
     #[serial]
     async fn own_vault_reconnects_and_reports_a_peer_rotation() {

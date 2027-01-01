@@ -779,8 +779,10 @@ pub(crate) async fn refuse_other_vault(
         if own_master.is_none_or(|own| own == meta.master_fingerprint) {
             return Ok(false);
         }
-        let Some(content) = crate::sync::keyring_v2::io::read_content(provider).await? else {
-            return Ok(false);
+        let content = match crate::sync::keyring_v2::io::read_content(provider).await? {
+            Some(content) if !content.entries.is_empty() => content,
+            // No key to compare: the connect decides, as for a rotated vault.
+            _ => return Ok(false),
         };
         let shares_a_key = key_state
             .with_content_key_list(|own| {
