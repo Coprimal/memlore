@@ -1,16 +1,35 @@
 //! WebView2 starts with a browser's defaults: it stores what is typed into
-//! fields, reloads on F5 and offers "Refresh" on right-click.
+//! fields, reloads on F5, offers "Refresh" on right-click and sends its crash
+//! dumps to Microsoft.
 
-use std::{fmt::Display, sync::Mutex};
+use std::{
+    fmt::Display,
+    fs, io,
+    path::Path,
+    sync::{mpsc, Mutex},
+};
 
-use ::windows::core::{Interface, Result, PWSTR};
-use tauri::{AppHandle, Manager, Runtime};
+use ::windows::{
+    core::{Error, Interface, Result, HSTRING, PCWSTR, PWSTR},
+    Win32::{
+        Foundation::{E_POINTER, E_UNEXPECTED},
+        Globalization::{
+            GetUserDefaultUILanguage, LCIDToLocaleName, LOCALE_ALLOW_NEUTRAL_NAMES, MAX_LOCALE_NAME,
+        },
+        System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED},
+    },
+};
+use tauri::{AppHandle, Manager, Runtime, WebviewWindowBuilder};
 use webview2_com::{
-    take_pwstr, ClearBrowsingDataCompletedHandler, ContextMenuRequestedEventHandler,
+    take_pwstr, wait_with_pump, ClearBrowsingDataCompletedHandler,
+    ContextMenuRequestedEventHandler, CoreWebView2EnvironmentOptions,
+    CreateCoreWebView2EnvironmentCompletedHandler,
     Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2, ICoreWebView2ContextMenuItem, ICoreWebView2ContextMenuItemCollection,
-        ICoreWebView2Profile2, ICoreWebView2Settings3, ICoreWebView2Settings4, ICoreWebView2_11,
-        ICoreWebView2_13, COREWEBVIEW2_BROWSING_DATA_KINDS_GENERAL_AUTOFILL,
+        CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2ContextMenuItem,
+        ICoreWebView2ContextMenuItemCollection, ICoreWebView2Environment,
+        ICoreWebView2EnvironmentOptions, ICoreWebView2Profile2, ICoreWebView2Settings3,
+        ICoreWebView2Settings4, ICoreWebView2_11, ICoreWebView2_13,
+        COREWEBVIEW2_BROWSING_DATA_KINDS_GENERAL_AUTOFILL,
         COREWEBVIEW2_BROWSING_DATA_KINDS_PASSWORD_AUTOSAVE, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND,
         COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU,
     },
@@ -39,6 +58,10 @@ const BROWSER_MENU_ITEMS: [&str; 12] = [
     "getImageDescriptionsFromMicrosoft",
 ];
 
+/// The arguments wry passes when it makes the environment itself.
+const BROWSER_ARGUMENTS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+                                 --autoplay-policy=no-user-gesture-required";
+
 /// What could not be turned off or cleared in this run. A release build has no
 /// log, so Settings > About shows it.
 static PROBLEMS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
@@ -58,12 +81,87 @@ pub fn webview_problems() -> Vec<&'static str> {
     PROBLEMS.lock().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
+/// Opens the window of `tauri.windows.conf.json`, whose `create: false` leaves
+/// it to this function: only the environment can keep crash dumps from being
+/// sent, and Tauri has no setting for it.
+///
+/// Call it first thing at setup, on the main thread.
+pub fn open_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+    // The folder Tauri itself would use: the webview's stored state is in it.
+    let profile = app.path().app_local_data_dir()?;
+    fs::create_dir_all(&profile)?;
+    note("crash-reports", clear_crash_reports(&profile));
+    for config in app.config().app.windows.iter().filter(|w| !w.create) {
+        let mut window = WebviewWindowBuilder::from_config(app, config)?;
+        match create_environment(&profile) {
+            Ok(environment) => window = window.with_environment(environment),
+            // Tauri then makes its own: the app opens, and dumps may be sent.
+            Err(e) => note("crash-reports", Err(e)),
+        }
+        window.build()?;
+    }
+    disable_browser_features(app);
+    Ok(())
+}
+
+/// A dump is a copy of memory, so it can hold text of an entry. WebView2 has no
+/// setting against writing one; this removes those of earlier runs, before its
+/// processes start.
+fn clear_crash_reports(profile: &Path) -> io::Result<()> {
+    let reports = match fs::read_dir(profile.join(r"EBWebView\Crashpad\reports")) {
+        Ok(reports) => reports,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let mut done = Ok(());
+    for report in reports {
+        if let Err(e) = report.and_then(|report| fs::remove_file(report.path())) {
+            done = Err(e);
+        }
+    }
+    done
+}
+
+/// As `create_environment` in wry 0.54 (`src/webview2/mod.rs`), which the window
+/// would use otherwise, plus the crash setting. Compare the two at every wry
+/// upgrade.
+fn create_environment(profile: &Path) -> webview2_com::Result<ICoreWebView2Environment> {
+    let (tx, rx) = mpsc::channel();
+    let options = CoreWebView2EnvironmentOptions::default();
+    // SAFETY: plain calls with live arguments; the callback comes on this thread.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let mut language = [0; MAX_LOCALE_NAME as usize];
+        LCIDToLocaleName(
+            GetUserDefaultUILanguage().into(),
+            Some(&mut language),
+            LOCALE_ALLOW_NEUTRAL_NAMES,
+        );
+        options.set_language(String::from_utf16_lossy(&language));
+        options.set_additional_browser_arguments(BROWSER_ARGUMENTS.into());
+        options.set_is_custom_crash_reporting_enabled(true);
+        CreateCoreWebView2EnvironmentWithOptions(
+            PCWSTR::null(),
+            &HSTRING::from(profile),
+            &ICoreWebView2EnvironmentOptions::from(options),
+            &CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
+                move |created, environment| {
+                    let environment =
+                        created.and_then(|()| environment.ok_or_else(|| Error::from(E_POINTER)));
+                    tx.send(environment).map_err(|_| Error::from(E_UNEXPECTED))
+                },
+            )),
+        )?;
+    }
+    Ok(wait_with_pump(rx)??)
+}
+
 /// Turns the browser features off that store or lose what the user writes.
 ///
-/// Call it first thing at setup, on the main thread: WebView2 applies the key
+/// Directly after the window is made, on the main thread: WebView2 applies the key
 /// setting to a page only if it is set before that page's `NavigationStarting`
 /// event, which cannot arrive until setup gives the thread back.
-pub fn disable_browser_features<R: Runtime>(app: &AppHandle<R>) {
+fn disable_browser_features<R: Runtime>(app: &AppHandle<R>) {
     for window in app.webview_windows().values() {
         let reached = window.with_webview(|platform| {
             // SAFETY: a live controller, used on the thread that made it.

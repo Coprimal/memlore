@@ -244,7 +244,7 @@ pub fn run() {
                 }
             }
             #[cfg(windows)]
-            windows::webview::disable_browser_features(app.handle());
+            windows::webview::open_window(app.handle())?;
             // Resolve the platform-specific app data directory at runtime.
             let data_dir = app.path().app_data_dir().map_err(|e| {
                 Box::new(std::io::Error::new(
