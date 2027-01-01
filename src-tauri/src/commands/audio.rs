@@ -185,6 +185,14 @@ impl Recorder {
     fn lock(&self) -> MutexGuard<'_, Option<(String, Capture)>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    /// Ends the memo being recorded, if any, and throws it away: for a page that
+    /// is gone, and the session id with it. The microphone is free after that.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn discard(&self) {
+        let recording = self.lock().take();
+        drop(recording);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -710,6 +718,20 @@ mod tests {
             Err::<((), u32), _>("no device".to_string())
         });
         assert_eq!(start.err().as_deref(), Some("no device"));
+        assert!(slot.reserve().is_some());
+    }
+
+    #[test]
+    fn discarded_memo_frees_the_microphone() {
+        let slot = MicrophoneSlot::default();
+        let recorder = Recorder::default();
+        recorder.discard();
+        let capture = Capture::start_with(slot.reserve().unwrap(), |_| Ok(((), 48_000))).unwrap();
+        *recorder.lock() = Some(("lost with the page".to_string(), capture));
+        assert!(slot.reserve().is_none());
+
+        recorder.discard();
+        assert!(recorder.lock().is_none());
         assert!(slot.reserve().is_some());
     }
 

@@ -12,6 +12,7 @@ import {
   type FidelityBucket,
 } from '../../../hooks/useAppleJournalImport'
 import { refreshAfterImport } from '../../../hooks/useJournals'
+import { saveDialogPath } from '../../../lib/saveDialogPath'
 import {
   APPLE_JOURNAL_IMPORT_REPORT_FILENAME,
   importData,
@@ -319,7 +320,7 @@ export function ImportModal() {
 
   const handleBrowseReport = useCallback(async () => {
     const selected = await saveDialog({
-      defaultPath: APPLE_JOURNAL_IMPORT_REPORT_FILENAME,
+      defaultPath: await saveDialogPath(APPLE_JOURNAL_IMPORT_REPORT_FILENAME),
       filters: [{ name: 'Text', extensions: ['txt'] }],
     })
     if (typeof selected !== 'string') return
