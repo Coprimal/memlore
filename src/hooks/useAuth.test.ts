@@ -713,12 +713,18 @@ describe('useAuth (password-only model)', () => {
     expect(tauri.lockEncryption).toHaveBeenCalledTimes(1)
   })
 
-  it('desktop: does not subscribe to app:locked', async () => {
+  // A page that loads during a re-pair can find the keys there and open the app;
+  // the backend then locks when the re-pair ends.
+  it('desktop: an app:locked event from the backend flips the UI to locked', async () => {
     vi.mocked(tauri.getEncryptionMode).mockResolvedValue('password')
+    vi.mocked(tauri.isEncryptionInitialized).mockResolvedValue(true)
 
     const { result } = renderHook(() => useAuth())
     await waitFor(() => expect(result.current.encryptionMode).toBe('password'))
+    expect(result.current.isLocked).toBe(false)
 
-    expect(listen).not.toHaveBeenCalledWith('app:locked', expect.anything())
+    act(() => eventHandlers['app:locked']({ payload: undefined }))
+
+    expect(result.current.isLocked).toBe(true)
   })
 })

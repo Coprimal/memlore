@@ -147,18 +147,18 @@ export function useAuth() {
     }
   }, [setEncryptionMode, setLocked, setBiometricEnabled])
 
-  // Web only: the backend auto-locks itself (idle / hidden tab) and emits
-  // `app:locked`. Mirror it into the store so the UI shows the lock screen
-  // instead of failing every command with VaultLockedError. Desktop locks
-  // only through the UI, so it needs no listener. The web backend emits it on
-  // every lock (manual too), so it also drops the in-memory MapTiler key and
-  // the sync notices (they name entries).
+  // The backend also locks without the page: on the web when idle or hidden, on
+  // the desktop after the page's process died and when a re-pair or key rotation
+  // ends that was locked meanwhile. Mirror it into the store, or the page would
+  // stay open over a locked vault, where many reads still answer. Every lock
+  // emits it, also one from `lockApp`, whose own steps then change nothing more.
+  // It also drops the sync notices (they name entries) and, on the web, the
+  // in-memory MapTiler key.
   useEffect(() => {
-    if (!isWeb) return
     let cancelled = false
     let unlisten: (() => void) | undefined
     void listen('app:locked', () => {
-      resetMapSourceSnapshot()
+      if (isWeb) resetMapSourceSnapshot()
       useSyncStore.getState().dismissNotices()
       setLocked(true)
     }).then(
