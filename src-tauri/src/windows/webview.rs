@@ -75,7 +75,7 @@ const BROWSER_MENU_ITEMS: [&str; 14] = [
 /// also a useful command ("Save video frame as").
 const UNNAMED_MENU_ITEM: &str = "other";
 
-/// A page that crashes again this soon after a reload would crash every time.
+/// A page that crashes again this soon after its last crash would crash every time.
 const CRASH_LOOP: Duration = Duration::from_secs(15);
 
 /// The arguments wry passes when it makes the environment itself.
@@ -234,17 +234,21 @@ fn harden<R: Runtime>(app: &AppHandle<R>, webview: &ICoreWebView2) {
 /// utility) by itself.
 fn lock_after_page_crash<R: Runtime>(app: &AppHandle<R>, webview: &ICoreWebView2) -> Result<()> {
     let app = app.clone();
-    let mut last_crash = None;
+    let mut last_crash = None::<Instant>;
     let handler = ProcessFailedEventHandler::create(Box::new(move |webview, args| {
-        let Some(args) = args else { return Ok(()) };
-        let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
-        // SAFETY: WebView2 calls this on the webview's thread with live objects.
-        unsafe { args.ProcessFailedKind(&mut kind)? };
-        let webview_closed = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
-        if !webview_closed && kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+        let kind = args.and_then(|args| {
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+            // SAFETY: WebView2 calls this on the webview's thread with live objects.
+            unsafe { args.ProcessFailedKind(&mut kind) }.ok()?;
+            Some(kind)
+        });
+        let now = Instant::now();
+        let then = after_failure(kind, last_crash.map(|at| now.duration_since(at)));
+        if then == AfterFailure::Ignore {
             log::warn!("webview: a process failed ({kind:?}), left to WebView2");
             return Ok(());
         }
+        last_crash = Some(now);
         if let Err(e) = lock_vault(&app, &app.state::<EncryptionKeyState>()) {
             log::error!("webview: no lock after a crash ({kind:?}), quitting: {e}");
             app.exit(0);
@@ -252,10 +256,8 @@ fn lock_after_page_crash<R: Runtime>(app: &AppHandle<R>, webview: &ICoreWebView2
         }
         // Its session id is lost with the page: nothing else could end it.
         app.state::<Recorder>().discard();
-        let now = Instant::now();
-        let again = is_crash_loop(last_crash.replace(now), now);
-        if webview_closed || again {
-            log::error!("webview: crashed ({kind:?}, again: {again}), quitting");
+        if then == AfterFailure::LockAndQuit {
+            log::error!("webview: crashed ({kind:?}), quitting");
             app.exit(0);
             return Ok(());
         }
@@ -275,8 +277,30 @@ fn lock_after_page_crash<R: Runtime>(app: &AppHandle<R>, webview: &ICoreWebView2
     unsafe { webview.add_ProcessFailed(&handler, &mut token) }
 }
 
-fn is_crash_loop(last_crash: Option<Instant>, now: Instant) -> bool {
-    last_crash.is_some_and(|at| now.duration_since(at) < CRASH_LOOP)
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AfterFailure {
+    Ignore,
+    LockAndQuit,
+    LockAndReload,
+}
+
+/// `kind` is `None` when WebView2 did not say which process failed: taken for the
+/// page's, so that the vault gets locked.
+fn after_failure(
+    kind: Option<COREWEBVIEW2_PROCESS_FAILED_KIND>,
+    since_last_crash: Option<Duration>,
+) -> AfterFailure {
+    match kind {
+        Some(COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED) => AfterFailure::LockAndQuit,
+        None | Some(COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED) => {
+            if since_last_crash.is_some_and(|time| time < CRASH_LOOP) {
+                AfterFailure::LockAndQuit
+            } else {
+                AfterFailure::LockAndReload
+            }
+        }
+        Some(_) => AfterFailure::Ignore,
+    }
 }
 
 unsafe fn settings<T: Interface>(webview: &ICoreWebView2) -> Result<T> {
@@ -425,15 +449,42 @@ unsafe fn name_of(item: &ICoreWebView2ContextMenuItem) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED as FRAME,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED as GPU,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE as HANGS,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_UTILITY_PROCESS_EXITED as UTILITY,
+    };
 
     #[test]
-    fn only_a_second_crash_soon_after_the_first_is_a_crash_loop() {
-        let first = Instant::now();
-        assert!(!is_crash_loop(None, first));
-        assert!(is_crash_loop(
-            Some(first),
-            first + CRASH_LOOP - Duration::from_millis(1)
-        ));
-        assert!(!is_crash_loop(Some(first), first + CRASH_LOOP));
+    fn a_crash_of_the_page_or_an_unknown_one_always_locks() {
+        use AfterFailure::*;
+        const MAIN: COREWEBVIEW2_PROCESS_FAILED_KIND =
+            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+        const PAGE: COREWEBVIEW2_PROCESS_FAILED_KIND =
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED;
+        let soon = Some(CRASH_LOOP - Duration::from_millis(1));
+        let later = Some(CRASH_LOOP);
+
+        for (kind, since_last_crash, expected) in [
+            (Some(PAGE), None, LockAndReload),
+            (Some(PAGE), soon, LockAndQuit),
+            (Some(PAGE), later, LockAndReload),
+            (None, None, LockAndReload),
+            (None, soon, LockAndQuit),
+            (None, later, LockAndReload),
+            (Some(MAIN), None, LockAndQuit),
+            (Some(MAIN), later, LockAndQuit),
+            (Some(GPU), soon, Ignore),
+            (Some(UTILITY), None, Ignore),
+            (Some(FRAME), None, Ignore),
+            (Some(HANGS), None, Ignore),
+        ] {
+            assert_eq!(
+                after_failure(kind, since_last_crash),
+                expected,
+                "{kind:?}, {since_last_crash:?}"
+            );
+        }
     }
 }
