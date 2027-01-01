@@ -203,6 +203,19 @@ pub async fn write_apple_journal_import_report(
     else {
         return Ok(false);
     };
+    write_report_to_chosen_path(&app, &key_state, &source, &dest, &text)?;
+    Ok(true)
+}
+
+/// The part after the dialog. Checks the lock again: the app can lock while the
+/// dialog is open.
+fn write_report_to_chosen_path<R: Runtime>(
+    app: &AppHandle<R>,
+    key_state: &EncryptionKeyState,
+    source: &str,
+    dest: &str,
+    text: &str,
+) -> Result<(), String> {
     key_state.with_key(|_key| Ok(()))?;
     // The writer trims the path. Without the space it could be another file,
     // which the OS never asked about.
@@ -210,15 +223,14 @@ pub async fn write_apple_journal_import_report(
         return Err("The file name must not end with a space".to_string());
     }
     #[cfg(windows)]
-    super::media::check_windows_page_export(&dest, &["txt"])?;
-    let media_root = app_media_root(&app)?;
+    super::media::check_windows_page_export(dest, &["txt"])?;
+    let media_root = app_media_root(app)?;
     crate::ops::import::write_apple_journal_import_report_inner(
-        &source,
-        &dest,
+        source,
+        dest,
         text.as_bytes(),
         Some(&media_root),
-    )?;
-    Ok(true)
+    )
 }
 
 #[cfg(test)]
@@ -294,5 +306,42 @@ mod tests {
         ))
         .expect("worker import");
         assert_eq!(summary.imported, 1);
+    }
+
+    // The OS asked about the name the user typed, so no other file may change.
+    #[test]
+    fn a_report_leaves_the_file_when_locked_or_named_with_a_space_at_the_end() {
+        let app = mock_app();
+        let _data_dir = guard_app_data_dir(&app);
+        // Not the system's temp folder: on Windows it is inside AppData.
+        let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("memlore_test_")
+            .tempdir_in(home)
+            .unwrap();
+        let source = dir.path().join("export");
+        fs::create_dir(&source).unwrap();
+        let report = dir.path().join("report.txt");
+        fs::write(&report, "old").unwrap();
+        let report_path = report.to_str().unwrap();
+        let key_state = app.state::<EncryptionKeyState>();
+        let save = |dest: &str| {
+            let source = source.to_str().unwrap();
+            write_report_to_chosen_path(app.handle(), &key_state, source, dest, "new")
+        };
+
+        let err = save(report_path).unwrap_err();
+        assert!(err.to_lowercase().contains("locked"), "got: {err}");
+        assert_eq!(fs::read_to_string(&report).unwrap(), "old");
+
+        key_state
+            .set_key(zeroize::Zeroizing::new([7u8; 32]))
+            .unwrap();
+        let err = save(&format!("{report_path} ")).unwrap_err();
+        assert!(err.contains("space"), "got: {err}");
+        assert_eq!(fs::read_to_string(&report).unwrap(), "old");
+
+        save(report_path).unwrap();
+        assert_eq!(fs::read_to_string(&report).unwrap(), "new");
     }
 }
