@@ -39,6 +39,9 @@ const OAUTH_CANCELLED_MARKER = 'OAUTH_CANCELLED'
 // `CLOUD_HOLDS_OTHER_VAULT` in `src-tauri/src/commands/gdrive.rs`.
 export const CLOUD_HOLDS_OTHER_VAULT_MARKER = 'CLOUD_HOLDS_OTHER_VAULT'
 
+// A place without a vault that is not empty (`sync/connect.rs`).
+export const NOT_A_SYNC_FOLDER_MARKER = 'RECOVERY_CONTROL_MISSING_ON_NONEMPTY_CLOUD'
+
 // Namespaced i18n key for the generic connect failure, used both for outcomes
 // that shouldn't reach the onboarding path (mode mismatch / re-pair) and for
 // unrecognised errors. Namespaced so any component can render it via `t()`
@@ -134,6 +137,7 @@ function errorKeyForMessage(msg: string): string {
   if (msg.includes('Invalid password')) return 'settings:gdrive.errors.invalid_password'
   if (msg.includes('Disconnect the current provider first'))
     return 'settings:cloud.errors.already_connected'
+  if (msg.includes(NOT_A_SYNC_FOLDER_MARKER)) return 'settings:cloud.errors.not_empty'
   if (msg.includes('Grant Memlore access'))
     return `settings:${icloudLabelKeys(osTraits.os).permissionDenied}`
   return GENERIC_ERROR_KEY

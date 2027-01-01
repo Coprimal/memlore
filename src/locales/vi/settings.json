@@ -847,7 +847,8 @@
       "other_vault": "Một nhật ký khác đã đồng bộ ở đó. Không có gì bị thay đổi. Hãy chọn thư mục, tài khoản hoặc dịch vụ khác. Để mở nhật ký kia, hãy dùng 24 từ khôi phục của nó tại màn hình chào mừng của một Memlore chưa có nhật ký.",
       "permission_denied": "Cấp quyền cho Memlore truy cập iCloud Drive trong Cài đặt hệ thống › Quyền riêng tư và Bảo mật › Tệp và thư mục, rồi thử lại.",
       "permission_denied_windows": "Windows không cho Memlore ghi vào thư mục iCloud Drive của bạn. Kiểm tra quyền của thư mục và mục Controlled folder access trong Windows Security › Virus & threat protection › Manage ransomware protection, rồi thử lại.",
-      "folder_required": "Hãy chọn một thư mục trước khi kết nối."
+      "folder_required": "Hãy chọn một thư mục trước khi kết nối.",
+      "not_empty": "Nơi đó đã có file nhưng không có nhật ký Memlore nào. Chưa có gì thay đổi. Nếu dùng thư mục trên máy, hãy chọn một thư mục trống hoặc thư mục đang chứa nhật ký của bạn."
     },
     "connect_with": "Kết nối {{provider}}",
     "badge_connected": "Đã kết nối"

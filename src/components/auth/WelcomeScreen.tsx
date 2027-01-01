@@ -19,6 +19,7 @@ import { useSyncStore } from '../../stores/syncStore'
 import {
   CONNECT_PROGRESS_PHASES,
   GDRIVE_CONNECT_PROGRESS_EVENT,
+  NOT_A_SYNC_FOLDER_MARKER,
   type ConnectProgressPhase,
 } from '../../stores/gdriveConnectStore'
 import { useForceRePairStore } from '../../hooks/useForceRePair'
@@ -155,6 +156,7 @@ export function WelcomeScreen({ onSetupSuccess, initialScreen = 'language' }: Pr
   // the input does not match any known sentinel — callers fall back to the
   // generic error renderer.
   const mapTypedError = (raw: string): string | null => {
+    if (raw.includes(NOT_A_SYNC_FOLDER_MARKER)) return tSettings('cloud.errors.not_empty')
     if (raw.includes(UNSAFE_SETUP_MARKER))
       return t('welcome_first_run.existing_cloud_error_unsafe_setup', i18nProvider)
     if (raw.includes(CLOUD_VAULT_EXISTS_MARKER))

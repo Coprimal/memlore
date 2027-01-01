@@ -288,6 +288,14 @@ describe('gdriveConnectStore.connect', () => {
     expect(s.errorKey).toBe('settings:cloud.errors.already_connected')
   })
 
+  it('says that a folder with other files is refused for that reason', async () => {
+    folderConnect.mockRejectedValue('RECOVERY_CONTROL_MISSING_ON_NONEMPTY_CLOUD')
+
+    await useGdriveConnectStore.getState().connect('pw', { provider: 'local', rootPath: '/notes' })
+
+    expect(useGdriveConnectStore.getState().errorKey).toBe('settings:cloud.errors.not_empty')
+  })
+
   it('reports a folder that holds another vault without asking for a re-pair', async () => {
     folderConnect.mockRejectedValue(
       'CLOUD_HOLDS_OTHER_VAULT: another journal already syncs here; nothing was changed',
