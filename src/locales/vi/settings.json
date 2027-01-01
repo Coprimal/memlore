@@ -536,6 +536,7 @@
   "about_section": {
     "heading_title": "Memlore",
     "version": "Phiên bản {{version}}",
+    "webview_problems": "Không tắt được một số tính năng trình duyệt của cửa sổ này ({{problems}}). Hãy khởi động lại Memlore; nếu dòng này vẫn còn, vui lòng báo lỗi.",
     "web": {
       "title": "Về phiên bản web",
       "intro": "Memlore Web là bản đồng hành của ứng dụng desktop. Nó mở nhật ký đã mã hóa mà bạn đồng bộ lên Google Drive, ngay trong trình duyệt — nhưng có ít chức năng hơn bản desktop.",

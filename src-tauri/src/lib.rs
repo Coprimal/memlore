@@ -1126,6 +1126,8 @@ pub fn run() {
             commands::updater::install_update,
             commands::updater::restart_app,
             commands::updater::app_version,
+            #[cfg(windows)]
+            windows::webview::webview_problems,
             commands::quit::quit_app,
         ])
         .build(tauri::generate_context!())
