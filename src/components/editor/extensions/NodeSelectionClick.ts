@@ -1,5 +1,5 @@
 import { Extension } from '@tiptap/core'
-import { NodeSelection, Plugin, Selection, TextSelection } from '@tiptap/pm/state'
+import { NodeSelection, Plugin, Selection, TextSelection, type EditorState } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 import { focusInPlace } from '../../../lib/overlayFocus'
 
@@ -45,14 +45,19 @@ export function dropNodeSelectionOnClick(view: EditorView, event: MouseEvent): v
   if (text) view.dispatch(tr.setSelection(TextSelection.create(doc, text.$head.end())))
 }
 
+/** Whether a photo, video or audio clip is selected, as a whole. */
+export function isMediaSelected({ selection }: EditorState): boolean {
+  if (!(selection instanceof NodeSelection)) return false
+  return ['image', 'video', 'audio'].includes(selection.node.type.name)
+}
+
 /**
  * A letter typed with a photo, video or audio clip selected goes to the start of the next
  * text, and a space goes nowhere: neither replaces the clip.
  */
 function typeAfterSelectedMedia(view: EditorView, text: string): boolean {
+  if (!isMediaSelected(view.state)) return false
   const { selection, tr, doc } = view.state
-  if (!(selection instanceof NodeSelection)) return false
-  if (!['image', 'video', 'audio'].includes(selection.node.type.name)) return false
   const $end = doc.resolve(selection.to)
   const next = Selection.findFrom($end, 1, true) ?? Selection.findFrom($end, -1, true)
   if (next && text.trim()) view.dispatch(tr.setSelection(next).insertText(text).scrollIntoView())

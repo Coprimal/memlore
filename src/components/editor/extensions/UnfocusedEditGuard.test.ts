@@ -172,3 +172,110 @@ describe('undo with the focus outside the entry', () => {
     expect(document.activeElement).toBe(title)
   })
 })
+
+// WebKit on macOS: click a photo, click the star, type. The keys went to the page, no
+// `beforeinput` came, and the letters were lost.
+describe('a letter with a photo, video or audio clip selected and the focus outside', () => {
+  let editor: Editor
+  afterEach(() => {
+    editor.destroy()
+    document.body.innerHTML = ''
+  })
+
+  interface Case {
+    name: string
+    clip?: string
+    key?: KeyboardEventInit
+    /** The HTML of the element that has the focus instead of the page. */
+    focus?: string
+    change?: (dom: HTMLElement) => void
+    acts: boolean
+  }
+  it.each<Case>([
+    { name: 'a photo', acts: true },
+    { name: 'a video', clip: 'video', acts: true },
+    { name: 'a voice memo', clip: 'audio', acts: true },
+    { name: 'a capital letter', key: { key: 'Q', shiftKey: true }, acts: true },
+    { name: 'a focused button', focus: '<button></button>', acts: true },
+    // Not a letter for the entry.
+    { name: 'Space', key: { key: ' ' }, acts: false },
+    { name: 'Space on a button', focus: '<button></button>', key: { key: ' ' }, acts: false },
+    { name: 'a named key', key: { key: 'ArrowDown' }, acts: false },
+    { name: 'Cmd', key: { key: 'q', metaKey: true }, acts: false },
+    { name: 'Ctrl', key: { key: 'q', ctrlKey: true }, acts: false },
+    { name: 'Alt', key: { key: 'q', altKey: true }, acts: false },
+    { name: 'a composition', key: { key: 'q', isComposing: true }, acts: false },
+    // 229: an input method has the key, as Telex has every letter.
+    { name: 'a letter for Telex', key: { key: 'v', keyCode: 229 }, acts: true },
+    { name: 'its code only', key: { key: 'Process', code: 'KeyV', keyCode: 229 }, acts: true },
+    { name: 'a hidden Enter', key: { key: 'Process', code: 'Enter', keyCode: 229 }, acts: false },
+    { name: 'an arrow as 229', key: { key: 'ArrowDown', keyCode: 229 }, acts: false },
+    { name: 'Space as 229', key: { key: ' ', keyCode: 229 }, acts: false },
+    {
+      name: '229 while composing',
+      key: { key: 'v', keyCode: 229, isComposing: true },
+      acts: false,
+    },
+    // Something else has the focus.
+    { name: 'an input', focus: '<input>', acts: false },
+    { name: 'a textarea', focus: '<textarea></textarea>', acts: false },
+    { name: 'a select', focus: '<select></select>', acts: false },
+    { name: 'another editable', focus: '<p contenteditable tabindex="0"></p>', acts: false },
+    { name: 'the controls of a video', focus: '<video tabindex="0"></video>', acts: false },
+    // Not the entry that the user is at.
+    { name: 'an open dialog', change: (dom) => dom.setAttribute('inert', ''), acts: false },
+    {
+      name: 'a hidden entry',
+      change: (dom) => Object.assign(dom, { checkVisibility: () => false }),
+      acts: false,
+    },
+    { name: 'a read-only entry', change: () => editor.setEditable(false), acts: false },
+    {
+      name: 'a page selection elsewhere',
+      change: () => document.getSelection()!.collapse(document.body, 0),
+      acts: false,
+    },
+    {
+      name: 'a caret in the text',
+      change: () => editor.commands.setTextSelection(3),
+      acts: false,
+    },
+  ])('$name: acts $acts', ({ clip = 'img', key = { key: 'q' }, focus, change, acts }) => {
+    editor = new Editor({
+      element: document.body,
+      extensions: [...buildSharedExtensions(), NodeSelectionClick, UnfocusedEditGuard],
+      content: `<p>Hello</p><${clip} src="x"></${clip}><p>World</p>`,
+      editorProps: { handleScrollToSelection: () => true }, // jsdom has no layout
+    })
+    const { dom } = editor.view
+    dom.tabIndex = 0 // jsdom focuses no contenteditable
+    editor.commands.setNodeSelection(7)
+    document.getSelection()!.setBaseAndExtent(dom, 1, dom, 2)
+    if (focus) {
+      const outside = document.body.appendChild(document.createElement('div'))
+      outside.innerHTML = focus
+      ;(outside.firstElementChild as HTMLElement).focus()
+      document.getSelection()!.setBaseAndExtent(dom, 1, dom, 2)
+    }
+    change?.(dom)
+
+    const html = editor.getHTML()
+    const before = document.activeElement!
+    const press = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...key })
+    before.dispatchEvent(press)
+    // Else the browser sends no keypress.
+    expect(press.defaultPrevented).toBe(false)
+    expect(document.activeElement).toBe(acts ? dom : before)
+    if (key.keyCode === 229) {
+      // No keypress follows, and the focus alone changes nothing.
+      expect(editor.getHTML()).toBe(html)
+      return
+    }
+    const charCode = key.key!.charCodeAt(0)
+    const init = { ...key, charCode, bubbles: true, cancelable: true }
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keypress', init))
+    expect(editor.getHTML()).toContain(`<${clip}`)
+    expect(editor.getText()).toContain(acts ? `${key.key}World` : 'World')
+    if (!acts) expect(editor.getText()).not.toMatch(/q/i)
+  })
+})
