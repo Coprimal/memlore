@@ -79,6 +79,8 @@ export function RotationResumeModal({ open, isRevoke, onCompleted }: Props) {
       const key = resumeErrorKey(raw)
       setError(key ? t(key) : raw || t('security.rotation_resume.error_fallback'))
       if (key === RESUME_WORDS_REQUIRED_KEY) setPhraseRequired(true)
+      // The words stay, so that nobody types all 24 again.
+      setPassword('')
       setIsBusy(false)
     } finally {
       await refreshBiometricEnabled()
