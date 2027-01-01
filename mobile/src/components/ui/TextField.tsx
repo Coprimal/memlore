@@ -8,7 +8,7 @@ import { useTheme } from '@/src/hooks/useTheme';
 /**
  * A text field: one line unless `multiline`. Focus colours
  * the line inside its edge, with no glow around it. With a `symbol` before the
- * text it is a search field: lower, and a surface of its own, as it sits above a
+ * text it is a search field: a lower capsule, and a surface of its own, as it sits above a
  * list and not in a form's card.
  */
 export function TextField({
@@ -70,7 +70,8 @@ const styles = StyleSheet.create((theme) => ({
     ...theme.material.search.rest,
     minHeight: theme.control.md,
     paddingLeft: theme.space(12),
-    paddingRight: theme.space(3),
+    paddingRight: theme.space(4),
+    borderRadius: theme.shape.search,
   },
   symbol: {
     position: 'absolute',

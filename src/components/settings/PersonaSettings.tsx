@@ -11,6 +11,7 @@ import { useCapabilities } from '../../hooks/useCapabilities'
 import { personaNeedsMoreStyleMaterial, useUserMemory } from '../../hooks/useUserMemory'
 import { presetNeedsApiKey } from '../../lib/aiProviderStatus'
 import { chatWebGapOf } from '../../lib/chatWebGap'
+import { proseAutoCorrect } from '../../lib/platform'
 import {
   PERSONA_SECTION_MAX_CHARS,
   PERSONA_TEXT_TOO_LONG,
@@ -448,6 +449,7 @@ function PersonaTextModal({
         <textarea
           value={draft}
           rows={14}
+          autoCorrect={proseAutoCorrect()}
           placeholder={placeholder}
           readOnly={!onSave}
           onChange={(event) => setDraft(event.target.value)}

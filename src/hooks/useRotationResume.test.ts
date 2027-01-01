@@ -1,5 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { closeUnfinishedRevoke } from '../components/settings/secureWizard/closeUnfinishedRevoke'
+import { useSecureWizardStore } from '../stores/secureWizardStore'
 import { useRotationResume, useRotationResumeStore } from './useRotationResume'
 
 type Handler = (event: { payload: unknown }) => void
@@ -99,6 +101,19 @@ describe('useRotationResume', () => {
     unmount()
 
     expect(handlers['xj://rotation-resume-required']).toBeUndefined()
+  })
+
+  // The job may be a phrase reset, whose user has no words to type. Claiming a
+  // revoke there made the words required, in a dialog that cannot be dismissed.
+  it('the wizard opens it without claiming to know the kind of the job', () => {
+    useSecureWizardStore.setState({ open: true })
+    const { result } = renderHook(() => useRotationResume())
+
+    act(() => closeUnfinishedRevoke())
+
+    expect(useSecureWizardStore.getState().open).toBe(false)
+    expect(result.current.resumeRequired).toBe(true)
+    expect(result.current.isRevoke).toBeNull()
   })
 
   it('store.setResumeRequired() can be called imperatively', () => {

@@ -128,6 +128,8 @@ appId: app.memlore.mobile
       id: trash-row
     direction: DOWN
     centerElement: true
+    # Far down Settings: more swipes than the default 20 s allow.
+    timeout: 40000
 - tapOn:
     id: trash-row
 - extendedWaitUntil:

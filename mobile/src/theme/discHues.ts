@@ -24,11 +24,12 @@ export type DiscHue = (typeof DISC_HUES)[number];
 const HUES: Partial<Record<SFSymbol, DiscHue>> = {
   // The app's look.
   'paintpalette.fill': 'pink',
-  // Security: this phone's lock, the second one, the invisible one.
-  faceid: 'violet',
-  touchid: 'violet',
-  lock: 'violet',
-  'lock.fill': 'violet',
+  // Security: this phone's lock, the second one, the invisible one. Not violet (user, 2026-12-31):
+  // that hue is left for a journal's own colour.
+  faceid: 'blue',
+  touchid: 'blue',
+  lock: 'blue',
+  'lock.fill': 'blue',
   'lock.shield': 'rose',
   'lock.shield.fill': 'rose',
   'lock.open': 'rose',

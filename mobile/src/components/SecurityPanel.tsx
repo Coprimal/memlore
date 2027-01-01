@@ -1,11 +1,13 @@
 import { useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Text, View } from 'react-native';
+import { Alert, Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { AutoLockSeconds, BiometricKind } from '@/modules/memlore-core';
 import { ActionButton } from '@/src/components/ActionButton';
 import { ErrorText, errorMessage } from '@/src/components/ErrorText';
 import { PasswordSheet } from '@/src/components/PasswordSheet';
+import { ResetPhraseSheet } from '@/src/components/ResetPhraseSheet';
+import { RotateKeysSheet } from '@/src/components/RotateKeysSheet';
 import { Card } from '@/src/components/ui/Card';
 import { CardSection } from '@/src/components/ui/CardSection';
 import { ClaySwitch } from '@/src/components/ui/ClaySwitch';
@@ -13,11 +15,15 @@ import { Disc } from '@/src/components/ui/Disc';
 import { ListRow } from '@/src/components/ui/ListRow';
 import { PillGroup } from '@/src/components/ui/PillGroup';
 import { SectionHeader } from '@/src/components/ui/SectionHeader';
+import { Spinner } from '@/src/components/ui/Spinner';
+import { useAccount } from '@/src/hooks/useAccount';
+import { useCloudConnected } from '@/src/hooks/useCloudConnected';
 import { useDelayed } from '@/src/hooks/useDelayed';
+import { useRotationResume } from '@/src/hooks/useRotationResume';
 import { useSync } from '@/src/hooks/useSync';
-import { useTheme } from '@/src/hooks/useTheme';
 import type { useVault } from '@/src/hooks/useVault';
 import { type AuthKey, t } from '@/src/i18n';
+import { offerBiometricAgain } from '@/src/lib/biometricOffer';
 
 type Vault = ReturnType<typeof useVault>;
 
@@ -29,16 +35,51 @@ const AUTO_LOCK_OPTIONS: readonly { seconds: AutoLockSeconds; spoken: AuthKey }[
   { seconds: 900, spoken: 'mobile.auto_lock_900' },
 ];
 
+// Mirrors MIN_PASSWORD_LEN in memlore-engine (vault/mod.rs), which still
+// validates it.
+const MIN_PASSWORD_LEN = 8;
+
 /** The product name, never translated. */
 export function biometricName(kind: BiometricKind): string {
   return kind === 'touchID' ? 'Touch ID' : 'Face ID';
 }
 
 /**
- * Face ID/Touch ID and the auto-lock interval. Rendered in the Settings tab,
- * behind the unlocked guard, so a lock unmounts it.
+ * Face ID/Touch ID, the auto-lock interval, the password change and, with a cloud connected, new
+ * keys and a new recovery phrase. Rendered in the Settings tab, behind the unlocked guard, so a
+ * lock unmounts it.
  */
 export function SecurityPanel({ vault }: { vault: Vault }) {
+  const account = useAccount();
+  const rotationResume = useRotationResume();
+  const connected = useCloudConnected();
+  const [changing, setChanging] = useState(false);
+  const [keySheet, setKeySheet] = useState<'rotate' | 'reset' | null>(null);
+
+  /** An unfinished key change comes first: its sheet opens instead. */
+  function openKeySheet(sheet: 'rotate' | 'reset') {
+    if (account.pendingRotation !== null) rotationResume.show();
+    else setKeySheet(sheet);
+  }
+
+  /** Undefined closes the sheet; a string stays in it as the error. */
+  async function changePassword(next: string, current: string): Promise<string | undefined> {
+    const result = await vault.changePassword(current, next);
+    if (result.ok) return undefined;
+    // Not run (another call was) or the vault locked, which takes this panel away: the sheet
+    // must not close as it does after a change.
+    if (result.error === null) return t('mobile.error');
+    // The hook gave the haptic: a string, not `false`, so the sheet adds none.
+    if (result.error === 'wrong_password') return t('editor:second_lock_prompt.error_incorrect');
+    return errorMessage(result.error) ?? undefined;
+  }
+
+  function closeSheet() {
+    setChanging(false);
+    // The panel under the sheet shows the same error state.
+    vault.clearError();
+  }
+
   return (
     <View>
       <SectionHeader title={t('mobile.security')} symbol="lock.fill" />
@@ -65,9 +106,62 @@ export function SecurityPanel({ vault }: { vault: Vault }) {
               onSelect={(seconds) => void vault.setAutoLockSeconds(seconds)}
             />
           </CardSection>
+          <ListRow
+            testID="change-password"
+            symbol="lock"
+            label={t('settings:security.password.title')}
+            hint={t('settings:security.password.hint')}
+            onPress={() => setChanging(true)}
+          />
+          <ListRow
+            testID="rotate-keys"
+            symbol="key"
+            // The hue of this card's other rows.
+            hue="blue"
+            label={t('settings:security.rotate.modal_title')}
+            hint={t('mobile.account.rotate_row_hint')}
+            disabled={connected !== true}
+            onPress={() => openKeySheet('rotate')}
+          />
+          <ListRow
+            testID="reset-phrase"
+            symbol="list.number"
+            hue="blue"
+            label={t('settings:security.reset.confirm')}
+            hint={t('mobile.account.reset_row_hint')}
+            disabled={connected !== true}
+            onPress={() => openKeySheet('reset')}
+          />
+          {connected === false ? (
+            <CardSection
+              testID="account-needs-sync"
+              afterRow
+              body={t('mobile.account.needs_sync')}
+            />
+          ) : null}
         </Card>
-        <ErrorText message={errorMessage(vault.error)} />
+        {/* While the sheet is open, it shows the error. */}
+        <ErrorText message={changing ? null : errorMessage(vault.error)} />
       </View>
+      <PasswordSheet
+        visible={changing}
+        title={t('settings:security.password.title')}
+        description={t('settings:security.password.sync_note')}
+        currentPlaceholder={t('settings:security.password.current_placeholder')}
+        placeholder={t('settings:security.password.new_placeholder', { count: MIN_PASSWORD_LEN })}
+        confirmPlaceholder={t('settings:security.password.confirm_placeholder')}
+        submitLabel={t('settings:security.password.update')}
+        minLength={MIN_PASSWORD_LEN}
+        tooShortMessage={t('settings:security.password.min_length', { count: MIN_PASSWORD_LEN })}
+        mismatchMessage={t('settings:security.password.mismatch')}
+        currentRequiredMessage={t('mobile.account.current_required')}
+        onSubmit={changePassword}
+        onClose={closeSheet}
+        // Once the sheet has gone: an alert raised over it would leave with it.
+        onDismissed={() => offerBiometricAgain(vault)}
+      />
+      <RotateKeysSheet visible={keySheet === 'rotate'} onClose={() => setKeySheet(null)} />
+      <ResetPhraseSheet visible={keySheet === 'reset'} onClose={() => setKeySheet(null)} />
     </View>
   );
 }
@@ -141,7 +235,6 @@ export function DeleteVaultButton() {
 }
 
 function BiometricRow({ vault }: { vault: Vault }) {
-  const { theme } = useTheme();
   // The switch moves at once; it settles on the stored state once the call
   // ends, so a cancel or a failure flips it back.
   const [optimistic, setOptimistic] = useState<boolean | null>(null);
@@ -179,7 +272,7 @@ function BiometricRow({ vault }: { vault: Vault }) {
       label={t('mobile.unlock_with_biometric', { kind: name })}
       trailing={
         <>
-          {spinner ? <ActivityIndicator color={theme.colors.fgMuted} /> : null}
+          {spinner ? <Spinner /> : null}
           <ClaySwitch
             testID="biometric-switch"
             accessibilityLabel={t('mobile.unlock_with_biometric', { kind: name })}

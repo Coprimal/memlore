@@ -6,13 +6,18 @@ import {
   View,
   type ViewInstance,
 } from 'react-native';
-import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import Animated, {
+  LayoutAnimationConfig,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { CONTROL_TEXT_CAP } from '@/src/hooks/useLargeText';
 import { useReduceMotion } from '@/src/hooks/useReduceMotion';
 import { useTheme } from '@/src/hooks/useTheme';
-
-const SLIDE_MS = 180;
+import { FADE_IN, SLIDE } from '@/src/theme/motion';
 
 export type ChoiceOption<T> = {
   value: T;
@@ -54,7 +59,7 @@ export function Segmented<T extends number>(props: {
     if (index < 0) return;
     // From nothing selected there is nowhere to slide from.
     const jumps = reduceMotion || position.get() < 0;
-    position.set(jumps ? index : withTiming(index, { duration: SLIDE_MS }));
+    position.set(jumps ? index : withTiming(index, SLIDE));
   }, [index]);
 
   const slide = useAnimatedStyle(() => ({
@@ -68,23 +73,31 @@ export function Segmented<T extends number>(props: {
           <View pointerEvents="none" style={styles.unsqueezed}>
             <View ref={widestLabel} style={styles.segmentText}>
               {props.options.map(({ value, label }) => (
-                <Text key={value} style={styles.label}>
+                <Text
+                  key={value}
+                  style={styles.label}
+                  maxFontSizeMultiplier={CONTROL_TEXT_CAP}
+                >
                   {label}
                 </Text>
               ))}
             </View>
           </View>
         )}
-        {index < 0 ? null : (
-          <Animated.View
-            pointerEvents="none"
-            style={[layers.thumb, { width: `${100 / props.options.length}%` }, slide]}
-          >
-            {/* From the live theme, as in `Slab`. */}
-            <View style={[styles.lip, theme.material.segmented.thumbLip]} />
-            <View style={[styles.face, theme.material.segmented.thumb]} />
-          </Animated.View>
-        )}
+        {/* The thumb fades in when a first option is chosen, not with the control. */}
+        <LayoutAnimationConfig skipEntering>
+          {index < 0 ? null : (
+            <Animated.View
+              pointerEvents="none"
+              entering={FADE_IN}
+              style={[layers.thumb, { width: `${100 / props.options.length}%` }, slide]}
+            >
+              {/* From the live theme, as in `Slab`. */}
+              <View style={[styles.lip, theme.material.segmented.thumbLip]} />
+              <View style={[styles.face, theme.material.segmented.thumb]} />
+            </Animated.View>
+          )}
+        </LayoutAnimationConfig>
         {props.options.map(({ value, label, spoken, testID }) => {
           const selected = value === props.selected;
           return (
@@ -99,7 +112,11 @@ export function Segmented<T extends number>(props: {
               onPress={() => props.onSelect(value)}
               style={styles.segment}
             >
-              <Text style={[styles.label, selected && styles.selected]} numberOfLines={1}>
+              <Text
+                style={[styles.label, selected && styles.selected]}
+                maxFontSizeMultiplier={CONTROL_TEXT_CAP}
+                numberOfLines={1}
+              >
                 {label}
               </Text>
             </Pressable>

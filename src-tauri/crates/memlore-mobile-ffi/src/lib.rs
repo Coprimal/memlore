@@ -12,7 +12,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use memlore_core::envelope::{open_entry, EnvelopeError};
 use memlore_core::key_state::ContentKeyList;
@@ -27,7 +27,7 @@ use memlore_engine::sync::connect::persist_connect_settings;
 use memlore_engine::sync::gdrive_provider::GDriveSession;
 use memlore_engine::sync::pending_session;
 use memlore_engine::sync::schedule::LastEditState;
-use memlore_engine::utils::boot_file::{self, UnlockMethod};
+use memlore_engine::utils::boot_file::{self, BootFile, UnlockMethod};
 use memlore_engine::utils::encryption::{unwrap_key, KdfParams};
 use memlore_engine::vault::biometric::BiometricUnlockError;
 use memlore_engine::vault::startup::StartupMode;
@@ -37,11 +37,13 @@ use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
 
+use crate::account::AccountSlot;
 use crate::drive::PendingOAuth;
 use crate::keystore::{DriveTokenStore, OsKeyStore};
 use crate::media::MediaFetches;
 use crate::sync::{MobileCredentialStore, MobileScheduler, SyncReport};
 
+pub use account::{DeviceFfi, PendingRotationFfi};
 pub use drive::{ConnectOutcomeFfi, DriveConnectStartFfi, DriveStatusFfi};
 pub use entries::{EntryDetailFfi, EntryPageFfi, EntryRowFfi, InlineMediaFfi, TrashRowFfi};
 pub use icloud::{FileReadyFfi, FolderAccess, FolderPrepareFfi};
@@ -50,11 +52,16 @@ pub use media::{
     EntryMediaFfi, EntryThumbFfi, MediaFileFfi, MediaIngestPolicyFfi, MediaPreviewFfi,
 };
 pub use organize::{JournalFfi, TagFfi};
+pub use recovery_sheet::decode_recovery_sheet;
 pub use search::{SearchFiltersFfi, SearchResultFfi};
 pub use sync::{SyncBlockedFfi, SyncObserver, SyncPhaseFfi, SyncStatusFfi};
 pub use templates::TemplateFfi;
+pub use transfer::{
+    ExportPreviewFfi, ExportResultFfi, ImportResultFfi, ImportSourceFfi, TransferObserver,
+};
 pub use versions::VersionFfi;
 
+mod account;
 mod drive;
 mod entries;
 mod icloud;
@@ -64,9 +71,11 @@ mod media;
 mod onboard;
 mod organize;
 mod outline;
+mod recovery_sheet;
 mod search;
 mod sync;
 mod templates;
+mod transfer;
 mod versions;
 
 uniffi::setup_scaffolding!();
@@ -92,10 +101,6 @@ const DEVICE_NAME: &str = if cfg!(target_os = "ios") {
 } else {
     "This device"
 };
-
-/// Exactly what `vault::unlock::unlock_with_password` returns when the
-/// password wrap does not authenticate.
-const INVALID_PASSWORD: &str = "Invalid password";
 
 /// Seconds in the background before the app locks, in the encrypted DB
 /// settings. Device-local (each phone picks its own): it must NEVER be added
@@ -128,7 +133,8 @@ pub enum MemloreError {
     #[error("biometric unlock was cancelled")]
     BiometricCancelled,
     /// The entry, journal or tag does not exist or is not listed on mobile
-    /// (deleted, locked or invisible). Never says which.
+    /// (deleted, locked or invisible); never says which. Or no such device
+    /// is on the device list.
     #[error("not found")]
     NotFound,
     /// A tag rename to a name another tag holds, a deleted one included
@@ -147,7 +153,7 @@ pub enum MemloreError {
     /// a different vault, are refused and leave it as it was.
     #[error("this phone's vault already holds entries")]
     VaultNotEmpty,
-    /// The recovery phrase does not open the cloud vault.
+    /// The recovery phrase is not this vault's.
     #[error("wrong recovery phrase")]
     WrongPhrase,
     /// The iCloud Drive folder is gone (deleted, moved to the Trash, no
@@ -165,6 +171,35 @@ pub enum MemloreError {
     /// The media's bytes are not on this device and cannot be fetched now.
     #[error("this media is not available on this device right now")]
     MediaUnavailable,
+    /// This phone keeps no recovery slot now (a rotation that is not
+    /// finished drops it), so no phrase can reset the password here.
+    #[error("this phone has no recovery slot")]
+    NoRecoverySlot,
+    /// The boot file cannot be read, so not even the phrase helps.
+    #[error("this phone's boot file cannot be repaired")]
+    BootFileUnrepairable,
+    /// A sync, an import or export or another account action is running, here
+    /// or (for a rotation) a recovery on another device this phone has not
+    /// caught up with: sync, then try again.
+    #[error("a sync or an account action is running")]
+    SyncBusy,
+    /// A key rotation of this phone is unfinished: resume it first.
+    #[error("a key rotation is not finished")]
+    RotationPending,
+    /// The user stopped the import or export.
+    #[error("the import or export was cancelled")]
+    TransferCancelled,
+    /// The import or export needs more room than this phone has.
+    #[error("there is not enough free space")]
+    NotEnoughSpace,
+    /// The connected cloud has not been read to the end once, so an export
+    /// would not hold everything: sync, then try again.
+    #[error("the first sync is not finished")]
+    SyncIncomplete,
+    /// An entry or attachment changed while it was exported; no file is left.
+    /// Export again.
+    #[error("the journal changed during the export")]
+    TransferChanged,
 }
 
 fn io(msg: String) -> MemloreError {
@@ -292,6 +327,14 @@ pub struct MemloreEngine {
     db_path: PathBuf,
     state: AppState,
     key_state: EncryptionKeyState,
+    /// Read by every gated data call, written by `change_password`. The
+    /// engine's password change locks the connection, then the key state;
+    /// [`Self::with_unlocked`] locks them the other way round, so a media
+    /// queue's call during a change would deadlock both for good. Taken after
+    /// the account and sync slots, before those two; never take a slot while
+    /// holding it.
+    // TODO(later): one lock order in the engine, see docs/LATER.md ("Mobile M2d notes").
+    data_calls: RwLock<()>,
     startup_mode: Mutex<StartupMode>,
     /// The hooks every vault call of this engine gets.
     hooks: MobileVaultHooks,
@@ -315,6 +358,18 @@ pub struct MemloreEngine {
     /// The one Google sign-in between `drive_connect_begin` and
     /// `drive_connect_complete` (`drive.rs`).
     oauth: Mutex<Option<PendingOAuth>>,
+    /// The account actions and the transfer, which `lock()` ends before
+    /// anything else (`account.rs`, `transfer.rs`). Taken before `sync_task`,
+    /// and apart from it: `sync_cancel` runs whenever the app leaves the
+    /// foreground and must not end a key rotation or an import.
+    account_task: Mutex<AccountSlot>,
+    /// What the last import that a lock ended had added, until it is told
+    /// (`transfer.rs`). Memory only.
+    interrupted_import: Mutex<Option<u64>>,
+    /// The new recovery phrase of a reset the user has not confirmed or not
+    /// finished yet (`account.rs`). Memory only. A lock keeps it while it is
+    /// no secret of the vault, and forgets it once a rotation job holds it.
+    reset_phrase: Mutex<Option<Zeroizing<String>>>,
     /// The running background sync, which `lock()` ends before the keys go
     /// (`sync.rs`).
     sync_task: Mutex<Option<JoinHandle<()>>>,
@@ -403,24 +458,17 @@ impl MemloreEngine {
             &password,
             &self.hooks,
         )
-        .map_err(|e| {
-            if e == INVALID_PASSWORD {
-                MemloreError::WrongPassword
-            } else {
-                io(e)
-            }
-        })?;
-        self.prepare_media_dir();
-        self.rearm_sync_on_launch();
+        .map_err(account::account_err)?;
+        self.finish_unlock();
         Ok(())
     }
 
     /// Clear the keys from memory, like the desktop `lock_encryption`, then
     /// close the database (decision 10): the keyed SQLCipher connection is
     /// replaced by the password-locked placeholder a cold start opens, so
-    /// the Face ID flag still answers. Only for a created vault (boot file
-    /// in password mode): before setup the live connection is the one
-    /// `create_vault` rekeys, and it holds no user data.
+    /// the Face ID flag still answers. Only for a created vault: before
+    /// setup the live connection is the one `create_vault` rekeys, and it
+    /// holds no user data.
     ///
     /// The lock session (reveal, invisible vault) ends first, before the
     /// keys and the connection swap, so neither a failed key clear nor a
@@ -429,6 +477,16 @@ impl MemloreEngine {
     /// Never fails open: the session and the keys go first, and if the
     /// placeholder cannot replace the connection it stays open behind the
     /// lock gate. That is logged, but no logger is installed on mobile yet.
+    ///
+    /// A running account action is ended first (`account.rs`): its task is
+    /// aborted, with a wait of at most 10 s, and its call returns `Locked`; a
+    /// password change is waited for (local work). None starts until the
+    /// keys are gone.
+    ///
+    /// A running import or export is stopped (`transfer.rs`) and waited for,
+    /// at most 10 s; its call returns `Locked`. One that hangs in a file for
+    /// longer writes nothing more, also after the next unlock, but until it
+    /// ends no sync, account action or other transfer starts.
     ///
     /// A running sync is ended before the keys are cleared (bounded wait,
     /// see `sync.rs`), and no new one can start until they are (the sync
@@ -462,12 +520,23 @@ impl MemloreEngine {
     }
 
     /// Turn Face ID unlock on: a new os_kek in the Keychain wraps the master
-    /// into the boot file. Needs an unlocked vault.
+    /// into the boot file. Needs an unlocked vault. `SyncBusy` while an
+    /// account action runs, `RotationPending` while a key rotation is
+    /// unfinished (resume it first).
     // Not `with_unlocked`: the engine takes the connection and the master
     // itself, and the key state must not be re-entered.
     pub fn enable_biometric(&self) -> Result<(), MemloreError> {
+        let _call = self.begin_account_call()?;
         if !self.key_state.is_initialized().map_err(io)? {
             return Err(MemloreError::Locked);
+        }
+        // An unfinished rotation may still run on the keys from before it:
+        // the wrap made now would not open the vault after the resume.
+        if account::read_pending_rotation(&*self.state.lock().map_err(io)?)
+            .map_err(io)?
+            .is_some()
+        {
+            return Err(MemloreError::RotationPending);
         }
         vault::biometric::enable_biometric_unlock(
             &self.db_path,
@@ -481,8 +550,9 @@ impl MemloreEngine {
     /// Turn Face ID unlock off: the boot file's wrap first, then the setting,
     /// then the Keychain item. Idempotent. Needs an unlocked vault: while
     /// locked the connection is the placeholder, so the setting would not
-    /// reach the vault.
+    /// reach the vault. `SyncBusy` while an account action runs.
     pub fn disable_biometric(&self) -> Result<(), MemloreError> {
+        let _call = self.begin_account_call()?;
         if !self.key_state.is_initialized().map_err(io)? {
             return Err(MemloreError::Locked);
         }
@@ -504,8 +574,7 @@ impl MemloreEngine {
             &self.hooks,
         )
         .map_err(biometric_unlock_err)?;
-        self.prepare_media_dir();
-        self.rearm_sync_on_launch();
+        self.finish_unlock();
         Ok(())
     }
 
@@ -516,8 +585,9 @@ impl MemloreEngine {
     /// media folder go, and both Keychain items (os_kek, Drive token) are
     /// wiped, and the iCloud folder bookmark is forgotten. The memory state
     /// of the deleted vault goes too (the lock drops
-    /// the Drive session and sign-in; the last sync's outcome and the
-    /// scheduler's state are reset). The vault folder itself stays: Swift
+    /// the Drive session and sign-in; the last sync's outcome, the
+    /// scheduler's state and the phrase of an unfinished reset are reset).
+    /// The vault folder itself stays: Swift
     /// set its data protection class and backup exclusion, and new files
     /// inherit them. If the open database cannot be closed, it stops there
     /// with an error: locked, every file kept.
@@ -529,6 +599,8 @@ impl MemloreEngine {
         // before any file goes.
         self.lock_and_close()?
             .map_err(|e| io(format!("The vault could not be closed for deletion: {e}")))?;
+        *self.reset_phrase() = None;
+        self.forget_interrupted_import();
         let removed = remove_vault_files(&self.db_path);
         let os_kek = self.hooks.keystore.remove();
         let token = self.credentials.tokens().remove();
@@ -678,6 +750,7 @@ impl MemloreEngine {
             db_path,
             state: AppState::new(conn),
             key_state,
+            data_calls: RwLock::new(()),
             startup_mode: Mutex::new(mode),
             hooks,
             indexer: EntryIndexer::with_stub(),
@@ -687,6 +760,9 @@ impl MemloreEngine {
             credentials,
             live_session: Mutex::new(None),
             oauth: Mutex::new(None),
+            account_task: Mutex::new(AccountSlot::default()),
+            interrupted_import: Mutex::default(),
+            reset_phrase: Mutex::new(None),
             sync_task: Mutex::new(None),
             scheduler: Mutex::new(MobileScheduler::default()),
             sync_report: SyncReport::default(),
@@ -708,7 +784,15 @@ impl MemloreEngine {
     /// the inner one a connection that was not replaced by the placeholder
     /// (a created vault only; the keys are gone either way).
     fn lock_and_close(&self) -> Result<Result<(), String>, MemloreError> {
-        let sync_slot = self.cancel_sync_and_wait();
+        let account_slot = self.end_account_task();
+        // Stopped before the media fetches are aborted, so that it does not
+        // try one again, and waited for only after: it may be waiting for one.
+        if let Some(transfer) = &account_slot.transfer {
+            transfer.stop_for_lock();
+        }
+        let sync_slot = self.wait_for_transfer(&account_slot, self.cancel_sync_and_wait());
+        // While the vault's connection is still open: the job is read there.
+        self.forget_reset_phrase_of_a_job();
         self.end_lock_session();
         *self.live_session.lock().unwrap_or_else(|p| p.into_inner()) = None;
         *self.oauth.lock().unwrap_or_else(|p| p.into_inner()) = None;
@@ -717,15 +801,29 @@ impl MemloreEngine {
         self.key_state.clear_key().map_err(io)?;
         drop(session_media);
         drop(sync_slot);
-        Ok(
-            boot_file::load(&boot_file::boot_path(&self.db_path)).and_then(|boot| {
-                if boot.mode != db::EncryptionMode::Password {
-                    return Ok(());
-                }
-                let placeholder = vault::startup::password_locked_placeholder(&boot)?;
-                self.state.set_connection(placeholder)
-            }),
-        )
+        drop(account_slot);
+        Ok(self.close_connection())
+    }
+
+    /// Replace the connection of a created vault by the password-locked
+    /// placeholder. Before setup it stays: `create_vault` rekeys that one. A
+    /// boot file that is gone or does not load, not even as the recovery loads
+    /// it, must not keep the keyed connection open: the placeholder then
+    /// offers no Face ID.
+    pub(crate) fn close_connection(&self) -> Result<(), String> {
+        let path = boot_file::boot_path(&self.db_path);
+        let mode = *self.startup_mode.lock().unwrap_or_else(|p| p.into_inner());
+        let boot = match boot_file::load(&path).or_else(|_| boot_file::load_for_recovery(&path)) {
+            Ok(boot) if boot.mode == db::EncryptionMode::Password => boot,
+            other if mode == StartupMode::FirstLaunch => return other.map(drop),
+            unusable => {
+                let e = unusable.err().unwrap_or_default();
+                log::error!("the database is closed without a usable boot file ({e})");
+                BootFile::default()
+            }
+        };
+        let placeholder = vault::startup::password_locked_placeholder(&boot)?;
+        self.state.set_connection(placeholder)
     }
 
     /// Check `password` against the boot file's password wrap, without
@@ -749,6 +847,7 @@ impl MemloreEngine {
         &self,
         f: impl FnOnce(&rusqlite::Connection) -> Result<T, MemloreError>,
     ) -> Result<T, MemloreError> {
+        let _data_call = self.data_calls.read().unwrap_or_else(|p| p.into_inner());
         self.key_state
             .with_key(|_key| Ok(self.state.lock().map_err(io).and_then(|conn| f(&conn))))
             .map_err(|_| MemloreError::Locked)?
@@ -1533,7 +1632,7 @@ mod tests {
 
     /// The vault password of [`unlocked_engine`].
     const VAULT_PASSWORD: &str = "password12";
-    const SECOND_LOCK_PASSWORD: &str = "second-lock-pw";
+    pub(crate) const SECOND_LOCK_PASSWORD: &str = "second-lock-pw";
     const WRONG_SECOND_LOCK_PASSWORD: &str = "wrong-lock-pw";
     const VAULT_A_PASSWORD: &str = "vault-a-pw";
     const VAULT_B_PASSWORD: &str = "vault-b-pw";
@@ -1574,11 +1673,11 @@ mod tests {
     /// and tag, a locked entry with text, a version and a tag only it
     /// carries, a locked journal holding an entry, and a locked entry in
     /// Trash. The second lock is enabled and the session is not revealed.
-    struct LockedFixture {
+    pub(crate) struct LockedFixture {
         home: String,
-        ordinary: String,
+        pub(crate) ordinary: String,
         on_ordinary: String,
-        locked: String,
+        pub(crate) locked: String,
         version: String,
         locked_only: String,
         locked_journal: String,
@@ -1586,7 +1685,7 @@ mod tests {
         trashed_locked: String,
     }
 
-    fn locked_fixture(engine: &MemloreEngine) -> LockedFixture {
+    pub(crate) fn locked_fixture(engine: &MemloreEngine) -> LockedFixture {
         // Written through the gate while every row is still listed.
         let ordinary = engine.create_entry("Ordinary".to_string(), None).unwrap();
         write_text(engine, &ordinary, "ordinary walk");

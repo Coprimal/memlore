@@ -6,9 +6,8 @@ import { recheckForceRePair } from '../lib/tauri'
  * dismiss the screen if it is.
  *
  * A transient Drive I/O error makes the backend fail closed and persist
- * `force_re_pair_required`, and nothing else clears it: the re-pair screens
- * render ahead of LockScreen, so the user never unlocks and the unlock-time
- * reconcile that would re-evaluate never runs. The backend clears the flag only
+ * `force_re_pair_required`, and the unlock-time reconcile deliberately does not
+ * clear it. The backend clears the flag only
  * when the fingerprint positively verifies, so a genuine rotation keeps the
  * screen up.
  *

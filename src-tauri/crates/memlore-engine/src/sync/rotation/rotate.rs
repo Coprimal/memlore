@@ -1312,6 +1312,7 @@ pub(crate) mod tests {
     async fn finish_by_resume(
         leg: ResumeLeg,
         app_state: &AppState,
+        key_state: &EncryptionKeyState,
         provider: &InMemoryKeyringProvider,
         phrase: &str,
     ) {
@@ -1378,7 +1379,7 @@ pub(crate) mod tests {
                 )
                 .await;
                 assert!(
-                    resume_finalize_if_published(provider, app_state, &job)
+                    resume_finalize_if_published(provider, app_state, key_state, None, &job)
                         .await
                         .unwrap(),
                     "the job must be seen as already published"
@@ -1421,7 +1422,7 @@ pub(crate) mod tests {
                 );
             }
 
-            finish_by_resume(leg, &app_state, &provider, &new_phrase).await;
+            finish_by_resume(leg, &app_state, &key_state, &provider, &new_phrase).await;
 
             let conn = app_state.lock().unwrap();
             assert_eq!(
@@ -1462,7 +1463,14 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
-        finish_by_resume(ResumeLeg::Publish, &app_state, &provider, &phrase).await;
+        finish_by_resume(
+            ResumeLeg::Publish,
+            &app_state,
+            &key_state,
+            &provider,
+            &phrase,
+        )
+        .await;
         {
             // The reset was never confirmed and its marker is still there.
             let conn = app_state.lock().unwrap();
@@ -1480,7 +1488,14 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
-        finish_by_resume(ResumeLeg::Publish, &app_state, &provider, &phrase).await;
+        finish_by_resume(
+            ResumeLeg::Publish,
+            &app_state,
+            &key_state,
+            &provider,
+            &phrase,
+        )
+        .await;
 
         let conn = app_state.lock().unwrap();
         assert_eq!(db::pending_rotation_recovery(&conn).unwrap(), None);
@@ -1507,7 +1522,14 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
-        finish_by_resume(ResumeLeg::Publish, &app_state, &provider, &phrase).await;
+        finish_by_resume(
+            ResumeLeg::Publish,
+            &app_state,
+            &key_state,
+            &provider,
+            &phrase,
+        )
+        .await;
 
         let conn = app_state.lock().unwrap();
         // What a re-pair writes after another device changed the master.
@@ -1540,7 +1562,14 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
-        finish_by_resume(ResumeLeg::Publish, &app_state, &provider, &phrase).await;
+        finish_by_resume(
+            ResumeLeg::Publish,
+            &app_state,
+            &key_state,
+            &provider,
+            &phrase,
+        )
+        .await;
 
         let revoked = "b2c3d4e5-f6a7-8901-bcde-f12345678901";
         let (revoke_job, ..) = rotate_keys(

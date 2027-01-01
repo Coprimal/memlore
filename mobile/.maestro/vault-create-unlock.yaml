@@ -94,6 +94,12 @@ appId: app.memlore.mobile
     visible:
       id: biometric-row
     timeout: 10000
+# Under the floating tab bar at first: a tap there would hit a tab.
+- scrollUntilVisible:
+    element:
+      id: auto-lock-0
+    direction: DOWN
+    centerElement: true
 - tapOn:
     id: auto-lock-0
 - assertVisible:
@@ -143,6 +149,12 @@ appId: app.memlore.mobile
 # Leave the vault on the 1-minute default.
 - tapOn:
     id: settings-tab
+# Under the floating tab bar at first: a tap there would hit a tab.
+- scrollUntilVisible:
+    element:
+      id: auto-lock-60
+    direction: DOWN
+    centerElement: true
 - tapOn:
     id: auto-lock-60
 - assertVisible:

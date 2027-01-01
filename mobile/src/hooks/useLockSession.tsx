@@ -56,6 +56,20 @@ export function useLockSession(): LockSession {
 }
 
 /**
+ * True while something may take a sheet's screen away under it: from the start of a re-lock or a
+ * close of the invisible vault until what it hides is gone (the idle timers run in the foreground),
+ * and from the moment the app leaves the foreground until the state read on the way back has
+ * settled (the native session end and the vault's auto-lock both land in that time). iOS would
+ * otherwise fade the sheet, with a locked entry's tags, over the screen under it or over the lock
+ * screen. So a sheet drops its own fade for this time. It must be true one render BEFORE the
+ * content goes: a `Modal` that is being removed takes no new prop. False outside the provider.
+ * TODO(later): not for a lock that a sync brings (docs/LATER.md "Mobile M8c notes").
+ */
+export function useSessionEnding(): boolean {
+  return useContext(LockSessionContext)?.ending ?? false;
+}
+
+/**
  * The provider's state. `generation` changes whenever `revealed`,
  * `vaultOpen`, `enabled` or `showExistence` does (the lock view changed):
  * lists refetch on it, an open locked entry pops.
@@ -69,6 +83,10 @@ function useLockSessionState() {
   const [generation, setGeneration] = useState(0);
   // The first `lockState()` answered.
   const [loaded, setLoaded] = useState(false);
+  // How many re-locks and closes of the vault run (see `useSessionEnding`).
+  const [endings, setEndings] = useState(0);
+  // The app is not in the foreground, or just came back and its state is still being read.
+  const [away, setAway] = useState(false);
   // The state last applied, to compare without a stale closure.
   const current = useRef<LockState>(CLOSED);
   // Bumped by each read and local change: an older answer is dropped.
@@ -164,6 +182,9 @@ function useLockSessionState() {
    * of a revealed entry is not refused by the gate. Never rejects.
    */
   async function relock(): Promise<void> {
+    // Raised first and on its own: it must be rendered before `endReveal` hides the content
+    // (the awaited calls in between give it that render). Never merge the two updates.
+    setEndings((count) => count + 1);
     await flushAll(RELOCK_FLUSH_MS);
     try {
       // Infallible natively, even while the vault is locked.
@@ -172,6 +193,7 @@ function useLockSessionState() {
       // Shown closed anyway; the refresh reads the real state.
     }
     await endReveal();
+    setEndings((count) => count - 1);
   }
 
   /**
@@ -179,6 +201,7 @@ function useLockSessionState() {
    * the last edit of an invisible entry is not refused. Never rejects.
    */
   async function closeVault(): Promise<void> {
+    setEndings((count) => count + 1);
     await flushAll(RELOCK_FLUSH_MS);
     try {
       // Infallible natively, even while the vault is locked.
@@ -187,13 +210,23 @@ function useLockSessionState() {
       // Shown closed anyway; the refresh reads the real state.
     }
     await endVault();
+    setEndings((count) => count - 1);
   }
 
   useEffect(() => {
     alive.current = true;
     void refresh();
     const appState = AppState.addEventListener('change', (next) => {
-      if (next === 'active') void refresh();
+      if (next !== 'active') {
+        // The privacy shield is up from here on (see `useSessionEnding`).
+        setAway(true);
+        return;
+      }
+      // `onLockSessionEnded` and `onAutoLock` were sent while away: they are handled before this
+      // read answers. A read that meets the locked vault unmounts this provider in the same batch.
+      void refresh().then(() => {
+        if (alive.current) setAway(false);
+      });
     });
     // Arrives before or after `onAutoLock`; a refresh that meets the locked
     // vault shows the lock screen, which unmounts this provider.
@@ -331,6 +364,7 @@ function useLockSessionState() {
     ...state,
     generation,
     loaded,
+    ending: endings > 0 || away,
     refresh,
     reveal,
     lockNow: relock,

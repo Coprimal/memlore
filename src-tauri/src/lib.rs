@@ -517,10 +517,10 @@ pub fn run() {
                 let app = reaper_app_handle.clone();
                 let media_dir = reaper_media_dir.clone();
                 tauri::async_runtime::spawn_blocking(move || {
-                    commands::import::reap_stale_apple_import_manifests_on_unlock(
+                    ops::import::reap_stale_apple_import_manifests_on_unlock(
                         &app.state::<AppState>(),
                         &media_dir,
-                        commands::import::is_vault_on_disk,
+                        ops::import::is_vault_on_disk,
                     );
                 });
             });
@@ -536,7 +536,7 @@ pub fn run() {
                 tauri::async_runtime::spawn_blocking(move || {
                     commands::heic_preview::sweep_after_unlock(
                         &app.state::<AppState>(),
-                        commands::import::is_vault_on_disk,
+                        ops::import::is_vault_on_disk,
                     );
                 });
             });

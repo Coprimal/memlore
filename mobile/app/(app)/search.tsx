@@ -2,7 +2,15 @@ import { Stack, useRouter } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import { SymbolView } from 'expo-symbols';
 import { useState } from 'react';
-import { FlatList, KeyboardAvoidingView, Pressable, Text, View } from 'react-native';
+import {
+  FlatList,
+  KeyboardAvoidingView,
+  Pressable,
+  StyleSheet as NativeStyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import Animated from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { Emotion, SearchResult } from '@/modules/memlore-core';
@@ -26,6 +34,7 @@ import { activeLocale, t } from '@/src/i18n';
 import { EMOTION_EMOJI, EMOTIONS } from '@/src/lib/emotions';
 import { journalColors } from '@/src/lib/journalColors';
 import { highlightParts, RANGE_PRESETS, type RangePreset } from '@/src/lib/searchText';
+import { FADE_IN } from '@/src/theme/motion';
 
 const NO_FILTERS: SearchUiFilters = { journalId: null, tagIds: [], emotions: [], range: 'all' };
 
@@ -55,6 +64,7 @@ export default function SearchScreen() {
   const { journals } = useJournals();
   const showSpinner = useDelayed(search.loading && search.results.length === 0);
   const trimmed = query.trim();
+  const found = search.results.length > 0;
 
   const journalName = journals.find((journal) => journal.id === filters.journalId)?.name;
   const tagCount = filters.tagIds.length;
@@ -189,46 +199,53 @@ export default function SearchScreen() {
         behavior="padding"
         keyboardVerticalOffset={headerHeight}
       >
-        <FlatList
-          data={search.results}
-          keyExtractor={(result) => result.id}
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="on-drag"
-          contentContainerStyle={[styles.list, search.results.length === 0 && styles.listEmpty]}
-          renderItem={({ item, index }) => (
-            <Card>
-              <ResultRow
-                result={item}
-                index={index}
-                query={trimmed}
-                journal={rowJournals?.get(item.journalId)}
-                onPress={() => open(item.id)}
-              />
-            </Card>
-          )}
-          ListEmptyComponent={
-            !search.active ? (
-              <EmptyState
-                testID="search-hint"
-                symbol="magnifyingglass"
-                title={t('mobile.search.placeholder_title')}
-                hint={t('mobile.search.placeholder_hint')}
-              />
-            ) : search.loading ? (
-              <FadeIn visible={showSpinner} />
-            ) : search.error ? undefined : (
-              <EmptyState
-                testID="search-empty"
-                symbol="text.magnifyingglass"
-                title={
-                  trimmed
-                    ? t('mobile.search.empty_keyword', { query: trimmed })
-                    : t('mobile.search.empty_filtered_no_query')
-                }
-              />
-            )
-          }
-        />
+        {/* The list fades in when it gets its first results; each letter typed then only swaps rows. */}
+        <Animated.View
+          key={found ? 'results' : 'none'}
+          entering={found ? FADE_IN : undefined}
+          style={layers.fill}
+        >
+          <FlatList
+            data={search.results}
+            keyExtractor={(result) => result.id}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
+            contentContainerStyle={[styles.list, !found && styles.listEmpty]}
+            renderItem={({ item, index }) => (
+              <Card>
+                <ResultRow
+                  result={item}
+                  index={index}
+                  query={trimmed}
+                  journal={rowJournals?.get(item.journalId)}
+                  onPress={() => open(item.id)}
+                />
+              </Card>
+            )}
+            ListEmptyComponent={
+              !search.active ? (
+                <EmptyState
+                  testID="search-hint"
+                  symbol="magnifyingglass"
+                  title={t('mobile.search.placeholder_title')}
+                  hint={t('mobile.search.placeholder_hint')}
+                />
+              ) : search.loading ? (
+                <FadeIn visible={showSpinner} />
+              ) : search.error ? undefined : (
+                <EmptyState
+                  testID="search-empty"
+                  symbol="text.magnifyingglass"
+                  title={
+                    trimmed
+                      ? t('mobile.search.empty_keyword', { query: trimmed })
+                      : t('mobile.search.empty_filtered_no_query')
+                  }
+                />
+              )
+            }
+          />
+        </Animated.View>
       </KeyboardAvoidingView>
       <JournalPicker
         visible={journalPickerOpen}
@@ -325,6 +342,11 @@ function ResultRow(props: {
     </Pressable>
   );
 }
+
+// Unistyles does not mix with an animated view.
+const layers = NativeStyleSheet.create({
+  fill: { flex: 1 },
+});
 
 const styles = StyleSheet.create((theme, rt) => ({
   screen: {

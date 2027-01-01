@@ -55,13 +55,14 @@ const SYNC_BUSY_POLL_MS = 500;
  */
 const FIRST_SYNC_WAIT_MS = 60_000;
 
-function errorMessageOf(e: unknown): string {
+export function errorMessageOf(e: unknown): string {
   if (typeof e !== 'object' || e === null || !('message' in e)) return '';
   return typeof e.message === 'string' ? e.message : '';
 }
 
 /** ERR_IO because another sync (or sync task) holds the engine's sync guard. */
 export function isSyncBusy(e: unknown): boolean {
+  if (errorCode(e) === 'ERR_SYNC_BUSY') return true;
   return errorCode(e) === 'ERR_IO' && errorMessageOf(e).includes(SYNC_BUSY_MESSAGE);
 }
 

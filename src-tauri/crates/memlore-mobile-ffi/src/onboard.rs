@@ -16,25 +16,14 @@ use memlore_engine::sync::guard::SyncInProgressGuard;
 use memlore_engine::sync::pending_session::{self, PendingCloudSession};
 use memlore_engine::sync::{CloudProvider, LocalSyncProvider};
 use memlore_engine::utils::boot_file;
-use memlore_engine::vault::onboard::{
-    onboard_complete_inner, onboard_validate_passphrase_inner, WRONG_RECOVERY_PHRASE_ERROR,
-};
+use memlore_engine::vault::onboard::{onboard_complete_inner, onboard_validate_passphrase_inner};
 use memlore_engine::vault::startup::StartupMode;
 use memlore_engine::vault::validate_password_length;
 use zeroize::Zeroizing;
 
+use crate::account::account_err;
 use crate::icloud::ICLOUD;
 use crate::{format_err, io, runtime, MemloreEngine, MemloreError, DEVICE_NAME};
-
-/// The engine's wrong-phrase text is a contract string: it maps to
-/// `WrongPhrase`, anything else stays an `Io` error.
-fn phrase_err(e: String) -> MemloreError {
-    if e == WRONG_RECOVERY_PHRASE_ERROR {
-        MemloreError::WrongPhrase
-    } else {
-        io(e)
-    }
-}
 
 #[uniffi::export]
 impl MemloreEngine {
@@ -55,7 +44,7 @@ impl MemloreEngine {
         let provider = self.join_provider(Some(&session_id))?;
         runtime()?
             .block_on(onboard_validate_passphrase_inner(&provider, &phrase))
-            .map_err(phrase_err)
+            .map_err(account_err)
     }
 
     /// Join the cloud vault of `session_id` at first launch: this phone gets
@@ -122,7 +111,7 @@ impl MemloreEngine {
                 if let Err(restore) = self.state.set_connection(conn) {
                     log::error!("onboard_complete: the connection was not restored ({restore})");
                 }
-                Err(phrase_err(e))
+                Err(account_err(e))
             }
         }
     }
@@ -130,10 +119,12 @@ impl MemloreEngine {
     /// Re-pair this unlocked phone with the cloud vault through the phrase
     /// (after another device rotated it, or to let an empty phone vault join
     /// it): the vault takes the cloud's keys and `password`. Keeps the
-    /// phone's entries (no entry guard here).
+    /// phone's entries (no entry guard here). `SyncBusy` while an account
+    /// action runs.
     pub fn re_pair(&self, phrase: String, password: String) -> Result<(), MemloreError> {
         let phrase = Zeroizing::new(phrase);
         let password = Zeroizing::new(password);
+        let _call = self.begin_account_call()?;
         if !self.key_state.is_initialized().map_err(io)? {
             return Err(MemloreError::Locked);
         }
@@ -150,14 +141,16 @@ impl MemloreEngine {
                 Some(&boot_path),
                 &self.hooks,
             ))
-            .map_err(phrase_err)
+            .map_err(account_err)
     }
 
     /// Check again whether the cloud still needs a re-pair, like the
     /// desktop `recheck_force_re_pair`: `true` when the block was cleared
     /// (the vault verified in sync), `false` when it stands, there is no
-    /// cloud to check, or a sync is running.
+    /// cloud to check, or a sync is running. `SyncBusy` while an account
+    /// action runs.
     pub fn recheck_re_pair(&self) -> Result<bool, MemloreError> {
+        let _call = self.begin_account_call()?;
         if !self.key_state.is_initialized().map_err(io)? {
             return Err(MemloreError::Locked);
         }
@@ -168,21 +161,7 @@ impl MemloreEngine {
         let Some(_guard) = SyncInProgressGuard::try_acquire() else {
             return Ok(false);
         };
-        let runtime = runtime()?;
-        let decision = resolve_force_re_pair_outcome(
-            runtime.block_on(detect_force_re_pair(&provider, &self.state)),
-        );
-        let was_verified = matches!(decision, ForceRePairDecision::Verified);
-        let cleared = {
-            let conn = self.state.lock().map_err(io)?;
-            apply_recheck_decision(&conn, decision).map_err(io)?
-        };
-        if cleared && was_verified {
-            let second = runtime.block_on(detect_force_re_pair(&provider, &self.state));
-            let conn = self.state.lock().map_err(io)?;
-            return confirm_post_clear_verification(&conn, second).map_err(io);
-        }
-        Ok(cleared)
+        runtime()?.block_on(self.recheck_with(&provider))
     }
 }
 
@@ -204,21 +183,35 @@ impl MemloreEngine {
         }
     }
 
+    /// The body of [`Self::recheck_re_pair`] on `provider`. The caller holds
+    /// the single-sync guard.
+    pub(crate) async fn recheck_with(
+        &self,
+        provider: &CloudProvider,
+    ) -> Result<bool, MemloreError> {
+        let decision =
+            resolve_force_re_pair_outcome(detect_force_re_pair(provider, &self.state).await);
+        let was_verified = matches!(decision, ForceRePairDecision::Verified);
+        let cleared = {
+            let conn = self.state.lock().map_err(io)?;
+            apply_recheck_decision(&conn, decision).map_err(io)?
+        };
+        if cleared && was_verified {
+            let second = detect_force_re_pair(provider, &self.state).await;
+            let conn = self.state.lock().map_err(io)?;
+            return confirm_post_clear_verification(&conn, second).map_err(io);
+        }
+        Ok(cleared)
+    }
+
     /// The cloud to join, in the desktop's lookup order: the live Drive
     /// session, then the pending session of `session_id`, then the
     /// configured provider. An iCloud folder is prepared first (pending:
     /// at the path `prepare` hands out; configured: its stored path
     /// follows a move), and one that is gone is `FolderUnavailable`.
     fn join_provider(&self, session_id: Option<&str>) -> Result<CloudProvider, MemloreError> {
-        let live = self
-            .live_session
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        if let Some(session) = live {
-            return GDriveProvider::new_live(session)
-                .map(CloudProvider::GDrive)
-                .map_err(io);
+        if let Some(live) = self.live_provider()? {
+            return Ok(live);
         }
         if let Some(pending) = session_id.and_then(pending_session::peek) {
             return match pending {
@@ -242,6 +235,32 @@ impl MemloreEngine {
             };
         }
         self.prepare_folder_root()?;
+        self.configured_provider()
+    }
+
+    /// `join_provider(None)` for an account task: the same lookup order, with
+    /// the iCloud folder prepared off this thread, so an abort lands there.
+    pub(crate) async fn account_provider(&self) -> Result<CloudProvider, MemloreError> {
+        if let Some(live) = self.live_provider()? {
+            return Ok(live);
+        }
+        self.prepare_folder_root_async().await?;
+        self.configured_provider()
+    }
+
+    /// The Drive session of the last connect, if any.
+    fn live_provider(&self) -> Result<Option<CloudProvider>, MemloreError> {
+        self.live_session
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .map(|session| GDriveProvider::new_live(session).map(CloudProvider::GDrive))
+            .transpose()
+            .map_err(io)
+    }
+
+    /// The provider in the settings. Prepare an iCloud folder first.
+    fn configured_provider(&self) -> Result<CloudProvider, MemloreError> {
         let conn = self.state.lock().map_err(io)?;
         configured_cloud_provider(&conn, self.credentials.as_ref())
             .map_err(io)?

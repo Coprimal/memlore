@@ -1526,8 +1526,7 @@ export const getForceRePairStatus = (): Promise<string | null> => invoke('get_fo
  * which case the flag stands.
  *
  * This is the recovery path for a flag written by a transient Drive error: the
- * re-pair screen renders ahead of LockScreen, so the unlock-time reconcile that
- * would otherwise re-evaluate never runs. See `recheck_force_re_pair` in
+ * unlock-time reconcile deliberately does not clear it. See `recheck_force_re_pair` in
  * `gdrive.rs` for why this check must not be preceded by a keyring re-upload.
  */
 export const recheckForceRePair = (): Promise<boolean> => invoke('recheck_force_re_pair')

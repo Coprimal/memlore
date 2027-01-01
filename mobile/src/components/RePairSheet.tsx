@@ -120,6 +120,8 @@ export function RePairSheet(props: { visible: boolean; onClose: () => void }) {
       <FormCard>
         <RecoveryPhraseInput
           testID="re-pair-phrase-input"
+          active={visible}
+          disabled={busy}
           value={phrase}
           onChangeText={setPhrase}
           autoFocus

@@ -1,4 +1,6 @@
+mod account_commands;
 pub mod mock_app;
+mod transfer_commands;
 
 /// Compile-probe for the `rmcp` crate (Task 1.1). Server, tools, and
 /// transports land in later tasks — this only asserts the crate links.

@@ -17,6 +17,7 @@ use crate::utils::{boot_file, boot_file::BootFile};
 use crate::AppState;
 use crate::EncryptionKeyState;
 
+use super::recovery_slot::{backfill_boot_recovery_slot, BootWrapFields};
 use super::{decode_hex_salt, VaultPlatformHooks};
 
 /// Phase 3 inner — content-key list and per-device db_key.
@@ -446,77 +447,16 @@ pub fn initialize_encryption_inner(
     // Backfill the recovery slot into the boot file for vaults set up
     // before the slot was stored there. The real DB is now open, so we
     // can read RECOVERY_WRAPPED_MASTER_KEY from settings.
-    //
-    // CRITICAL guard: that DB setting and CLOUD_MASTER_FINGERPRINT are
-    // co-written at every site (setup, onboard, rotation publish), so
-    // the fingerprint always identifies the master the recovery slot
-    // currently wraps. During a rotation window — commit_local has
-    // rekeyed the DB to the NEW master but publish_keyring has not yet
-    // refreshed the slot + fingerprint — the stored fingerprint is the
-    // OLD master while `master` is NEW. Backfilling the stale slot there
-    // would permanently poison the boot file (a correct recovery phrase
-    // would then unwrap the dead OLD master and be wrongly rejected).
-    // So we only backfill when the recovered master's fingerprint
-    // matches the stored one, proving the slot wraps THIS master. This
-    // is immune to every rotation/abort interleaving without reasoning
-    // about job states.
     if boot.recovery_wrapped.is_none() {
-        let live_fp = hex::encode(crate::utils::encryption::key_fingerprint(&**master));
-        let slot_and_fp = state
-            .with_conn(|c| {
-                let rw = db::get_setting(c, db::RECOVERY_WRAPPED_MASTER_KEY)
-                    .map_err(|e| e.to_string())?
-                    .filter(|s| !s.is_empty());
-                let fp =
-                    db::get_setting(c, db::CLOUD_MASTER_FINGERPRINT).map_err(|e| e.to_string())?;
-                Ok::<_, String>((rw, fp))
-            })
-            .ok();
-        if let Some((Some(rw), Some(stored_fp))) = slot_and_fp {
-            if stored_fp == live_fp {
-                // Preserve the content-key fields when backfilling the boot file.
-                //
-                // A load() failure here means the on-disk boot file exists but is
-                // invalid (e.g. hand-corrupted) — this backfill is best-effort and
-                // must never fail (or brick) an unlock that has already succeeded,
-                // so skip it and log rather than defaulting to an empty BootFile
-                // (which would silently drop wrapped_content_list/wrapped_db_key/
-                // master_wrapped_db_key from the write below) or propagating the
-                // error (which would fail a password unlock that already worked).
-                match boot_file::load(boot_path) {
-                    Ok(current_boot) => {
-                        let backfilled = BootFile {
-                            mode: EncryptionMode::Password,
-                            unlock_method: current_boot.unlock_method,
-                            kek_salt: Some(kek_salt_hex.to_owned()),
-                            wrapped_key: Some(wrapped_hex.to_owned()),
-                            os_kek_wrapped_master: current_boot.os_kek_wrapped_master.clone(),
-                            recovery_wrapped: Some(rw),
-                            wrapped_content_list: current_boot.wrapped_content_list.clone(),
-                            wrapped_db_key: current_boot.wrapped_db_key.clone(),
-                            master_wrapped_db_key: current_boot.master_wrapped_db_key.clone(),
-                            migration_in_progress: None,
-                        };
-                        if let Err(e) = boot_file::save(&backfilled, boot_path) {
-                            log::warn!("recovery slot backfill into boot file failed: {e}");
-                        } else {
-                            log::info!("backfilled recovery slot into boot file");
-                        }
-                    }
-                    Err(e) => {
-                        log::warn!(
-                            "recovery slot backfill: failed to re-read boot file ({e}); \
-                             skipping backfill this unlock"
-                        );
-                    }
-                }
-            } else {
-                log::info!(
-                    "skipping recovery slot backfill: stored fingerprint does not match \
-                     the live master (likely an in-flight rotation); will retry next unlock"
-                );
-            }
-        }
+        backfill_boot_recovery_slot(
+            boot_path,
+            state,
+            master,
+            BootWrapFields::PasswordUnlock {
+                kek_salt_hex,
+                wrapped_hex,
+            },
+        );
     }
 
     let latest = *content_keys

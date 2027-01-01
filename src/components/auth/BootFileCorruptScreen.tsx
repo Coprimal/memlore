@@ -14,8 +14,9 @@ interface Props {
  * Shown when `startup_init` returns `BootFileCorrupt`: the boot sidecar is
  * invalid/unreadable but the encrypted vault on disk was NOT wiped.
  *
- * Explains that data is safe and the 24-word recovery phrase is the path
- * forward, then reuses `ForgotPasswordScreen` / `recover_with_passphrase`
+ * Explains that the journal is untouched and that the 24-word recovery phrase
+ * works when the file is only partly damaged (an emptied one holds nothing the
+ * words could open; then only a backup of the file helps), then reuses `ForgotPasswordScreen` / `recover_with_passphrase`
  * (no new rekey flow).
  */
 export function BootFileCorruptScreen({ onRecovered }: Props) {
@@ -56,6 +57,9 @@ export function BootFileCorruptScreen({ onRecovered }: Props) {
         </Button>
         <p className="text-fg-muted text-center text-xs leading-relaxed">
           {t('boot_file_corrupt.hint')}
+        </p>
+        <p className="text-fg-muted text-center text-xs leading-relaxed">
+          {t('boot_file_corrupt.backup_note')}
         </p>
       </div>
     </AuthPageCard>

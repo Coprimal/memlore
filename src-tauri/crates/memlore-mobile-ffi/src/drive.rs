@@ -29,6 +29,7 @@ use memlore_engine::vault::startup::StartupMode;
 use tokio::runtime::Runtime;
 use zeroize::Zeroizing;
 
+use crate::account::read_pending_rotation;
 use crate::icloud::{folder_name, stored_root_path, ICLOUD};
 use crate::sync::MobileCredentialStore;
 use crate::{io, runtime, MemloreEngine, MemloreError};
@@ -90,7 +91,9 @@ pub struct DriveStatusFfi {
     pub last_sync_ms: Option<i64>,
     /// Entries waiting to be pushed.
     pub pending_count: u64,
-    /// Why sync is blocked until a re-pair with the phrase, if it is.
+    /// Why sync is blocked until a re-pair with the phrase, if it is. `None`
+    /// while this phone's own rotation is unfinished, which only looks like
+    /// a peer's: `sync_status` says `RotationPending` then.
     pub blocked: Option<String>,
     /// The connected provider (`gdrive`, `icloud`), while connected.
     pub provider: Option<String>,
@@ -162,15 +165,17 @@ impl MemloreEngine {
     /// cloud vault: that connect is undone and refused with `VaultNotEmpty`.
     /// A cloud that already holds this phone's device folder is its own
     /// vault: after a peer rotation it is `JoinWithPhrase`, entries or not.
-    /// Needs first launch or an unlocked vault.
+    /// Needs first launch or an unlocked vault. `SyncBusy` while an account
+    /// action runs.
     pub fn drive_connect_complete(
         &self,
         session_id: String,
         callback_url: String,
     ) -> Result<ConnectOutcomeFfi, MemloreError> {
         let callback_url = Zeroizing::new(callback_url);
-        // The guard and the lock check come first: a refusal leaves the
-        // one-time sign-in usable for a retry.
+        // The account slot, the guard and the lock check come first: a
+        // refusal leaves the one-time sign-in usable for a retry.
+        let _call = self.begin_account_call()?;
         let guard = SyncInProgressGuard::try_acquire()
             .ok_or_else(|| io(SYNC_IN_PROGRESS_ERR.to_string()))?;
         let local_mode = self.connect_mode()?;
@@ -242,8 +247,10 @@ impl MemloreEngine {
     /// running sync, clear the sync settings, the Keychain token, the live
     /// session and the iCloud folder's bookmark (forgotten even when the
     /// clear fails: the stale settings then fail closed as `NeedsFolder`).
-    /// Nothing is revoked at Google (decision 3).
+    /// Nothing is revoked at Google (decision 3). `SyncBusy` while an account
+    /// action runs.
     pub fn drive_disconnect(&self) -> Result<(), MemloreError> {
+        let _call = self.begin_account_call()?;
         if !self.key_state.is_initialized().map_err(io)? {
             return Err(MemloreError::Locked);
         }
@@ -525,12 +532,16 @@ fn read_drive_status(conn: &rusqlite::Connection) -> Result<DriveStatusFfi, Stri
             .and_then(|root| folder_name(Path::new(&root))),
         _ => None,
     };
+    let blocked = match read_pending_rotation(conn)? {
+        Some(_) => None,
+        None => get_force_re_pair_status_inner(conn)?,
+    };
     Ok(DriveStatusFfi {
         connected,
         email,
         last_sync_ms,
         pending_count: db::count_pending_entries(conn).map_err(|e| e.to_string())?,
-        blocked: get_force_re_pair_status_inner(conn)?,
+        blocked,
         provider,
         folder_name,
     })

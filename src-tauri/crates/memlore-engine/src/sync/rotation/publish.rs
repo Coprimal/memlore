@@ -20,6 +20,7 @@
 //! 8. Transition job to `done`.
 
 use bip39::Mnemonic;
+use zeroize::Zeroizing;
 
 use crate::db;
 use crate::sync::keyring_v2::{
@@ -30,12 +31,20 @@ use crate::sync::keyring_v2::{
     },
     KeyringV2Io,
 };
+use crate::sync::provider::SyncError;
 use crate::utils::encryption::{
     decode_content_key_list, derive_sync_key, encrypt_data, key_fingerprint, wrap_content_key,
 };
+use crate::vault::recover::RECOVERY_PHRASE_MISMATCH_ERROR;
+use crate::vault::recovery_slot::slot_opens_to;
 use crate::AppState;
+use crate::EncryptionKeyState;
 
 use super::{state, RecoverySource, RotationContext};
+
+/// A revoke job at the publish step was resumed without the 24 words.
+pub const REVOKE_PHRASE_REQUIRED_ERROR: &str =
+    "24-word recovery phrase required to publish revocation keyring";
 
 /// Publish the rotated keyring to cloud.
 ///
@@ -68,16 +77,7 @@ where
         db::get_sync_recovery_generation(&conn).map_err(|e| e.to_string())?
     };
     provider.configure_recovery_fence(local_generation, None);
-    let control = crate::sync::recovery::read_sync_control(provider)
-        .await
-        .map_err(|error| format!("publish_keyring: recovery control read failed: {error}"))?
-        .ok_or_else(|| "publish_keyring: cloud recovery control is missing".to_string())?;
-    if control.recovery_lease.is_some() || control.recovery_generation != local_generation {
-        return Err(format!(
-            "publish_keyring: recovery authority mismatch (control={}, local={local_generation})",
-            control.recovery_generation
-        ));
-    }
+    check_recovery_authority(provider, local_generation).await?;
     log::info!("publish_keyring: entering for rotation job {rotation_id}");
     {
         let conn = app_state.lock()?;
@@ -103,26 +103,18 @@ where
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "publish_keyring: cloud _meta.json disappeared".to_string())?;
 
-    if cloud_meta.recovery_generation != local_generation {
-        return Err(format!(
-            "publish_keyring: keyring generation mismatch (meta={}, local={local_generation})",
-            cloud_meta.recovery_generation
-        ));
-    }
+    check_meta_generation(&cloud_meta, local_generation)?;
 
     if cloud_meta.epoch != old_epoch {
         // Another device rotated concurrently. The local DB is already on the new key.
         // This is a degenerate state; abort and surface an explicit error.
-        {
-            let conn = app_state.lock()?;
-            let _ = db::update_rotation_job_state(&conn, rotation_id, state::ABORTED);
-        }
-        return Err(format!(
-            "Concurrent rotation conflict: cloud epoch is {} but expected {}. \
-             Your local DB uses the new key but the cloud keyring was overwritten \
-             by another device. Please complete a force re-pair on this device.",
-            cloud_meta.epoch, old_epoch
-        ));
+        return Err(abort_for_epoch_conflict(
+            app_state,
+            rotation_id,
+            cloud_meta.epoch,
+            old_epoch,
+            true,
+        )?);
     }
 
     // 2. Resolve the recovery mnemonic (after the epoch check so that a
@@ -135,32 +127,12 @@ where
     let parsed_mnemonic: &Mnemonic = match recovery_source {
         RecoverySource::Supplied(m) => m,
         RecoverySource::Stashed => {
-            let stash = zeroize::Zeroizing::new(
-                {
-                    let conn = app_state.lock()?;
-                    db::get_rotation_recovery_stash(&conn).map_err(|e| e.to_string())?
-                }
-                .ok_or_else(|| {
-                    "publish_keyring: rotate requires a stashed recovery mnemonic but none found — \
-                     ensure enumerate_envelopes ran with generate_new_recovery=true"
-                        .to_string()
-                })?,
-            );
-            stashed_holder =
-                crate::utils::recovery::validate_recovery_mnemonic(&stash).map_err(|e| {
-                    format!("publish_keyring: stashed recovery mnemonic is invalid: {e}")
-                })?;
+            stashed_holder = stashed_mnemonic(app_state)?;
             &stashed_holder
         }
     };
 
-    let recovery_key = crate::utils::recovery::derive_recovery_key(parsed_mnemonic);
-
-    // Wrap master_key_new with recovery_key (raw AES-256-GCM, no Argon2id —
-    // recovery_key is already strong HKDF output).
-    let recovery_blob = encrypt_data(&*recovery_key, &ctx.master_key_new[..])
-        .map_err(|e| format!("publish_keyring: encrypt recovery slot: {e}"))?;
-    let recovery_wrapped_hex = hex::encode(&recovery_blob);
+    let recovery_wrapped_hex = wrap_recovery_slot(parsed_mnemonic, &ctx.master_key_new)?;
 
     let now_secs = now_unix();
 
@@ -262,6 +234,67 @@ where
     Ok(())
 }
 
+/// Refuse to publish while a recovery owns the cloud, or after one this device
+/// has not caught up with. `rotation_preflight` runs the same check.
+pub(super) async fn check_recovery_authority<P: KeyringV2Io>(
+    provider: &P,
+    local_generation: u64,
+) -> Result<(), String> {
+    let control = crate::sync::recovery::read_sync_control(provider)
+        .await
+        .map_err(|error| format!("publish_keyring: recovery control read failed: {error}"))?
+        .ok_or_else(|| "publish_keyring: cloud recovery control is missing".to_string())?;
+    if control.recovery_lease.is_some() || control.recovery_generation != local_generation {
+        return Err(format!(
+            "publish_keyring: recovery authority mismatch (control={}, local={local_generation})",
+            control.recovery_generation
+        ));
+    }
+    Ok(())
+}
+
+/// Refuse a keyring of another recovery generation. `rotation_preflight` runs
+/// the same check.
+pub(super) fn check_meta_generation(
+    cloud_meta: &KeyringMetaV2,
+    local_generation: u64,
+) -> Result<(), String> {
+    if cloud_meta.recovery_generation != local_generation {
+        return Err(format!(
+            "publish_keyring: keyring generation mismatch (meta={}, local={local_generation})",
+            cloud_meta.recovery_generation
+        ));
+    }
+    Ok(())
+}
+
+/// The recovery phrase a rotate job stashed with its job row.
+fn stashed_mnemonic(app_state: &AppState) -> Result<Mnemonic, String> {
+    let stash = Zeroizing::new(
+        {
+            let conn = app_state.lock()?;
+            db::get_rotation_recovery_stash(&conn).map_err(|e| e.to_string())?
+        }
+        .ok_or_else(|| {
+            "publish_keyring: rotate requires a stashed recovery mnemonic but none found — \
+             ensure enumerate_envelopes ran with generate_new_recovery=true"
+                .to_string()
+        })?,
+    );
+    crate::utils::recovery::validate_recovery_mnemonic(&stash)
+        .map_err(|e| format!("publish_keyring: stashed recovery mnemonic is invalid: {e}"))
+}
+
+/// Build the recovery slot: `master` wrapped with the phrase's recovery key
+/// (raw AES-256-GCM, no Argon2id — the recovery key is already strong HKDF
+/// output), hex-encoded.
+fn wrap_recovery_slot(phrase: &Mnemonic, master: &[u8; 32]) -> Result<String, String> {
+    let recovery_key = crate::utils::recovery::derive_recovery_key(phrase);
+    let blob = encrypt_data(&*recovery_key, &master[..])
+        .map_err(|e| format!("publish_keyring: encrypt recovery slot: {e}"))?;
+    Ok(hex::encode(blob))
+}
+
 /// Write the full content-key list to `_content.json` (cloud), wrapped under `master_key_new`.
 ///
 /// Reads `WRAPPED_CONTENT_LIST` from the local DB (already re-wrapped under `master_key_new`
@@ -354,11 +387,12 @@ pub fn finalize_publish_local(
     // 5. Update local settings.
     //
     // CLOUD_MASTER_FINGERPRINT and RECOVERY_WRAPPED_MASTER_KEY MUST commit
-    // atomically: the boot-file recovery-slot backfill in `initialize_encryption`
+    // atomically: the boot-file backfill (`vault::recovery_slot`), which every
+    // rotation and resume runs right after this and every unlock may run later,
     // trusts the fingerprint to prove the slot wraps the current master. If the
     // fingerprint committed as NEW while the recovery slot was still the prior
-    // OLD value (a crash between two independent autocommits), the next unlock
-    // would see a matching fingerprint and backfill the stale OLD slot —
+    // OLD value (a crash between two independent autocommits), the next backfill
+    // would see a matching fingerprint and copy the stale OLD slot —
     // permanently poisoning offline recovery. Wrap all three in one transaction
     // so no crash can expose a fingerprint/slot mismatch (mirrors commit_local).
     {
@@ -445,14 +479,19 @@ pub fn finalize_publish_local(
 ///
 /// Returns `Ok(true)` if the job was already published and has now been finalized
 /// locally (state → `done`).  Returns `Ok(false)` if the cloud has NOT yet been
-/// published (normal resume path should run).  Returns `Err` only on I/O or DB
-/// failures.
+/// published (normal resume path should run).  Returns `Err` on I/O or DB
+/// failures, and when no recovery slot can be proven to wrap the new master
+/// (see `proven_recovery_slot`): the job then stays active.
+///
+/// `recovery_mnemonic` is the caller's phrase; only a revoke job needs it.
 ///
 /// When this returns `true` the caller must NOT call `publish_keyring` — the job
 /// is already `done`.
 pub async fn resume_finalize_if_published<P: KeyringV2Io>(
     provider: &P,
     app_state: &AppState,
+    key_state: &EncryptionKeyState,
+    recovery_mnemonic: Option<&Zeroizing<String>>,
     job: &crate::db::RotationJobRow,
 ) -> Result<bool, String> {
     let new_epoch = job.new_epoch as u64;
@@ -481,27 +520,25 @@ pub async fn resume_finalize_if_published<P: KeyringV2Io>(
         job.new_fingerprint,
     );
 
-    // Source `recovery_wrapped_hex`: prefer the locally-persisted value (step 5
-    // may have already written it before the crash).  Fall back to the cloud
-    // `_recovery.json` (written at step 2, always before step 4).
-    let recovery_wrapped_hex = {
-        let local = {
-            let conn = app_state.lock()?;
-            db::get_setting(&conn, db::RECOVERY_WRAPPED_MASTER_KEY).map_err(|e| e.to_string())?
-        };
-        if let Some(v) = local {
-            v
-        } else {
-            // Read from cloud _recovery.json.
-            kio::read_recovery(provider)
-                .await
+    // Source `recovery_wrapped_hex`. The local slot counts only when the local
+    // fingerprint is already the job's: step 5 writes both in one transaction,
+    // so any other fingerprint means the slot still wraps the OLD master.
+    let local_slot = {
+        let conn = app_state.lock()?;
+        let local_fp =
+            db::get_setting(&conn, db::CLOUD_MASTER_FINGERPRINT).map_err(|e| e.to_string())?;
+        if local_fp.as_deref() == Some(job.new_fingerprint.as_str()) {
+            db::get_setting(&conn, db::RECOVERY_WRAPPED_MASTER_KEY)
                 .map_err(|e| e.to_string())?
-                .ok_or_else(|| {
-                    "resume_finalize_if_published: cloud _meta.json shows new epoch but \
-                     _recovery.json is absent — cannot finalize"
-                        .to_string()
-                })?
-                .wrapped_master
+                .filter(|slot| !slot.is_empty())
+        } else {
+            None
+        }
+    };
+    let recovery_wrapped_hex = match local_slot {
+        Some(slot) => slot,
+        None => {
+            proven_recovery_slot(provider, app_state, key_state, recovery_mnemonic, job).await?
         }
     };
 
@@ -515,6 +552,133 @@ pub async fn resume_finalize_if_published<P: KeyringV2Io>(
     )?;
 
     Ok(true)
+}
+
+/// Ends a job whose cloud keyring another device replaced (`_meta.json` is at
+/// another epoch than the job's old one) and returns the error to surface.
+/// `local_commit_ran` is false for a resume stopped before `commit_local_inner`:
+/// the text then makes no claim about which key the local vault uses (it is the
+/// old one, unless an earlier run crashed between its boot-file write and its
+/// settings transaction). The re-pair both texts ask for settles either case.
+/// Both texts keep "force re-pair": the sync blocker is classified by it.
+pub(super) fn abort_for_epoch_conflict(
+    app_state: &AppState,
+    rotation_id: i64,
+    cloud_epoch: u64,
+    old_epoch: u64,
+    local_commit_ran: bool,
+) -> Result<String, String> {
+    {
+        let conn = app_state.lock()?;
+        let _ = db::update_rotation_job_state(&conn, rotation_id, state::ABORTED);
+    }
+    Ok(if local_commit_ran {
+        format!(
+            "Concurrent rotation conflict: cloud epoch is {cloud_epoch} but expected {old_epoch}. \
+             Your local DB uses the new key but the cloud keyring was overwritten \
+             by another device. Please complete a force re-pair on this device."
+        )
+    } else {
+        format!(
+            "Concurrent rotation conflict: cloud epoch is {cloud_epoch} but expected {old_epoch}. \
+             The cloud keyring was overwritten by another device. \
+             Please complete a force re-pair on this device."
+        )
+    })
+}
+
+/// A recovery slot proven to wrap the master of `job.new_fingerprint`, for a
+/// job whose local finalize never ran. `_recovery.json` is another file than
+/// `_meta.json`, so nothing but opening the slot shows whose master it wraps.
+///
+/// A good cloud slot is returned as is. Without one, a proven phrase is enough:
+/// the live master is wrapped again, so a bad cloud file cannot keep the resume
+/// from ever finishing. Any `Err` leaves the job active with nothing written.
+async fn proven_recovery_slot<P: KeyringV2Io>(
+    provider: &P,
+    app_state: &AppState,
+    key_state: &EncryptionKeyState,
+    recovery_mnemonic: Option<&Zeroizing<String>>,
+    job: &crate::db::RotationJobRow,
+) -> Result<String, String> {
+    let is_revoke = job.revoked_device_id.is_some();
+    let phrase = if is_revoke {
+        let mnemonic = recovery_mnemonic.ok_or(REVOKE_PHRASE_REQUIRED_ERROR)?;
+        crate::utils::recovery::validate_recovery_mnemonic(mnemonic)?
+    } else {
+        stashed_mnemonic(app_state)?
+    };
+
+    let cloud_slot = read_usable_recovery_slot(provider).await?;
+    if let Some(slot) = &cloud_slot {
+        if slot_opens_to(slot, &phrase, &job.new_fingerprint) {
+            return Ok(slot.clone());
+        }
+    }
+
+    // A rotate job stashed its phrase. A revoke has only the caller's, and any
+    // 24 valid words would wrap the master: prove them with the local
+    // pre-rotation pair, which a revoke's unchanged phrase still opens.
+    if is_revoke {
+        let old_slot = {
+            let conn = app_state.lock()?;
+            let local_fp =
+                db::get_setting(&conn, db::CLOUD_MASTER_FINGERPRINT).map_err(|e| e.to_string())?;
+            if local_fp.as_deref() == Some(job.old_fingerprint.as_str()) {
+                db::get_setting(&conn, db::RECOVERY_WRAPPED_MASTER_KEY)
+                    .map_err(|e| e.to_string())?
+                    .filter(|slot| !slot.is_empty())
+            } else {
+                None
+            }
+        };
+        let proven = old_slot
+            .as_deref()
+            .is_some_and(|slot| slot_opens_to(slot, &phrase, &job.old_fingerprint));
+        if !proven {
+            return Err(if cloud_slot.is_some() || old_slot.is_some() {
+                RECOVERY_PHRASE_MISMATCH_ERROR.to_string()
+            } else {
+                "resume_finalize_if_published: cloud _meta.json shows new epoch but \
+                 _recovery.json is absent — cannot finalize"
+                    .to_string()
+            });
+        }
+    }
+
+    let master = key_state.with_master(|m| Ok(Zeroizing::new(*m)))?;
+    if hex::encode(key_fingerprint(&master)) != job.new_fingerprint {
+        return Err(
+            "resume_finalize_if_published: the cloud recovery slot does not open to the new \
+             master and this device does not hold it — cannot finalize"
+                .to_string(),
+        );
+    }
+    log::warn!(
+        "resume_finalize_if_published: job {}: no cloud recovery slot opens to the new master; \
+         storing a fresh local slot",
+        job.id
+    );
+    // TODO(later): the cloud `_recovery.json` stays wrong, see docs/LATER.md ("Mobile M2d notes").
+    wrap_recovery_slot(&phrase, &master)
+}
+
+/// The slot in the cloud `_recovery.json`; `None` when the file is absent or is
+/// not a valid slot. Only a failed read is an error. It reads the bytes itself
+/// because `kio::read_recovery` reports a bad file with the same error type a
+/// provider uses for a broken response.
+pub(super) async fn read_usable_recovery_slot<P: KeyringV2Io>(
+    provider: &P,
+) -> Result<Option<String>, String> {
+    let bytes = match provider.read_file(kio::RECOVERY_PATH).await {
+        Ok(bytes) => bytes,
+        Err(SyncError::NotFound(_)) => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    Ok(serde_json::from_slice::<RecoverySlotV2>(&bytes)
+        .ok()
+        .filter(|slot| slot.validate().is_ok())
+        .map(|slot| slot.wrapped_master))
 }
 
 fn now_unix() -> i64 {
@@ -539,7 +703,6 @@ mod tests {
         derive_recovery_key, generate_recovery_mnemonic, validate_recovery_mnemonic,
     };
     use rusqlite::Connection;
-    use zeroize::Zeroizing;
 
     fn setup_db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
@@ -549,6 +712,13 @@ mod tests {
 
     fn make_app_state(conn: Connection) -> AppState {
         AppState::new(conn)
+    }
+
+    /// The live key state of an unlocked vault.
+    fn unlocked(master: &[u8; 32]) -> EncryptionKeyState {
+        let key_state = EncryptionKeyState::new();
+        key_state.set_key(Zeroizing::new(*master)).unwrap();
+        key_state
     }
 
     /// Write a minimal keyring setup: meta (epoch=1, fp="aabb"), one device slot, one recovery slot.
@@ -1495,9 +1665,10 @@ mod tests {
             db::find_active_rotation_job(&conn).unwrap().unwrap()
         };
 
-        let finalized = resume_finalize_if_published(&provider, &app_state, &job)
-            .await
-            .unwrap();
+        let finalized =
+            resume_finalize_if_published(&provider, &app_state, &unlocked(&new_master), None, &job)
+                .await
+                .unwrap();
 
         assert!(finalized, "should detect already-published and finalize");
 
@@ -1545,6 +1716,274 @@ mod tests {
             "recovery_reveal_ready gate must return true (state==done, not revoke) — \
              the stash being absent is what prevents the modal from appearing"
         );
+    }
+
+    /// A kill between the cloud `_meta.json` write and the local finalize leaves
+    /// the OLD slot next to the OLD fingerprint in settings. The resume must not
+    /// store that slot beside the NEW fingerprint: the boot-file backfill trusts
+    /// the pair, and the right phrase would then open the dead master.
+    #[tokio::test]
+    async fn resume_already_published_never_stores_the_pre_publish_slot() {
+        let app_state = make_app_state(setup_db());
+        let device_id = "a1b2c3d4-e5f6-7890-abcd-ef1234567890";
+        let old_master = [1u8; 32];
+        let new_master = [2u8; 32];
+        let old_fp = hex::encode(key_fingerprint(&old_master));
+        let new_fp = hex::encode(key_fingerprint(&new_master));
+
+        let phrase = generate_recovery_mnemonic().unwrap();
+        let parsed = validate_recovery_mnemonic(&phrase).unwrap();
+        let recovery_key = derive_recovery_key(&parsed);
+        let old_slot = hex::encode(encrypt_data(&*recovery_key, &old_master[..]).unwrap());
+
+        let provider = InMemoryKeyringProvider::new();
+        setup_cloud_keyring(&provider, device_id, &old_master, &parsed).await;
+        let rotation_id = {
+            let conn = app_state.lock().unwrap();
+            db::set_setting(&conn, db::DEVICE_ID_KEY, device_id).unwrap();
+            db::insert_rotation_job(&conn, &old_fp, &new_fp, 1, 2, None).unwrap()
+        };
+        let ctx = RotationContext {
+            master_key_old: Zeroizing::new(old_master),
+            master_key_new: Zeroizing::new(new_master),
+        };
+        publish_keyring(
+            &provider,
+            &app_state,
+            rotation_id,
+            &ctx,
+            RecoverySource::Supplied(&parsed),
+            None,
+            0,
+        )
+        .await
+        .unwrap();
+
+        // Put the local side back to the moment before the finalize.
+        let job = {
+            let conn = app_state.lock().unwrap();
+            db::set_setting(&conn, db::RECOVERY_WRAPPED_MASTER_KEY, &old_slot).unwrap();
+            db::set_setting(&conn, db::CLOUD_MASTER_FINGERPRINT, &old_fp).unwrap();
+            db::set_setting(&conn, db::KEYRING_V2_LOCAL_EPOCH, "1").unwrap();
+            db::set_rotation_recovery_stash(&conn, &phrase).unwrap();
+            db::update_rotation_job_state(&conn, rotation_id, state::PUBLISH_KEYRING).unwrap();
+            db::find_active_rotation_job(&conn).unwrap().unwrap()
+        };
+
+        assert!(resume_finalize_if_published(
+            &provider,
+            &app_state,
+            &unlocked(&new_master),
+            None,
+            &job
+        )
+        .await
+        .unwrap());
+
+        let conn = app_state.lock().unwrap();
+        assert_eq!(
+            db::get_setting(&conn, db::CLOUD_MASTER_FINGERPRINT)
+                .unwrap()
+                .as_deref(),
+            Some(new_fp.as_str())
+        );
+        let stored_slot = db::get_setting(&conn, db::RECOVERY_WRAPPED_MASTER_KEY)
+            .unwrap()
+            .unwrap();
+        let opened = decrypt_data(&*recovery_key, &hex::decode(stored_slot).unwrap()).unwrap();
+        assert!(
+            opened == new_master,
+            "the stored slot must open to the new master"
+        );
+    }
+
+    const OLD_MASTER: [u8; 32] = [1u8; 32];
+    const NEW_MASTER: [u8; 32] = [2u8; 32];
+    const OTHER_MASTER: [u8; 32] = [3u8; 32];
+
+    fn new_phrase() -> Zeroizing<String> {
+        generate_recovery_mnemonic().unwrap()
+    }
+
+    fn slot_of(master: &[u8; 32], phrase: &str) -> String {
+        let key = derive_recovery_key(&validate_recovery_mnemonic(phrase).unwrap());
+        hex::encode(encrypt_data(&*key, &master[..]).unwrap())
+    }
+
+    /// The bytes of a well-formed `_recovery.json`.
+    fn recovery_file(master: &[u8; 32], phrase: &str) -> Option<Vec<u8>> {
+        let slot = RecoverySlotV2 {
+            version: KEYRING_V2_VERSION,
+            wrapped_master: slot_of(master, phrase),
+            created_at: 0,
+        };
+        Some(serde_json::to_vec(&slot).unwrap())
+    }
+
+    /// The local side of a job killed after the cloud `_meta.json` write: old
+    /// slot and old fingerprint of the vault with this phrase, job active.
+    /// `cloud_file` is `_recovery.json` by the time of the resume.
+    async fn published_not_finalized(
+        revoked: Option<&str>,
+        phrase: &str,
+        cloud_file: Option<Vec<u8>>,
+    ) -> (InMemoryKeyringProvider, AppState, db::RotationJobRow) {
+        let provider = InMemoryKeyringProvider::new();
+        let old_fp = hex::encode(key_fingerprint(&OLD_MASTER));
+        let new_fp = hex::encode(key_fingerprint(&NEW_MASTER));
+        let meta = KeyringMetaV2 {
+            version: KEYRING_V2_VERSION,
+            epoch: 2,
+            master_fingerprint: new_fp.clone(),
+            content_epoch: 0,
+            recovery_generation: 0,
+            created_at: 0,
+            updated_at: 0,
+        };
+        write_meta(&provider, &meta).await.unwrap();
+        if let Some(bytes) = cloud_file {
+            provider
+                .write_file(kio::RECOVERY_PATH, &bytes)
+                .await
+                .unwrap();
+        }
+
+        let conn = setup_db();
+        let old_slot = slot_of(&OLD_MASTER, phrase);
+        db::set_setting(&conn, db::RECOVERY_WRAPPED_MASTER_KEY, &old_slot).unwrap();
+        db::set_setting(&conn, db::CLOUD_MASTER_FINGERPRINT, &old_fp).unwrap();
+        let id = db::insert_rotation_job(&conn, &old_fp, &new_fp, 1, 2, revoked).unwrap();
+        if revoked.is_none() {
+            db::set_rotation_recovery_stash(&conn, phrase).unwrap();
+        }
+        db::update_rotation_job_state(&conn, id, state::PUBLISH_KEYRING).unwrap();
+        let job = db::find_active_rotation_job(&conn).unwrap().unwrap();
+        (provider, make_app_state(conn), job)
+    }
+
+    const REVOKED: Option<&str> = Some("b1b2c3d4-e5f6-7890-abcd-ef1234567890");
+
+    /// `_recovery.json` is another file than `_meta.json`: it can be stale,
+    /// planted, broken or gone beside the published fingerprint. The desktop
+    /// dialog cannot be dismissed, so with the right phrase (stashed by a
+    /// rotate, typed for a revoke) the resume must end, with a slot of its own.
+    #[tokio::test]
+    async fn resume_already_published_rewraps_without_a_usable_cloud_slot() {
+        let phrase = new_phrase();
+        let new_fp = hex::encode(key_fingerprint(&NEW_MASTER));
+        let parsed = validate_recovery_mnemonic(&phrase).unwrap();
+        let mut failed = Vec::new();
+        for (kind, revoked) in [("rotate", None), ("revoke", REVOKED)] {
+            for (cloud, file) in [
+                ("another master", recovery_file(&OTHER_MASTER, &phrase)),
+                ("absent", None),
+                ("unparseable", Some(b"{ not json".to_vec())),
+            ] {
+                let (provider, app_state, job) =
+                    published_not_finalized(revoked, &phrase, file).await;
+                let result = resume_finalize_if_published(
+                    &provider,
+                    &app_state,
+                    &unlocked(&NEW_MASTER),
+                    revoked.map(|_| &phrase),
+                    &job,
+                )
+                .await;
+
+                let conn = app_state.lock().unwrap();
+                let done = db::find_active_rotation_job(&conn).unwrap().is_none();
+                let slot = db::get_setting(&conn, db::RECOVERY_WRAPPED_MASTER_KEY)
+                    .unwrap()
+                    .unwrap();
+                if result != Ok(true) || !done || !slot_opens_to(&slot, &parsed, &new_fp) {
+                    failed.push(format!("{kind}, {cloud}: {result:?}"));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    /// A revoke job accepts only this vault's phrase, whatever the cloud holds.
+    /// Another vault's valid phrase changes nothing and stays retryable.
+    #[tokio::test]
+    async fn resume_already_published_revoke_refuses_the_phrase_of_another_vault() {
+        let vault_phrase = new_phrase();
+        let other_phrase = new_phrase();
+        let mut failed = Vec::new();
+        for (cloud, file) in [
+            ("good", recovery_file(&NEW_MASTER, &vault_phrase)),
+            (
+                "another master",
+                recovery_file(&OTHER_MASTER, &other_phrase),
+            ),
+            ("absent", None),
+        ] {
+            let (provider, app_state, job) =
+                published_not_finalized(REVOKED, &vault_phrase, file).await;
+            let settings = || {
+                let conn = app_state.lock().unwrap();
+                [
+                    db::RECOVERY_WRAPPED_MASTER_KEY,
+                    db::CLOUD_MASTER_FINGERPRINT,
+                    db::KEYRING_V2_LOCAL_EPOCH,
+                ]
+                .map(|key| db::get_setting(&conn, key).unwrap())
+            };
+            let before = settings();
+
+            let result = resume_finalize_if_published(
+                &provider,
+                &app_state,
+                &unlocked(&NEW_MASTER),
+                Some(&other_phrase),
+                &job,
+            )
+            .await;
+
+            let active = db::find_active_rotation_job(&app_state.lock().unwrap()).unwrap();
+            if result != Err(RECOVERY_PHRASE_MISMATCH_ERROR.to_string())
+                || settings() != before
+                || active.is_none_or(|job| job.state != state::PUBLISH_KEYRING)
+            {
+                failed.push(format!("{cloud}: {result:?}"));
+            }
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    /// The re-wrap stores a slot beside the job's new fingerprint: a device
+    /// that still holds another master must never wrap that one under it.
+    #[tokio::test]
+    async fn resume_already_published_never_wraps_a_master_that_is_not_the_jobs() {
+        let phrase = new_phrase();
+        let mut failed = Vec::new();
+        for (kind, revoked) in [("rotate", None), ("revoke", REVOKED)] {
+            let (provider, app_state, job) = published_not_finalized(revoked, &phrase, None).await;
+            let settings = || {
+                let conn = app_state.lock().unwrap();
+                [
+                    db::RECOVERY_WRAPPED_MASTER_KEY,
+                    db::CLOUD_MASTER_FINGERPRINT,
+                ]
+                .map(|key| db::get_setting(&conn, key).unwrap())
+            };
+            let before = settings();
+
+            let result = resume_finalize_if_published(
+                &provider,
+                &app_state,
+                &unlocked(&OLD_MASTER),
+                revoked.map(|_| &phrase),
+                &job,
+            )
+            .await;
+
+            let active = db::find_active_rotation_job(&app_state.lock().unwrap()).unwrap();
+            if result.is_ok() || settings() != before || active.is_none() {
+                failed.push(format!("{kind}: {result:?}"));
+            }
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
     }
 
     /// I1: A DONE rotate job must leave NO recovery stash.
@@ -1682,9 +2121,10 @@ mod tests {
             db::find_active_rotation_job(&conn).unwrap().unwrap()
         };
 
-        let finalized = resume_finalize_if_published(&provider, &app_state, &job)
-            .await
-            .unwrap();
+        let finalized =
+            resume_finalize_if_published(&provider, &app_state, &unlocked(&new_master), None, &job)
+                .await
+                .unwrap();
 
         assert!(
             !finalized,

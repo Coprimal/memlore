@@ -1,6 +1,6 @@
 import type { SFSymbol } from 'expo-symbols';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Linking, Text, View } from 'react-native';
+import { Alert, Linking, Text, useWindowDimensions, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { DriveStatus, SyncBlocked, SyncProgressEvent } from '@/modules/memlore-core';
@@ -12,7 +12,9 @@ import { CardSection } from '@/src/components/ui/CardSection';
 import { ListRow } from '@/src/components/ui/ListRow';
 import { NoticeBox } from '@/src/components/ui/NoticeBox';
 import { SectionHeader } from '@/src/components/ui/SectionHeader';
+import { Spinner } from '@/src/components/ui/Spinner';
 import { useDelayed } from '@/src/hooks/useDelayed';
+import { useRotationResume } from '@/src/hooks/useRotationResume';
 import { isDriveNotConfigured, isSyncBusy, useSync } from '@/src/hooks/useSync';
 import { useTheme } from '@/src/hooks/useTheme';
 import { errorCode } from '@/src/hooks/useVault';
@@ -74,17 +76,19 @@ export function connectErrorMessage(e: unknown, provider: SyncProvider): string 
  * (or the iCloud folder), last sync, pending entries and progress, "Sync
  * now", Disconnect and, for Google, the link to remove Memlore's access; a
  * blocked sync says why (re-pair with the phrase, restored elsewhere,
- * reconnect, choose the iCloud folder again). Rendered in the Settings tab,
+ * reconnect, choose the iCloud folder again, finish a key change). Rendered in the Settings tab,
  * behind the unlocked guard.
  */
 export function SyncPanel() {
+  const { theme } = useTheme();
+  const { fontScale } = useWindowDimensions();
   const sync = useSync();
+  const rotationResume = useRotationResume();
   const [drive, setDrive] = useState<DriveStatus | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [action, setAction] = useState<Action | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [rePairOpen, setRePairOpen] = useState(false);
-  const { theme } = useTheme();
   const spinner = useDelayed(action !== null && action !== 'sync');
   const now = useNow(CLOCK_TICK_MS);
   const running = sync.status?.running ?? false;
@@ -214,7 +218,7 @@ export function SyncPanel() {
     <SectionHeader
       title={t('settings:categories.sync.label')}
       symbol="arrow.triangle.2.circlepath"
-      right={spinner ? <ActivityIndicator size="small" color={theme.colors.fgMuted} /> : null}
+      right={spinner ? <Spinner /> : null}
     />
   );
 
@@ -287,6 +291,7 @@ export function SyncPanel() {
               onReconnect={() => void connect('gdrive')}
               // Picking the same vault again reconnects and clears the notice.
               onChooseFolder={() => void connect('icloud')}
+              onFinishRotation={rotationResume.show}
             />
           ) : null}
           {drive.connected ? (
@@ -311,7 +316,9 @@ export function SyncPanel() {
               <CardSection afterRow>
                 <View testID="sync-status" style={styles.stack}>
                   <View style={styles.status}>
-                    <View style={styles.dotBox}>
+                    <View
+                      style={[styles.dotBox, { height: theme.type.body.lineHeight * fontScale }]}
+                    >
                       {/* Beside the words below, never instead of them. */}
                       <View
                         style={[
@@ -400,6 +407,7 @@ function BlockedNotice(props: {
   onRePair: () => void;
   onReconnect: () => void;
   onChooseFolder: () => void;
+  onFinishRotation: () => void;
 }) {
   const { blocked } = props;
   switch (blocked.kind) {
@@ -441,6 +449,17 @@ function BlockedNotice(props: {
             label={t('mobile.sync.icloud_choose_folder')}
             disabled={props.busy}
             onPress={props.onChooseFolder}
+          />
+        </Notice>
+      );
+    case 'rotation_pending':
+      return (
+        <Notice text={t('mobile.account.rotation_interrupted')}>
+          <ActionButton
+            testID="sync-finish-rotation"
+            label={t('mobile.account.finish_now')}
+            disabled={props.busy}
+            onPress={props.onFinishRotation}
           />
         </Notice>
       );
@@ -501,12 +520,11 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: 'row',
     gap: theme.space(3),
   },
-  // As wide as `ListRow`'s disc and as tall as the first line: the texts line up.
+  // As wide as `ListRow`'s disc, and as tall as the first line (set where it is used): the texts line up.
   dotBox: {
     alignItems: 'center',
     justifyContent: 'center',
     width: theme.disc.md,
-    height: theme.type.body.lineHeight,
   },
   dot: {
     width: theme.space(2.5),

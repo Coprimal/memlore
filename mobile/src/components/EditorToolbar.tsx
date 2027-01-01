@@ -1,14 +1,17 @@
 import { type SFSymbol, SymbolView } from 'expo-symbols';
 import { useState } from 'react';
-import { ActivityIndicator, Alert, View } from 'react-native';
+import { Alert, View } from 'react-native';
+import Animated from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { EntryEditorHandle, Format, FormatState } from '@/editor/EntryEditorDom';
 import { ActionButton } from '@/src/components/ActionButton';
 import { Slab } from '@/src/components/ui/Slab';
+import { Spinner } from '@/src/components/ui/Spinner';
 import { useDelayed } from '@/src/hooks/useDelayed';
 import { useTheme } from '@/src/hooks/useTheme';
 import { t, type TKey } from '@/src/i18n';
+import { FADE_IN } from '@/src/theme/motion';
 
 /** The formats a button toggles; its command has the same name. */
 type ToggleFormat = Exclude<Format, 'link'>;
@@ -89,46 +92,49 @@ export function EditorToolbar(props: Props) {
 
   const formats = more ? MORE : PRIMARY;
   return (
-    <View style={[styles.root, !state.focused && styles.atBottom]}>
-      <View style={styles.panel}>
-        {formats.map((button) => (
+    // It fades in as the keyboard comes up under it.
+    <Animated.View entering={FADE_IN}>
+      <View style={[styles.root, !state.focused && styles.atBottom]}>
+        <View style={styles.panel}>
+          {formats.map((button) => (
+            <ToolbarButton
+              key={button.format}
+              testID={`toolbar-${button.format}`}
+              symbol={button.symbol}
+              label={t(button.label)}
+              selected={state.active[button.format]}
+              onPress={() => exec(button.format)}
+            />
+          ))}
+          {more ? (
+            <ToolbarButton
+              testID="toolbar-link"
+              symbol="link"
+              label={t('editor:bubble.link')}
+              selected={state.active.link}
+              onPress={editLink}
+            />
+          ) : (
+            <AttachButton adding={props.adding} onPress={props.onAttach} />
+          )}
           <ToolbarButton
-            key={button.format}
-            testID={`toolbar-${button.format}`}
-            symbol={button.symbol}
-            label={t(button.label)}
-            selected={state.active[button.format]}
-            onPress={() => exec(button.format)}
+            testID="toolbar-more"
+            symbol="ellipsis"
+            label={t('mobile.toolbar.more')}
+            selected={more}
+            onPress={() => setMore(!more)}
           />
-        ))}
-        {more ? (
-          <ToolbarButton
-            testID="toolbar-link"
-            symbol="link"
-            label={t('editor:bubble.link')}
-            selected={state.active.link}
-            onPress={editLink}
-          />
-        ) : (
-          <AttachButton adding={props.adding} onPress={props.onAttach} />
-        )}
-        <ToolbarButton
-          testID="toolbar-more"
-          symbol="ellipsis"
-          label={t('mobile.toolbar.more')}
-          selected={more}
-          onPress={() => setMore(!more)}
-        />
-        <View style={styles.done}>
-          <ActionButton
-            testID="toolbar-done"
-            size="sm"
-            label={t('mobile.done')}
-            onPress={() => exec('blur')}
-          />
+          <View style={styles.done}>
+            <ActionButton
+              testID="toolbar-done"
+              size="sm"
+              label={t('mobile.done')}
+              onPress={() => exec('blur')}
+            />
+          </View>
         </View>
       </View>
-    </View>
+    </Animated.View>
   );
 }
 
@@ -184,7 +190,7 @@ function AttachButton(props: { adding: boolean; onPress: () => void }) {
       faceStyle={styles.face}
     >
       {spinner ? (
-        <ActivityIndicator color={tint} />
+        <Spinner color={tint} />
       ) : (
         <SymbolView name="photo.badge.plus" tintColor={tint} size={theme.symbol.sm} />
       )}
@@ -219,8 +225,10 @@ const styles = StyleSheet.create((theme, rt) => ({
     flex: 1,
     maxWidth: theme.control.iconSmall,
   },
+  // As high as it is wide: a circle on a narrow phone too.
   face: {
-    height: theme.control.iconSmall,
+    width: '100%',
+    aspectRatio: 1,
   },
   done: {
     flexShrink: 0,

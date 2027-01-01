@@ -5,6 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { Card } from '@/src/components/ui/Card';
 import { ListRow } from '@/src/components/ui/ListRow';
 import { SectionHeader } from '@/src/components/ui/SectionHeader';
+import { Title } from '@/src/components/ui/Title';
 import { t } from '@/src/i18n';
 import { FONTS, oflBlocks } from '@/src/lib/fontLicences';
 
@@ -23,9 +24,7 @@ export default function AboutScreen() {
           style={styles.mascot}
         />
         {/* The product name, never translated. */}
-        <Text accessibilityRole="header" style={styles.wordmark}>
-          Memlore
-        </Text>
+        <Title type="wordmark">Memlore</Title>
         <Text testID="about-version" style={styles.version}>
           {t('settings:about_section.version', { version: Constants.expoConfig?.version ?? '' })}
         </Text>
@@ -66,10 +65,6 @@ const styles = StyleSheet.create((theme, rt) => ({
   mascot: {
     width: theme.space(28),
     height: theme.space(28),
-  },
-  wordmark: {
-    ...theme.type.wordmark,
-    color: theme.colors.fg,
   },
   version: {
     ...theme.type.label,

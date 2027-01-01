@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { useAuth } from '../../../../hooks/useAuth'
-import { rotationErrorKey } from '../../../../lib/rotationErrorKey'
+import { needsResumeDialog, rotationErrorKey } from '../../../../lib/rotationErrorKey'
 import { useSecureWizardStore } from '../../../../stores/secureWizardStore'
 import { useUiStore } from '../../../../stores/uiStore'
 import { Callout } from '../../../common/Callout'
@@ -12,6 +12,7 @@ import {
   type RotateCredentialValues,
 } from '../fields/RotateCredentialFields'
 import type { SecureWizardStepProps } from '../types'
+import { closeUnfinishedRevoke } from '../closeUnfinishedRevoke'
 import { WizardDiagram } from '../WizardDiagram'
 
 const EMPTY_CREDENTIALS: RotateCredentialValues = {
@@ -134,7 +135,9 @@ export function RoutineRotationStep({ render }: SecureWizardStepProps) {
               </div>
             </div>
           ),
-        primaryAction: null,
+        primaryAction: needsResumeDialog(errorKey)
+          ? { label: t('settings:security.secure_wizard.close'), onClick: closeUnfinishedRevoke }
+          : null,
       })
 
     case 'routine_done':

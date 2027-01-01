@@ -146,6 +146,14 @@ describe('useWizardRevoke', () => {
       'settings:security.secure_wizard.revoke.unfinished',
     ],
     ['network: connection reset', 'settings:security.secure_wizard.revoke.unfinished'],
+    [
+      'publish_keyring: recovery authority mismatch (control=1, local=0)',
+      'settings:security.secure_wizard.revoke.unfinished',
+    ],
+    [
+      'A key rotation is already in progress on this device. Finish it before you start another one.',
+      'settings:security.secure_wizard.errors.rotation_active',
+    ],
   ])('maps the failure "%s" to its own message', async (error, key) => {
     vi.mocked(tauri.revokeDevice).mockRejectedValue(error)
     const { result } = renderHook(() => useWizardRevoke())

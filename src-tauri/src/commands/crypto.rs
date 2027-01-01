@@ -5,22 +5,18 @@ use std::path::Path;
 use tauri::{AppHandle, Emitter, State};
 use zeroize::Zeroizing;
 
-use crate::commands::keychain::{
-    clear_biometric_setting, restore_biometric_keychain_after_rotation, wipe_biometric_keychain,
-};
+use crate::commands::keychain::restore_biometric_keychain_after_rotation;
 use crate::db;
 use crate::db::EncryptionMode;
+use crate::utils::encryption::KdfParams;
+// The password wraps and unwraps moved to `memlore_engine::vault`; only tests
+// call them here.
+#[cfg(test)]
 use crate::utils::encryption::{
     decode_content_key_list, derive_sqlcipher_key, generate_encryption_salt, parse_kek_params,
-    unwrap_content_key, wrap_content_key, wrap_key_with, KdfParams,
+    unwrap_content_key, unwrap_key, wrap_content_key, wrap_key, wrap_key_with,
 };
-// The password unwrap moved to `memlore_engine::vault`; only tests call it here.
 #[cfg(test)]
-use crate::utils::encryption::unwrap_key;
-// Only the test-only `setup_first_time_inner` still calls `wrap_key` directly;
-// production re-wraps go through `wrap_key_with`.
-#[cfg(test)]
-use crate::utils::encryption::wrap_key;
 use crate::utils::{boot_file, boot_file::BootFile};
 use crate::AppState;
 use crate::EncryptionKeyState;
@@ -28,18 +24,28 @@ use crate::EncryptionKeyState;
 // The vault lifecycle lives in `memlore_engine::vault` (mobile-app plan,
 // phase 11); these keep the old `crate::commands::crypto::*` paths compiling.
 use crate::commands::keychain::DesktopVaultHooks;
-use memlore_engine::sync::force_re_pair::complete_force_re_pair_inner;
 #[cfg(test)]
-use memlore_engine::vault::decode_hex_salt;
-#[cfg(test)]
-use memlore_engine::vault::onboard::unwrap_master_with_recovery_key;
-use memlore_engine::vault::onboard::{
-    onboard_complete_inner, onboard_validate_passphrase_inner, recover_master_and_rewrap,
+use memlore_engine::sync::devices::merge_device_slots_into_local;
+use memlore_engine::sync::devices::{
+    begin_device_slot_upload_or_mark_dirty, clear_device_slot_dirty_if_upload_still_current,
+    mark_device_slot_dirty, refresh_devices_inner, remove_device_inner, rename_device_inner,
+    DeviceInfo,
 };
+use memlore_engine::sync::force_re_pair::complete_force_re_pair_inner;
+use memlore_engine::sync::rotation::account::{
+    refuse_current_device_revoke, reset_recovery_phrase_inner, revoke_device_inner,
+    rotate_master_key_inner, verify_rotation_password, INVALID_PASSWORD_ERROR,
+};
+use memlore_engine::sync::rotation::resume::resume_rotation_inner;
+use memlore_engine::vault::onboard::{onboard_complete_inner, onboard_validate_passphrase_inner};
+#[cfg(test)]
+use memlore_engine::vault::onboard::{recover_master_and_rewrap, unwrap_master_with_recovery_key};
 pub(crate) use memlore_engine::vault::setup::begin_first_time_setup_inner;
 pub use memlore_engine::vault::setup::FirstTimeSetupHandle;
 pub(crate) use memlore_engine::vault::setup::V2KeyringPublishContext;
-use memlore_engine::vault::{encode_hex, validate_password_length, MIN_PASSWORD_LEN};
+#[cfg(test)]
+use memlore_engine::vault::{decode_hex_salt, encode_hex};
+use memlore_engine::vault::{validate_password_length, MIN_PASSWORD_LEN};
 
 // ─── Encryption model ─────────────────────────────────────────────────────────
 //
@@ -204,24 +210,6 @@ pub(crate) fn finish_unlock<R: tauri::Runtime>(app: &AppHandle<R>) {
     crate::mcp::lifecycle::spawn_maybe_start_mcp_on_unlock(app);
 }
 
-/// AI-audit retention purge after a successful phrase recovery. Extracted so
-/// unit tests can drive it on a real conn without an `AppHandle` (the
-/// `app:unlocked` emit stays in the command wrapper — `lib.rs` starts the
-/// indexer from that event).
-fn recover_with_passphrase_post_unlock(state: &AppState, now_ms: i64) {
-    if let Err(e) = state.with_conn(|c| {
-        crate::ai::audit::run_startup_retention_purge(c, now_ms).map_err(|e| e.to_string())
-    }) {
-        log::warn!("recover_with_passphrase: post-unlock retention purge failed: {e}");
-    }
-    if let Err(e) = state.with_conn(|c| {
-        crate::commands::entries::purge_expired_trash_on_unlock(c, now_ms / 1000);
-        Ok(())
-    }) {
-        log::warn!("trash: unlock retention sweep skipped: {e}");
-    }
-}
-
 /// Test-only password-mode first-run setup helper (no Tauri state wrappers).
 ///
 /// The V1 one-shot `setup_first_time` command this backed was deleted when
@@ -364,18 +352,12 @@ pub async fn verify_password(app: AppHandle, password: String) -> Result<bool, S
 
 /// Change the password. Requires the old password to be correct.
 ///
-/// The encryption salt is intentionally NOT regenerated — changing it would
-/// make existing encrypted data undecryptable with any password. However the
-/// derived encryption key IS a pure function of `(password, salt)`, so when
-/// the password changes the in-memory key must also be re-derived from the
-/// new password against the same salt. Without this step, the next write
-/// after a password change would be encrypted with a key the user cannot
-/// reproduce on unlock, and every existing entry would start failing GCM
-/// tag verification once the user eventually re-unlocks with the new
-/// password.
+/// The change itself (the new wraps, the password hash, the boot file, the
+/// Touch ID reset) is `memlore_engine::vault::password::change_password`; this
+/// command checks the new password's length and re-uploads the keyring.
 #[tauri::command]
-pub async fn change_password(
-    app: AppHandle,
+pub async fn change_password<R: tauri::Runtime>(
+    app: AppHandle<R>,
     old_password: String,
     new_password: String,
 ) -> Result<(), String> {
@@ -390,7 +372,6 @@ pub async fn change_password(
         .path()
         .app_data_dir()
         .map_err(|e| format!("Failed to resolve app data dir: {e}"))?;
-    let boot_path = boot_file::boot_path(&data_dir.join("memlore.db"));
 
     // The three Argon2 ops below (verify_password_hash, wrap_key, set_password_hash)
     // are CPU-intensive. Run them off the async executor in spawn_blocking so the
@@ -403,130 +384,14 @@ pub async fn change_password(
         let state = app_for_blocking.state::<AppState>();
         let key_state = app_for_blocking.state::<EncryptionKeyState>();
 
-        // All DB work in a single block so `conn` (a non-Send MutexGuard) is
-        // provably dropped before we leave the blocking closure.
-        {
-            let conn = state.lock()?;
-
-            let is_valid =
-                db::verify_password_hash(&conn, &old_password).map_err(|e| e.to_string())?;
-            if !is_valid {
-                return Err("Old password is incorrect".to_string());
-            }
-
-            // Preserve the vault's current KDF strength across a password change.
-            // Read the existing wrapped blob and parse its params; changing the
-            // password must not silently alter the KDF params. If the blob is
-            // missing/unparseable, fall back to FAST (all new blobs are FAST;
-            // unwrap reads the header we write here regardless).
-            let current_params = db::get_setting(&conn, db::WRAPPED_ENCRYPTION_KEY_KEY)
-                .ok()
-                .flatten()
-                .and_then(|hex| hex::decode(hex).ok())
-                .and_then(|blob| parse_kek_params(&blob).ok())
-                .unwrap_or(KdfParams::FAST);
-
-            // Stage the new wrapped key + KEK salt BEFORE touching the password_hash.
-            // If wrap_key fails (e.g. key_state is locked), we bail with zero DB
-            // mutations. The in-memory entry key is unchanged — only the on-disk
-            // wrapping material changes.
-            //
-            // NOTE: must wrap the MASTER key (not the content key). With_master()
-            // gives the master stored in ContentKeyList; with_key() gives the latest
-            // content key, which is different in Phase 3.
-            let new_kek_salt = generate_encryption_salt();
-            let new_wrapped = key_state.with_master(|master| {
-                wrap_key_with(master, &new_password, &new_kek_salt, current_params)
-            })?;
-            let new_kek_salt_hex = encode_hex(&new_kek_salt);
-
-            // Phase 3: re-wrap db_key under new password KEK.
-            // `wrapped_db_key` is encrypted under the OLD KEK; after changing
-            // password the new KEK won't be able to unwrap the old blob, causing
-            // a lockout on the next unlock. Re-wrap using the raw db_key from
-            // in-memory state.
-            //
-            // With a real key state, with_db_key always succeeds. An error here
-            // means the app is locked — a programming error at this point, so we
-            // propagate rather than silently dropping
-            // the db_key (a silent drop would lock out the next unlock).
-            let new_kek = crate::utils::encryption::derive_encryption_key_with(
-                &new_password,
-                &new_kek_salt,
-                current_params,
-            )?;
-            let new_wrapped_db_key_hex = key_state.with_db_key(|db_key| {
-                let blob = wrap_content_key(&new_kek, db_key)?;
-                Ok(hex::encode(&blob))
-            })?;
-
-            // Atomically update all three settings (password_hash, wrapped_key,
-            // kek_salt) in a single SQLite transaction. If any write fails, the
-            // whole set rolls back — preventing the lockout scenario where a new
-            // password_hash is committed but the re-wrap fails, leaving the user
-            // unable to decrypt with either password.
-            {
-                let tx = conn
-                    .unchecked_transaction()
-                    .map_err(|e| format!("Failed to start transaction: {e}"))?;
-
-                db::set_password_hash(&tx, &new_password).map_err(|e| e.to_string())?;
-                db::set_setting(&tx, db::WRAPPED_ENCRYPTION_KEY_KEY, &new_wrapped)
-                    .map_err(|e| e.to_string())?;
-                db::set_setting(&tx, db::KEK_SALT_KEY, &new_kek_salt_hex)
-                    .map_err(|e| e.to_string())?;
-
-                tx.commit()
-                    .map_err(|e| format!("Failed to commit change_password transaction: {e}"))?;
-            }
-            // In-memory entry key is unchanged — existing entries remain decryptable.
-            // sqlcipher_key = HKDF(db_key) is also unchanged — no PRAGMA rekey needed.
-            // Update the boot file so the next startup can derive the same master key
-            // with the new password + new kek_salt.
-            //
-            // A load() failure here means the on-disk boot file exists but is
-            // invalid — propagate rather than default to mode=Unset, which would
-            // silently SKIP the boot-file write below (the `if` guard would be
-            // false) even though the DB settings above already committed the new
-            // password. Mirrors how a `boot_file::save` failure a few lines down
-            // already surfaces as an Err after a successful DB commit — a known,
-            // narrow inconsistency window, not a new one.
-            let boot = boot_file::load(&boot_path)
-                .map_err(|e| format!("Failed to read boot file during password change: {e}"))?;
-            if boot.mode == EncryptionMode::Password {
-                let updated = boot_after_password_change(
-                    &boot,
-                    new_kek_salt_hex,
-                    new_wrapped,
-                    new_wrapped_db_key_hex,
-                );
-                boot_file::save(&updated, &boot_path).map_err(|e| {
-                    format!("Failed to update boot file after password change: {e}")
-                })?;
-            }
-
-            // Biometric unlock stores the derived key in the macOS Keychain. That
-            // stored key is bound to the OLD password; after changing password it
-            // would decrypt entries with the wrong key. Flip the setting off first
-            // (while we still hold the DB lock) so the UI immediately stops
-            // offering a broken Touch ID, then drop the lock and wipe the Keychain
-            // item.
-            //
-            // Both halves are best-effort. A Keychain glitch must NOT roll back a
-            // successful password change: the DB hash is already updated and the
-            // in-memory key rotated. Worst case: a stale Keychain item lingers and
-            // the next Touch ID unlock hits the `NotFound`/wrong-bytes path, which
-            // `unlock_with_biometric` self-heals by disabling the setting.
-            if let Err(e) = clear_biometric_setting(&conn) {
-                log::warn!("Failed to clear biometric setting after password change: {e}");
-            }
-        } // conn dropped here
-
-        if let Err(e) = wipe_biometric_keychain() {
-            log::warn!("Failed to wipe biometric Keychain item after password change: {e}");
-        }
-
-        Ok::<(), String>(())
+        memlore_engine::vault::password::change_password(
+            &data_dir.join("memlore.db"),
+            &state,
+            &key_state,
+            &old_password,
+            &new_password,
+            &DesktopVaultHooks,
+        )
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -919,49 +784,6 @@ fn resolve_unlock_method_with_os_kek(
     )
 }
 
-/// Compute the boot file `change_password` must write: new password wraps,
-/// os_kek dropped, `unlock_method` reverted to `Password`, every other field
-/// carried forward from `prev` unchanged. `recover_with_passphrase` applies
-/// the same os_kek-drop policy but isn't wired to this helper — its
-/// `wrapped_db_key` is `Option` (legacy pre-db_key vaults) and it preserves
-/// `migration_in_progress` conditionally, both of which don't fit this
-/// function's simpler (always-`Some`, always-clears-the-marker) shape.
-///
-/// Extracted as a pure function — with no DB/Tauri state — so unit tests can
-/// drive the exact transformation the production code applies, rather than
-/// re-deriving it by hand. Master is unchanged by a password change, so
-/// `os_kek_wrapped_master` stays cryptographically valid; it is dropped here
-/// anyway as a deliberate policy choice (force re-enrollment of convenience
-/// unlock), matching the `wipe_biometric_keychain()` call callers make
-/// alongside this. Password remains the guaranteed fallback (`wrapped_key` is
-/// always `Some` in the result), so this is never a lockout.
-pub(crate) fn boot_after_password_change(
-    prev: &BootFile,
-    new_kek_salt_hex: String,
-    new_wrapped_key: String,
-    new_wrapped_db_key_hex: String,
-) -> BootFile {
-    BootFile {
-        mode: EncryptionMode::Password,
-        unlock_method: crate::utils::boot_file::UnlockMethod::Password,
-        kek_salt: Some(new_kek_salt_hex),
-        wrapped_key: Some(new_wrapped_key),
-        os_kek_wrapped_master: None,
-        // Recovery slot is wrapped by the independent recovery key, unaffected
-        // by a password change — carry it forward untouched.
-        recovery_wrapped: prev.recovery_wrapped.clone(),
-        // wrapped_content_list is wrapped under master (not password KEK), so
-        // it is unchanged across a password rotation.
-        wrapped_content_list: prev.wrapped_content_list.clone(),
-        // wrapped_db_key is wrapped under the password KEK — freshly re-wrapped.
-        wrapped_db_key: Some(new_wrapped_db_key_hex),
-        // master_wrapped_db_key is wrapped under master; master is UNCHANGED
-        // on a password change, so carry it forward untouched.
-        master_wrapped_db_key: prev.master_wrapped_db_key.clone(),
-        migration_in_progress: None,
-    }
-}
-
 /// Step 2 of the V2 first-time setup flow.
 ///
 /// Validates the 4 challenge words, re-derives the master key from the
@@ -1329,19 +1151,9 @@ pub async fn onboard_complete(
 /// Reset a forgotten password using the 24-word recovery phrase — fully
 /// offline, no Google Drive required.
 ///
-/// Runs at the lock screen while the app is locked (the `:memory:` placeholder
-/// connection is in `state`). Flow:
-///   1. Read the recovery slot from the plaintext boot file (readable while
-///      locked). Absent slot → recovery is impossible on this device.
-///   2. Derive the recovery key from the phrase, unwrap the master key.
-///   3. **Self-verify**: open the real SQLCipher DB with the recovered key. A
-///      wrong phrase fails here cleanly instead of bricking the vault.
-///   4. Re-wrap the master under the new password, commit key material +
-///      password hash + boot file, load the key, and unlock.
-///
-/// The master key is UNCHANGED — only its password wrapping changes — so there
-/// is no PRAGMA rekey (mirrors `change_password`). The recovery slot is carried
-/// forward untouched.
+/// The recovery itself, up to the post-unlock sweeps, is
+/// `memlore_engine::vault::recover::recover_with_passphrase`; this command adds
+/// the startup-mode flip, the `app:unlocked` event and the MCP start.
 #[tauri::command]
 pub async fn recover_with_passphrase<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -1359,264 +1171,20 @@ pub async fn recover_with_passphrase<R: tauri::Runtime>(
         .path()
         .app_data_dir()
         .map_err(|e| format!("Failed to resolve app data dir: {e}"))?;
-    let db_path = data_dir.join("memlore.db");
-    let boot_path = boot_file::boot_path(&db_path);
 
-    // 1. Load the recovery slot from the plaintext boot file.
-    //
-    // Uses `load_for_recovery`, NOT `load`: this command is reachable from
-    // `BootFileCorruptScreen`, which exists precisely because `startup_init`
-    // hit a `load()` error. `startup_init`'s error and this one come from the
-    // exact same file, so re-running the strict loader here would deadlock
-    // recovery — it would fail identically before ever reaching the
-    // `recovery_wrapped` check below. `load_for_recovery` tolerates the one
-    // shape recovery is designed to escape (zero unlock methods, recovery
-    // slot intact) while still hard-failing on a genuinely unreadable file or
-    // unrecognized format — see its doc comment.
-    // Distinct, greppable marker ("cannot repair") so the frontend
-    // (`ForgotPasswordScreen.tsx`) can tell this apart from a wrong phrase —
-    // this failure happens before the phrase is even checked, so telling the
-    // user to "double-check your phrase" (the generic fallback) would send
-    // them to retry something that can never succeed.
-    let boot = boot_file::load_for_recovery(&boot_path)
-        .map_err(|e| format!("This device's boot file cannot be repaired: {e}"))?;
-    if boot.mode != EncryptionMode::Password {
-        return Err("This device is not password-locked — nothing to recover".to_string());
-    }
-    let recovery_wrapped = boot.recovery_wrapped.clone().ok_or_else(|| {
-        "No recovery slot stored on this device — password recovery is unavailable \
-         (this vault was set up before offline recovery existed)"
-            .to_string()
-    })?;
-
-    // Preserve the vault's current KDF strength: derive it from the existing
-    // boot-file wrapped blob (readable while locked). Missing/unparseable → FAST
-    // (all new blobs are FAST; unwrap reads the header we write regardless).
-    let current_params = boot
-        .wrapped_key
-        .as_deref()
-        .and_then(|hex| hex::decode(hex).ok())
-        .and_then(|blob| parse_kek_params(&blob).ok())
-        .unwrap_or(KdfParams::FAST);
-
-    // 2. Unwrap master from the phrase.
-    let (master_key, _new_wrapped_legacy, _new_kek_salt_hex_legacy) = recover_master_and_rewrap(
-        &recovery_wrapped,
+    memlore_engine::vault::recover::recover_with_passphrase(
+        &data_dir.join("memlore.db"),
+        &state,
+        &key_state,
         &recovery_mnemonic,
         &new_password,
-        current_params,
+        &DesktopVaultHooks,
     )?;
-    // Note: _new_wrapped_legacy / _new_kek_salt_hex_legacy are re-derived below
-    // after we know db_key, so we can include all three in the final boot file.
-
-    // 3. T6 — Phase 3 path vs legacy path:
-    //
-    //    Phase 3 (master_wrapped_db_key present):
-    //      master → unwrap master_wrapped_db_key → db_key → open DB under db_key-derived.
-    //    Legacy (pre-T5 vault, master_wrapped_db_key absent):
-    //      DB is still master-derived → open under master-derived key (pre-Phase-3 behavior).
-    //
-    //    Self-verify happens before any state mutation.
-    let db_path_str = db_path.to_string_lossy().into_owned();
-
-    // Track whether we fell back to opening under the master key due to an
-    // interrupted T3 migration.  When true, the final boot file write must
-    // preserve migration_in_progress=true so the T3-resume arm fires on the
-    // next password-unlock and finishes the rekey.
-    let mut took_master_fallback = false;
-
-    let (real_conn, content_keys_opt, db_key_opt) = if let Some(mwdk_hex) =
-        boot.master_wrapped_db_key.as_deref()
-    {
-        // Phase 3 path: unwrap db_key from master_wrapped_db_key.
-        //
-        // GCM authentication here is the phrase-correctness self-verify: if the
-        // phrase is wrong, unwrap_content_key fails and we reject before touching
-        // any state.
-        let mwdk_blob = hex::decode(mwdk_hex)
-            .map_err(|e| format!("master_wrapped_db_key hex decode failed: {e}"))?;
-        let db_key = unwrap_content_key(&master_key, &mwdk_blob).map_err(|_| {
-            "Recovery phrase does not match this vault (master_wrapped_db_key auth failed)"
-                .to_string()
-        })?;
-
-        // Open real DB under db_key-derived SQLCipher key (self-verify).
-        //
-        // Crash window: if a T3 migration was interrupted (boot has
-        // migration_in_progress=true), the on-disk DB may still be keyed under
-        // derive_sqlcipher_key(master_key) while master_wrapped_db_key already
-        // points to the new db_key.  In that case open_with_key(db_key-derived)
-        // fails even though the phrase is correct.  Fall back to master-derived
-        // so recovery succeeds; the interrupted migration resumes on the next
-        // password-unlock via the existing T3-resume arm.
-        let sqlcipher_key = derive_sqlcipher_key(&*db_key);
-        let real_conn = match crate::db::open_with_key(&db_path_str, &sqlcipher_key) {
-            Ok(c) => c,
-            Err(_) if boot.migration_in_progress == Some(true) => {
-                // Interrupted migration: DB is still master-keyed; open under master.
-                log::warn!(
-                    "recover_with_passphrase: open under db_key failed with \
-                     migration_in_progress=true — falling back to master-keyed open; \
-                     T3 migration will resume on next unlock"
-                );
-                took_master_fallback = true;
-                let master_sqlcipher_key = derive_sqlcipher_key(&*master_key);
-                crate::db::open_with_key(&db_path_str, &master_sqlcipher_key)
-                    .map_err(|_| "Recovery phrase does not match this vault".to_string())?
-            }
-            Err(_) => {
-                return Err("Recovery phrase does not match this vault".to_string());
-            }
-        };
-
-        // Decode the content-key list from the boot file (wrapped under master).
-        let content_keys = if let Some(list_hex) = boot.wrapped_content_list.as_deref() {
-            match decode_content_key_list(&master_key, list_hex) {
-                Ok(keys) => Some(keys),
-                Err(e) => {
-                    log::warn!("recover_with_passphrase: content list decode failed: {e}; will use legacy set_key");
-                    None
-                }
-            }
-        } else {
-            None
-        };
-
-        (real_conn, content_keys, Some(db_key))
-    } else {
-        // Legacy path: no master_wrapped_db_key → DB is still master-derived.
-        let sqlcipher_key = derive_sqlcipher_key(&*master_key);
-        let real_conn = crate::db::open_with_key(&db_path_str, &sqlcipher_key)
-            .map_err(|_| "Recovery phrase does not match this vault".to_string())?;
-        (real_conn, None, None)
-    };
-
-    // 4. Re-wrap master + db_key under the NEW password KEK (post-verify, pre-persist).
-    let new_kek_salt = generate_encryption_salt();
-    let new_kek_salt_hex = hex::encode(&new_kek_salt);
-    let new_wrapped = wrap_key_with(&*master_key, &new_password, &new_kek_salt, current_params)?;
-
-    // Re-wrap db_key under the new KEK (if available).
-    let new_wrapped_db_key_hex = if let Some(ref dk) = db_key_opt {
-        let new_kek = crate::utils::encryption::derive_encryption_key_with(
-            &new_password,
-            &new_kek_salt,
-            current_params,
-        )?;
-        let blob = wrap_content_key(&new_kek, dk)?;
-        Some(hex::encode(&blob))
-    } else {
-        None
-    };
-
-    // master_wrapped_db_key is unchanged (master is unchanged; db_key is unchanged).
-    // Carry forward from boot file.
-    let master_wrapped_db_key = boot.master_wrapped_db_key.clone();
-
-    // Carry forward the content list (master-wrapped, unchanged).
-    let wrapped_content_list = boot.wrapped_content_list.clone();
-
-    // Re-encode the content list with the same master (unchanged master).
-    // The boot already has the right encoded list; carry it forward.
-
-    // 5. Commit: swap in the real connection, persist new key material +
-    //    password hash atomically, rewrite the boot file (recovery slot carried
-    //    forward), and load the key into state.
-    //
-    //    CRITICAL ordering: set_connection first (replaces placeholder), then
-    //    write settings, then write boot file. If settings fail, the connection
-    //    is already real (no rollback needed for the connection — the old boot
-    //    file still has the old key and the DB is still valid). Boot file failure
-    //    is also non-fatal: next unlock re-reads from DB settings.
-    state.set_connection(real_conn)?;
-    {
-        let conn = state.lock()?;
-        let tx = conn
-            .unchecked_transaction()
-            .map_err(|e| format!("Failed to start transaction: {e}"))?;
-        db::set_password_hash(&tx, &new_password).map_err(|e| e.to_string())?;
-        db::set_setting(&tx, db::WRAPPED_ENCRYPTION_KEY_KEY, &new_wrapped)
-            .map_err(|e| e.to_string())?;
-        db::set_setting(&tx, db::KEK_SALT_KEY, &new_kek_salt_hex).map_err(|e| e.to_string())?;
-        tx.commit()
-            .map_err(|e| format!("Failed to commit recovery transaction: {e}"))?;
-
-        // Biometric Keychain item was bound to the old password — clear it.
-        if let Err(e) = clear_biometric_setting(&conn) {
-            log::warn!("recover_with_passphrase: failed to clear biometric setting: {e}");
-        }
-    }
-
-    boot_file::save(
-        &BootFile {
-            mode: EncryptionMode::Password,
-            // Recovery resets the password; the biometric Keychain item was
-            // just cleared above (mirrors change_password), so os_kek is
-            // invalidated here too even though it wraps the (unchanged)
-            // master and would technically still decrypt correctly. Password
-            // remains the guaranteed fallback (kek_salt/wrapped_key are
-            // always written above), so this is never a lockout.
-            unlock_method: crate::utils::boot_file::UnlockMethod::Password,
-            kek_salt: Some(new_kek_salt_hex),
-            wrapped_key: Some(new_wrapped),
-            os_kek_wrapped_master: None,
-            // Master key unchanged — the recovery slot still wraps it; keep it.
-            recovery_wrapped: Some(recovery_wrapped),
-            // Content list is master-wrapped (master unchanged) — carry forward.
-            wrapped_content_list,
-            // db_key re-wrapped under new KEK (or None for legacy vaults).
-            wrapped_db_key: new_wrapped_db_key_hex,
-            // master_wrapped_db_key is unchanged (master unchanged) — carry forward.
-            master_wrapped_db_key,
-            // If we fell back to the master-keyed open due to an interrupted T3
-            // migration, preserve the marker so the T3-resume arm fires on the next
-            // password-unlock and finishes re-keying the DB.  Clearing it here would
-            // cause the next unlock to skip T3-resume → permanently stuck.
-            migration_in_progress: if took_master_fallback {
-                Some(true)
-            } else {
-                None
-            },
-        },
-        &boot_path,
-    )
-    .map_err(|e| format!("Failed to update boot file after recovery: {e}"))?;
-
-    // 6. Load key into state.
-    match (content_keys_opt, db_key_opt) {
-        (Some(content_keys), Some(db_key)) => {
-            // Phase 3: full content-key state.
-            let latest = *content_keys
-                .keys()
-                .next_back()
-                .ok_or_else(|| "content-key list is empty after recovery".to_string())?;
-            key_state.set_content_state(
-                content_keys,
-                latest,
-                db_key,
-                Zeroizing::new(*master_key),
-            )?;
-        }
-        _ => {
-            // Legacy (pre-T5 vault): master IS the key.
-            key_state.set_key(master_key)?;
-        }
-    }
-
-    if let Err(e) = wipe_biometric_keychain() {
-        log::warn!("recover_with_passphrase: failed to wipe biometric Keychain item: {e}");
-    }
 
     // The key is loaded and the boot file rewritten — recovery fully
     // succeeded. If startup had frozen `BootFileCorrupt`, flip it forward so
     // `get_startup_mode` stops reporting it (see `mark_startup_recovered`).
     mark_startup_recovered(&app.state::<std::sync::Mutex<crate::StartupMode>>());
-
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
-    recover_with_passphrase_post_unlock(&state, now_ms);
 
     finish_unlock(&app);
 
@@ -1624,30 +1192,6 @@ pub async fn recover_with_passphrase<R: tauri::Runtime>(
 }
 
 // ─── Device list ─────────────────────────────────────────────────────────────
-
-/// Serialisable device info returned to the frontend.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct DeviceInfo {
-    pub device_id: String,
-    pub name: String,
-    pub created_at: i64,
-    pub last_seen_at: i64,
-    pub is_current: bool,
-    pub is_revoked: bool,
-}
-
-impl From<db::DeviceRow> for DeviceInfo {
-    fn from(r: db::DeviceRow) -> Self {
-        Self {
-            device_id: r.device_id,
-            name: r.name,
-            created_at: r.created_at,
-            last_seen_at: r.last_seen_at,
-            is_current: r.is_current,
-            is_revoked: r.is_revoked,
-        }
-    }
-}
 
 /// Return all device rows from the local `devices` table, ordered by
 /// `created_at ASC`. The current device always appears (row created in Phase 2
@@ -1659,118 +1203,6 @@ pub fn list_devices(state: State<'_, AppState>) -> Result<Vec<DeviceInfo>, Strin
     Ok(rows.into_iter().map(DeviceInfo::from).collect())
 }
 
-#[derive(Debug)]
-struct DeviceSlotUploadMaterial {
-    device_id: String,
-    name: String,
-    created_at: i64,
-    last_seen_at: i64,
-}
-
-#[derive(Debug)]
-struct RenameDeviceOutcome {
-    upload: Option<DeviceSlotUploadMaterial>,
-    deferred: bool,
-}
-
-fn normalized_device_name(new_name: &str) -> Result<String, String> {
-    let new_name_trimmed = new_name.trim().to_string();
-    if new_name_trimmed.is_empty() {
-        return Err("device name cannot be empty".to_string());
-    }
-    if new_name_trimmed.chars().count() > 80 {
-        return Err("device name must be 80 characters or fewer".to_string());
-    }
-    if new_name_trimmed.len() > 128 {
-        return Err("device name is too long (byte limit exceeded)".to_string());
-    }
-    Ok(new_name_trimmed)
-}
-
-fn rename_device_inner(
-    conn: &rusqlite::Connection,
-    device_id: &str,
-    new_name: &str,
-) -> Result<RenameDeviceOutcome, String> {
-    let new_name_trimmed = normalized_device_name(new_name)?;
-    let current_created_at = db::list_devices(conn)
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .find(|r| r.device_id == device_id)
-        .and_then(|r| r.is_current.then_some(r.created_at));
-
-    db::update_device_name(conn, device_id, &new_name_trimmed).map_err(|e| e.to_string())?;
-
-    let Some(created_at) = current_created_at else {
-        return Ok(RenameDeviceOutcome {
-            upload: None,
-            deferred: false,
-        });
-    };
-
-    if crate::commands::sync::is_sync_in_progress()
-        || db::has_active_rotation_job(conn).map_err(|e| e.to_string())?
-    {
-        db::set_setting(conn, db::DEVICE_SLOT_DIRTY_KEY, "1").map_err(|e| e.to_string())?;
-        return Ok(RenameDeviceOutcome {
-            upload: None,
-            deferred: true,
-        });
-    }
-
-    let last_seen_at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64;
-
-    Ok(RenameDeviceOutcome {
-        upload: Some(DeviceSlotUploadMaterial {
-            device_id: device_id.to_string(),
-            name: new_name_trimmed,
-            created_at,
-            last_seen_at,
-        }),
-        deferred: false,
-    })
-}
-
-fn mark_device_slot_dirty(conn: &rusqlite::Connection) {
-    let _ = db::set_setting(conn, db::DEVICE_SLOT_DIRTY_KEY, "1");
-}
-
-fn begin_device_slot_upload_or_mark_dirty(
-    conn: &rusqlite::Connection,
-) -> Result<Option<crate::commands::sync::SyncInProgressGuard>, String> {
-    let Some(guard) = crate::commands::sync::SyncInProgressGuard::try_acquire() else {
-        mark_device_slot_dirty(conn);
-        return Ok(None);
-    };
-    if db::has_active_rotation_job(conn).map_err(|e| e.to_string())? {
-        mark_device_slot_dirty(conn);
-        return Ok(None);
-    }
-    Ok(Some(guard))
-}
-
-fn clear_device_slot_dirty_if_upload_still_current(
-    conn: &rusqlite::Connection,
-    uploaded_name: &str,
-) -> Result<(), String> {
-    let current_name = db::list_devices(conn)
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .find(|d| d.is_current)
-        .map(|d| d.name);
-
-    if current_name.as_deref() == Some(uploaded_name) {
-        let _ = db::delete_setting(conn, db::DEVICE_SLOT_DIRTY_KEY);
-    } else {
-        mark_device_slot_dirty(conn);
-    }
-
-    Ok(())
-}
-
 /// Rename a device by `device_id`.
 ///
 /// - If `device_id` is the current device AND a cloud provider is connected,
@@ -1779,9 +1211,12 @@ fn clear_device_slot_dirty_if_upload_still_current(
 ///   sync).
 /// - If `device_id` is a non-current device, updates local DB only (you
 ///   cannot write another device's slot — they own it).
+///
+/// The local rename and the `device_slot_dirty` bookkeeping are in
+/// `memlore_engine::sync::devices`.
 #[tauri::command]
-pub async fn rename_device(
-    app: tauri::AppHandle,
+pub async fn rename_device<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
     device_id: String,
     new_name: String,
@@ -1850,139 +1285,30 @@ pub async fn rename_device(
 ///
 /// Useful to pick up new devices that onboarded from another machine since the
 /// last local refresh.
+///
+/// The fetch and the merge are
+/// `memlore_engine::sync::devices::refresh_devices_inner`.
 #[tauri::command]
-pub async fn refresh_devices_from_cloud(
-    app: tauri::AppHandle,
+pub async fn refresh_devices_from_cloud<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
 ) -> Result<Vec<DeviceInfo>, String> {
     let provider = acquire_drive_provider(&app, &state)?;
-
-    let slots = crate::sync::keyring_v2::io::list_device_slots(&provider)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    {
-        let conn = state.lock()?;
-        let current_id = db::get_or_create_device_id(&conn).map_err(|e| e.to_string())?;
-        merge_device_slots_into_local(&conn, &slots, &current_id);
-    }
-
-    // Return the merged local list.
-    let conn = state.lock()?;
-    let rows = db::list_devices(&conn).map_err(|e| e.to_string())?;
-    Ok(rows.into_iter().map(DeviceInfo::from).collect())
-}
-
-/// Upsert cloud device slots into the local `devices` table.
-///
-/// The local table is authoritative for the CURRENT device's `last_seen_at`
-/// (stamped after every successful sync). The cloud slot may carry an older
-/// value (e.g. the slot wasn't republished since the last local sync), so for
-/// the current device we preserve the local value rather than clobber it with
-/// the cloud one. Peers take the cloud value as usual.
-///
-/// Best-effort per row: a failed upsert is logged and skipped rather than
-/// aborting the whole merge.
-///
-/// Converges the local table to the cloud-authoritative set: after upserting
-/// every cloud slot, any non-current local row whose device_id is absent from
-/// the cloud listing is pruned (see `db::prune_devices_not_in`). This is what
-/// removes a revoked/removed peer from this machine on the next refresh. The
-/// current device is never pruned.
-fn merge_device_slots_into_local(
-    conn: &rusqlite::Connection,
-    slots: &[crate::sync::keyring_v2::types::DeviceSlotV2],
-    current_id: &str,
-) {
-    let local_current_last_seen = db::list_devices(conn).ok().and_then(|rows| {
-        rows.into_iter()
-            .find(|d| d.is_current)
-            .map(|d| d.last_seen_at)
-    });
-
-    for slot in slots {
-        let is_current = slot.device_id == current_id;
-        let last_seen_at = if is_current {
-            local_current_last_seen.unwrap_or(slot.last_seen_at)
-        } else {
-            slot.last_seen_at
-        };
-        if let Err(e) = db::upsert_device(
-            conn,
-            &db::DeviceRow {
-                device_id: slot.device_id.clone(),
-                name: slot.name.clone(),
-                created_at: slot.created_at,
-                last_seen_at,
-                is_current,
-                is_revoked: false,
-            },
-        ) {
-            log::warn!(
-                "merge_device_slots_into_local: upsert failed for device {}: {e}",
-                slot.device_id
-            );
-            continue;
-        }
-        // upsert_device keeps a local revoke; a slot enrolled after the revoke
-        // (fresh created_at AND last_seen_at) is a re-enrolment with a reused id
-        // (re-onboarded browser), so show it again. The slot's created_at, not
-        // the row's: upsert_device keeps the original one.
-        match db::clear_device_revoke_if_slot_newer(
-            conn,
-            &slot.device_id,
-            slot.created_at,
-            slot.last_seen_at,
-        ) {
-            Ok(true) => log::info!(
-                "merge_device_slots_into_local: device {} re-enrolled after its revoke",
-                slot.device_id
-            ),
-            Ok(false) => {}
-            Err(e) => log::warn!(
-                "merge_device_slots_into_local: revoke check failed for device {}: {e}",
-                slot.device_id
-            ),
-        }
-    }
-
-    // Converge local table to the authoritative cloud listing: delete any
-    // non-current row whose device_id is absent from the cloud slots.
-    // The current device is protected by the `is_current = 0` guard inside
-    // prune_devices_not_in — it is NEVER deleted.
-    let keep_ids: Vec<String> = slots.iter().map(|s| s.device_id.clone()).collect();
-    if let Err(e) = db::prune_devices_not_in(conn, &keep_ids) {
-        log::warn!("merge_device_slots_into_local: prune failed: {e}");
-    }
+    refresh_devices_inner(&provider, &state).await
 }
 
 // ─── Rotation commands (Phase 5) ─────────────────────────────────────────────
 
 /// Revoke a peer device and rotate the master key.
 ///
-/// This is the user-facing "Revoke Device" action. It:
-/// 1. Guards that `target_device_id` is not the current device.
-/// 2. Validates `recovery_mnemonic` against the cloud vault (via
-///    `onboard_validate_passphrase_inner`) to confirm it is THIS vault's phrase,
-///    not merely a syntactically valid BIP39 mnemonic.  Zero state mutation occurs
-///    on mismatch.
-/// 3. Runs the full rotation state machine (enumerate → reencrypt → commit_local
-///    → enumerate_stragglers → publish_keyring → done).
-/// 4. Deletes the revoked device slot from the cloud keyring and marks it
-///    `is_revoked = 1` in the local `devices` table.
-///
-/// **Both `current_password` and `recovery_mnemonic` are required** (Option A
-/// from the plan):
-/// - `current_password` — to verify the caller and re-wrap the new master into
-///   this device's **local** unlock material. It never produces a cloud wrap:
-///   device slots are metadata-only.
-/// - `recovery_mnemonic` — to write the fresh `_recovery.json`, the only cloud
-///   master slot.
-///
-/// Without the 24-word phrase the vault loses its recovery property.
+/// This is the user-facing "Revoke Device" action. The revocation itself (the
+/// vault-match check of the phrase, the rotation, the publish) is
+/// `memlore_engine::sync::rotation::account::revoke_device_inner`; this command
+/// takes the sync guard, checks the password and the phrase's words, builds the
+/// provider and refreshes the biometric Keychain item afterwards.
 #[tauri::command]
-pub async fn revoke_device(
-    app: tauri::AppHandle,
+pub async fn revoke_device<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
     key_state: State<'_, crate::EncryptionKeyState>,
     target_device_id: String,
@@ -1993,75 +1319,30 @@ pub async fn revoke_device(
     // rotates keys and takes credentials; the frontend maps SYNC_IN_PROGRESS_ERR.
     let _sync_guard = crate::commands::sync::try_acquire_sync_or_in_progress_err()?;
 
-    use tauri::Manager;
     let current_password = zeroize::Zeroizing::new(current_password);
     let recovery_mnemonic = zeroize::Zeroizing::new(recovery_mnemonic);
 
-    validate_password_length(&current_password)?;
-
     // Verify password locally before any cloud I/O.
-    {
-        let conn = state.lock()?;
-        if !db::verify_password_hash(&conn, &*current_password).map_err(|e| e.to_string())? {
-            return Err("Invalid password".to_string());
-        }
-    }
+    verify_rotation_password(&state, &current_password)?;
 
     // Validate mnemonic early (before creating any job rows).
-    let parsed = crate::utils::recovery::validate_recovery_mnemonic(&recovery_mnemonic)
+    crate::utils::recovery::validate_recovery_mnemonic(&recovery_mnemonic)
         .map_err(|e| format!("Invalid recovery mnemonic: {e}"))?;
 
     // Guard: target must not be the current device.
-    {
-        let conn = state.lock()?;
-        let current_id = db::get_or_create_device_id(&conn).map_err(|e| e.to_string())?;
-        if target_device_id == current_id {
-            return Err("Cannot revoke the current device — use Sign Out instead.".to_string());
-        }
-    }
+    refuse_current_device_revoke(&state, &target_device_id)?;
 
     // Build provider.
     let provider = acquire_drive_provider(&app, &state)?;
 
-    // Vault-match: confirm the supplied phrase is THIS vault's phrase by unwrapping
-    // the cloud _recovery.json and verifying the master fingerprint against _meta.json.
-    // This is a read-only cloud check — zero DB or cloud mutation on mismatch.
-    // Must run BEFORE rotate_keys creates any job rows or DB state.
-    // Let the inner, already user-facing messages through unchanged: it
-    // distinguishes a genuinely wrong phrase ("Wrong recovery phrase…") from a
-    // cloud/network failure (so an offline attempt with the CORRECT phrase is not
-    // mislabeled as "wrong phrase"). Still fail-closed: any error returns before
-    // rotate_keys mutates state.
-    onboard_validate_passphrase_inner(&provider, &*recovery_mnemonic).await?;
-
-    let boot_path = app
-        .path()
-        .app_data_dir()
-        .map(|d| crate::utils::boot_file::boot_path(&d.join("memlore.db")))
-        .ok();
-
-    // Phase 4 lazy path: generate new content key + new master, skip all cloud re-encryption.
-    // Revoke uses RecoverySource::Supplied (caller-provided mnemonic) so no need to stash.
-    let (rotation_id, ctx, new_content_epoch) = crate::sync::rotation::rotate::rotate_keys(
+    revoke_device_inner(
         &provider,
         &state,
         &key_state,
+        rotation_boot_path(&app).as_deref(),
+        &target_device_id,
         &current_password,
-        Some(target_device_id.as_str()),
-        None, // revoke uses Supplied, not Stashed
-        boot_path.as_deref(),
-    )
-    .await?;
-
-    // Publish new keyring with the caller-supplied recovery mnemonic.
-    crate::sync::rotation::publish_keyring(
-        &provider,
-        &state,
-        rotation_id,
-        &ctx,
-        crate::sync::rotation::RecoverySource::Supplied(&parsed),
-        Some(target_device_id.as_str()),
-        new_content_epoch,
+        &recovery_mnemonic,
     )
     .await?;
 
@@ -2071,35 +1352,6 @@ pub async fn revoke_device(
     // the setting so the UI falls back to password unlock gracefully.
     refresh_biometric_keychain_after_rotation(&app, &state, &key_state);
 
-    Ok(())
-}
-
-/// Testable core of [`remove_device`]: guard → delete cloud slot → delete
-/// local row.
-///
-/// The cloud delete runs FIRST: if it fails, the local row survives, the
-/// device stays visible, and the user can retry. The reverse order would leave
-/// an orphaned cloud slot that `refresh_devices_from_cloud` resurrects locally.
-async fn remove_device_inner<P: crate::sync::keyring_v2::KeyringV2Io>(
-    provider: &P,
-    state: &AppState,
-    target_device_id: &str,
-) -> Result<(), String> {
-    {
-        let conn = state.lock()?;
-        let current_id = db::get_or_create_device_id(&conn).map_err(|e| e.to_string())?;
-        if target_device_id == current_id {
-            return Err("Cannot remove the current device — use Sign Out instead.".to_string());
-        }
-    }
-
-    // Idempotent: a slot that is already gone deletes as Ok.
-    crate::sync::keyring_v2::io::delete_device_slot(provider, target_device_id)
-        .await
-        .map_err(|e| format!("remove_device: delete cloud slot: {e}"))?;
-
-    let conn = state.lock()?;
-    db::delete_device(&conn, target_device_id).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -2117,9 +1369,12 @@ async fn remove_device_inner<P: crate::sync::keyring_v2::KeyringV2Io>(
 /// The removed device keeps its local data and its keys. If it ever syncs
 /// again it re-uploads its slot and reappears in the list — use
 /// [`revoke_device`] to actually cut a device off.
+///
+/// The removal itself is `memlore_engine::sync::devices::remove_device_inner`;
+/// this command waits for the sync guard and builds the provider.
 #[tauri::command]
-pub async fn remove_device(
-    app: tauri::AppHandle,
+pub async fn remove_device<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
     target_device_id: String,
 ) -> Result<(), String> {
@@ -2142,109 +1397,26 @@ pub async fn remove_device(
     remove_device_inner(&provider, &state, &target_device_id).await
 }
 
-/// Shared mechanical tail of [`rotate_master_key`] and [`reset_recovery_phrase`]:
-/// `boot_path` → `rotate_keys` → `publish_keyring(Stashed)` → biometric refresh.
-///
-/// Divergent security heads stay in each command (validate-existing phrase vs
-/// mint-new phrase + vault-identity proof). Keeping one tail forces any future
-/// guard added here onto both flows.
-///
-/// `phrase_is_new` is true only for the reset: the job is then marked so the
-/// stashed words outlive `done` until the user confirms them.
-async fn finish_master_rotation<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    state: &AppState,
-    key_state: &crate::EncryptionKeyState,
-    provider: &crate::sync::CloudProvider,
-    current_password: &str,
-    recovery_mnemonic: &str,
-    phrase_is_new: bool,
-) -> Result<(), String> {
+/// The boot file a rotation rewrites, or `None` when the app data dir does not
+/// resolve.
+fn rotation_boot_path<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<std::path::PathBuf> {
     use tauri::Manager;
-    let boot_path = app
-        .path()
+    app.path()
         .app_data_dir()
         .map(|d| crate::utils::boot_file::boot_path(&d.join("memlore.db")))
-        .ok();
-
-    // Lazy rotate: generate new content key + new master, skip cloud re-encryption.
-    // The recovery mnemonic is stashed atomically inside rotate_keys — the stash
-    // guarantees publish_keyring(Stashed) can always find it.
-    let (rotation_id, ctx, new_content_epoch) = if phrase_is_new {
-        crate::sync::rotation::rotate::rotate_keys_for_phrase_reset(
-            provider,
-            state,
-            key_state,
-            current_password,
-            recovery_mnemonic,
-            boot_path.as_deref(),
-        )
-        .await?
-    } else {
-        crate::sync::rotation::rotate::rotate_keys(
-            provider,
-            state,
-            key_state,
-            current_password,
-            None,                    // not revoking a specific device
-            Some(recovery_mnemonic), // stash atomically — wedge-proof
-            boot_path.as_deref(),
-        )
-        .await?
-    };
-
-    // Publish new keyring using the stashed mnemonic.
-    // finalize_publish_local settles the stash with the `done` transition:
-    // cleared for an unchanged phrase, kept until confirmed for a new one.
-    crate::sync::rotation::publish_keyring(
-        provider,
-        state,
-        rotation_id,
-        &ctx,
-        crate::sync::rotation::RecoverySource::Stashed,
-        None, // not revoking
-        new_content_epoch,
-    )
-    .await?;
-
-    // Rotation changes master_key. If biometric unlock is enabled its Keychain
-    // entry still holds master_old — the next Touch ID would fail.
-    refresh_biometric_keychain_after_rotation(app, state, key_state);
-
-    Ok(())
+        .ok()
 }
 
-/// Rotate the master key without revoking a specific device.
+/// Rotate the master key without revoking a specific device. The recovery phrase
+/// is UNCHANGED: the caller supplies the current 24 words.
 ///
-/// All other devices' slots are deleted. They carry no key material, so this
-/// is a registry cleanup, not a key revocation: peers are locked out because
-/// the master rotated and `_recovery.json` now needs the phrase. Each device
-/// must re-pair via the `ForceRePairScreen` flow on its next sync, detected by
-/// the epoch bump in `_meta.json`.
-///
-/// The recovery phrase is UNCHANGED — the caller supplies the current 24-word
-/// phrase, which is first validated against the cloud vault (via
-/// `onboard_validate_passphrase_inner`) and then stashed atomically inside
-/// `rotate_keys`.  The stash is cleared atomically when the rotation job
-/// transitions to `done` inside `finalize_publish_local`.
-///
-/// # Wedge-proof guarantee
-///
-/// `rotate_keys` writes `ROTATION_NEW_RECOVERY_MNEMONIC_STASH` in the **same
-/// atomic tx** as the job row.  This means:
-///   job-row-exists ⇒ stash-exists
-/// so `publish_keyring(Stashed)` always finds the mnemonic, and crash-resume
-/// via `resume_rotation` also resolves correctly.
-///
-/// # Vault-match guarantee
-///
-/// `onboard_validate_passphrase_inner` is called before `rotate_keys` creates
-/// any job rows.  A wrong-but-valid BIP39 phrase is rejected with zero state
-/// mutation, preventing `_recovery.json` from being overwritten with a key
-/// derived from the wrong phrase.
+/// The vault-match check of the phrase, the rotation and the publish are
+/// `memlore_engine::sync::rotation::account::rotate_master_key_inner`; this
+/// command takes the sync guard, checks the password and the phrase's words,
+/// builds the provider and refreshes the biometric Keychain item afterwards.
 #[tauri::command]
-pub async fn rotate_master_key(
-    app: tauri::AppHandle,
+pub async fn rotate_master_key<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
     key_state: State<'_, crate::EncryptionKeyState>,
     current_password: String,
@@ -2257,15 +1429,8 @@ pub async fn rotate_master_key(
     let current_password = zeroize::Zeroizing::new(current_password);
     let recovery_mnemonic = zeroize::Zeroizing::new(recovery_mnemonic);
 
-    validate_password_length(&current_password)?;
-
     // Verify password locally before any cloud I/O or state mutation.
-    {
-        let conn = state.lock()?;
-        if !db::verify_password_hash(&conn, &*current_password).map_err(|e| e.to_string())? {
-            return Err("Invalid password".to_string());
-        }
-    }
+    verify_rotation_password(&state, &current_password)?;
 
     // Validate mnemonic before any state mutation.
     crate::utils::recovery::validate_recovery_mnemonic(&recovery_mnemonic)
@@ -2274,70 +1439,35 @@ pub async fn rotate_master_key(
     // Build provider.
     let provider = acquire_drive_provider(&app, &state)?;
 
-    // Vault-match: confirm the supplied phrase is THIS vault's phrase by unwrapping
-    // the cloud _recovery.json and verifying the master fingerprint against _meta.json.
-    // This is a read-only cloud check — zero DB or cloud mutation on mismatch.
-    // Must run BEFORE rotate_keys creates any job rows or DB state.
-    // Let the inner, already user-facing messages through unchanged: it
-    // distinguishes a genuinely wrong phrase ("Wrong recovery phrase…") from a
-    // cloud/network failure (so an offline attempt with the CORRECT phrase is not
-    // mislabeled as "wrong phrase"). Still fail-closed: any error returns before
-    // rotate_keys mutates state.
-    onboard_validate_passphrase_inner(&provider, &*recovery_mnemonic).await?;
-
-    finish_master_rotation(
-        &app,
+    rotate_master_key_inner(
+        &provider,
         &state,
         &key_state,
-        &provider,
+        rotation_boot_path(&app).as_deref(),
         &current_password,
         &recovery_mnemonic,
-        false, // the phrase is unchanged
     )
-    .await
+    .await?;
+
+    // Rotation changes master_key. If biometric unlock is enabled its Keychain
+    // entry still holds master_old — the next Touch ID would fail.
+    refresh_biometric_keychain_after_rotation(&app, &state, &key_state);
+
+    Ok(())
 }
 
-/// Full secret reset ("my 24 words leaked") — Flow G from the design doc
-/// (`docs/how-sync-and-encryption-work.md` §1.6). Mints a NEW random master key **and** a
-/// brand-new 24-word recovery phrase together, then publishes both.
+/// Full secret reset ("my 24 words leaked"): mint a NEW random master key **and**
+/// a brand-new 24-word recovery phrase together, publish both, and return the
+/// phrase.
 ///
-/// This differs from `rotate_master_key` in exactly the two ways the phase
-/// plan calls out, and nothing else — every other step (mint master_new +
-/// content epoch N+1, re-wrap `_content.json`, bump `_meta.json`, lazy
-/// rotation, crash-resume via the atomic stash) is the same `rotate_keys` +
-/// `publish_keyring` machinery `rotate_master_key` uses:
+/// The vault-identity proof, the rotation and the publish are
+/// `memlore_engine::sync::rotation::account::reset_recovery_phrase_inner`; this
+/// command takes the sync guard, checks the password, mints the phrase, builds
+/// the provider and refreshes the biometric Keychain item afterwards.
 ///
-/// 1. **No caller-supplied phrase is validated against the cloud vault
-///    first.** `rotate_master_key` calls `onboard_validate_passphrase_inner`
-///    before touching any state because it re-wraps the master under the
-///    caller's EXISTING phrase — a wrong-but-valid phrase there would
-///    silently overwrite `_recovery.json` under the wrong key. That risk
-///    does not exist here: this command never derives from an existing
-///    phrase, it mints a fresh one, so there is nothing to validate against.
-/// 2. **Proof of vault ownership is `current_password` alone**, verified
-///    locally exactly as every other rotation command does. The caller is
-///    already unlocked, which is the same "vault-match guarantee" in
-///    substance — the whole point of Flow G is to replace a phrase the user
-///    no longer trusts, so requiring that phrase would defeat the flow.
-///
-/// The new mnemonic is stashed atomically inside `rotate_keys_for_phrase_reset`
-/// (same `ROTATION_NEW_RECOVERY_MNEMONIC_STASH` wedge-proof path:
-/// job-row-exists ⇒ stash-exists), which also marks the job as a phrase reset
-/// (`ROTATION_RECOVERY_REVEAL_JOB_ID`). The command returns the words, and the
-/// stash keeps them past `done` until the user confirms, surfaced through the
-/// existing `get_pending_rotation_recovery` / `confirm_rotation_recovery_saved`
-/// gate: no new reveal command, and the mnemonic is still never stored
-/// long-term. Crash-resume is identical to `rotate_master_key`'s:
-/// `resume_rotation` drives an interrupted job forward the same way, and the
-/// marker makes its finalize keep the new words for the reveal.
-///
-/// Per design doc §5 Flow G, operation (a) — "new phrase, same master" — is
-/// deliberately NOT offered (Drive revision history can retain a prior
-/// `_recovery.json`, so it cannot reliably retire an old phrase on its own).
-/// This command performs operation (c): new master AND new phrase together.
-/// It is forward-only — it protects everything written after the reset and
-/// nothing written before it, because lazy rotation never re-encrypts old
-/// envelopes. The UI must state this plainly wherever the flow is offered.
+/// The command returns the words, and the job is marked as a phrase reset, so
+/// the stash keeps them past `done` until the user confirms, surfaced through
+/// `get_pending_rotation_recovery` / `confirm_rotation_recovery_saved`.
 #[tauri::command]
 pub async fn reset_recovery_phrase<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -2350,16 +1480,10 @@ pub async fn reset_recovery_phrase<R: tauri::Runtime>(
         .ok_or_else(|| crate::commands::sync::SYNC_IN_PROGRESS_ERR.to_string())?;
 
     let current_password = zeroize::Zeroizing::new(current_password);
-    validate_password_length(&current_password)?;
 
     // Verify password locally before any cloud I/O or state mutation — the
-    // caller's proof of vault ownership (see doc comment above).
-    {
-        let conn = state.lock()?;
-        if !db::verify_password_hash(&conn, &*current_password).map_err(|e| e.to_string())? {
-            return Err("Invalid password".to_string());
-        }
-    }
+    // caller's proof of vault ownership.
+    verify_rotation_password(&state, &current_password)?;
 
     // Mint a brand-new phrase. Never read or reuse the old one — that is the
     // entire point of this command.
@@ -2368,57 +1492,20 @@ pub async fn reset_recovery_phrase<R: tauri::Runtime>(
 
     let provider = acquire_drive_provider(&app, &state)?;
 
-    // ── Vault-identity proof (MUST run before anything is rewritten) ─────────
-    //
-    // Sibling commands (`rotate_master_key`, `revoke_device`) prove they are
-    // operating on the right cloud vault by round-tripping the user's phrase
-    // through `_recovery.json`: a phrase that unwraps to a master whose
-    // fingerprint matches `_meta.json` can only belong to this vault. Flow G
-    // mints a *new* phrase, so that proof is unavailable — and without a
-    // replacement this command would happily overwrite `_recovery.json`,
-    // `_content.json` and `_meta.json` of whatever vault the provider happens
-    // to resolve to.
-    //
-    // The local master is the equivalent proof: it is already unlocked in
-    // memory, and its fingerprint is exactly what `_meta.json` records. If they
-    // disagree, the connected folder is a different vault (wrong account,
-    // folder mixup) and continuing would permanently corrupt someone else's
-    // keyring. Note `rotate_keys`' own fingerprint check is *conditional* on a
-    // cached `CLOUD_MASTER_FINGERPRINT` being present, so it cannot be relied
-    // on here — this check is unconditional by design.
-    {
-        let cloud_meta = crate::sync::keyring_v2::io::read_meta(&provider)
-            .await
-            .map_err(|e| format!("reset_recovery_phrase: could not read cloud keyring: {e}"))?
-            .ok_or_else(|| {
-                "reset_recovery_phrase: no cloud keyring found — refusing to reset the recovery                  phrase against an unknown vault"
-                    .to_string()
-            })?;
-
-        let local_fp = key_state.with_master(|master| {
-            Ok(hex::encode(crate::utils::encryption::key_fingerprint(
-                master,
-            )))
-        })?;
-
-        if local_fp != cloud_meta.master_fingerprint {
-            return Err(
-                "reset_recovery_phrase: the connected cloud vault does not match this device's                  vault. Refusing to overwrite its recovery material."
-                    .to_string(),
-            );
-        }
-    }
-
-    finish_master_rotation(
-        &app,
+    reset_recovery_phrase_inner(
+        &provider,
         &state,
         &key_state,
-        &provider,
+        rotation_boot_path(&app).as_deref(),
         &current_password,
-        &*new_mnemonic,
+        &new_mnemonic,
         true, // new words: the stash is kept until the user confirms them
     )
     .await?;
+
+    // Rotation changes master_key. If biometric unlock is enabled its Keychain
+    // entry still holds master_old — the next Touch ID would fail.
+    refresh_biometric_keychain_after_rotation(&app, &state, &key_state);
 
     // Return the phrase so the UI can show it at once. It is not the only
     // copy: the job is marked as a phrase reset, so `finalize_publish_local`
@@ -2479,11 +1566,17 @@ pub fn confirm_rotation_recovery_saved(state: State<'_, AppState>) -> Result<(),
 
 /// Resume an interrupted rotation after a crash or app restart.
 ///
-/// Only the device password is required unless the job is at `publish_keyring`
-/// state, in which case the 24-word mnemonic is also required for revoke jobs.
+/// A rotate or reset job needs only the device password. A revoke job also needs
+/// the 24-word mnemonic, which is checked before the resume writes anything.
+///
+/// The resume itself is
+/// `memlore_engine::sync::rotation::resume::resume_rotation_inner`; this command
+/// takes the sync guard, checks the password, looks the job up (`Ok(false)` when
+/// there is none), builds the provider and refreshes the biometric Keychain item
+/// afterwards.
 #[tauri::command]
-pub async fn resume_rotation(
-    app: tauri::AppHandle,
+pub async fn resume_rotation<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
     key_state: State<'_, crate::EncryptionKeyState>,
     current_password: String,
@@ -2494,12 +1587,13 @@ pub async fn resume_rotation(
         .ok_or_else(|| crate::commands::sync::SYNC_IN_PROGRESS_ERR.to_string())?;
 
     let current_password = zeroize::Zeroizing::new(current_password);
+    let recovery_mnemonic = recovery_mnemonic.map(zeroize::Zeroizing::new);
 
     // Validate password.
     {
         let conn = state.lock()?;
         if !db::verify_password_hash(&conn, &*current_password).map_err(|e| e.to_string())? {
-            return Err("Invalid password".to_string());
+            return Err(INVALID_PASSWORD_ERROR.to_string());
         }
     }
 
@@ -2520,266 +1614,16 @@ pub async fn resume_rotation(
 
     let provider = acquire_drive_provider(&app, &state)?;
 
-    use crate::sync::rotation::state as rstate;
-
-    // Fast-path: if the job is at enumerate_stragglers or publish_keyring and the
-    // cloud _meta.json already shows the new epoch + fingerprint, the rotation was
-    // fully published before the crash.  Finalize locally without needing the
-    // master-key stashes (which may have been deleted at step 7).
-    if matches!(
-        job.state.as_str(),
-        rstate::ENUMERATE_STRAGGLERS | rstate::PUBLISH_KEYRING
-    ) {
-        let already_published =
-            crate::sync::rotation::publish::resume_finalize_if_published(&provider, &state, &job)
-                .await;
-        match already_published {
-            Ok(true) => {
-                log::info!(
-                    "resume_rotation: job {} was already published — finalized locally, done",
-                    job.id
-                );
-                // I3: the Keychain may still hold master_old from before the
-                // crash — refresh it (key_state already holds master_new,
-                // loaded at unlock from the rewrapped boot file).
-                refresh_biometric_keychain_after_rotation(&app, &state, &key_state);
-                return Ok(true);
-            }
-            Ok(false) => {
-                // Not yet published — fall through to the normal resume path.
-            }
-            Err(e) => {
-                log::error!(
-                    "resume_rotation: resume_finalize_if_published failed for job {}: {e}",
-                    job.id
-                );
-                return Err(e);
-            }
-        }
-    }
-
-    // Non-revoke (rotate) jobs resume via RecoverySource::Stashed.  The stash is
-    // guaranteed to be present because rotate_keys writes it atomically in the same
-    // tx as the job row (Phase 6 wedge-proof guarantee).  No guard needed here.
-
-    let (master_key_old, master_key_new) =
-        crate::sync::rotation::reconstruct_keys_from_stash(&state, &current_password)?;
-    let ctx = crate::sync::rotation::RotationContext {
-        master_key_old,
-        master_key_new,
-    };
-
-    let boot_path = {
-        use tauri::Manager;
-        app.path()
-            .app_data_dir()
-            .map(|d| crate::utils::boot_file::boot_path(&d.join("memlore.db")))
-            .ok()
-    };
-    // Run the state-machine steps inside a block so a failure from any `?` is
-    // logged at the command boundary before it propagates. Without this the
-    // real error string (cloud write failure, epoch conflict, etc.) is invisible
-    // in the log, and the frontend used to mask it behind a generic
-    // "check your password and recovery phrase" fallback.
-    let outcome: Result<(), String> = async {
-        match job.state.as_str() {
-            // Phase 4: no job is ever created at ENUMERATE or REENCRYPT state
-            // (rotate_keys inserts directly at commit_local). These states are
-            // unreachable on new rotations. If somehow we encounter them (e.g. an
-            // orphaned job from a pre-Phase-4 code path), surface a clear error.
-            rstate::ENUMERATE | rstate::REENCRYPT => {
-                return Err(format!(
-                    "resume_rotation: job {} is in legacy state '{}' that is no longer supported. \
-                     Please abort and start a new rotation.",
-                    job.id, job.state
-                ));
-            }
-            rstate::COMMIT_LOCAL => {
-                // The job was created by rotate_keys (which already inserted the
-                // rotation_job row at commit_local) but crashed before commit_local_inner
-                // completed. Resume by running commit_local_inner on the lazy path.
-                // The new local password-wrap it produces is persisted to
-                // settings + the boot file inside the call; nothing is threaded
-                // into publish_keyring — the cloud device slot is metadata-only.
-                crate::sync::rotation::commit::commit_local_inner(
-                    &state,
-                    job.id,
-                    &ctx,
-                    &current_password,
-                    boot_path.as_deref(),
-                    Some(&key_state),
-                    rstate::PUBLISH_KEYRING, // lazy path: skip enumerate/reencrypt
-                )
-                .await?;
-
-                // Read content epoch from DB (rotate_keys bumped it before creating the job).
-                // A missing or unparseable value means the DB is in a broken state; do NOT
-                // default to 0 — that silently skips writing _content.json on the cloud, leaving
-                // the fleet permanently wedged (publish_keyring guards new_epoch > cloud_epoch).
-                let new_content_epoch: u32 = {
-                    let conn = state.lock()?;
-                    let raw =
-                        db::get_setting(&conn, db::CONTENT_KEY_EPOCH).map_err(|e| e.to_string())?;
-                    match raw.as_deref().and_then(|s| s.parse().ok()) {
-                        Some(v) => v,
-                        None => {
-                            return Err(format!(
-                                "resume_rotation: cannot resume job {} — CONTENT_KEY_EPOCH is \
-                                 missing or unreadable ({raw:?}); the DB may be corrupt. \
-                                 Aborting to avoid silently skipping the _content.json publish.",
-                                job.id
-                            ))
-                        }
-                    }
-                };
-
-                // Revoke needs the caller-supplied phrase; rotate reads from the stash.
-                // Holder keeps the owned Mnemonic alive across the publish_keyring await.
-                let mut revoke_parsed_holder: Option<bip39::Mnemonic> = None;
-                if job.revoked_device_id.is_some() {
-                    let mnemonic_str = recovery_mnemonic.ok_or_else(|| {
-                        "24-word recovery phrase required to finalize revocation".to_string()
-                    })?;
-                    let mnemonic_z = zeroize::Zeroizing::new(mnemonic_str);
-                    revoke_parsed_holder = Some(
-                        crate::utils::recovery::validate_recovery_mnemonic(&mnemonic_z)?,
-                    );
-                }
-                let recovery_source = match &revoke_parsed_holder {
-                    Some(m) => crate::sync::rotation::RecoverySource::Supplied(m),
-                    None => crate::sync::rotation::RecoverySource::Stashed,
-                };
-
-                crate::sync::rotation::publish_keyring(
-                    &provider,
-                    &state,
-                    job.id,
-                    &ctx,
-                    recovery_source,
-                    job.revoked_device_id.as_deref(),
-                    new_content_epoch,
-                )
-                .await?;
-            }
-            rstate::ENUMERATE_STRAGGLERS | rstate::PUBLISH_KEYRING => {
-                // Job reached publish state (commit_local completed).
-
-                // Read content epoch from DB. Do NOT default to 0: a missing/corrupt
-                // value means the DB is broken; defaulting would silently skip writing
-                // _content.json (publish_keyring guards new_epoch > cloud_epoch), leaving
-                // the fleet permanently wedged.
-                let new_content_epoch: u32 = {
-                    let conn = state.lock()?;
-                    let raw =
-                        db::get_setting(&conn, db::CONTENT_KEY_EPOCH).map_err(|e| e.to_string())?;
-                    match raw.as_deref().and_then(|s| s.parse().ok()) {
-                        Some(v) => v,
-                        None => {
-                            return Err(format!(
-                                "resume_rotation: cannot resume job {} — CONTENT_KEY_EPOCH is \
-                                 missing or unreadable ({raw:?}); the DB may be corrupt. \
-                                 Aborting to avoid silently skipping the _content.json publish.",
-                                job.id
-                            ))
-                        }
-                    }
-                };
-
-                // Revoke needs the caller-supplied phrase; rotate reads from the stash.
-                // Holder keeps the owned Mnemonic alive across the publish_keyring await.
-                let mut revoke_parsed_holder: Option<bip39::Mnemonic> = None;
-                if job.revoked_device_id.is_some() {
-                    let mnemonic_str = recovery_mnemonic.ok_or_else(|| {
-                        "24-word recovery phrase required to publish revocation keyring".to_string()
-                    })?;
-                    let mnemonic_z = zeroize::Zeroizing::new(mnemonic_str);
-                    revoke_parsed_holder = Some(
-                        crate::utils::recovery::validate_recovery_mnemonic(&mnemonic_z)?,
-                    );
-                }
-                let recovery_source = match &revoke_parsed_holder {
-                    Some(m) => crate::sync::rotation::RecoverySource::Supplied(m),
-                    None => crate::sync::rotation::RecoverySource::Stashed,
-                };
-
-                crate::sync::rotation::publish_keyring(
-                    &provider,
-                    &state,
-                    job.id,
-                    &ctx,
-                    recovery_source,
-                    job.revoked_device_id.as_deref(),
-                    new_content_epoch,
-                )
-                .await?;
-            }
-            other => {
-                return Err(format!("Unexpected rotation job state: '{other}'"));
-            }
-        }
-        Ok(())
-    }
-    .await;
-
-    if let Err(e) = &outcome {
-        log::error!("resume_rotation: job {} failed: {e}", job.id);
-    }
-    outcome?;
-
-    // Refresh in-memory key_state to master_new + new content-key list.
-    //
-    // rotate_keys (normal path) performs this in Step 5 after calling
-    // commit_local_inner. resume_rotation skips that step, so after a crash-
-    // resume the memory still holds master_old + the old epoch list.  New cloud
-    // writes would silently use the revoked epoch key, and a change_password
-    // right after resume would re-wrap the boot file under the stale master.
-    //
-    // Best-effort: if the DB read or decode fails, log and continue — the user
-    // is still unlocked with the old key in memory, which is better than
-    // returning an error and leaving the UI stuck. The next full unlock will
-    // reload state from the boot file with the correct key.
-    {
-        let refresh_result: Result<(), String> = (|| {
-            let list_hex = {
-                let conn = state.lock()?;
-                db::get_setting(&conn, db::WRAPPED_CONTENT_LIST)
-                    .map_err(|e| e.to_string())?
-                    .ok_or_else(|| {
-                        "resume_rotation: WRAPPED_CONTENT_LIST absent after rotation".to_string()
-                    })?
-            };
-            let keys_map =
-                crate::utils::encryption::decode_content_key_list(&ctx.master_key_new, &list_hex)
-                    .map_err(|e| format!("resume_rotation: decode content list: {e}"))?;
-            let latest_epoch: u32 = {
-                let conn = state.lock()?;
-                db::get_setting(&conn, db::CONTENT_KEY_EPOCH)
-                    .map_err(|e| e.to_string())?
-                    .and_then(|s| s.parse().ok())
-                    .ok_or_else(|| {
-                        "resume_rotation: CONTENT_KEY_EPOCH missing after rotation".to_string()
-                    })?
-            };
-            let db_key = key_state
-                .with_db_key(|dk| {
-                    let mut out = zeroize::Zeroizing::new([0u8; 32]);
-                    out.copy_from_slice(dk);
-                    Ok(out)
-                })
-                .map_err(|e| format!("resume_rotation: read db_key: {e}"))?;
-            key_state
-                .set_content_state(keys_map, latest_epoch, db_key, ctx.master_key_new.clone())
-                .map_err(|e| format!("resume_rotation: set_content_state: {e}"))
-        })();
-        if let Err(e) = refresh_result {
-            log::warn!("resume_rotation: post-resume key_state refresh failed (non-fatal): {e}");
-        } else {
-            log::info!(
-                "resume_rotation: key_state refreshed to master_new after crash-resume (job {})",
-                job.id
-            );
-        }
-    }
+    resume_rotation_inner(
+        &provider,
+        &state,
+        &key_state,
+        rotation_boot_path(&app).as_deref(),
+        &current_password,
+        recovery_mnemonic.as_ref(),
+        &job,
+    )
+    .await?;
 
     // Rotation changed master_key. If biometric unlock is enabled its Keychain
     // entry still holds master_old — the next Touch ID would fail.
@@ -2797,7 +1641,7 @@ pub async fn resume_rotation(
 /// 1. Validate mnemonic; unwrap `_recovery.json` → `master_key_new`.
 /// 2. Verify fingerprint matches `_meta.json.master_fingerprint`.
 /// 3. Generate new `kek_salt`, wrap with `new_local_password`.
-/// 4. Write boot file + PRAGMA rekey.
+/// 4. Write boot file + settings; the database keeps its key (no PRAGMA rekey).
 /// 5. Upload new `devices/<id>.json`.
 /// 6. Clear `force_re_pair_required` and `force_re_pair_reason`.
 #[tauri::command]
@@ -2864,92 +1708,6 @@ mod tests {
         let mode = std::sync::Mutex::new(crate::StartupMode::PasswordLocked);
         mark_startup_recovered(&mode);
         assert_eq!(*mode.lock().unwrap(), crate::StartupMode::PasswordLocked);
-    }
-
-    /// Drives the post-success purge helper on a real conn. The full command
-    /// (emit + purge) is covered by `test_support::mock_app`.
-    #[test]
-    fn recover_with_passphrase_post_unlock_purges_expired_audit_rows() {
-        let conn = setup();
-        let now_ms = 100 * 86_400_000i64;
-        let old_ms = now_ms - 100 * 86_400_000;
-        let recent_ms = now_ms - 86_400_000;
-        let old_row = db::AiAuditLogInsert {
-            created_at: old_ms,
-            feature: "test".into(),
-            operation: "chat".into(),
-            provider_id: "p".into(),
-            model_id: "m".into(),
-            endpoint_host: "h".into(),
-            endpoint_class: "remote".into(),
-            payload_bytes: 1,
-            latency_ms: 1,
-            status: "ok".into(),
-            error_code: None,
-            tokens_in: None,
-            tokens_out: None,
-        };
-        let recent_row = db::AiAuditLogInsert {
-            created_at: recent_ms,
-            ..old_row.clone()
-        };
-        db::insert_ai_audit_log(&conn, &old_row).unwrap();
-        db::insert_ai_audit_log(&conn, &recent_row).unwrap();
-
-        let state = AppState::new(conn);
-        recover_with_passphrase_post_unlock(&state, now_ms);
-
-        let remaining = state
-            .with_conn(|c| {
-                db::list_ai_audit_log(c, &db::AiAuditLogFilter::default(), 10, 0)
-                    .map_err(|e| e.to_string())
-            })
-            .unwrap();
-        assert_eq!(
-            remaining.len(),
-            1,
-            "only the expired audit row should be purged"
-        );
-        assert_eq!(remaining[0].created_at, recent_ms);
-    }
-
-    /// With no sync configured, the post-unlock maintenance also runs the
-    /// 30-day Trash retention sweep (a sync cycle owns it otherwise).
-    #[test]
-    fn recover_with_passphrase_post_unlock_purges_due_trash_without_sync() {
-        let conn = setup();
-        let jid: String = conn
-            .query_row("SELECT id FROM journals LIMIT 1", [], |r| r.get(0))
-            .unwrap();
-        let id = crate::commands::entries::create_entry_impl(
-            &conn,
-            &jid,
-            Some("t"),
-            Some("body"),
-            None,
-            1_700_000_000,
-        )
-        .unwrap()
-        .id;
-        let now_s = 200 * 86_400i64;
-        db::queries::trash_entry(&conn, &id, now_s - 31 * 86_400).unwrap();
-        // A prior sweep's watermark, so this one is live, not seed-only.
-        db::set_setting(
-            &conn,
-            crate::commands::entries::TRASH_SWEEP_LAST_RUN_KEY,
-            &(now_s - 60).to_string(),
-        )
-        .unwrap();
-
-        let state = AppState::new(conn);
-        recover_with_passphrase_post_unlock(&state, now_s * 1000);
-
-        let row = state
-            .with_conn(|c| db::get_entry(c, &id).map_err(|e| e.to_string()))
-            .unwrap()
-            .unwrap();
-        assert!(row.is_deleted);
-        assert_eq!(row.trashed_at, None, "due entry purged on unlock");
     }
 
     // ─── CryptoTestState: fast setup builder for integration tests ───────────
@@ -5871,191 +4629,6 @@ mod tests {
         assert!(byte_check, "byte check must reject the name");
     }
 
-    #[test]
-    fn rename_device_sets_device_slot_dirty_when_sync_running() {
-        use crate::commands::sync::SyncInProgressGuard;
-
-        let _lock = crate::commands::sync::SYNC_GUARD_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let conn = setup();
-        db::upsert_device(
-            &conn,
-            &db::DeviceRow {
-                device_id: "dev-current".to_string(),
-                name: "Old Name".to_string(),
-                created_at: 1000,
-                last_seen_at: 1000,
-                is_current: true,
-                is_revoked: false,
-            },
-        )
-        .unwrap();
-
-        let _held = SyncInProgressGuard::try_acquire().expect("guard must be free");
-        let outcome = rename_device_inner(&conn, "dev-current", "New Name").unwrap();
-
-        assert!(
-            outcome.deferred,
-            "current-device rename must defer slot upload while sync is active"
-        );
-        assert!(
-            outcome.upload.is_none(),
-            "deferred rename must not return cloud upload material"
-        );
-        let row = db::list_devices(&conn)
-            .unwrap()
-            .into_iter()
-            .find(|d| d.device_id == "dev-current")
-            .unwrap();
-        assert_eq!(row.name, "New Name");
-        assert_eq!(
-            db::get_setting(&conn, db::DEVICE_SLOT_DIRTY_KEY).unwrap(),
-            Some("1".to_string())
-        );
-        assert_eq!(
-            db::get_setting(&conn, db::KEYRING_DIRTY_KEY).unwrap(),
-            None,
-            "rename-only deferral must not set keyring_dirty"
-        );
-    }
-
-    #[test]
-    fn rename_non_current_device_while_sync_running_updates_db_without_dirty_flag() {
-        use crate::commands::sync::SyncInProgressGuard;
-
-        let _lock = crate::commands::sync::SYNC_GUARD_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let conn = setup();
-        db::upsert_device(
-            &conn,
-            &db::DeviceRow {
-                device_id: "dev-other".to_string(),
-                name: "Other Old".to_string(),
-                created_at: 1000,
-                last_seen_at: 1000,
-                is_current: false,
-                is_revoked: false,
-            },
-        )
-        .unwrap();
-
-        let _held = SyncInProgressGuard::try_acquire().expect("guard must be free");
-        let outcome = rename_device_inner(&conn, "dev-other", "Other New").unwrap();
-
-        assert!(
-            !outcome.deferred,
-            "non-current rename must remain local-only even during sync"
-        );
-        assert!(outcome.upload.is_none());
-        let row = db::list_devices(&conn)
-            .unwrap()
-            .into_iter()
-            .find(|d| d.device_id == "dev-other")
-            .unwrap();
-        assert_eq!(row.name, "Other New");
-        assert_eq!(
-            db::get_setting(&conn, db::DEVICE_SLOT_DIRTY_KEY).unwrap(),
-            None
-        );
-    }
-
-    #[test]
-    fn rename_device_defers_if_sync_starts_before_immediate_upload() {
-        use crate::commands::sync::SyncInProgressGuard;
-
-        let _lock = crate::commands::sync::SYNC_GUARD_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let conn = setup();
-        db::upsert_device(
-            &conn,
-            &db::DeviceRow {
-                device_id: "dev-current".to_string(),
-                name: "Old Name".to_string(),
-                created_at: 1000,
-                last_seen_at: 1000,
-                is_current: true,
-                is_revoked: false,
-            },
-        )
-        .unwrap();
-        db::set_setting(&conn, db::WRAPPED_ENCRYPTION_KEY_KEY, &"ab".repeat(67)).unwrap();
-        db::set_setting(&conn, db::KEK_SALT_KEY, &"cd".repeat(16)).unwrap();
-
-        let outcome = rename_device_inner(&conn, "dev-current", "New Name").unwrap();
-        assert!(
-            outcome.upload.is_some(),
-            "rename should prepare upload material when sync is initially idle"
-        );
-
-        let _held = SyncInProgressGuard::try_acquire().expect("guard must be free");
-        let guard = begin_device_slot_upload_or_mark_dirty(&conn).unwrap();
-
-        assert!(
-            guard.is_none(),
-            "upload guard must not be granted after sync starts"
-        );
-        assert_eq!(
-            db::get_setting(&conn, db::DEVICE_SLOT_DIRTY_KEY).unwrap(),
-            Some("1".to_string()),
-            "rename must defer retry instead of uploading stale slot material"
-        );
-    }
-
-    #[test]
-    fn rename_upload_success_keeps_dirty_when_local_name_changed_during_upload() {
-        let conn = setup();
-        db::upsert_device(
-            &conn,
-            &db::DeviceRow {
-                device_id: "dev-current".to_string(),
-                name: "Uploaded Name".to_string(),
-                created_at: 1000,
-                last_seen_at: 1000,
-                is_current: true,
-                is_revoked: false,
-            },
-        )
-        .unwrap();
-        db::set_setting(&conn, db::DEVICE_SLOT_DIRTY_KEY, "1").unwrap();
-        db::update_device_name(&conn, "dev-current", "Newer Local Name").unwrap();
-
-        clear_device_slot_dirty_if_upload_still_current(&conn, "Uploaded Name").unwrap();
-
-        assert_eq!(
-            db::get_setting(&conn, db::DEVICE_SLOT_DIRTY_KEY).unwrap(),
-            Some("1".to_string()),
-            "dirty flag must remain so sync flushes the newer local device name"
-        );
-    }
-
-    #[test]
-    fn rename_upload_success_clears_dirty_when_uploaded_name_is_current() {
-        let conn = setup();
-        db::upsert_device(
-            &conn,
-            &db::DeviceRow {
-                device_id: "dev-current".to_string(),
-                name: "Uploaded Name".to_string(),
-                created_at: 1000,
-                last_seen_at: 1000,
-                is_current: true,
-                is_revoked: false,
-            },
-        )
-        .unwrap();
-        db::set_setting(&conn, db::DEVICE_SLOT_DIRTY_KEY, "1").unwrap();
-
-        clear_device_slot_dirty_if_upload_still_current(&conn, "Uploaded Name").unwrap();
-
-        assert_eq!(
-            db::get_setting(&conn, db::DEVICE_SLOT_DIRTY_KEY).unwrap(),
-            None
-        );
-    }
-
     /// ⚠️-4: current-device rename via reupload_current_device_slot writes ONLY
     /// devices/<id>.json — does NOT touch _meta.json (epoch preserved) or
     /// _recovery.json. Also verifies last_seen_at >= created_at (not reset).
@@ -6247,57 +4820,6 @@ mod tests {
 
         let rows_after = db::list_devices(&conn1).unwrap();
         assert_eq!(rows_after.len(), 2, "M1 now has 2 rows after refresh");
-    }
-
-    /// merge_device_slots_into_local: the current device's local last_seen_at is
-    /// preserved (NOT overwritten by the stale cloud slot value), while a peer
-    /// device takes the cloud value. Regression guard for the "This device shows
-    /// 10 hours ago right after sync" bug.
-    #[test]
-    fn merge_preserves_current_device_last_seen() {
-        use crate::sync::keyring_v2::types::{DeviceSlotV2, KEYRING_V2_VERSION};
-
-        let conn = setup();
-
-        // Local current device, freshly synced (last_seen_at = 2000).
-        db::upsert_device(
-            &conn,
-            &db::DeviceRow {
-                device_id: "dev-current".to_string(),
-                name: "This Mac".to_string(),
-                created_at: 1000,
-                last_seen_at: 2000,
-                is_current: true,
-                is_revoked: false,
-            },
-        )
-        .unwrap();
-
-        let mk_slot = |id: &str, last_seen: i64| DeviceSlotV2 {
-            version: KEYRING_V2_VERSION,
-            device_id: id.to_string(),
-            name: id.to_string(),
-            created_at: 1000,
-            last_seen_at: last_seen,
-        };
-
-        // Cloud carries a STALE value (500) for the current device and a fresh
-        // value (3000) for a peer.
-        let slots = vec![mk_slot("dev-current", 500), mk_slot("dev-peer", 3000)];
-
-        merge_device_slots_into_local(&conn, &slots, "dev-current");
-
-        let rows = db::list_devices(&conn).unwrap();
-        let current = rows.iter().find(|d| d.device_id == "dev-current").unwrap();
-        let peer = rows.iter().find(|d| d.device_id == "dev-peer").unwrap();
-        assert_eq!(
-            current.last_seen_at, 2000,
-            "current device must keep its fresh local last_seen_at, not the stale cloud 500"
-        );
-        assert_eq!(
-            peer.last_seen_at, 3000,
-            "peer device must take the cloud last_seen_at"
-        );
     }
 
     /// delete_non_current_devices: wipe-keep-connection removes non-current rows,
@@ -6923,225 +5445,6 @@ mod tests {
         // And the same master is byte-stable, so a non-rotated vault backfills.
         let old_fp_again = hex::encode(crate::utils::encryption::key_fingerprint(&old_master));
         assert_eq!(old_fp, old_fp_again, "fingerprint must be deterministic");
-    }
-
-    // ─── prune-on-hydrate: regression tests for revoked-device-resurrection ──
-    //
-    // These tests verify that merge_device_slots_into_local converges the local
-    // devices table to the cloud-authoritative set (cloud listing is the source
-    // of truth). Before the fix the merge was additive-only and rows absent from
-    // the cloud listing were never removed.
-
-    /// merge_device_slots_into_local with cloud={A} and local={A(current),B,C}
-    /// must converge to {A} only — peers absent from cloud are pruned.
-    ///
-    /// This is the direct regression for the "revoked device stays in the list"
-    /// bug: before the fix, B and C were never deleted.
-    #[test]
-    fn merge_device_slots_prunes_peers_absent_from_cloud() {
-        use crate::sync::keyring_v2::types::{DeviceSlotV2, KEYRING_V2_VERSION};
-
-        let conn = setup();
-
-        // Seed local table: A (current), B (peer), C (peer — simulates revoked-on-cloud).
-        for (id, current) in &[("dev-a", true), ("dev-b", false), ("dev-c", false)] {
-            db::upsert_device(
-                &conn,
-                &db::DeviceRow {
-                    device_id: id.to_string(),
-                    name: format!("Device {id}"),
-                    created_at: 1000,
-                    last_seen_at: 1000,
-                    is_current: *current,
-                    is_revoked: false,
-                },
-            )
-            .unwrap();
-        }
-
-        // Cloud listing contains ONLY A.
-        let cloud_slots = vec![DeviceSlotV2 {
-            version: KEYRING_V2_VERSION,
-            device_id: "dev-a".to_string(),
-            name: "Device dev-a".to_string(),
-            created_at: 1000,
-            last_seen_at: 1000,
-        }];
-
-        merge_device_slots_into_local(&conn, &cloud_slots, "dev-a");
-
-        let rows = db::list_devices(&conn).unwrap();
-        assert_eq!(
-            rows.len(),
-            1,
-            "local table must converge to cloud listing: expected 1 row, got {} — \
-             peers absent from cloud (dev-b, dev-c) must be pruned",
-            rows.len()
-        );
-        assert_eq!(rows[0].device_id, "dev-a", "only dev-a must remain");
-        assert!(rows[0].is_current, "dev-a must still be marked current");
-    }
-
-    /// A revoked row (is_revoked=1) present locally but absent from cloud IS
-    /// pruned on merge — proves revoked devices disappear everywhere on the
-    /// next refresh after the revoking machine pushes to cloud.
-    #[test]
-    fn merge_device_slots_prunes_revoked_row_absent_from_cloud() {
-        use crate::sync::keyring_v2::types::{DeviceSlotV2, KEYRING_V2_VERSION};
-
-        let conn = setup();
-
-        // Local: Mac (current) + MacVM (revoked, absent from cloud).
-        db::upsert_device(
-            &conn,
-            &db::DeviceRow {
-                device_id: "mac".to_string(),
-                name: "Mac".to_string(),
-                created_at: 1000,
-                last_seen_at: 1000,
-                is_current: true,
-                is_revoked: false,
-            },
-        )
-        .unwrap();
-        db::upsert_device(
-            &conn,
-            &db::DeviceRow {
-                device_id: "mac-vm".to_string(),
-                name: "Mac VM".to_string(),
-                created_at: 2000,
-                last_seen_at: 2000,
-                is_current: false,
-                is_revoked: true, // marked revoked locally by finalize_publish_local
-            },
-        )
-        .unwrap();
-
-        // Cloud listing has only "mac" (mac-vm was deleted by publish_keyring).
-        let cloud_slots = vec![DeviceSlotV2 {
-            version: KEYRING_V2_VERSION,
-            device_id: "mac".to_string(),
-            name: "Mac".to_string(),
-            created_at: 1000,
-            last_seen_at: 1000,
-        }];
-
-        merge_device_slots_into_local(&conn, &cloud_slots, "mac");
-
-        let rows = db::list_devices(&conn).unwrap();
-        assert_eq!(
-            rows.len(),
-            1,
-            "revoked device absent from cloud must be pruned on merge; got {} rows",
-            rows.len()
-        );
-        assert!(
-            !rows.iter().any(|r| r.device_id == "mac-vm"),
-            "mac-vm must not appear after merge"
-        );
-    }
-
-    /// Local "mac" (current) + "web" revoked locally. With `revoke_job`, a DONE
-    /// rotation that revoked "web" is stamped at `REVOKE_AT` (like
-    /// `finalize_publish_local`); without it there is no rotation row at all.
-    const REVOKE_AT: i64 = 5000;
-
-    fn seed_revoked_web(conn: &Connection, revoke_job: bool) {
-        for (id, is_current) in [("mac", true), ("web", false)] {
-            db::upsert_device(
-                conn,
-                &db::DeviceRow {
-                    device_id: id.to_string(),
-                    name: id.to_string(),
-                    created_at: 1000,
-                    last_seen_at: 1000,
-                    is_current,
-                    is_revoked: false,
-                },
-            )
-            .unwrap();
-        }
-        db::mark_device_revoked(conn, "web").unwrap();
-        if revoke_job {
-            let _now = crate::utils::time::pin_now_unix(REVOKE_AT);
-            let id = db::insert_rotation_job(conn, "fp-a", "fp-b", 1, 2, Some("web")).unwrap();
-            db::update_rotation_job_state(conn, id, "done").unwrap();
-        }
-    }
-
-    fn merge_web_slot(conn: &Connection, web_created_at: i64, web_last_seen: i64) -> bool {
-        use crate::sync::keyring_v2::types::{DeviceSlotV2, KEYRING_V2_VERSION};
-        let slot = |id: &str, created_at: i64, last_seen_at: i64| DeviceSlotV2 {
-            version: KEYRING_V2_VERSION,
-            device_id: id.to_string(),
-            name: id.to_string(),
-            created_at,
-            last_seen_at,
-        };
-        merge_device_slots_into_local(
-            conn,
-            &[
-                slot("mac", 1000, 1000),
-                slot("web", web_created_at, web_last_seen),
-            ],
-            "mac",
-        );
-        db::list_devices(conn)
-            .unwrap()
-            .into_iter()
-            .find(|d| d.device_id == "web")
-            .expect("the re-uploaded web slot keeps its row")
-            .is_revoked
-    }
-
-    /// L1083: a browser re-onboarded after a revoke re-uploads the SAME slot id
-    /// with a fresh `created_at == last_seen_at` (`buildDeviceSlot(now, now)`).
-    /// A slot enrolled strictly after the revoking rotation finished is a new
-    /// enrolment, so the row is shown again.
-    #[test]
-    fn revoked_device_with_newer_slot_becomes_visible() {
-        let conn = setup();
-        seed_revoked_web(&conn, true);
-        assert!(
-            !merge_web_slot(&conn, REVOKE_AT + 1, REVOKE_AT + 1),
-            "a slot enrolled after the revoke must clear is_revoked"
-        );
-    }
-
-    /// Fail closed: a slot not strictly newer than the revoke (same second), a
-    /// revoked device that only bumps `last_seen_at` (even far in the future)
-    /// while keeping its old `created_at`, or a revoked row with no
-    /// rotation_job row to date the revoke, stays revoked.
-    #[test]
-    fn revoked_device_with_same_age_slot_stays_revoked() {
-        for (case, revoke_job, web_created_at, web_last_seen) in [
-            ("same-age slot", true, REVOKE_AT, REVOKE_AT),
-            (
-                "old created_at, far-future last_seen_at",
-                true,
-                1000,
-                REVOKE_AT + 1_000_000,
-            ),
-            (
-                "fresh created_at, same-age last_seen_at",
-                true,
-                REVOKE_AT + 1,
-                REVOKE_AT,
-            ),
-            (
-                "no rotation_job row",
-                false,
-                REVOKE_AT + 1_000_000,
-                REVOKE_AT + 1_000_000,
-            ),
-        ] {
-            let conn = setup();
-            seed_revoked_web(&conn, revoke_job);
-            assert!(
-                merge_web_slot(&conn, web_created_at, web_last_seen),
-                "{case}: the row must stay revoked"
-            );
-        }
     }
 
     /// Two-machine convergence: M1 revokes M2 (removes M2 from cloud); M3
@@ -8427,7 +6730,7 @@ mod tests {
     //
     // Real macOS Keychain roundtrips are intentionally NOT exercised here
     // (see `commands::keychain` module doc — the existing codebase convention
-    // is to omit those, e.g. `wipe_biometric_keychain_is_noop_on_non_macos`).
+    // is to omit those, e.g. `wipe_biometric_keychain_is_noop_without_a_store`).
     // These tests operate on the os_kek wrap math (`wrap_content_key` /
     // `unwrap_content_key`) and the `BootFile` / unlock-method contract
     // directly, using a stand-in 32-byte value in place of a real
@@ -8558,15 +6861,12 @@ mod tests {
 
     /// Task 5(b): an os_kek-unavailable platform exposes password only — an
     /// explicit request for os_kek must be a clear, loud error, never a
-    /// silent downgrade. Ignored on the three desktop OSes: each has (or gets)
-    /// an OS key store, so the contract does not hold there.
+    /// silent downgrade. Test builds have no OS key store on any OS, macOS and
+    /// Linux included, so they are such a platform; the first assert keeps this
+    /// from ever writing to a real one.
     #[test]
-    #[cfg_attr(
-        any(target_os = "macos", target_os = "linux", target_os = "windows"),
-        ignore = "this OS has an os_kek backend, so an os_kek request could reach \
-                  the user's real key store"
-    )]
     fn phase3_os_kek_unavailable_platform_rejects_explicit_os_kek_request() {
+        assert!(!crate::commands::keychain::is_os_kek_available());
         let master = [3u8; 32];
         let err = resolve_unlock_method_with_os_kek(Some("os_kek"), &master).unwrap_err();
         assert!(
@@ -8625,90 +6925,6 @@ mod tests {
         let recovered = unwrap_master_with_recovery_key(&recovery_wrapped, &*recovery_key)
             .expect("recovery route must succeed even when os_kek is unusable");
         assert_eq!(*recovered, master);
-    }
-
-    /// Task 5(d): password change re-wraps master AND invalidates the os_kek
-    /// wrap — matching the existing `wipe_biometric_keychain()` /
-    /// `clear_biometric_setting()` policy `change_password` already applies.
-    ///
-    /// This mirrors (does not literally invoke) `change_password`'s boot-file
-    /// transformation, the same way `do_change_password` above mirrors its
-    /// DB-settings transformation rather than calling the real async Tauri
-    /// command (which needs a live `AppHandle`).
-    #[test]
-    fn phase3_password_change_invalidates_os_kek_wrap() {
-        let master = [5u8; 32];
-        let old_password = "oldpassword123";
-        let new_password = "newpassword456";
-        let kek_salt = generate_encryption_salt();
-        let old_wrapped_key = wrap_key(&master, old_password, &kek_salt).unwrap();
-        let os_kek = [6u8; 32];
-        let old_os_kek_wrapped_master = hex::encode(wrap_content_key(&os_kek, &master).unwrap());
-
-        let before = BootFile {
-            mode: db::EncryptionMode::Password,
-            unlock_method: UnlockMethod::Both,
-            kek_salt: Some(encode_hex(&kek_salt)),
-            wrapped_key: Some(old_wrapped_key),
-            os_kek_wrapped_master: Some(old_os_kek_wrapped_master),
-            recovery_wrapped: Some("aa".repeat(60)),
-            wrapped_content_list: Some("bb".repeat(64)),
-            wrapped_db_key: None,
-            master_wrapped_db_key: Some("cc".repeat(60)),
-            migration_in_progress: None,
-        };
-
-        // Capture prior state before mutating — anti-vacuous-test requirement.
-        let prior_os_kek_wrap = before.os_kek_wrapped_master.clone();
-        assert!(
-            prior_os_kek_wrap.is_some(),
-            "precondition: os_kek was enabled"
-        );
-
-        // Call the ACTUAL production function `change_password` uses to
-        // compute its boot-file write (`boot_after_password_change`, defined
-        // above) — not a hand-authored re-derivation. This is what makes the
-        // assert_ne! below bind to real code: deleting the
-        // `os_kek_wrapped_master: None` line from that function fails this
-        // test.
-        let new_kek_salt = generate_encryption_salt();
-        let new_wrapped_key = wrap_key(&master, new_password, &new_kek_salt).unwrap();
-        let new_wrapped_db_key_hex = "ee".repeat(60); // db_key re-wrap is opaque to this transformation
-        let after = boot_after_password_change(
-            &before,
-            encode_hex(&new_kek_salt),
-            new_wrapped_key,
-            new_wrapped_db_key_hex,
-        );
-
-        assert_ne!(
-            prior_os_kek_wrap, after.os_kek_wrapped_master,
-            "os_kek_wrapped_master must actually change (Some -> None), not just be \
-             asserted None"
-        );
-        assert!(after.os_kek_wrapped_master.is_none());
-        assert_eq!(after.unlock_method, UnlockMethod::Password);
-        // Master-bound fields must be carried forward unchanged (master
-        // itself does not change on a password change).
-        assert_eq!(after.recovery_wrapped, before.recovery_wrapped);
-        assert_eq!(after.wrapped_content_list, before.wrapped_content_list);
-        assert_eq!(after.master_wrapped_db_key, before.master_wrapped_db_key);
-
-        // Password remains the guaranteed fallback: the NEW password must
-        // unlock the SAME master via the NEW wrap — never a lockout.
-        let new_kek_salt_bytes = hex::decode(after.kek_salt.as_ref().unwrap()).unwrap();
-        let unlocked = unwrap_key(
-            after.wrapped_key.as_ref().unwrap(),
-            new_password,
-            &new_kek_salt_bytes,
-        )
-        .expect("new password must unlock the vault after change");
-        assert_eq!(*unlocked, master);
-
-        // The boot file must still be writable (invariant holds: wrapped_key present).
-        let fx = crate::utils::boot_file::test_support::BootFileFixture::new();
-        fx.write(&after)
-            .expect("post-password-change boot file must be valid");
     }
 
     /// Task 5(e): the bricking scenario this phase exists to prevent. An
@@ -8832,214 +7048,5 @@ mod tests {
                 "recovered master must match under {method:?}"
             );
         }
-    }
-
-    // ─── remove_device_inner ─────────────────────────────────────────────────
-
-    fn remove_test_state_with_peer(peer_id: &str) -> AppState {
-        let conn = Connection::open_in_memory().unwrap();
-        migrate(&conn).unwrap();
-        db::upsert_device(
-            &conn,
-            &db::DeviceRow {
-                device_id: peer_id.to_string(),
-                name: "Old phone".to_string(),
-                created_at: 1_700_000_000,
-                last_seen_at: 1_700_000_001,
-                is_current: false,
-                is_revoked: false,
-            },
-        )
-        .unwrap();
-        AppState::new(conn)
-    }
-
-    async fn write_peer_slot(
-        provider: &crate::sync::keyring_v2::io::test_support::InMemoryKeyringProvider,
-        peer_id: &str,
-    ) {
-        use crate::sync::keyring_v2::types::DeviceSlotV2;
-        use crate::sync::keyring_v2::KEYRING_V2_VERSION;
-
-        let slot = DeviceSlotV2 {
-            version: KEYRING_V2_VERSION,
-            device_id: peer_id.to_string(),
-            name: "Old phone".to_string(),
-            created_at: 1_700_000_000,
-            last_seen_at: 1_700_000_001,
-        };
-        crate::sync::keyring_v2::io::write_device_slot(provider, &slot)
-            .await
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn remove_device_inner_deletes_cloud_slot_and_local_row() {
-        use crate::sync::keyring_v2::io::test_support::InMemoryKeyringProvider;
-
-        let peer_id = "11111111-1111-4111-8111-111111111111";
-        let state = remove_test_state_with_peer(peer_id);
-        let provider = InMemoryKeyringProvider::new();
-        write_peer_slot(&provider, peer_id).await;
-
-        remove_device_inner(&provider, &state, peer_id)
-            .await
-            .expect("remove must succeed");
-
-        let slots = crate::sync::keyring_v2::io::list_device_slots(&provider)
-            .await
-            .unwrap();
-        assert!(slots.is_empty(), "cloud slot must be deleted");
-
-        let conn = state.lock().unwrap();
-        let rows = db::list_devices(&conn).unwrap();
-        assert!(
-            !rows.iter().any(|d| d.device_id == peer_id),
-            "local row must be deleted"
-        );
-    }
-
-    /// Composed lifecycle of the `remove_device` command body: guard held →
-    /// removal queued (nothing touched) → holder releases → waiting acquire
-    /// succeeds → inner runs under the guard → guard released after cleanup.
-    /// `remove_device` itself takes an `AppHandle` and is not unit-testable,
-    /// so this stitches the same two pieces it composes.
-    #[tokio::test(start_paused = true)]
-    async fn remove_device_queues_behind_sync_guard_then_runs_and_releases() {
-        use crate::commands::sync::{is_sync_in_progress, SyncInProgressGuard};
-        use crate::sync::keyring_v2::io::test_support::InMemoryKeyringProvider;
-
-        let _lock = crate::commands::sync::SYNC_GUARD_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-
-        let peer_id = "22222222-2222-4222-8222-222222222222";
-        let state = remove_test_state_with_peer(peer_id);
-        let provider = InMemoryKeyringProvider::new();
-        write_peer_slot(&provider, peer_id).await;
-
-        // While a sync holds the guard, the waiting acquire must come back
-        // empty (zero timeout) and the removal must not have started.
-        let holder = SyncInProgressGuard::try_acquire().expect("guard must be free");
-        assert!(
-            SyncInProgressGuard::acquire_waiting(std::time::Duration::ZERO)
-                .await
-                .is_none(),
-            "queued removal must not steal the slot from the running sync"
-        );
-        let slots = crate::sync::keyring_v2::io::list_device_slots(&provider)
-            .await
-            .unwrap();
-        assert_eq!(
-            slots
-                .iter()
-                .map(|s| s.device_id.as_str())
-                .collect::<Vec<_>>(),
-            vec![peer_id],
-            "queued removal must not touch the peer slot yet"
-        );
-
-        // Holder releases → the queued acquire wins and the removal runs
-        // with the guard held, exactly like the command body.
-        drop(holder);
-        let guard = SyncInProgressGuard::acquire_waiting(std::time::Duration::from_secs(10))
-            .await
-            .expect("slot must be granted once the sync releases");
-        assert!(
-            is_sync_in_progress(),
-            "removal must hold the sync slot while it runs"
-        );
-        remove_device_inner(&provider, &state, peer_id)
-            .await
-            .expect("queued removal must succeed after the sync releases");
-        drop(guard);
-
-        assert!(
-            !is_sync_in_progress(),
-            "sync slot must be released after the removal finishes"
-        );
-        let slots = crate::sync::keyring_v2::io::list_device_slots(&provider)
-            .await
-            .unwrap();
-        assert!(slots.is_empty(), "cloud slot must be deleted");
-        let conn = state.lock().unwrap();
-        assert!(
-            !db::list_devices(&conn)
-                .unwrap()
-                .iter()
-                .any(|d| d.device_id == peer_id),
-            "local row must be deleted"
-        );
-    }
-
-    #[tokio::test]
-    async fn remove_device_inner_rejects_current_device() {
-        use crate::sync::keyring_v2::io::test_support::InMemoryKeyringProvider;
-
-        let conn = Connection::open_in_memory().unwrap();
-        migrate(&conn).unwrap();
-        let current_id = db::get_or_create_device_id(&conn).unwrap();
-        let state = AppState::new(conn);
-        let provider = InMemoryKeyringProvider::new();
-
-        let err = remove_device_inner(&provider, &state, &current_id)
-            .await
-            .expect_err("removing the current device must fail");
-        assert!(
-            err.contains("current device"),
-            "error must mention the current device, got: {err}"
-        );
-    }
-
-    #[tokio::test]
-    async fn remove_device_inner_keeps_local_row_when_cloud_delete_fails() {
-        use crate::sync::keyring_v2::KeyringV2Io;
-        use crate::sync::provider::SyncError;
-        use async_trait::async_trait;
-
-        struct DeleteFailsProvider;
-
-        #[async_trait]
-        impl KeyringV2Io for DeleteFailsProvider {
-            async fn read_file(&self, _path: &str) -> Result<Vec<u8>, SyncError> {
-                Err(SyncError::NotFound("nope".to_string()))
-            }
-            async fn write_file(&self, _path: &str, _data: &[u8]) -> Result<(), SyncError> {
-                Ok(())
-            }
-            async fn delete_file(&self, _path: &str) -> Result<(), SyncError> {
-                Err(SyncError::Network("simulated timeout".to_string()))
-            }
-            async fn list_files(&self, _prefix: &str) -> Result<Vec<String>, SyncError> {
-                Ok(vec![])
-            }
-        }
-
-        let peer_id = "22222222-2222-4222-8222-222222222222";
-        let state = remove_test_state_with_peer(peer_id);
-
-        let result = remove_device_inner(&DeleteFailsProvider, &state, peer_id).await;
-        assert!(result.is_err(), "cloud failure must surface as an error");
-
-        let conn = state.lock().unwrap();
-        let rows = db::list_devices(&conn).unwrap();
-        assert!(
-            rows.iter().any(|d| d.device_id == peer_id),
-            "local row must survive when the cloud delete fails"
-        );
-    }
-
-    #[tokio::test]
-    async fn remove_device_inner_is_idempotent_for_unknown_device() {
-        use crate::sync::keyring_v2::io::test_support::InMemoryKeyringProvider;
-
-        let conn = Connection::open_in_memory().unwrap();
-        migrate(&conn).unwrap();
-        let state = AppState::new(conn);
-        let provider = InMemoryKeyringProvider::new();
-
-        remove_device_inner(&provider, &state, "33333333-3333-4333-8333-333333333333")
-            .await
-            .expect("removing an already-gone device must be a no-op success");
     }
 }

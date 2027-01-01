@@ -24,12 +24,12 @@ import { scheduleOnRN } from 'react-native-worklets';
 import { useTheme } from '@/src/hooks/useTheme';
 import { t } from '@/src/i18n';
 import { tapLight } from '@/src/lib/haptics';
+import { POP_SPRING } from '@/src/theme/motion';
 
 /** The part of the row a full swipe has to cross. */
 const FULL_SWIPE = 0.5;
 /** Sideways, before the row moves: past the list's own 10 pt, so a scroll that drifts stays a scroll. */
 const DRAG_OFFSET = 16;
-const POP = { duration: 250, dampingRatio: 0.6 };
 
 /**
  * A list card that slides off its two actions. To the right the favourite: open it and tap, or
@@ -135,15 +135,16 @@ export function EntrySwipe(props: {
 }
 
 /**
- * What the card uncovers: a plate that grows with the drag, always a gap away from the card. It
- * is as wide as the row and slides out of a rounded window, so only transforms move.
+ * What the card uncovers: a plate that grows with the drag, always a gap away from the card, with
+ * a round button in its middle. The plate is as wide as the row and slides out of a rounded
+ * window, so only transforms move.
  */
 function Action(props: {
   testID: string;
   side: 'left' | 'right';
   symbol: SFSymbol;
   label: string;
-  material: { base: ViewStyle; ink: string };
+  material: { plate: ViewStyle; button: ViewStyle; ink: string };
   translation: SharedValue<number>;
   rowWidth: number;
   open: boolean;
@@ -164,7 +165,7 @@ function Action(props: {
     () => onArm !== undefined && !closing.get() && translation.get() >= full,
     (past, before) => {
       if (onArm === undefined || past === (before ?? false)) return;
-      pop.set(withSpring(past ? 1.3 : 1, POP));
+      pop.set(withSpring(past ? 1.3 : 1, POP_SPRING));
       scheduleOnRN(onArm, past);
     },
   );
@@ -174,7 +175,7 @@ function Action(props: {
   const plate = useAnimatedStyle(() => ({
     transform: [{ translateX: translation.get() - sign * (gap + rowWidth) }],
   }));
-  const symbol = useAnimatedStyle(() => {
+  const button = useAnimatedStyle(() => {
     const visible = sign * translation.get() - gap;
     return {
       opacity: Math.min(1, Math.max(0, (visible - size * 0.3) / (size * 0.4))),
@@ -183,6 +184,8 @@ function Action(props: {
   });
 
   const edge = props.side === 'left' ? { left: 0 } : { right: 0 };
+  const { icon } = theme.control;
+  const circle = { width: icon, height: icon, borderRadius: theme.shape.control };
   return (
     // Its width is how far the card opens.
     <View
@@ -202,11 +205,17 @@ function Action(props: {
         >
           <Animated.View style={[layers.plate, plate]}>
             <View
-              style={[layers.plate, { borderRadius: theme.shape.panel }, props.material.base]}
+              style={[layers.plate, { borderRadius: theme.shape.panel }, props.material.plate]}
             />
           </Animated.View>
-          <Animated.View style={[layers.symbol, edge, { width: size }, symbol]}>
-            <SymbolView name={props.symbol} tintColor={props.material.ink} size={theme.symbol.md} />
+          <Animated.View style={[layers.button, edge, { width: size }, button]}>
+            <View style={[layers.circle, circle, props.material.button]}>
+              <SymbolView
+                name={props.symbol}
+                tintColor={props.material.ink}
+                size={theme.symbol.md}
+              />
+            </View>
           </Animated.View>
         </Animated.View>
       </Pressable>
@@ -222,11 +231,12 @@ const layers = StyleSheet.create({
   target: { flex: 1 },
   window: { position: 'absolute', top: 0, bottom: 0, overflow: 'hidden' },
   plate: { ...StyleSheet.absoluteFill },
-  symbol: {
+  button: {
     position: 'absolute',
     top: 0,
     bottom: 0,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  circle: { alignItems: 'center', justifyContent: 'center' },
 });

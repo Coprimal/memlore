@@ -15,7 +15,7 @@ import { ListRow } from '@/src/components/ui/ListRow';
 import { SheetHeader } from '@/src/components/ui/SheetHeader';
 import { useDelayed } from '@/src/hooks/useDelayed';
 import { useEntryMedia } from '@/src/hooks/useEntryMedia';
-import { useLockSession } from '@/src/hooks/useLockSession';
+import { useLockSession, useSessionEnding } from '@/src/hooks/useLockSession';
 import { setPendingRestore, useVersions } from '@/src/hooks/useVersions';
 import { activeLocale, t } from '@/src/i18n';
 import { useEditorTheme } from '@/src/theme/editorTheme';
@@ -241,6 +241,7 @@ function VersionPreview(props: {
   onClose: () => void;
 }) {
   const { version, content } = props;
+  const ending = useSessionEnding();
   const editorTheme = useEditorTheme();
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [readyId, setReadyId] = useState<string | null>(null);
@@ -269,7 +270,8 @@ function VersionPreview(props: {
   return (
     <Modal
       visible={version !== null}
-      animationType="slide"
+      // As in `ui/Sheet`: a re-lock takes it away at once.
+      animationType={ending ? 'none' : 'slide'}
       presentationStyle="pageSheet"
       onRequestClose={props.onClose}
     >
