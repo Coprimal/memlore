@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { isSamePlace, reconnectCloud, type CloudPlace } from './cloudReconnect'
+import { isSamePlace, reconnectCloud, reconnectFailureKey, type CloudPlace } from './cloudReconnect'
 import type { GDriveStatus, GdriveConnectOutcome } from './tauri'
 
 const OLD: GDriveStatus = { connected: true, provider: 'local', rootPath: '/old' }
@@ -50,7 +50,7 @@ describe('reconnectCloud', () => {
       const { backend, status } = fakeBackend(OLD, { '/new': [refusal] })
       expect(await reconnectCloud(NEW, backend)).toMatchObject({
         kind: 'failed',
-        disconnected: false,
+        left: 'restored',
       })
       expect(status()).toEqual(OLD)
     }
@@ -59,7 +59,7 @@ describe('reconnectCloud', () => {
   it('waits for a running sync when it puts the old connection back', async () => {
     const busy = 'sync_in_progress'
     const { backend, status } = fakeBackend(OLD, { '/new': [busy], '/old': [busy, busy] })
-    expect(await reconnectCloud(NEW, backend)).toMatchObject({ error: busy, disconnected: false })
+    expect(await reconnectCloud(NEW, backend)).toMatchObject({ error: busy, left: 'restored' })
     expect(status()).toEqual(OLD)
   })
 
@@ -68,14 +68,50 @@ describe('reconnectCloud', () => {
     expect(await reconnectCloud(NEW, backend)).toMatchObject({
       kind: 'failed',
       error: 'refused',
-      disconnected: true,
+      left: 'disconnected',
     })
+  })
+
+  it('goes back from a new place that failed after it was connected', async () => {
+    const { backend, status } = fakeBackend(OLD, {})
+    backend.connect.mockImplementationOnce(async () => {
+      await backend.disconnect()
+      await backend.connect(NEW)
+      throw 'keyring fingerprint check failed'
+    })
+    expect(await reconnectCloud(NEW, backend)).toMatchObject({ kind: 'failed', left: 'restored' })
+    expect(status()).toEqual(OLD)
+  })
+
+  it('does not call an iCloud folder that moved the place from before', async () => {
+    const icloud: GDriveStatus = { connected: true, provider: 'icloud', rootPath: '/old/Memlore' }
+    const { backend } = fakeBackend(icloud, { '/new': ['refused'] })
+    const status = { connected: true, provider: 'icloud', rootPath: '/moved/Memlore' }
+    backend.getStatus
+      .mockResolvedValueOnce(icloud)
+      .mockResolvedValueOnce({ connected: false })
+      .mockResolvedValueOnce(status)
+    expect(await reconnectCloud(NEW, backend)).toMatchObject({ kind: 'failed', left: 'elsewhere' })
+  })
+
+  it('says that nothing was changed only for an untouched connection', () => {
+    const reason = 'settings:cloud.errors.other_vault'
+    expect(reconnectFailureKey('untouched', reason)).toBe(reason)
+    for (const left of ['restored', 'elsewhere', 'disconnected'] as const)
+      expect(reconnectFailureKey(left, reason)).toMatch(/^auth:force_re_pair\.reconnect\./)
+  })
+
+  it('asks for another try after an old keyring format was cleaned up', () => {
+    const reason = 'settings:gdrive.errors.v1_wiped_reconnect'
+    expect(reconnectFailureKey('untouched', reason)).toBe(reason)
+    expect(reconnectFailureKey('restored', reason)).toBe(reason)
+    expect(reconnectFailureKey('disconnected', reason)).not.toBe(reason)
   })
 
   it('keeps the folder while a Google sign-in is open and given up', async () => {
     const { backend, status } = fakeBackend(OLD, { gdrive: ['OAuth callback timed out'] })
     const result = await reconnectCloud({ provider: 'gdrive', path: null }, backend)
-    expect(result).toMatchObject({ kind: 'failed', disconnected: false })
+    expect(result).toMatchObject({ kind: 'failed', left: 'untouched' })
     expect(status()).toEqual(OLD)
     expect(backend.disconnect).not.toHaveBeenCalled()
   })
@@ -85,7 +121,7 @@ describe('reconnectCloud', () => {
     const { backend, status } = fakeBackend(drive, {})
     expect(await reconnectCloud(NEW, backend)).toMatchObject({
       kind: 'failed',
-      disconnected: false,
+      left: 'untouched',
     })
     expect(status()).toEqual(drive)
     expect(backend.disconnect).not.toHaveBeenCalled()
@@ -95,7 +131,7 @@ describe('reconnectCloud', () => {
     const { backend } = fakeBackend({ connected: false }, { '/new': ['refused'] })
     expect(await reconnectCloud(NEW, backend)).toMatchObject({
       error: 'refused',
-      disconnected: false,
+      left: 'untouched',
     })
   })
 

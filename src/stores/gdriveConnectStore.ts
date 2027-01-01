@@ -137,6 +137,8 @@ export function errorKeyForMessage(msg: string): string {
   if (msg.includes('Invalid password')) return 'settings:gdrive.errors.invalid_password'
   if (msg.includes('Disconnect the current provider first'))
     return 'settings:cloud.errors.already_connected'
+  // An outcome, where a caller passes it on as its error.
+  if (msg === 'v1_wiped_reconnect_required') return 'settings:gdrive.errors.v1_wiped_reconnect'
   if (msg.includes(NOT_A_SYNC_FOLDER_MARKER)) return 'settings:cloud.errors.not_empty'
   if (msg.includes('Grant Memlore access'))
     return `settings:${icloudLabelKeys(osTraits.os).permissionDenied}`
