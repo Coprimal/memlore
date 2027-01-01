@@ -37,6 +37,7 @@ import { downloadAttachment } from '../../lib/attachmentDownload'
 import { toast } from '../../lib/toast'
 import { isLinux, isMacOS, isWeb } from '../../lib/platform'
 import { dropsPicture, pictureSource } from '../../lib/pastedPicture'
+import { focusInPlace } from '../../lib/overlayFocus'
 import { insertTemplate } from '../../lib/selectedMedia'
 import {
   createInlineMediaDeletionTracker,
@@ -598,6 +599,9 @@ export function Editor({
       }
       attachments.refetch()
       refreshAllMedia()
+      // The click on "Attach" took the focus: without it no caret shows, and the
+      // next key still acts on the entry.
+      if (editor && !editor.isDestroyed) focusInPlace(editor.view)
     }
     pasteSelectionRef.current = null
     setPastePopoverAnchor(null)
