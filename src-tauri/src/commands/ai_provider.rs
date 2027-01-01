@@ -29,6 +29,7 @@ use crate::ai::on_device::llm_download::LlmAssetManager;
 use crate::ai::on_device::server::LlamaServerManager;
 use crate::ai::provider::{provider_namespaced_model_id, settings_keys, AIProvider, EndpointClass};
 use crate::ai::provider_registry::ProviderRegistry;
+use crate::ai::providers::cli::runtime::{probe_output, CliBinary};
 use crate::ai::providers::cli::{
     claude::{ClaudeCliProvider, PROVIDER_ID as CLAUDE_CLI_ID},
     codex::{CodexCliProvider, PROVIDER_ID as CODEX_CLI_ID},
@@ -3212,24 +3213,33 @@ pub async fn check_cli_provider_health(
     }
 }
 
+/// The reason a CLI that was found is not run (Windows: a `.cmd` that is not an
+/// npm shim). `None` when it was not found at all.
+fn refused_cli_hint(e: &AiError) -> Option<String> {
+    match e {
+        AiError::ProviderUnsupported(reason) => Some(reason.clone()),
+        _ => None,
+    }
+}
+
 async fn check_claude_health() -> CliHealth {
     use crate::ai::providers::cli::runtime::resolve_binary;
     let binary = match resolve_binary("claude") {
         Ok(b) => b,
-        Err(_) => {
+        Err(e) => {
             return CliHealth {
                 installed: false,
                 version: None,
                 authenticated: false,
                 binary_path: None,
-                hint: Some(
+                hint: refused_cli_hint(&e).or(Some(
                     "Claude CLI not found. Install Claude Code from https://docs.claude.com/claude-code"
                         .into(),
-                ),
+                )),
             };
         }
     };
-    let binary_path = Some(binary.display().to_string());
+    let binary_path = Some(binary.found().display().to_string());
     let version = probe_version(&binary).await;
     let authenticated = probe_claude_auth(&binary).await;
     let hint = if !authenticated {
@@ -3253,19 +3263,19 @@ async fn check_codex_health(model: &str) -> CliHealth {
     use crate::ai::providers::cli::runtime::resolve_binary;
     let binary = match resolve_binary("codex") {
         Ok(b) => b,
-        Err(_) => {
+        Err(e) => {
             return CliHealth {
                 installed: false,
                 version: None,
                 authenticated: false,
                 binary_path: None,
-                hint: Some(
+                hint: refused_cli_hint(&e).or(Some(
                     "Codex CLI not found. Install from https://github.com/openai/codex".into(),
-                ),
+                )),
             };
         }
     };
-    let binary_path = Some(binary.display().to_string());
+    let binary_path = Some(binary.found().display().to_string());
     let version = probe_version(&binary).await;
     let authenticated = probe_codex_auth(&binary, model).await;
     let hint = if !authenticated {
@@ -3296,10 +3306,13 @@ async fn check_codex_health(model: &str) -> CliHealth {
 ///   continuing to run in the background. Without this, a probe that
 ///   hangs at startup leaks a real `claude`/`codex` invocation that
 ///   completes its full LLM round-trip and burns subscription quota.
-/// - On Unix, the child runs in its own process group so grandchildren
-///   (Codex spawns helpers) also die with the parent.
-fn probe_command(binary: &std::path::Path) -> tokio::process::Command {
-    let mut cmd = tokio::process::Command::new(binary);
+/// - On Unix, the child runs in its own process group. The drop kills only
+///   the child itself, not its helpers.
+///
+/// Run it with `probe_output`, which on Windows also ends what the CLI started
+/// (`node` starts `codex.exe`).
+fn probe_command(binary: &CliBinary) -> tokio::process::Command {
+    let mut cmd = binary.command();
     crate::child_env::use_host_env(cmd.as_std_mut());
     cmd.env("PATH", crate::ai::providers::cli::runtime::augmented_path());
     cmd.stdin(std::process::Stdio::null());
@@ -3312,14 +3325,10 @@ fn probe_command(binary: &std::path::Path) -> tokio::process::Command {
 /// Run `<binary> --version` with a 3 s budget and return the first
 /// non-empty line (trimmed). `None` if the call times out, the
 /// process exits non-zero, or stdout is empty.
-async fn probe_version(binary: &std::path::Path) -> Option<String> {
+async fn probe_version(binary: &CliBinary) -> Option<String> {
     let mut cmd = probe_command(binary);
     cmd.arg("--version");
-    let fut = cmd.output();
-    let out = tokio::time::timeout(std::time::Duration::from_secs(3), fut)
-        .await
-        .ok()?
-        .ok()?;
+    let out = probe_output(cmd, std::time::Duration::from_secs(3)).await?;
     if !out.status.success() {
         return None;
     }
@@ -3337,13 +3346,11 @@ async fn probe_version(binary: &std::path::Path) -> Option<String> {
 /// non-interactive prompt probe: that path is functionally a real
 /// chat call (it would also be subject to `--tools ""` drift, and
 /// would consume rate-limit quota on every Settings open).
-async fn probe_claude_auth(binary: &std::path::Path) -> bool {
+async fn probe_claude_auth(binary: &CliBinary) -> bool {
     let mut cmd = probe_command(binary);
     cmd.arg("auth").arg("status");
-    let fut = cmd.output();
-    let out = match tokio::time::timeout(std::time::Duration::from_secs(3), fut).await {
-        Ok(Ok(o)) => o,
-        _ => return false,
+    let Some(out) = probe_output(cmd, std::time::Duration::from_secs(3)).await else {
+        return false;
     };
 
     // Newer builds emit a JSON object like `{"loggedIn":true,...}`.
@@ -3383,7 +3390,7 @@ async fn probe_claude_auth(binary: &std::path::Path) -> bool {
 /// using whichever model the user has configured (so a probe doesn't
 /// false-negative when their slot model differs from a hard-coded
 /// default).
-async fn probe_codex_auth(binary: &std::path::Path, model: &str) -> bool {
+async fn probe_codex_auth(binary: &CliBinary, model: &str) -> bool {
     let mut cmd = probe_command(binary);
     cmd.arg("exec")
         .arg("--json")
@@ -3396,8 +3403,7 @@ async fn probe_codex_auth(binary: &std::path::Path, model: &str) -> bool {
         .arg("--model")
         .arg(model)
         .arg("ok");
-    let fut = cmd.output();
-    if let Ok(Ok(out)) = tokio::time::timeout(std::time::Duration::from_secs(8), fut).await {
+    if let Some(out) = probe_output(cmd, std::time::Duration::from_secs(8)).await {
         // The combined stdout+stderr text contains "not authenticated"
         // / `codex login` on a signed-out CLI. A clean exec produces
         // an `agent_message` item with text — neither of those tokens.

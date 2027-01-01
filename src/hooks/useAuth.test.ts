@@ -5,6 +5,7 @@ import { useAuth } from './useAuth'
 import { useSettingsStore } from '../stores/settingsStore'
 import { useSyncStore } from '../stores/syncStore'
 import * as tauri from '../lib/tauri'
+import { parseBiometricError } from '../lib/biometricErrors'
 import { resetMapSourceSnapshot } from './useMapSourceSettings'
 
 // `isWeb` is a module-level const; a getter lets each test pick the platform.
@@ -349,23 +350,109 @@ describe('useAuth (password-only model)', () => {
     expect(result.current.isLocked).toBe(false)
   })
 
-  it('returns error and stays locked when biometric unlock fails', async () => {
-    vi.mocked(tauri.getEncryptionMode).mockResolvedValue('password')
-    vi.mocked(tauri.isBiometricAvailable).mockResolvedValue(true)
-    vi.mocked(tauri.isBiometricUnlockEnabled).mockResolvedValue(true)
-    vi.mocked(tauri.unlockWithBiometric).mockRejectedValue(new Error('User cancelled Touch ID'))
-    vi.mocked(tauri.isEncryptionInitialized).mockResolvedValue(false)
-
-    const { result } = renderHook(() => useAuth())
-
-    await waitFor(() => {
-      expect(tauri.isBiometricAvailable).toHaveBeenCalled()
-    })
-
-    const r = await result.current.unlockWithBiometric()
-    expect(r.success).toBe(false)
-    expect(r.error).toContain('Touch ID')
+  // Tauri rejects `invoke` with a plain string. The codes come from
+  // `src-tauri/src/commands/keychain.rs`.
+  it.each([
+    { name: 'cancelled', error: 'BIOMETRIC_CANCELLED: Biometric unlock was cancelled' },
+    { name: 'cancelled', error: new Error('BIOMETRIC_CANCELLED: wrapped') },
+    { name: 'disabled', error: 'BIOMETRIC_DISABLED: Biometric key is missing' },
+    { name: 'failed', error: 'Biometric unlock was cancelled' },
+    { name: 'failed', error: 'keystore: BIOMETRIC_CANCELLED: not at the start' },
+    { name: 'failed', error: 'BIOMETRIC_CANCELLED_LATER: another code' },
+    { name: 'failed', error: new Error('boom') },
+    { name: 'failed', error: undefined },
+  ])('parseBiometricError: $error is $name', ({ name, error }) => {
+    expect(parseBiometricError(error)).toBe(name)
   })
+
+  it.each([
+    {
+      name: 'a cancel is not a failure to show, and nothing changes',
+      error: 'BIOMETRIC_CANCELLED: Biometric unlock was cancelled',
+      backendSays: true,
+      reason: 'cancelled',
+      enabled: true,
+    },
+    {
+      name: 'turned off by the backend: the flag follows at once',
+      error: 'BIOMETRIC_DISABLED: Biometric key is missing',
+      backendSays: false,
+      reason: 'turned_off',
+      enabled: false,
+    },
+    {
+      name: 'turned off, and the backend does not answer: stop offering it',
+      error: 'BIOMETRIC_DISABLED: Biometric key is missing',
+      backendSays: 'no answer',
+      reason: 'turned_off',
+      enabled: false,
+    },
+    {
+      name: 'refused for now but still on: never claims it was turned off',
+      error: 'BIOMETRIC_DISABLED: Unlock with your password.',
+      backendSays: true,
+      reason: 'failed',
+      enabled: true,
+    },
+    {
+      name: 'another string',
+      error: 'biometric: failed to open encrypted DB',
+      backendSays: true,
+      reason: 'failed',
+      enabled: true,
+    },
+  ])(
+    'failed biometric unlock stays locked: $name',
+    async ({ error, backendSays, reason, enabled }) => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      vi.mocked(tauri.getEncryptionMode).mockResolvedValue('password')
+      vi.mocked(tauri.isBiometricAvailable).mockResolvedValue(true)
+      vi.mocked(tauri.isBiometricUnlockEnabled).mockResolvedValue(true)
+      vi.mocked(tauri.unlockWithBiometric).mockRejectedValue(error)
+      const { result } = renderHook(() => useAuth())
+      await waitFor(() => expect(result.current.isBiometricEnabled).toBe(true))
+      vi.mocked(tauri.isBiometricUnlockEnabled).mockImplementation(async () => {
+        if (typeof backendSays === 'string') throw backendSays
+        return backendSays
+      })
+
+      await act(async () => {
+        // The caller localizes: no text comes out of the hook.
+        expect(await result.current.unlockWithBiometric()).toEqual({ success: false, reason })
+      })
+      expect(result.current.isBiometricEnabled).toBe(enabled)
+      expect(result.current.isLocked).toBe(true)
+    },
+  )
+
+  it.each([
+    {
+      action: 'enableBiometric',
+      error: 'BIOMETRIC_CANCELLED: dismissed',
+      on: false,
+      reason: 'cancelled',
+    },
+    { action: 'enableBiometric', error: 'keychain is full', on: false, reason: 'failed' },
+    { action: 'disableBiometric', error: 'could not delete', on: true, reason: 'failed' },
+  ] as const)(
+    '$action rejected with $error: $reason, and the toggle keeps its state',
+    async ({ action, error, on, reason }) => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      vi.mocked(tauri.getEncryptionMode).mockResolvedValue('password')
+      vi.mocked(tauri.isBiometricAvailable).mockResolvedValue(true)
+      vi.mocked(tauri.isBiometricUnlockEnabled).mockResolvedValue(on)
+      vi.mocked(tauri.enableBiometricUnlock).mockRejectedValue(error)
+      vi.mocked(tauri.disableBiometricUnlock).mockRejectedValue(error)
+      const { result } = renderHook(() => useAuth())
+      await waitFor(() => expect(result.current.isBiometricAvailable).toBe(true))
+      await waitFor(() => expect(result.current.isBiometricEnabled).toBe(on))
+
+      await act(async () => {
+        expect(await result.current[action]()).toEqual({ success: false, reason })
+      })
+      expect(result.current.isBiometricEnabled).toBe(on)
+    },
+  )
 
   it('enables biometric and flips store flag', async () => {
     vi.mocked(tauri.getEncryptionMode).mockResolvedValue('password')
@@ -457,6 +544,34 @@ describe('useAuth (password-only model)', () => {
     expect(r.success).toBe(false)
     expect(r.error).toBe('wrong password string')
   })
+
+  // A dismissed keyring or Touch ID prompt at the end of a rotation turns the
+  // unlock off in the backend; the toggle in Settings must not stay on. A failed
+  // rotation can have dropped it too.
+  it.each([
+    { command: 'rotateMasterKey', fails: false },
+    { command: 'rotateMasterKey', fails: true },
+    { command: 'resetRecoveryPhrase', fails: false },
+    { command: 'resetRecoveryPhrase', fails: true },
+  ] as const)(
+    '$command shows an unlock the backend turned off (fails: $fails)',
+    async ({ command, fails }) => {
+      vi.mocked(tauri.getEncryptionMode).mockResolvedValue('password')
+      vi.mocked(tauri.isBiometricAvailable).mockResolvedValue(true)
+      vi.mocked(tauri.isBiometricUnlockEnabled).mockResolvedValue(true)
+      if (fails) vi.mocked(tauri[command]).mockRejectedValue('upload failed')
+
+      const { result } = renderHook(() => useAuth())
+      await waitFor(() => expect(result.current.isBiometricEnabled).toBe(true))
+
+      vi.mocked(tauri.isBiometricUnlockEnabled).mockResolvedValue(false)
+      await act(async () => {
+        const r = await result.current[command]('currentpassword', 'word '.repeat(24).trim())
+        expect(r.success).toBe(!fails)
+      })
+      expect(result.current.isBiometricEnabled).toBe(false)
+    },
+  )
 
   // ─── confirmRotationRecoverySaved ───────────────────────────────────────
 

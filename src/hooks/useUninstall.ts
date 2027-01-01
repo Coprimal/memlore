@@ -8,6 +8,10 @@ import { uninstallApp, uninstallPreview, type UninstallPreview } from '../lib/ta
  */
 const STALL_TIMEOUT_MS = 10_000
 
+/** `run_uninstall` in `src-tauri/src/commands/uninstall.rs`: the user pressed
+ *  Cancel in the native dialog. Their own choice, so not an error to show. */
+const CANCELLED = 'uninstall: cancelled'
+
 export interface UninstallState {
   preview: UninstallPreview | null
   loading: boolean
@@ -63,26 +67,32 @@ export function useUninstall(): UninstallState {
     }
   }, [])
 
-  const run = useCallback(async (removeAppBundle: boolean) => {
-    setRunning(true)
-    setStalled(false)
-    setError(null)
-    stallTimer.current = window.setTimeout(() => {
-      if (mounted.current) setStalled(true)
-    }, STALL_TIMEOUT_MS)
-    try {
-      await uninstallApp(removeAppBundle)
-    } catch (e) {
-      // Reachable only when the backend refused before spawning the reaper —
-      // including the user dismissing the native OS confirmation dialog.
-      clearTimeout(stallTimer.current)
-      if (mounted.current) {
-        setError(String(e))
-        setRunning(false)
-        setStalled(false)
+  // Only what the dialog said: without a preview, nothing was agreed to.
+  const eraseData = preview != null && preview.dataKept == null
+
+  const run = useCallback(
+    async (removeAppBundle: boolean) => {
+      setRunning(true)
+      setStalled(false)
+      setError(null)
+      stallTimer.current = window.setTimeout(() => {
+        if (mounted.current) setStalled(true)
+      }, STALL_TIMEOUT_MS)
+      try {
+        await uninstallApp(removeAppBundle, eraseData)
+      } catch (e) {
+        // Reachable only when the backend refused before spawning the reaper —
+        // including the user dismissing the native OS confirmation dialog.
+        clearTimeout(stallTimer.current)
+        if (mounted.current) {
+          if (String(e) !== CANCELLED) setError(String(e))
+          setRunning(false)
+          setStalled(false)
+        }
       }
-    }
-  }, [])
+    },
+    [eraseData],
+  )
 
   return useMemo(
     () => ({ preview, loading, running, stalled, error, load, run }),

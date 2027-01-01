@@ -104,6 +104,7 @@ export function SecondLockPromptModal({
           <input
             autoFocus
             type="password"
+            autoComplete="off"
             value={password}
             onChange={(event) => {
               setPassword(event.target.value)

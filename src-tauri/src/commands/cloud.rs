@@ -8,6 +8,8 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
+use tauri::Manager;
 use tauri::{AppHandle, Runtime, State};
 
 use crate::commands::gdrive::GdriveConnectOutcome;
@@ -24,16 +26,30 @@ pub struct IcloudAvailability {
     pub path: String,
 }
 
+#[cfg(not(windows))]
 const ICLOUD_GRANT_ACCESS: &str = "Grant Memlore access to iCloud Drive in System Settings › Privacy & Security › Files and Folders, then retry.";
+#[cfg(not(windows))]
 const ICLOUD_DRIVE_UNAVAILABLE: &str =
     "iCloud Drive is not available. Enable iCloud Drive in System Settings, then retry.";
+/// The frontend matches "Grant Memlore access" (`gdriveConnectStore.ts`).
+#[cfg(windows)]
+const ICLOUD_GRANT_ACCESS: &str =
+    "Grant Memlore access to the iCloud Drive folder in Windows, then retry.";
+#[cfg(windows)]
+const ICLOUD_DRIVE_UNAVAILABLE: &str = "iCloud Drive is not available. Install iCloud for Windows or choose your iCloud Drive folder, then retry.";
+/// The user's iCloud Drive folder on Windows, in the app data dir: one absolute
+/// path as plain text. Per device, never synced; older builds ignore it.
+#[cfg(any(windows, test))]
+const ICLOUD_ROOT_FILE: &str = "icloud_root";
 const ALREADY_CONNECTED: &str = "Disconnect the current provider first";
 
-/// `$HOME/Library/Mobile Documents/com~apple~CloudDocs` on macOS.
+/// `$HOME/Library/Mobile Documents/com~apple~CloudDocs` on macOS,
+/// [`windows_icloud_root`] on Windows, `None` elsewhere.
 ///
 /// Uses `metadata` only — never `read_dir` — so the Files-and-Folders TCC
 /// prompt fires on Connect, not when the picker renders.
-fn icloud_cloud_docs_path() -> Option<PathBuf> {
+#[cfg_attr(not(windows), allow(unused_variables))]
+fn icloud_cloud_docs_path<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         std::env::var_os("HOME").map(|home| {
@@ -43,10 +59,90 @@ fn icloud_cloud_docs_path() -> Option<PathBuf> {
                 .join("com~apple~CloudDocs")
         })
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        let app_data = app.path().app_data_dir().ok()?;
+        let user_profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
+        windows_icloud_root(&app_data, user_profile.as_deref())
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         None
     }
+}
+
+/// The iCloud Drive folder on Windows: the user's choice in
+/// [`ICLOUD_ROOT_FILE`], else `<user_profile>\iCloudDrive`.
+///
+/// An override that cannot be read or is no absolute path gives `None`, not the
+/// default folder: syncing to a folder the user moved away from would split the
+/// vault. Whether the folder exists is the caller's check.
+#[cfg(any(windows, test))]
+fn windows_icloud_root(app_data: &Path, user_profile: Option<&Path>) -> Option<PathBuf> {
+    match std::fs::read_to_string(app_data.join(ICLOUD_ROOT_FILE)) {
+        Ok(text) => {
+            // A file written by hand usually ends with a line break.
+            let root = PathBuf::from(text.trim_end_matches(['\r', '\n']));
+            root.is_absolute().then_some(root)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            user_profile.map(|home| home.join("iCloudDrive"))
+        }
+        Err(e) => {
+            log::warn!("icloud: cannot read {ICLOUD_ROOT_FILE}: {e}");
+            None
+        }
+    }
+}
+
+/// Validates `path` as the iCloud Drive folder and stores it in
+/// [`ICLOUD_ROOT_FILE`]. A refused path leaves the stored one as it was.
+#[cfg(any(windows, test))]
+fn store_icloud_root(app_data: &Path, path: &str) -> Result<(), String> {
+    use std::io::Write;
+
+    let root = Path::new(path);
+    if !root.is_absolute() {
+        return Err(format!("Sync folder path is not absolute: {path}"));
+    }
+    // Resolved on both sides, so `..`, a link or another case cannot hide that
+    // the folder is Memlore's own.
+    let resolve = |dir: &Path| {
+        dir.canonicalize()
+            .map_err(|e| map_folder_access_error(dir, e, false))
+    };
+    let resolved = resolve(root)?;
+    if resolved.starts_with(resolve(app_data)?) {
+        return Err("The iCloud Drive folder must not be inside Memlore's data folder".to_string());
+    }
+    // Connect adds this folder name itself: a second one inside the vault folder
+    // would look like an empty cloud and split the vault.
+    let vault = crate::app_identity::ICLOUD_FOLDER_NAME;
+    if resolved
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case(vault))
+    {
+        return Err(format!(
+            "Choose the iCloud Drive folder, not the {vault} folder inside it"
+        ));
+    }
+    validate_sync_folder(root)?;
+
+    // Replaced in one step: a half-written path could name another folder.
+    let mut file = tempfile::NamedTempFile::new_in(app_data).map_err(|e| e.to_string())?;
+    file.write_all(path.as_bytes()).map_err(|e| e.to_string())?;
+    file.persist(app_data.join(ICLOUD_ROOT_FILE))
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Stores the user's iCloud Drive folder for this device. The next iCloud
+/// connect uses it; a connection made earlier keeps its folder.
+#[cfg(windows)]
+#[tauri::command(async)]
+pub fn set_icloud_root<R: Runtime>(app: AppHandle<R>, path: String) -> Result<(), String> {
+    let app_data = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    store_icloud_root(&app_data, &path)
 }
 
 fn map_icloud_io(error: std::io::Error) -> String {
@@ -57,10 +153,14 @@ fn map_icloud_io(error: std::io::Error) -> String {
     }
 }
 
-fn resolve_folder_root(kind: &str, root_path: Option<String>) -> Result<PathBuf, String> {
+fn resolve_folder_root<R: Runtime>(
+    app: &AppHandle<R>,
+    kind: &str,
+    root_path: Option<String>,
+) -> Result<PathBuf, String> {
     match kind {
         "icloud" => {
-            let cloud_docs = icloud_cloud_docs_path()
+            let cloud_docs = icloud_cloud_docs_path(app)
                 .ok_or_else(|| "iCloud Drive is not available on this platform".to_string())?;
             Ok(cloud_docs.join(crate::app_identity::ICLOUD_FOLDER_NAME))
         }
@@ -77,30 +177,22 @@ fn resolve_folder_root(kind: &str, root_path: Option<String>) -> Result<PathBuf,
     }
 }
 
-#[tauri::command]
-pub fn icloud_availability() -> IcloudAvailability {
-    #[cfg(not(target_os = "macos"))]
-    {
+/// Off the main thread: on Windows the folder can be an offline network path,
+/// and `metadata` then blocks until the network times out.
+#[tauri::command(async)]
+pub fn icloud_availability<R: Runtime>(app: AppHandle<R>) -> IcloudAvailability {
+    let Some(path) = icloud_cloud_docs_path(&app) else {
         return IcloudAvailability {
             available: false,
             path: String::new(),
         };
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let Some(path) = icloud_cloud_docs_path() else {
-            return IcloudAvailability {
-                available: false,
-                path: String::new(),
-            };
-        };
-        let available = std::fs::metadata(&path)
-            .map(|m| m.is_dir())
-            .unwrap_or(false);
-        IcloudAvailability {
-            available,
-            path: path.to_string_lossy().into_owned(),
-        }
+    };
+    let available = std::fs::metadata(&path)
+        .map(|m| m.is_dir())
+        .unwrap_or(false);
+    IcloudAvailability {
+        available,
+        path: path.to_string_lossy().into_owned(),
     }
 }
 
@@ -209,7 +301,7 @@ pub async fn cloud_folder_connect<R: Runtime>(
         other => return Err(format!("Unsupported folder provider: {other}")),
     };
 
-    let root = resolve_folder_root(&kind, root_path)?;
+    let root = resolve_folder_root(&app, &kind, root_path)?;
 
     {
         let conn = state.lock()?;
@@ -509,12 +601,15 @@ mod tests {
         assert_eq!(err, ALREADY_CONNECTED);
     }
 
+    /// The variable the iCloud Drive folder is looked up from.
+    const HOME_VAR: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+
     struct HomeGuard(Option<std::ffi::OsString>);
     impl Drop for HomeGuard {
         fn drop(&mut self) {
             match self.0.take() {
-                Some(home) => std::env::set_var("HOME", home),
-                None => std::env::remove_var("HOME"),
+                Some(home) => std::env::set_var(HOME_VAR, home),
+                None => std::env::remove_var(HOME_VAR),
             }
         }
     }
@@ -546,10 +641,10 @@ mod tests {
     #[serial]
     fn icloud_availability_false_when_home_lacks_clouddocs() {
         let tmp = TempDir::new().unwrap();
-        let _restore = HomeGuard(std::env::var_os("HOME"));
-        std::env::set_var("HOME", tmp.path());
+        let _restore = HomeGuard(std::env::var_os(HOME_VAR));
+        std::env::set_var(HOME_VAR, tmp.path());
 
-        let result = icloud_availability();
+        let result = icloud_availability(mock_app().handle().clone());
         assert!(
             !result.available,
             "TempDir without CloudDocs must report available=false, got {result:?}"
@@ -587,7 +682,94 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "macos")]
+    #[test]
+    fn windows_icloud_root_never_falls_back_from_an_override() {
+        let app_data = TempDir::new().unwrap();
+        let profile = TempDir::new().unwrap();
+        let default = profile.path().join("iCloudDrive");
+        std::fs::create_dir(&default).unwrap();
+        let root = || windows_icloud_root(app_data.path(), Some(profile.path()));
+        let file = app_data.path().join(ICLOUD_ROOT_FILE);
+
+        assert_eq!(root(), Some(default));
+
+        // A missing override stays the root, and connecting to it creates nothing.
+        let missing = profile.path().join("moved").join("iCloudDrive");
+        std::fs::write(&file, missing.to_str().unwrap()).unwrap();
+        assert_eq!(root(), Some(missing.clone()));
+        prepare_sync_folder("icloud", &missing.join("Memlore"))
+            .expect_err("an override without its folder must refuse");
+        assert!(!profile.path().join("moved").exists());
+
+        for broken in ["", "iCloudDrive"] {
+            std::fs::write(&file, broken).unwrap();
+            assert_eq!(root(), None, "override {broken:?} must turn iCloud off");
+        }
+    }
+
+    #[test]
+    fn store_icloud_root_keeps_only_a_usable_folder() {
+        let tmp = TempDir::new().unwrap();
+        let dir = |name: &str| {
+            let path = tmp.path().join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            path
+        };
+        let app_data = dir("app-data");
+        let good = dir("My iCloud Drive");
+        let stored = || std::fs::read_to_string(app_data.join(ICLOUD_ROOT_FILE)).unwrap();
+
+        store_icloud_root(&app_data, good.to_str().unwrap()).expect("a good folder");
+        assert_eq!(stored(), good.to_str().unwrap());
+
+        let file = tmp.path().join("file.txt");
+        std::fs::write(&file, "x").unwrap();
+        // The vault folder itself: connect would create a second one inside it.
+        let vault = crate::app_identity::ICLOUD_FOLDER_NAME.to_uppercase();
+        let vault = dir(&format!("My iCloud Drive/{vault}"));
+        let unwritable = dir("unwritable");
+        let _restore = deny_new_files(&unwritable);
+        #[allow(unused_mut)]
+        let mut refused = vec![
+            file,
+            tmp.path().join("missing"),
+            PathBuf::from("relative"),
+            app_data.clone(),
+            dir("app-data/media"),
+            tmp.path().join("My iCloud Drive/../app-data"),
+            vault,
+            unwritable,
+        ];
+        #[cfg(unix)]
+        {
+            let link = tmp.path().join("link");
+            std::os::unix::fs::symlink(&app_data, &link).unwrap();
+            refused.push(link);
+        }
+        for path in refused {
+            let result = store_icloud_root(&app_data, path.to_str().unwrap());
+            assert!(result.is_err(), "{} must be refused", path.display());
+            assert_eq!(stored(), good.to_str().unwrap(), "after {}", path.display());
+        }
+    }
+
+    #[cfg(unix)]
+    fn deny_new_files(dir: &Path) -> ModeRestore {
+        ModeRestore::chmod(dir, 0o555)
+    }
+
+    /// Denies Everyone "add file". Deleting the folder still works.
+    #[cfg(windows)]
+    fn deny_new_files(dir: &Path) {
+        let status = std::process::Command::new("icacls")
+            .arg(dir)
+            .args(["/deny", "*S-1-1-0:(WD)"])
+            .status()
+            .expect("icacls");
+        assert!(status.success(), "icacls failed: {status}");
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
     #[tokio::test]
     #[serial]
     async fn icloud_connect_without_clouddocs_refuses_and_does_not_create_tree() {
@@ -599,31 +781,55 @@ mod tests {
         let _guard = guard_app_data_dir(&app);
 
         let tmp = TempDir::new().unwrap();
-        let _restore = HomeGuard(std::env::var_os("HOME"));
-        std::env::set_var("HOME", tmp.path());
+        let _restore = HomeGuard(std::env::var_os(HOME_VAR));
+        std::env::set_var(HOME_VAR, tmp.path());
 
-        let err = cloud_folder_connect(
-            app.handle().clone(),
-            app.state(),
-            app.state(),
-            app.state(),
-            "sess-no-clouddocs".to_string(),
-            "icloud".to_string(),
-            None,
-            "12345678".to_string(),
-        )
-        .await
-        .expect_err("icloud connect without CloudDocs must refuse");
+        let connect = || {
+            cloud_folder_connect(
+                app.handle().clone(),
+                app.state(),
+                app.state(),
+                app.state(),
+                "sess-no-clouddocs".to_string(),
+                "icloud".to_string(),
+                None,
+                "12345678".to_string(),
+            )
+        };
+        let cloud_docs = tmp.path().join(if cfg!(windows) {
+            "iCloudDrive"
+        } else {
+            "Library/Mobile Documents/com~apple~CloudDocs"
+        });
 
-        let cloud_docs = tmp
-            .path()
-            .join("Library")
-            .join("Mobile Documents")
-            .join("com~apple~CloudDocs");
+        let err = connect()
+            .await
+            .expect_err("icloud connect without CloudDocs must refuse");
         assert!(
             !cloud_docs.exists(),
             "must not create a fake CloudDocs tree (err was {err})"
         );
+
+        // An override without its folder refuses too, even though the default
+        // folder is there.
+        #[cfg(windows)]
+        {
+            std::fs::create_dir(&cloud_docs).unwrap();
+            let app_data = app.path().app_data_dir().unwrap();
+            let moved = tmp.path().join("moved");
+            let missing = moved.join("iCloudDrive");
+            std::fs::write(app_data.join(ICLOUD_ROOT_FILE), missing.to_str().unwrap()).unwrap();
+
+            assert!(!icloud_availability(app.handle().clone()).available);
+            let err = connect()
+                .await
+                .expect_err("an override without its folder must refuse");
+            assert!(
+                !moved.exists(),
+                "must not create the override tree (err was {err})"
+            );
+            assert_eq!(std::fs::read_dir(&cloud_docs).unwrap().count(), 0);
+        }
     }
 
     #[cfg(unix)]

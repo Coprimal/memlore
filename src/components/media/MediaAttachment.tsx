@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ArrowDown, Cloud, ImageIcon, ImageOff, Loader2, Music, VideoOff } from 'lucide-react'
-import { getMediaStatus, resolveMedia, type MediaStatus } from '../../lib/tauri'
+import { getMediaStatus, resolveMedia } from '../../lib/tauri'
 import { AudioPlayer } from './AudioPlayer'
 import { Button } from '../common/Button'
 import { useIsAppImage } from '../../hooks/useIsAppImage'
@@ -18,6 +18,7 @@ import {
   peekCachedStatus,
   resolveCachedMedia,
   type CachedMedia,
+  type ResolvedStatus,
 } from './mediaCache'
 
 interface MediaAttachmentProps {
@@ -104,7 +105,7 @@ const FORCE_SKELETON_FOR_DESIGN = false
 const FORCE_TAP_TO_DOWNLOAD_FOR_DESIGN = false
 
 interface InitialState {
-  status: MediaStatus | null
+  status: ResolvedStatus | null
   fullSrc: string | null
 }
 
@@ -169,7 +170,7 @@ function OpenInViewer({ mediaId }: { mediaId: string }) {
         size="sm"
         // In a narrow card the label wraps: the button grows with it.
         className="mt-1 h-auto min-h-8 py-1"
-        disabled={opening}
+        loading={opening}
         onClick={() => void open()}
       >
         {t('media_attachment.heic_open')}
@@ -211,7 +212,7 @@ function UnplayableVideoHint() {
  * - **Cached locally** — renders `<img>` / `<video>` / `<audio>` with a blob URL.
  * - **Cloud-only** — shows a "Tap to download" placeholder; click downloads.
  * - **Error** — shows an error placeholder with `role="alert"`.
- * - **No HEIC preview** (Linux) — a card in the shape of the photo, with its name.
+ * - **No HEIC preview** (Linux, Windows) — a card in the shape of the photo, with its name.
  * - **Unplayable video** (Linux) — a card that says so and can try again;
  *   WebKitGTK shows a black box.
  */
@@ -237,7 +238,7 @@ export function MediaAttachment({
     initial.current = initialFromCache(mediaId, useThumbnail)
   }
 
-  const [status, setStatus] = useState<MediaStatus | null>(initial.current.status)
+  const [status, setStatus] = useState<ResolvedStatus | null>(initial.current.status)
   const [fullSrc, setFullSrc] = useState<string | null>(initial.current.fullSrc)
   const [error, setError] = useState<Error | null>(null)
   const [downloading, setDownloading] = useState(false)
@@ -401,8 +402,17 @@ export function MediaAttachment({
     }
   }, [mediaId, downloading])
 
-  if (error instanceof HeicPreviewError) {
-    const { fileName, width, height } = error.status
+  // Linux says it by an error when it could make no preview. WebView2 cannot
+  // show HEIC at all, and there only the bytes tell: until they are here, the
+  // row loads, downloads or is unavailable like any other.
+  const hiddenHeic =
+    error instanceof HeicPreviewError
+      ? error.status
+      : osTraits.os === 'windows' && fullSrc && status?.isHeif
+        ? status
+        : null
+  if (hiddenHeic) {
+    const { fileName, width, height } = hiddenHeic
     const name = [fileName, alt].find((n) => n && !GENERATED_NAME.test(n))
     const message = t('media_attachment.heic_no_preview')
     const isCompact = placeholderVariant === 'compact'
@@ -410,8 +420,9 @@ export function MediaAttachment({
     const canOpen = !useThumbnail && !isCompact
     const hasSize = !!(width && height)
     // WebKitGTK does not let a box with a ratio grow to hold its content, so
-    // the inline card with a button takes its height from its content.
-    const sizedByContent = canOpen && placeholderVariant === 'inline'
+    // the inline card with a button takes its height from its content. WebView2
+    // does, so there the card keeps the shape of the photo.
+    const sizedByContent = osTraits.os !== 'windows' && canOpen && placeholderVariant === 'inline'
     // Without a size, the full view would make the card as narrow as its text.
     const fallbackShape = placeholderVariant === 'fill' ? '4 / 3' : undefined
     return (

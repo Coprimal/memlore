@@ -112,6 +112,7 @@ pub enum AppleJournalErrorKind {
     SymlinkEscape,
     CorruptSidecar,
     AmbiguousName,
+    ReservedDeviceName,
     HtmlOverLimit,
     JsonOverLimit,
     UnreadableResource,
@@ -283,6 +284,15 @@ pub fn scan_apple_journal_folder_with_limits(
     let mut unknown_cards = Vec::new();
     for path in entry_paths {
         let relative_path = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
+        if names_windows_device(&relative_path) {
+            errors.push(scan_error(
+                Some(relative_path),
+                None,
+                AppleJournalErrorKind::ReservedDeviceName,
+                format!("reserved Windows device name: {}", path.display()),
+            ));
+            continue;
+        }
         if entry_html_is_unreadable(root, &path) {
             errors.push(scan_error(
                 Some(relative_path),
@@ -1610,6 +1620,42 @@ fn is_filesystem_metadata_name(name: &str) -> bool {
         .any(|listed| name.eq_ignore_ascii_case(listed))
 }
 
+/// True when Windows may open a device instead of a file for `name`: `CON`,
+/// `CONIN$`, `CONOUT$`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`
+/// (superscript 1-3 count as digits), in any case, with any extension or
+/// stream, trailing dots or spaces.
+pub fn is_windows_reserved_device_name(name: &str) -> bool {
+    let base = name.split(['.', ':']).next().unwrap_or(name);
+    let base = base.trim_end_matches(' ').to_ascii_uppercase();
+    if matches!(
+        base.as_str(),
+        "CON" | "CONIN$" | "CONOUT$" | "PRN" | "AUX" | "NUL"
+    ) {
+        return true;
+    }
+    let Some(port) = base
+        .strip_prefix("COM")
+        .or_else(|| base.strip_prefix("LPT"))
+    else {
+        return false;
+    };
+    let mut chars = port.chars();
+    matches!(
+        (chars.next(), chars.next()),
+        (Some('1'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'), None)
+    )
+}
+
+/// Any component of an export-relative path is a device name. Windows only:
+/// elsewhere these are ordinary file names. Check before touching the path.
+fn names_windows_device(relative: &Path) -> bool {
+    cfg!(windows)
+        && relative.components().any(|comp| {
+            matches!(comp, Component::Normal(name)
+                if is_windows_reserved_device_name(&name.to_string_lossy()))
+        })
+}
+
 /// Refuse FIFOs, devices, and symlink-to-non-files before `File::open`.
 #[doc(hidden)]
 pub fn assert_regular_file_for_read(path: &Path) -> Result<(), String> {
@@ -1792,7 +1838,6 @@ enum StemBinding<'a> {
     Ambiguous,
 }
 
-// TODO(later): reject Windows reserved device names (CON/PRN/AUX/NUL/COM1/LPT1). See docs/LATER.md.
 fn inventory_resources(
     root: &Path,
     resources_dir: &Path,
@@ -1819,7 +1864,8 @@ fn inventory_resources(
     let mut paths: Vec<PathBuf> = fs::read_dir(resources_dir)
         .map_err(|e| format!("read Resources: {e}"))?
         .filter_map(|entry| entry.ok().map(|e| e.path()))
-        .filter(|path| is_inventory_node(path))
+        // Device names first: `is_inventory_node` stats the path.
+        .filter(|path| names_windows_device(&relative_to(root, path)) || is_inventory_node(path))
         .collect();
     paths.sort();
 
@@ -1831,6 +1877,15 @@ fn inventory_resources(
             continue;
         };
         if is_filesystem_metadata_name(name) {
+            continue;
+        }
+        if names_windows_device(&relative_to(root, &path)) {
+            errors.push(scan_error(
+                Some(relative_to(root, &path)),
+                None,
+                AppleJournalErrorKind::ReservedDeviceName,
+                format!("reserved Windows device name: {}", path.display()),
+            ));
             continue;
         }
         if path_escapes_export_root(root, &path) {
@@ -1962,6 +2017,16 @@ fn bind_media_ref(
             return None;
         }
     };
+
+    if names_windows_device(Path::new(&decoded)) {
+        errors.push(scan_error(
+            Some(entry_relative.to_path_buf()),
+            Some(src.to_string()),
+            AppleJournalErrorKind::ReservedDeviceName,
+            format!("reserved Windows device name: {src}"),
+        ));
+        return None;
+    }
 
     let joined = entry_dir.join(&decoded);
     if path_lexically_escapes(root, &joined) {
@@ -2785,6 +2850,46 @@ div.assetGrid {{ }}
     }
 
     #[test]
+    fn windows_reserved_device_names_are_matched() {
+        for (name, reserved) in [
+            ("CON", true),
+            ("con", true),
+            ("Prn.jpg", true),
+            ("aux.json", true),
+            ("NUL.tar.gz", true),
+            ("nul.", true),
+            ("NUL ", true),
+            ("NUL . ", true),
+            ("con .html", true),
+            ("NUL:stream", true),
+            ("CONIN$", true),
+            ("conin$.jpg", true),
+            ("CONOUT$", true),
+            ("ConOut$ . ", true),
+            ("COM1", true),
+            ("com9.mov", true),
+            ("COM\u{b9}.jpg", true),
+            ("LPT1.heic", true),
+            ("lpt9", true),
+            ("COM", false),
+            ("COM0", false),
+            ("COM10", false),
+            ("LPT0.jpg", false),
+            ("LPT12", false),
+            ("CONSOLE.jpg", false),
+            ("CONIN", false),
+            ("CONOUT$x", false),
+            ("icon.png", false),
+            ("photo.con", false),
+            ("null", false),
+            ("", false),
+        ] {
+            assert_eq!(is_windows_reserved_device_name(name), reserved, "{name:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn scan_rejects_symlink_outside_root() {
         let tmp = tempfile::tempdir().unwrap();
         let export = tmp.path().join("export");
@@ -2824,6 +2929,39 @@ div.assetGrid {{ }}
         );
     }
 
+    /// A link to a folder: a symlink, or on Windows a directory junction, which
+    /// needs no privilege.
+    fn link_dir(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .status()
+            .unwrap()
+            .success());
+    }
+
+    /// Security: on Windows, opening such a name talks to a device.
+    #[cfg(windows)]
+    #[test]
+    fn scan_refuses_windows_device_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = "../Resources/NUL.jpg";
+        write_single_entry(tmp.path(), "2024-04-09_device.html", "Device", &[src]);
+
+        let scan = scan_apple_journal_folder(tmp.path()).expect("scan continues");
+
+        let item = entry(&scan, "2024-04-09_device.html");
+        assert!(item.media_refs.iter().all(|r| r.src != src));
+        assert_eq!(
+            error_kinds(&scan),
+            [AppleJournalErrorKind::ReservedDeviceName]
+        );
+    }
+
     #[test]
     fn scan_rejects_directory_symlink_outside_root() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2847,7 +2985,7 @@ div.assetGrid {{ }}
             ),
         )
         .unwrap();
-        std::os::unix::fs::symlink(&outside, export.join("Resources")).unwrap();
+        link_dir(&outside, &export.join("Resources"));
 
         let scan = scan_apple_journal_folder(&export).expect("scan continues");
         assert!(
@@ -2875,6 +3013,7 @@ div.assetGrid {{ }}
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn scan_rejects_entry_html_leaf_symlink() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2924,6 +3063,7 @@ div.assetGrid {{ }}
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn scan_rejects_index_html_leaf_symlink() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2960,6 +3100,7 @@ div.assetGrid {{ }}
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn scan_fifo_resource_is_error_not_empty_digest() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2997,6 +3138,7 @@ div.assetGrid {{ }}
         );
     }
 
+    #[cfg(unix)]
     fn make_fifo(path: &Path) {
         let status = std::process::Command::new("mkfifo")
             .arg(path)
@@ -3005,6 +3147,7 @@ div.assetGrid {{ }}
         assert!(status.success(), "mkfifo {path:?}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn regular_file_check_rejects_fifo_without_opening() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3017,6 +3160,7 @@ div.assetGrid {{ }}
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn regular_file_check_rejects_symlink_to_fifo_without_opening() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3031,6 +3175,7 @@ div.assetGrid {{ }}
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn scan_fifo_entry_html_is_per_file_error() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3055,6 +3200,7 @@ div.assetGrid {{ }}
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn scan_symlink_to_fifo_resource_is_error() {
         let tmp = tempfile::tempdir().unwrap();
@@ -4477,6 +4623,7 @@ p.p1 {margin: 0.0px 0.0px 0.0px 0.0px; font: 18.0px '.AppleSystemUIFont'; color:
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn fingerprint_rejects_post_scan_sidecar_leaf_symlink() {
         let tmp = tempfile::tempdir().unwrap();

@@ -25,9 +25,9 @@
 //!
 //! ## Platform gating
 //!
-//! Every function checks `os_key_store::backend()` plus `is_available()`;
-//! macOS (Touch ID) and Linux (Secret Service, when one answers) have a
-//! backend. Without one:
+//! Every function checks `os_key_store::backend()` plus, except for removal off Linux,
+//! `is_available()`; macOS (Touch ID), Linux (Secret Service, when one answers)
+//! and Windows (Windows Hello, when it is set up) have a backend. Without one:
 //! * `is_biometric_available` / `is_os_kek_available` return `false` cleanly.
 //! * `is_biometric_unlock_enabled` reads the setting and the boot file but is
 //!   meaningful only when combined with a real Keychain.
@@ -37,8 +37,6 @@
 //!   `false`.
 //! * `generate_os_kek` / `get_os_kek` return `OsKekError::Unavailable`.
 //!
-//! TODO(later): Windows Hello (DPAPI / KeyCredentialManager) — see
-//! docs/LATER.md.
 //!
 //! ## Password-change interaction
 //!
@@ -61,7 +59,7 @@
 use tauri::State;
 use zeroize::Zeroizing;
 
-use crate::os_key_store::{self, OsKeyStore};
+use crate::os_key_store::{self, OsKeyStore, OsKeyStoreKind};
 use crate::utils::boot_file::UnlockMethod;
 use crate::AppState;
 use crate::EncryptionKeyState;
@@ -72,6 +70,7 @@ pub const KEYCHAIN_SERVICE: &str = crate::app_identity::KEYCHAIN_SERVICE;
 /// Account for the biometric-protected convenience Keychain item (Touch ID ACL).
 /// Only present in password-locked mode when the user opts in to biometric unlock.
 pub const KEYCHAIN_ACCOUNT: &str = "default";
+use memlore_engine::vault::biometric::BiometricUnlockError;
 /// Why an os_kek operation failed. macOS maps a dismissed Touch ID prompt to
 /// `Cancelled` (see the error mapping in `os_key_store`).
 pub(crate) use memlore_engine::vault::OsKekError;
@@ -94,7 +93,34 @@ fn biometric_op_guard() -> std::sync::MutexGuard<'static, ()> {
     BIOMETRIC_OP.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The OS key store when this platform has one and it is usable.
+/// Codes at the start of a biometric command's error (`CODE: detail`), read by
+/// `src/lib/biometricErrors.ts`. An error without one is any other failure.
+const CANCELLED_CODE: &str = "BIOMETRIC_CANCELLED";
+/// Biometric unlock was refused and usually turned off:
+/// [`is_biometric_unlock_enabled`] says whether.
+const DISABLED_CODE: &str = "BIOMETRIC_DISABLED";
+
+fn unlock_error(e: BiometricUnlockError) -> String {
+    match e {
+        BiometricUnlockError::Cancelled => format!("{CANCELLED_CODE}: {e}"),
+        BiometricUnlockError::Disabled(_) => format!("{DISABLED_CODE}: {e}"),
+        BiometricUnlockError::Failed(_) => e.to_string(),
+    }
+}
+
+/// Enabling hands the key store's error through the engine as a string, and a
+/// dismissed prompt is exactly `OsKekError::Cancelled` there (see
+/// `OsKeyStore::store`).
+fn enable_error(e: String) -> String {
+    if e == OsKekError::Cancelled.to_string() {
+        format!("{CANCELLED_CODE}: {e}")
+    } else {
+        e
+    }
+}
+
+/// The OS key store when this platform has one and it is usable. Not for
+/// removal: see [`remove_os_kek`].
 fn available_store() -> Option<&'static dyn OsKeyStore> {
     os_key_store::backend().filter(|store| store.is_available())
 }
@@ -103,8 +129,9 @@ fn available_store() -> Option<&'static dyn OsKeyStore> {
 ///
 /// This is a coarse check: `true` on macOS (actual Touch ID hardware /
 /// enrollment is verified lazily by the OS when the Keychain item is accessed),
-/// on Linux whether a Secret Service answers, `false` elsewhere. The call must
-/// never panic — callers include settings screens that render on every platform.
+/// on Linux whether a Secret Service answers, on Windows whether Windows Hello
+/// is set up, `false` elsewhere. The call must never panic — callers include
+/// settings screens that render on every platform.
 #[tauri::command(async)]
 pub fn is_biometric_available() -> Result<bool, String> {
     Ok(is_os_kek_available())
@@ -154,8 +181,16 @@ pub(crate) fn get_os_kek() -> Result<Zeroizing<[u8; 32]>, OsKekError> {
 
 /// Remove the os_kek from the OS keystore. Idempotent — a missing item is
 /// not an error. No-op without an OS key store.
+///
+/// A system keyring that is not available is left alone, or the startup wipe
+/// would wait for D-Bus or a password prompt (see `SecretServiceStore::
+/// is_available`). Windows is asked in any case: Hello counts as not available
+/// while it is not set up and after any error, and "removed" would be untrue.
 pub(crate) fn remove_os_kek() -> Result<(), String> {
-    match available_store() {
+    match os_key_store::backend() {
+        Some(store) if store.kind() == OsKeyStoreKind::SystemKeyring && !store.is_available() => {
+            Ok(())
+        }
         Some(store) => store.remove(),
         None => Ok(()),
     }
@@ -198,6 +233,10 @@ pub fn enable_biometric_unlock(
     if !is_os_kek_available() {
         return Err("Biometric unlock is not available on this device".to_string());
     }
+    // The engine asks for the master only after the new os_kek has replaced the
+    // old one. On Windows that would already have taken Hello from the other
+    // install, so a locked vault stops here.
+    key_state.with_master(|_| Ok(()))?;
     use tauri::Manager;
 
     let data_dir = app
@@ -210,6 +249,7 @@ pub fn enable_biometric_unlock(
         &key_state,
         &DesktopVaultHooks,
     )
+    .map_err(enable_error)
 }
 
 /// Disable biometric unlock: clear `os_kek_wrapped_master` from the boot file
@@ -224,7 +264,7 @@ pub fn disable_biometric_unlock(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let _op = biometric_op_guard();
-    if !is_os_kek_available() {
+    if os_key_store::backend().is_none() {
         let conn = state.lock()?;
         return memlore_engine::vault::biometric::write_biometric_enabled(&conn, false);
     }
@@ -349,7 +389,8 @@ impl memlore_engine::vault::VaultPlatformHooks for DesktopVaultHooks {
 /// only the desktop tail, `commands::crypto::finish_unlock`.
 ///
 /// Errors surface as user-friendly strings so the frontend can fall back to
-/// password entry without leaking low-level OSStatus codes.
+/// password entry without leaking low-level OSStatus codes. A cancel and a
+/// refusal carry a code in front (see `unlock_error`).
 #[tauri::command(async)]
 pub fn unlock_with_biometric(
     app: tauri::AppHandle,
@@ -372,7 +413,7 @@ pub fn unlock_with_biometric(
         &key_state,
         &DesktopVaultHooks,
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(unlock_error)?;
 
     // TODO(crash-window): biometric unlock does not trigger
     // `startup_keyring_reconcile_if_needed` because the plaintext password
@@ -388,6 +429,38 @@ pub fn unlock_with_biometric(
     Ok(())
 }
 
+/// Whether Windows Hello unlock is on for this vault, but set up in the other
+/// install: the NSIS and the Microsoft Store build share one vault, and only one
+/// of them can hold the key. Here Hello cannot unlock until
+/// [`move_windows_hello_here`]. Always `false` off Windows.
+#[tauri::command(async)]
+pub fn windows_hello_in_other_install(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    if !os_key_store::held_by_other_install() {
+        return Ok(false);
+    }
+    // A blob file left behind by the other install, with no key in the boot file,
+    // means nothing.
+    is_biometric_unlock_enabled(app, state)
+}
+
+/// Windows only: take Windows Hello unlock over from the other install. This is
+/// [`enable_biometric_unlock`], whose new os_kek replaces the other install's
+/// credential and blob file (`os_key_store::hello`). Needs an unlocked vault.
+#[tauri::command(async)]
+pub fn move_windows_hello_here(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    key_state: State<'_, EncryptionKeyState>,
+) -> Result<(), String> {
+    if !os_key_store::held_by_other_install() {
+        return Err("Windows Hello is not set up in another install".to_string());
+    }
+    enable_biometric_unlock(app, state, key_state)
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
@@ -401,8 +474,34 @@ mod tests {
     // helpers to `memlore_engine::vault::biometric`.
     //
     // Not compiled on Linux and Windows, which have a store of their own. The
-    // Linux store is tested in `os_key_store::linux`; `backend()` is `None` in
-    // Linux test builds, so no test reaches a user's real key.
+    // Linux store is tested in `os_key_store::linux`, the Windows rules in
+    // `os_key_store::hello`; `backend()` is `None` in their test builds, so no
+    // test reaches a user's real key.
+
+    // The frontend shows nothing on a cancel and re-reads the setting after a
+    // refusal, by these codes alone.
+    #[test]
+    fn errors_carry_a_code_only_for_a_cancel_and_a_refusal() {
+        use super::{enable_error, unlock_error, BiometricUnlockError, OsKekError};
+
+        assert_eq!(
+            unlock_error(BiometricUnlockError::Cancelled),
+            "BIOMETRIC_CANCELLED: Biometric unlock was cancelled"
+        );
+        assert_eq!(
+            unlock_error(BiometricUnlockError::Disabled("key is missing".into())),
+            "BIOMETRIC_DISABLED: key is missing"
+        );
+        assert_eq!(
+            unlock_error(BiometricUnlockError::Failed("DB open".into())),
+            "DB open"
+        );
+        assert_eq!(
+            enable_error(OsKekError::Cancelled.to_string()),
+            "BIOMETRIC_CANCELLED: os_kek retrieval was cancelled"
+        );
+        assert_eq!(enable_error("keychain is full".into()), "keychain is full");
+    }
 
     // ─── is_biometric_available ──────────────────────────────────────────────
 

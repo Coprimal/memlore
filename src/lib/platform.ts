@@ -82,13 +82,12 @@ function traitsFor(os: DesktopOs | 'other'): OsTraits {
         modKey: 'meta',
         mapkit: true,
       }
-    // Windows leaves unlockKind null until its Hello phase sets 'windows_hello'.
     case 'linux':
     case 'windows':
       return {
         os,
         windowChrome: 'custom-controls',
-        unlockKind: os === 'linux' ? 'system_keyring' : null,
+        unlockKind: os === 'linux' ? 'system_keyring' : 'windows_hello',
         photoLibrary: 'pictures-folder',
         modKey: 'ctrl',
         // TODO(later): re-check MapKit JS on Linux once a token can be tested (docs/LATER.md).
@@ -132,6 +131,46 @@ export function photoLibraryLabelKeys(kind: OsTraits['photoLibrary']): PhotoLibr
       }
 }
 
+/** i18n keys (namespace `common`) of the updater copy that depends on when the update installs. */
+export interface UpdaterLabelKeys {
+  availableBody: string
+  updateTooltip: string
+  /** Footer label between the last byte and the end of the background step. */
+  finishing: string
+  backgroundFailed: string
+  ready: string
+  readyBody: string
+  restartTooltip: string
+  /** Toast when Restart fails. `null` where the update is already on disk by then. */
+  restartFailed: string | null
+}
+
+/** Windows only downloads in the background and installs on Restart, and a quit
+ *  drops the download; the other OSes install in the background. */
+export function updaterLabelKeys(os: OsTraits['os']): UpdaterLabelKeys {
+  return os === 'windows'
+    ? {
+        availableBody: 'updater.available_body_windows',
+        updateTooltip: 'updater.footer_update_tooltip_windows',
+        finishing: 'updater.footer_verifying',
+        backgroundFailed: 'updater.download_failed_body',
+        ready: 'updater.ready_windows',
+        readyBody: 'updater.ready_body_windows',
+        restartTooltip: 'updater.footer_restart_tooltip_windows',
+        restartFailed: 'updater.restart_failed_windows',
+      }
+    : {
+        availableBody: 'updater.available_body',
+        updateTooltip: 'updater.footer_update_tooltip',
+        finishing: 'updater.footer_installing',
+        backgroundFailed: 'updater.install_failed_body',
+        ready: 'updater.ready',
+        readyBody: 'updater.ready_body',
+        restartTooltip: 'updater.footer_restart_tooltip',
+        restartFailed: null,
+      }
+}
+
 /** i18n keys (namespace `ai`) of the MCP copy that names the machine: "this Mac" or "this computer". */
 export function mcpLabelKeys(os: OsTraits['os']): { description: string; privacyBody: string } {
   return os === 'macos'
@@ -142,14 +181,41 @@ export function mcpLabelKeys(os: OsTraits['os']): { description: string; privacy
       }
 }
 
+/** i18n keys (namespace `settings`) of the iCloud copy that names the machine or its system settings. */
+export function icloudLabelKeys(os: OsTraits['os']): {
+  description: string
+  unavailableHint: string
+  permissionDenied: string
+} {
+  return os === 'windows'
+    ? {
+        description: 'cloud.providers.icloud.description_windows',
+        unavailableHint: 'cloud.icloud_unavailable_hint_windows',
+        permissionDenied: 'cloud.errors.permission_denied_windows',
+      }
+    : {
+        description: 'cloud.providers.icloud.description',
+        unavailableHint: 'cloud.icloud_unavailable_hint',
+        permissionDenied: 'cloud.errors.permission_denied',
+      }
+}
+
+/** i18n key (namespace `export`) of the button that shows an export in the OS file manager. */
+export function revealLabelKey(os: OsTraits['os']): string {
+  if (os === 'windows') return 'reveal_explorer'
+  return os === 'linux' ? 'reveal_folder' : 'reveal'
+}
+
 /**
  * i18n keys of the OS-unlock copy. The `settings*` keys are in the `settings`
- * namespace; every other key is in `auth`.
+ * namespace, `warning` names its own; every other key is in `auth`.
  */
 export interface UnlockLabelKeys {
   button: string
   waiting: string
-  /** Lock-screen error; `null` keeps the message of `useAuth`. */
+  /** Shown when the backend turned this unlock off because its key no longer works. */
+  turnedOff: string
+  /** Lock-screen error, also shown on a cancel; `null`: the generic one, and none on a cancel. */
   failed: string | null
   /** First-time setup: this unlock could not be set up; the answers were right. */
   setupFailed: string
@@ -159,14 +225,13 @@ export interface UnlockLabelKeys {
   settingsHint: string
   settingsTitle: string
   settingsUnavailable: string
-  /** Shown wherever this unlock is offered, and confirmed before it is turned on. */
+  /** Shown wherever this unlock is offered. */
   warning: string | null
 }
 
 /**
  * OS-unlock copy for `osTraits.unlockKind`. `touch_id` keeps the macOS keys
- * as they were; `null` (no OS unlock yet, and web) never names an OS. The
- * Windows plan refines the `windows_hello` copy.
+ * as they were; `null` (no OS unlock yet, and web) never names an OS.
  */
 export function unlockLabelKeys(kind: OsTraits['unlockKind']): UnlockLabelKeys {
   switch (kind) {
@@ -174,6 +239,7 @@ export function unlockLabelKeys(kind: OsTraits['unlockKind']): UnlockLabelKeys {
       return {
         button: 'lock.biometric_unlock',
         waiting: 'lock.biometric_waiting',
+        turnedOff: 'lock.biometric_turned_off',
         failed: null,
         setupFailed: 'recovery.os_unlock_failed',
         option: 'unlock_method.option_os',
@@ -188,6 +254,7 @@ export function unlockLabelKeys(kind: OsTraits['unlockKind']): UnlockLabelKeys {
       return {
         button: 'lock.keyring_unlock',
         waiting: 'lock.keyring_waiting',
+        turnedOff: 'lock.keyring_turned_off',
         failed: 'lock.keyring_failed',
         setupFailed: 'recovery.keyring_failed',
         option: 'unlock_method.option_keyring',
@@ -196,12 +263,13 @@ export function unlockLabelKeys(kind: OsTraits['unlockKind']): UnlockLabelKeys {
         settingsHint: 'security.biometric.hint_keyring',
         settingsTitle: 'security.biometric.title_keyring',
         settingsUnavailable: 'security.biometric.unavailable_keyring',
-        warning: 'unlock_method.keyring_warning',
+        warning: 'auth:unlock_method.keyring_warning',
       }
     case 'windows_hello':
       return {
         button: 'lock.hello_unlock',
         waiting: 'lock.hello_waiting',
+        turnedOff: 'lock.hello_turned_off',
         failed: null,
         setupFailed: 'recovery.os_unlock_failed',
         option: 'unlock_method.option_hello',
@@ -210,12 +278,13 @@ export function unlockLabelKeys(kind: OsTraits['unlockKind']): UnlockLabelKeys {
         settingsHint: 'security.biometric.hint_hello',
         settingsTitle: 'security.biometric.title',
         settingsUnavailable: 'security.biometric.unavailable',
-        warning: null,
+        warning: 'settings:security.biometric.warning_hello',
       }
     case null:
       return {
         button: 'lock.system_unlock',
         waiting: 'lock.system_waiting',
+        turnedOff: 'lock.system_turned_off',
         failed: null,
         setupFailed: 'recovery.os_unlock_failed',
         option: 'unlock_method.option_system',

@@ -493,6 +493,29 @@ pub fn is_safe_cache_filename(name: &str) -> bool {
     true
 }
 
+/// The name `name` gets as a file in the media folder of a Windows device.
+/// macOS and Linux peers may send names Windows reads as something else: a
+/// drive (`C:x.heic`), a data stream (`a.exe:b.heic`) or a device (`NUL.jpg`).
+/// They are renamed, not refused, so the media still downloads.
+#[doc(hidden)]
+pub fn windows_cache_filename(name: &str) -> String {
+    let replaced: String = name
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    // Windows drops trailing dots and spaces itself.
+    let trimmed = replaced.trim_end_matches(['.', ' ']);
+    if trimmed.is_empty() || crate::import_apple_journal::is_windows_reserved_device_name(trimmed) {
+        format!("_{trimmed}")
+    } else {
+        trimmed.to_string()
+    }
+}
+
 /// Validate a cloud path of the form `"{device_id}/media/{media_id}"`.
 ///
 /// Returns `device_id` on success, or a descriptive error string on failure.

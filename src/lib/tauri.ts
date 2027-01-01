@@ -884,6 +884,10 @@ export const isBiometricUnlockEnabled = (): Promise<boolean> =>
 export const enableBiometricUnlock = (): Promise<void> => invoke('enable_biometric_unlock')
 export const disableBiometricUnlock = (): Promise<void> => invoke('disable_biometric_unlock')
 export const unlockWithBiometric = (): Promise<void> => invoke('unlock_with_biometric')
+/** Windows: Hello unlock is on, but set up in the other install (installer or Microsoft Store). */
+export const windowsHelloInOtherInstall = (): Promise<boolean> =>
+  invoke('windows_hello_in_other_install')
+export const moveWindowsHelloHere = (): Promise<void> => invoke('move_windows_hello_here')
 
 // Media
 export interface PickImageResult {
@@ -1090,7 +1094,7 @@ export const readDisplayMediaBytes = (
  * `getBundleType` of `@tauri-apps/api/app`, a module the web builds do not have. */
 export const getBundleType = (): Promise<string | null> => invoke('plugin:app|bundle_type')
 
-/** Open a HEIC photo in the system's image viewer (Linux only). Rejects for any
+/** Open a HEIC photo in the system's image viewer (Linux and Windows only). Rejects for any
  * other media, and while the vault is locked. */
 export const openMediaExternally = (mediaId: string): Promise<void> =>
   invoke('open_media_externally', { mediaId })
@@ -1302,12 +1306,21 @@ export interface IcloudAvailability {
 }
 
 export const icloudAvailability = (): Promise<IcloudAvailability> => invoke('icloud_availability')
+/** Windows only: stores the user's iCloud Drive folder on this device. */
+export const setIcloudRoot = (path: string): Promise<void> => invoke('set_icloud_root', { path })
 
 /** Whether this OS can transcode video (`video_backend::transcode_availability`). */
 export type VideoTranscodeAvailability = 'available' | 'needs_codec_download' | 'unavailable'
 
 export const getVideoTranscodeAvailability = (): Promise<VideoTranscodeAvailability> =>
   invoke('get_video_transcode_availability')
+
+/** Whether this computer can decode HEVC video. `needs_codec_download`: Windows
+ * lacks the Store extension that `openHevcExtensionPage` shows. */
+export const getHevcDecodeAvailability = (): Promise<VideoTranscodeAvailability> =>
+  invoke('get_hevc_decode_availability')
+/** Windows only: opens the Microsoft Store. */
+export const openHevcExtensionPage = (): Promise<void> => invoke('open_hevc_extension_page')
 
 /** Cisco's OpenH264 library (`video_backend::CodecDownload`). Linux only. */
 export interface Openh264Status {
@@ -1981,6 +1994,10 @@ export const exportData = (
   format?: ExportFormat,
   scope?: ExportScope,
 ): Promise<ExportSummary> => invoke('export_data', { dest, format, scope })
+
+/** Show the last exported file in the OS file manager. The backend remembers
+ *  the path, so the webview never names one. */
+export const revealLastExport = (): Promise<void> => invoke('reveal_last_export')
 
 /** One entry of the Markdown export (`MarkdownExportEntry` in `commands/export.rs`). */
 export interface MarkdownExportEntry {
@@ -2831,8 +2848,9 @@ export const setEmotionSuggestionLanguage = (language: string): Promise<void> =>
 export const setMcpDefaultJournal = (journalId: string | null): Promise<void> =>
   invoke('set_mcp_default_journal', { journalId })
 
-/** MCP Unix-socket snapshot. `binaryPath` is the running executable, or the
- *  AppImage file on Linux — never a hardcoded `/Applications/…` path. */
+/** MCP Unix-socket snapshot. `binaryPath` is the running executable, the
+ *  AppImage file on Linux or the App Execution Alias in the packaged Windows
+ *  build — never a hardcoded `/Applications/…` path. */
 export interface McpStatus {
   running: boolean
   socketPath: string
@@ -3166,6 +3184,10 @@ export async function readBasemapRange(offset: number, len: number): Promise<Uin
  *  a download is in flight. */
 export const deleteBasemap = (): Promise<void> => invoke('delete_basemap')
 
+/** True only in the packaged (Microsoft Store) Windows build. Read it through
+ *  `usePackagedApp`, which caches it and checks its type. */
+export const isPackagedApp = (): Promise<boolean> => invoke('is_packaged_app')
+
 // ─── Uninstall (Settings → General → Danger zone) ────────────────────────────
 
 /** `uninstall_preview` payload. The Rust struct is `rename_all = "camelCase"`. */
@@ -3176,12 +3198,18 @@ export interface UninstallPreview {
    *  rules, so they survive the wipe (e.g. an XDG dir outside `$HOME`).
    *  Non-empty means the erasure is knowingly incomplete — surface it. */
   skipped: string[]
+  /** Windows only: why the data stays, or `null` when it goes. The NSIS install
+   *  and the Microsoft Store build share one vault: `store_version` and
+   *  `installer_version` name the other install that still uses it, `unknown`
+   *  means the check for it failed. */
+  dataKept: 'store_version' | 'installer_version' | 'unknown' | null
   /** Total on-disk size of `paths`. */
   totalBytes: number
-  /** The application itself (`.app` bundle or AppImage file), when this
-   *  platform + install can remove it. */
+  /** The application itself (`.app` bundle, AppImage file or Windows install
+   *  folder), when this platform + install can remove it. */
   appPath: string | null
-  /** `true` only when `appPath` is present and its parent is writable. */
+  /** `true` only when `appPath` is present and can be removed: a writable
+   *  parent on macOS, an uninstaller on Windows. */
   appRemovable: boolean
   platform: 'macos' | 'windows' | 'linux' | 'other'
   /** The command that removes the application itself, when a package manager
@@ -3194,9 +3222,12 @@ export const uninstallPreview = (): Promise<UninstallPreview> => invoke('uninsta
 
 /** Point of no return. Wipes local data + Keychain + login item, then quits;
  *  a detached reaper deletes the paths once this process is gone. Resolves
- *  just before the app exits, so callers should not expect to run after it. */
-export const uninstallApp = (removeAppBundle: boolean): Promise<void> =>
-  invoke('uninstall_app', { removeAppBundle })
+ *  just before the app exits, so callers should not expect to run after it.
+ *  `eraseData` is what the user was told (`dataKept == null` in the preview):
+ *  `false` makes the backend refuse if the data would go after all, `true`
+ *  never erases data the backend decides to keep. */
+export const uninstallApp = (removeAppBundle: boolean, eraseData: boolean): Promise<void> =>
+  invoke('uninstall_app', { removeAppBundle, eraseData })
 
 /** Ends the app at once: store unsaved work first. */
 export const quitApp = (): Promise<void> => invoke('quit_app')

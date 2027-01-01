@@ -94,9 +94,11 @@ const AI_SETTINGS_OFF = {
 export const QUERY_DEFAULTS: Record<string, DefaultValue> = {
   // Boot and vault state (startup/encryption mode, device id: served by commands/auth.ts).
   check_for_update: null,
+  is_packaged_app: false,
   get_pending_first_time_setup: null,
   is_biometric_available: false,
   is_biometric_unlock_enabled: false,
+  windows_hello_in_other_install: false,
   second_lock_status: false,
   // Sync and devices.
   get_sync_catchup_status: { complete: true, pulled: 0, total: 0 },
@@ -120,6 +122,8 @@ export const QUERY_DEFAULTS: Record<string, DefaultValue> = {
   get_version_retention_days: 7,
   // The web build never transcodes video (useVideoTranscodeAvailability answers without asking).
   get_video_transcode_availability: 'unavailable',
+  // About decoding on a Windows desktop; its Settings note is never mounted here.
+  get_hevc_decode_availability: 'available',
   // TODO(later): see docs/LATER.md - font downloads
   get_font_cache_stats: { usedBytes: 0, fontCount: 0 },
   search_google_fonts_catalog: [],
@@ -275,8 +279,9 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   'download_openh264',
   'remove_openh264',
   // The Linux desktop app's HEIC previews.
-  'open_media_externally',
   'read_display_media_bytes',
+  // The desktop app's action for a HEIC photo its webview cannot show.
+  'open_media_externally',
   // The Linux desktop app's picture paste.
   'save_clipboard_pictures',
   // TODO(later): see docs/LATER.md - Reminders and notifications
@@ -290,6 +295,7 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   'import_data',
   'list_markdown_export_entries',
   'preview_apple_journal_import',
+  'reveal_last_export',
   'write_apple_journal_import_report',
   'write_markdown_zip',
   // TODO(later): see docs/LATER.md - Recovery sheet
@@ -346,6 +352,8 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   'clear_font_cache',
   'download_google_font',
   'refresh_google_fonts_catalog',
+  // The Windows desktop app's link to the HEVC extension.
+  'open_hevc_extension_page',
   // TODO(later): see docs/LATER.md - speech-to-text
   'cancel_dictation',
   'cancel_speech_pack_download',
@@ -369,11 +377,13 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   'confirm_first_time_setup',
   'disable_biometric_unlock',
   'enable_biometric_unlock',
+  'move_windows_hello_here',
   'recover_with_passphrase',
   'unlock_with_biometric',
   'verify_password',
   // Entry and media writes and Drive connection: Phases 9-16 move these into the handler table (registerHandlers).
   'cloud_folder_connect',
+  'set_icloud_root',
   'ensure_video_thumbnail',
   'gdrive_disconnect',
   'gdrive_test_connection',

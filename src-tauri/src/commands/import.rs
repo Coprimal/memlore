@@ -1258,8 +1258,16 @@ impl<'a> ImportedFiles<'a> {
     /// used instead of a second copy: a repeated "replace all" with the same
     /// archive finds the files of the last one. A full restore looks for the
     /// vault's own files before it gets here (`copy_restored_media_from_zip`).
+    ///
+    /// On Windows a name from another OS can be one Windows forbids
+    /// (`<id>.pdf?`): the file gets the name a downloaded one would get.
     fn store(&mut self, name: &str, src: &mut impl std::io::Read) -> std::io::Result<PathBuf> {
-        let wanted = self.media_root.join(name);
+        let name = if cfg!(windows) {
+            crate::ops::media::windows_cache_filename(name)
+        } else {
+            name.to_owned()
+        };
+        let wanted = self.media_root.join(&name);
         let fresh = self
             .media_root
             .join(format!("{}-{name}", uuid::Uuid::new_v4()));
@@ -2695,13 +2703,18 @@ pub fn preview_apple_journal_import_inner(
 ///
 /// Security boundary: canonicalize dest and refuse when it is inside the
 /// export source folder or the live media root. JS prefix checks are UX only.
+/// Refuses while the app is locked, before anything touches the paths.
 #[tauri::command]
 pub fn write_apple_journal_import_report(
     app: AppHandle,
+    key_state: tauri::State<'_, EncryptionKeyState>,
     source: String,
     dest: String,
     text: String,
 ) -> Result<(), String> {
+    key_state.with_key(|_key| Ok(()))?;
+    #[cfg(windows)]
+    super::media::check_windows_page_export(dest.trim(), &["txt"])?;
     let media_root = app_media_root(&app)?;
     write_apple_journal_import_report_inner(&source, &dest, text.as_bytes(), Some(&media_root))
 }
@@ -6896,6 +6909,20 @@ mod tests {
         assert_eq!(file_names(root.path()), Vec::<String>::new());
     }
 
+    /// An archive from macOS or Linux can hold such a name.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_name_windows_forbids_is_stored_under_a_clean_one() {
+        let root = tempfile::tempdir().unwrap();
+        let state = make_state();
+        let mut files = ImportedFiles::new(root.path(), &state.lock().unwrap()).unwrap();
+
+        let path = files.store("m1.pdf?", &mut &b"bytes"[..]).unwrap();
+
+        assert_eq!(path, root.path().join("m1.pdf_"));
+        assert_eq!(fs::read(path).unwrap(), b"bytes");
+    }
+
     // ─── Day One importer tests ───────────────────────────────────────────────
 
     #[test]
@@ -9355,6 +9382,7 @@ span.sPaint {{color: #c41e3a}}
         let symlink_target = outside.path().join("target.bin");
         fs::write(&symlink_target, b"symlink-target").unwrap();
         let leaf_link = media_root.path().join("leaf-link.bin");
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&symlink_target, &leaf_link).unwrap();
 
         let manifest = media_root
@@ -9391,6 +9419,7 @@ span.sPaint {{color: #c41e3a}}
             symlink_target.exists(),
             "symlink targets outside media_root must survive"
         );
+        #[cfg(unix)]
         assert!(
             leaf_link.exists(),
             "leaf symlinks must not be followed or deleted"
@@ -9556,6 +9585,7 @@ span.sPaint {{color: #c41e3a}}
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn stage_apple_resources_rejects_post_scan_leaf_symlink_to_outside() {
         let export = tempfile::tempdir().unwrap();
@@ -10417,6 +10447,7 @@ span.sPaint {{color: #c41e3a}}
         assert!(!dest.exists(), "refused dest must not be written");
     }
 
+    #[cfg(unix)]
     #[test]
     fn write_apple_journal_import_report_refuses_dest_under_source_symlink_prefix() {
         let tmp = tempfile::tempdir().unwrap();
@@ -11712,6 +11743,7 @@ mod apple_journal_import_tests {
         count
     }
 
+    #[cfg(unix)]
     fn peak_rss_bytes() -> Option<u64> {
         let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
         let rc = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
@@ -11727,6 +11759,11 @@ mod apple_journal_import_tests {
         {
             Some((usage.ru_maxrss as u64).saturating_mul(1024))
         }
+    }
+
+    #[cfg(not(unix))]
+    fn peak_rss_bytes() -> Option<u64> {
+        None
     }
 
     fn macos_heic_decode_sample(scan: &AppleJournalFolder) -> Option<bool> {
@@ -11757,6 +11794,7 @@ mod apple_journal_import_tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn classify_export_disk_fails_closed_on_unreadable_subtree() {
         let tmp = tempfile::tempdir().unwrap();

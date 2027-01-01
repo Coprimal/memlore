@@ -6,6 +6,7 @@ import {
   feedUrl,
   linuxAssetUrl,
   versionFromFeed,
+  windowsExeUrl,
   type LinuxArch,
   type LinuxFormat,
 } from './releases'
@@ -159,6 +160,22 @@ interface GhRelease {
   assets?: unknown
 }
 
+function handleWindows(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  arch: 'x64' | 'arm64',
+): Promise<Response> {
+  return handleDownload(
+    request,
+    env,
+    ctx,
+    feedUrl('windows'),
+    (version) => windowsExeUrl(version, arch),
+    'windows',
+  )
+}
+
 export default {
   async fetch(request, env, ctx) {
     if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -179,6 +196,10 @@ export default {
         return handleLinux(request, env, ctx, 'deb', 'arm64')
       case '/':
         return redirect('https://memlore.app')
+      case '/windows':
+        return handleWindows(request, env, ctx, 'x64')
+      case '/windows/arm64':
+        return handleWindows(request, env, ctx, 'arm64')
       case '/stats':
         // 404, not 401: a wrong key must not confirm the path exists.
         return authorized(request, url, env) ? renderStats(env.DB) : text('Not found', 404)

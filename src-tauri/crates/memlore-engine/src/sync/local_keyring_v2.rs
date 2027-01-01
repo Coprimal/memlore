@@ -8,6 +8,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use tokio::fs;
@@ -91,12 +92,49 @@ fn temp_sibling(dest: &Path) -> Result<PathBuf, SyncError> {
     Ok(parent.join(format!(".{name}.tmp-{nanos}")))
 }
 
+/// Steps tried to make a rewrite newer than the file it replaces: 1 µs holds on
+/// NTFS (100 ns units), 2 s on the coarsest filesystems (FAT).
+const MTIME_STEPS: [Duration; 2] = [Duration::from_micros(1), Duration::from_secs(2)];
+
+/// Make `tmp` strictly newer than `previous`, the mtime of the file it is about
+/// to replace. The local revision is mtime + size, and Windows stamps files
+/// from a clock that ticks about once per millisecond, so two quick writes of
+/// the same size would share a revision and a stale compare-and-swap would
+/// apply. Best effort: a failure is logged and never fails the write.
+fn ensure_newer_mtime(tmp: &Path, previous: SystemTime) {
+    let bump = || -> std::io::Result<bool> {
+        if std::fs::metadata(tmp)?.modified()? > previous {
+            return Ok(true);
+        }
+        let file = std::fs::OpenOptions::new().write(true).open(tmp)?;
+        for step in MTIME_STEPS {
+            let Some(newer) = previous.checked_add(step) else {
+                return Ok(false);
+            };
+            file.set_modified(newer)?;
+            if file.metadata()?.modified()? > previous {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    match bump() {
+        Ok(true) => {}
+        Ok(false) => log::warn!("keyring write: could not advance the file's mtime"),
+        Err(e) => log::warn!("keyring write: could not advance the file's mtime: {e}"),
+    }
+}
+
 async fn write_atomically(dest: &Path, data: &[u8]) -> Result<(), SyncError> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).await.map_err(map_io)?;
     }
     let tmp = temp_sibling(dest)?;
+    let previous = std::fs::metadata(dest).and_then(|m| m.modified()).ok();
     fs::write(&tmp, data).await.map_err(map_io)?;
+    if let Some(previous) = previous {
+        ensure_newer_mtime(&tmp, previous);
+    }
     if let Err(e) = fs::rename(&tmp, dest).await {
         let _ = fs::remove_file(&tmp).await;
         return Err(map_io(e));
@@ -459,6 +497,36 @@ mod tests {
                 "devices path that is not a directory must be Err, got {result:?}"
             );
         }
+    }
+
+    /// Forces the same-tick collision on every OS: the replaced file is already
+    /// newer than the clock, so only the mtime bump can change the revision.
+    #[tokio::test]
+    async fn rewrite_is_newer_than_a_file_stamped_ahead_of_the_clock() {
+        let (dir, p) = fixture();
+        let path = dir.path().join(".meta/keyring.json");
+        KeyringV2Io::write_file(&p, ".meta/keyring.json", b"v1")
+            .await
+            .unwrap();
+        let ahead = SystemTime::now() + Duration::from_secs(3600);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(ahead)
+            .unwrap();
+        let before = std::fs::metadata(&path).unwrap();
+
+        KeyringV2Io::write_file(&p, ".meta/keyring.json", b"v2")
+            .await
+            .unwrap();
+
+        let after = std::fs::metadata(&path).unwrap();
+        assert!(after.modified().unwrap() > before.modified().unwrap());
+        assert_ne!(
+            local_revision_from_metadata(&before),
+            local_revision_from_metadata(&after)
+        );
     }
 
     #[tokio::test]

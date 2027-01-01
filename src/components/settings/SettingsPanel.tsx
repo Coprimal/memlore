@@ -16,6 +16,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useCapabilities } from '../../hooks/useCapabilities'
 import { useLayoutFlags } from '../../hooks/useLayoutPreset'
+import { usePackagedApp } from '../../hooks/usePackagedApp'
 import { useStartAtLogin } from '../../hooks/useStartAtLogin'
 import { useVersionRetention } from '../../hooks/useVersionRetention'
 import {
@@ -149,6 +150,9 @@ function GeneralDetail() {
     loading: startAtLoginLoading,
     toggle: toggleStartAtLogin,
   } = useStartAtLogin()
+  // The Microsoft Store build: Windows owns its updates, and an autostart entry
+  // it writes stays inside its package, where Windows never reads it.
+  const packaged = usePackagedApp()
   const { days: retentionDays, setDays: setRetentionDays } = useVersionRetention()
   const [uninstallOpen, setUninstallOpen] = useState(false)
 
@@ -195,7 +199,7 @@ function GeneralDetail() {
           </SettingsGroup>
 
           <SettingsGroup title={t('general.groups.app')}>
-            {caps.updater && (
+            {caps.updater && !packaged && (
               <SettingsRow
                 className={rowClass}
                 divider={false}
@@ -230,8 +234,15 @@ function GeneralDetail() {
 
             {isWeb && <WebAutoLockRow className={rowClass} />}
 
-            {caps.updater && (
-              <>
+            {caps.updater &&
+              (packaged ? (
+                <SettingsRow
+                  className={rowClass}
+                  divider={false}
+                  title={t('general.store_updates.title')}
+                  hint={t('general.store_updates.hint')}
+                />
+              ) : (
                 <SettingsRow
                   className={rowClass}
                   divider={false}
@@ -244,8 +255,7 @@ function GeneralDetail() {
                     onChange={setAutoCheckUpdates}
                   />
                 </SettingsRow>
-              </>
-            )}
+              ))}
 
             {caps.versions && (
               <SettingsRow

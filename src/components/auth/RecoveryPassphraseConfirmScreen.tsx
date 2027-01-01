@@ -128,6 +128,7 @@ export function RecoveryPassphraseConfirmScreen({
                 onBlur={(e) => setAnswer(i, e.target.value)}
                 disabled={isSubmitting}
                 autoComplete="off"
+                autoCorrect="off"
                 autoCapitalize="none"
                 spellCheck={false}
                 className={cn(

@@ -4,6 +4,11 @@ on:
   push:
     branches: [website, main]
   workflow_dispatch:
+    inputs:
+      allow_feed_rollback:
+        description: Deploy even if a live update feed would be lowered or removed
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -26,6 +31,71 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm website:build
+      # This deploy replaces the whole site, update feeds included. A feed that
+      # is live must stay, at the same version or a higher one.
+      - name: Guard the live update feeds
+        shell: bash
+        env:
+          ALLOW_FEED_ROLLBACK: ${{ inputs.allow_feed_rollback }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          # FEED_BASE_URL, DIST_DIR: local test overrides, never set in this workflow.
+          base="${FEED_BASE_URL:-https://memlore.app}"
+          dist="${DIST_DIR:-website/dist}"
+          live_body="$(mktemp)"
+          failures=()
+
+          # Prints the stable x.y.z version of a feed file, or fails.
+          version_of() {
+            node -e '
+              const feed = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))
+              const v = feed?.version
+              const stable = /^(0|[1-9]\d*)(\.(0|[1-9]\d*)){2}$/
+              if (typeof v !== "string" || !stable.test(v)) process.exit(1)
+              console.log(v)
+            ' "$1" 2>/dev/null
+          }
+
+          for os in linux windows; do
+            url="$base/updates/$os/latest.json"
+            built_file="$dist/updates/$os/latest.json"
+            status="$(curl -sS -L --max-time 20 --retry 3 --retry-delay 5 --retry-all-errors \
+              -o "$live_body" -w '%{http_code}' "$url")" || status=000
+            if [[ $status == 404 ]]; then
+              echo "$os: no live feed"
+              continue
+            fi
+            built="$(version_of "$built_file")" || built=none
+            if [[ $status != 200 ]]; then
+              failures+=("$os: cannot read the live feed (HTTP $status), built version $built")
+            elif ! live="$(version_of "$live_body")"; then
+              failures+=("$os: the live feed has no stable version, built version $built")
+            elif [[ $built == none ]]; then
+              failures+=("$os: live version $live, but the build has no feed with a stable version")
+            elif ! node -e '
+              const [built, live] = process.argv.slice(1).map((v) => v.split(".").map(Number))
+              const i = built.findIndex((n, k) => n !== live[k])
+              process.exit(i === -1 || built[i] > live[i] ? 0 : 1)
+            ' "$built" "$live"; then
+              failures+=("$os: built version $built is lower than live version $live")
+            else
+              echo "$os: live $live, built $built"
+            fi
+          done
+
+          [[ ${#failures[@]} -eq 0 ]] && exit 0
+          if [[ $ALLOW_FEED_ROLLBACK == true ]]; then
+            {
+              echo "### Update feed guard overridden by $ACTOR, run triggered by $TRIGGERING_ACTOR (allow_feed_rollback)"
+              printf -- '- %s\n' "${failures[@]}"
+            } >>"$GITHUB_STEP_SUMMARY"
+            printf '::warning::%s\n' "${failures[@]}"
+            exit 0
+          fi
+          printf '::error::%s\n' "${failures[@]}"
+          echo "To deploy anyway, run this workflow by hand with allow_feed_rollback checked."
+          exit 1
       - uses: actions/upload-pages-artifact@v4
         with:
           path: website/dist

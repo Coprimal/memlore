@@ -440,8 +440,9 @@ pub(crate) fn commit_compression_swap(
 
 /// Whether this machine can transcode videos: `"available"`,
 /// `"needs_codec_download"` or `"unavailable"`. Global (no per-source check)
-/// and cached. `(async)` keeps it off the main thread: on Linux the first call
-/// scans the GStreamer plugins, which can take seconds.
+/// and cached. `(async)` keeps it off the main thread: the first call starts
+/// Media Foundation on Windows, and on Linux it scans the GStreamer plugins,
+/// which can take seconds.
 #[tauri::command(async)]
 pub fn get_video_transcode_availability() -> crate::video_backend::TranscodeAvailability {
     crate::video_backend::transcode_availability()

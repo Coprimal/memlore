@@ -2,15 +2,18 @@ import { Cloud, HardDrive } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '../../lib/cn'
 import { useCapabilities } from '../../hooks/useCapabilities'
-import { capabilities, isWeb } from '../../lib/platform'
+import { capabilities, icloudLabelKeys, isWeb, osTraits } from '../../lib/platform'
 import { providerLabel, providerOrder } from '../../lib/providerLabel'
 import type { CloudProviderKind } from '../../lib/tauri'
 import { Button } from '../common/Button'
 import { Tooltip } from '../common/Tooltip'
+import { IcloudRootGuidance } from './secureWizard/CloudAccessGuidance'
+
+const ICLOUD_LABELS = icloudLabelKeys(osTraits.os)
 
 const PROVIDER_DESCRIPTION_KEYS = {
   gdrive: 'cloud.providers.gdrive.description',
-  icloud: 'cloud.providers.icloud.description',
+  icloud: ICLOUD_LABELS.description,
   local: 'cloud.providers.local.description',
 } as const
 
@@ -27,6 +30,10 @@ export interface CloudProviderPickerProps {
   localPath?: string | null
   onPickFolder: () => void
   icloudAvailable: boolean
+  /** The iCloud Drive folder in use, shown on Windows; empty while unknown. */
+  icloudPath: string
+  /** The user chose another iCloud Drive folder (Windows): probe it again. */
+  onIcloudRootChange: () => void
   disabled?: boolean
 }
 
@@ -36,6 +43,8 @@ export function CloudProviderPicker({
   localPath,
   onPickFolder,
   icloudAvailable,
+  icloudPath,
+  onIcloudRootChange,
   disabled = false,
 }: CloudProviderPickerProps) {
   const { t } = useTranslation('settings')
@@ -43,6 +52,7 @@ export function CloudProviderPicker({
   const entries = providerOrder(capabilities.icloud, icloudAvailable).filter(
     (entry) => (icloud || entry.kind !== 'icloud') && (!isWeb || entry.kind !== 'local'),
   )
+  const icloudEntry = entries.find((entry) => entry.kind === 'icloud')
 
   return (
     <div
@@ -115,7 +125,7 @@ export function CloudProviderPicker({
           return (
             <Tooltip
               key={kind}
-              content={t('cloud.icloud_unavailable_hint')}
+              content={t(ICLOUD_LABELS.unavailableHint)}
               multiline
               className="h-full w-full"
             >
@@ -130,6 +140,14 @@ export function CloudProviderPicker({
           </div>
         )
       })}
+      {icloudEntry && osTraits.os === 'windows' && (
+        <IcloudRootGuidance
+          missing={icloudEntry.disabled}
+          path={icloudPath}
+          onChange={onIcloudRootChange}
+          disabled={disabled}
+        />
+      )}
     </div>
   )
 }

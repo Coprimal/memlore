@@ -27,7 +27,7 @@
 //! `full_snapshot.json`.
 
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
@@ -270,6 +270,13 @@ pub fn stop_for_quit() {
     while begin_export().is_err() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// Allows exports again: the installer of an update did not start, so the app
+/// goes on after [`stop_for_quit`].
+#[cfg(windows)]
+pub fn allow_after_failed_quit() {
+    QUITTING.store(false, Ordering::SeqCst);
 }
 
 /// The export's output file. Refuses every write that starts once the app is
@@ -680,6 +687,19 @@ fn export_data_to_path(
 
 // ─── Tauri commands ───────────────────────────────────────────────────────────
 
+/// Where `export_data` or `write_markdown_zip` wrote its last file in this run;
+/// `None` before the first.
+#[derive(Default)]
+pub struct LastExportPath(Mutex<Option<PathBuf>>);
+
+fn last_export_path(last: &LastExportPath) -> Result<PathBuf, String> {
+    last.0
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone()
+        .ok_or_else(|| "nothing was exported in this run".to_string())
+}
+
 /// Export journal data to a file at `dest`.
 ///
 /// - `format`: `"memlore_json"` (default), `"plain_text"`.
@@ -693,19 +713,37 @@ pub fn export_data(
     app: AppHandle,
     state: State<'_, AppState>,
     key_state: State<'_, EncryptionKeyState>,
+    last_export: State<'_, LastExportPath>,
     dest: String,
     format: Option<ExportFormat>,
     scope: Option<ExportScope>,
 ) -> Result<ExportSummary, String> {
     let _running = begin_export()?;
-    export_data_after_catchup_guard(
+    let dest_path = PathBuf::from(&dest);
+    let summary = export_data_after_catchup_guard(
         Some(&app),
         &state,
         &key_state,
         dest,
         format.unwrap_or_default(),
         scope.unwrap_or_default(),
-    )
+    )?;
+    if let Ok(mut last) = last_export.0.lock() {
+        *last = Some(dest_path);
+    }
+    Ok(summary)
+}
+
+/// Show the last exported file in the OS file manager.
+///
+/// Takes no path on purpose: a webview that could name one could make Windows
+/// open a network share and send the user's credentials to it, even while the
+/// app is locked. For the same reason no capability grants the opener plugin's
+/// own reveal command.
+#[tauri::command]
+pub async fn reveal_last_export(last_export: State<'_, LastExportPath>) -> Result<(), String> {
+    let path = last_export_path(&last_export)?;
+    tauri_plugin_opener::reveal_item_in_dir(path).map_err(|e| e.to_string())
 }
 
 // ─── Which entries an export contains ────────────────────────────────────────
@@ -803,6 +841,7 @@ fn list_markdown_export_entries_inner(
 ///
 /// `entries` is an array of `[filename, markdown_content]` pairs.
 /// Progress events (`export:progress`) are emitted as files are written.
+/// Behind the same unlock gate as `export_data`.
 ///
 /// # Known limitation
 /// The entire rendered Markdown payload is serialised through Tauri IPC in a
@@ -813,13 +852,33 @@ fn list_markdown_export_entries_inner(
 #[tauri::command(async)]
 pub fn write_markdown_zip(
     app: AppHandle,
+    key_state: State<'_, EncryptionKeyState>,
+    last_export: State<'_, LastExportPath>,
     dest: String,
     entries: Vec<(String, String)>,
 ) -> Result<u64, String> {
     let _running = begin_export()?;
     let dest_path = PathBuf::from(&dest);
+    let count = write_markdown_zip_unlocked(&key_state, &dest_path, &entries, |percent, phase| {
+        emit_progress(&app, percent, phase)
+    })?;
+    if let Ok(mut last) = last_export.0.lock() {
+        *last = Some(dest_path);
+    }
+    Ok(count)
+}
+
+/// Writes the zip at `dest_path` through a `.tmp` sibling. Refuses while the
+/// app is locked, before anything touches the path the page named.
+fn write_markdown_zip_unlocked(
+    key_state: &EncryptionKeyState,
+    dest_path: &Path,
+    entries: &[(String, String)],
+    progress: impl Fn(u8, &'static str),
+) -> Result<u64, String> {
+    ensure_unlocked(key_state)?;
     let tmp_path = {
-        let mut p = dest_path.clone();
+        let mut p = dest_path.to_path_buf();
         let mut name = p
             .file_name()
             .and_then(|n| n.to_str())
@@ -830,14 +889,14 @@ pub fn write_markdown_zip(
         p
     };
 
-    let result = write_markdown_zip_to_path(&app, &tmp_path, &entries);
-
-    match result {
+    progress(5, "writing");
+    match write_markdown_zip_inner(&tmp_path, entries) {
         Ok(count) => {
-            std::fs::rename(&tmp_path, &dest_path).map_err(|e| {
+            std::fs::rename(&tmp_path, dest_path).map_err(|e| {
                 let _ = std::fs::remove_file(&tmp_path);
                 format!("Failed to finalize markdown zip: {e}")
             })?;
+            progress(100, "done");
             Ok(count)
         }
         Err(e) => {
@@ -845,17 +904,6 @@ pub fn write_markdown_zip(
             Err(e)
         }
     }
-}
-
-fn write_markdown_zip_to_path(
-    app: &AppHandle,
-    dest_path: &PathBuf,
-    entries: &[(String, String)],
-) -> Result<u64, String> {
-    emit_progress(app, 5, "writing");
-    let count = write_markdown_zip_inner(dest_path, entries)?;
-    emit_progress(app, 100, "done");
-    Ok(count)
 }
 
 /// Core zip writer — no AppHandle dependency, safe to call from tests.
@@ -913,6 +961,11 @@ mod tests {
     fn journal_id(state: &AppState) -> String {
         let conn = state.lock().unwrap();
         crate::db::list_journals(&conn, None).unwrap()[0].id.clone()
+    }
+
+    #[test]
+    fn reveal_has_no_path_before_an_export() {
+        assert!(super::last_export_path(&super::LastExportPath::default()).is_err());
     }
 
     #[test]
@@ -1719,6 +1772,27 @@ mod tests {
         expected.sort();
         assert_eq!(markdown_ids, plain_text_ids);
         assert_eq!(markdown_ids, expected);
+    }
+
+    // The page names the path, and on Windows a path on a network share makes
+    // the system sign in to it: a locked app must not touch it.
+    #[test]
+    fn markdown_zip_writes_nothing_while_the_app_is_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("export.zip");
+        let entries = vec![("a.md".to_string(), "# a".to_string())];
+
+        let locked = EncryptionKeyState::new();
+        let err =
+            super::write_markdown_zip_unlocked(&locked, &dest, &entries, |_, _| {}).unwrap_err();
+        assert!(err.to_lowercase().contains("locked"), "got: {err}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+
+        let count =
+            super::write_markdown_zip_unlocked(&make_key_state(), &dest, &entries, |_, _| {})
+                .unwrap();
+        assert_eq!(count, 1);
+        assert!(dest.is_file());
     }
 
     #[test]

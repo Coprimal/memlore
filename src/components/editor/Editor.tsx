@@ -62,6 +62,7 @@ import { EmojiShortcodes } from './extensions/EmojiShortcodes'
 import { EditorDropIndicator } from './extensions/EditorDropIndicator'
 import { PastedMediaGuard } from './extensions/PastedMediaGuard'
 import { NodeSelectionClick } from './extensions/NodeSelectionClick'
+import { UnfocusedEditGuard } from './extensions/UnfocusedEditGuard'
 import { ControlCharGuard } from './extensions/ControlCharGuard'
 
 import { useCapabilities } from '../../hooks/useCapabilities'
@@ -396,6 +397,7 @@ export function Editor({
   >([])
   const [editorScrollTarget, setEditorScrollTarget] = useState<HTMLDivElement | null>(null)
   const editorScrollRestoreRef = useRef<HTMLDivElement | null>(null)
+  const pressedInEntryRef = useRef(false)
   const tabId = useTabStore((s) => s.activeTabId)
   useRestoredScroll(
     editorScrollRestoreRef,
@@ -641,6 +643,7 @@ export function Editor({
         ...buildSharedExtensions({ mathExtensions }),
         EditorDropIndicator,
         NodeSelectionClick,
+        UnfocusedEditGuard,
         PastedMediaGuard.configure({ onFound: (kind) => notifyPasteRef.current(kind) }),
         ControlCharGuard,
         Collaboration.configure({ document: doc, field: 'default' }),
@@ -1186,8 +1189,13 @@ export function Editor({
           data-testid="editor-canvas"
           data-editor-scroll-container
           className="min-h-0 flex-1 overflow-y-auto [&_.ProseMirror]:min-h-full [&_.ProseMirror]:outline-none"
+          onMouseDown={(e) => {
+            pressedInEntryRef.current = !!(e.target as HTMLElement).closest('.ProseMirror')
+          }}
           onClick={(e) => {
-            if (!editor || !editable) return
+            // A drag from the entry (the slider of a video, a text selection) that ends
+            // beside the text also ends in a click here.
+            if (!editor || !editable || pressedInEntryRef.current) return
             const target = e.target as HTMLElement
             if (target.closest('.ProseMirror')) return
             if (target.closest('input, textarea, [contenteditable]')) return
@@ -1226,7 +1234,11 @@ export function Editor({
             viewerOpen={viewingFileId !== null}
             onDownloadFileRequest={(mediaId) => {
               const row = attachments.attachments.find((r) => r.id === mediaId)
-              if (row) void downloadAttachment(row)
+              if (row) {
+                void downloadAttachment(row).then((result) => {
+                  if (result === 'error') toast(t('file_viewer.download_error'))
+                })
+              }
             }}
           />
         )}

@@ -1,6 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as tauri from '../lib/tauri'
+import { useSettingsStore } from '../stores/settingsStore'
 import { useUiStore } from '../stores/uiStore'
 import { useWizardRevoke } from './useWizardRevoke'
 
@@ -11,6 +12,7 @@ const { refreshSync } = vi.hoisted(() => ({
 vi.mock('../lib/tauri', () => ({
   revokeDevice: vi.fn(),
   refreshDevicesFromCloud: vi.fn(),
+  isBiometricUnlockEnabled: vi.fn(),
 }))
 
 vi.mock('../stores/syncStore', () => ({
@@ -32,10 +34,20 @@ describe('useWizardRevoke', () => {
     vi.mocked(tauri.revokeDevice).mockResolvedValue(undefined)
     vi.mocked(tauri.refreshDevicesFromCloud).mockResolvedValue([])
     refreshSync.mockResolvedValue(undefined)
+    vi.mocked(tauri.isBiometricUnlockEnabled).mockResolvedValue(false)
   })
 
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  it('shows an OS unlock that the backend turned off during the rotation', async () => {
+    useSettingsStore.setState({ isBiometricEnabled: true })
+    const { result } = renderHook(() => useWizardRevoke())
+
+    await act(() => result.current.run(args))
+
+    expect(useSettingsStore.getState().isBiometricEnabled).toBe(false)
   })
 
   it('awaits revoke before refreshing and clears rotationBusy after success', async () => {

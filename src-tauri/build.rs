@@ -2,7 +2,23 @@ fn main() {
     load_dotenv_for_oauth();
     emit_app_identifier();
     link_macos_photo_picker();
-    tauri_build::build()
+
+    // Tauri embeds its Windows manifest (only the Common-Controls v6
+    // dependency) into bins alone, so test exes that import v6-only comctl32
+    // entry points (rfd, tauri-plugin-dialog) fail to load (0xC0000139). Drop
+    // it and ask the linker for the same dependency on every linked target
+    // instead: app, lib tests and integration tests. No effect on macOS.
+    let attributes = tauri_build::Attributes::new()
+        .windows_attributes(tauri_build::WindowsAttributes::new_without_app_manifest());
+    if let Err(error) = tauri_build::try_build(attributes) {
+        panic!("{error:#}");
+    }
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+        println!(
+            "cargo:rustc-link-arg=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"
+        );
+    }
 }
 
 // Bake the effective bundle identifier into the binary as
@@ -61,13 +77,18 @@ fn emit_app_identifier() {
 // a cold cache; subsequent builds are incremental and cached.
 //
 // Linking is gated to macOS only — Linux/Windows builds skip Swift entirely.
+// The `cfg` tests the HOST that runs this build script, so a Mac-to-Windows
+// cross-build (cargo-xwin) still enters the block: the target check inside
+// keeps swift-rs out of it ("unexpected target operating system").
 fn link_macos_photo_picker() {
     #[cfg(target_os = "macos")]
     {
-        swift_rs::SwiftLinker::new("13.0")
-            .with_package("PhotoPicker", "./swift/PhotoPicker")
-            .link();
-        globalize_swift_rs_runtime("PhotoPicker");
+        if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+            swift_rs::SwiftLinker::new("13.0")
+                .with_package("PhotoPicker", "./swift/PhotoPicker")
+                .link();
+            globalize_swift_rs_runtime("PhotoPicker");
+        }
     }
 }
 
