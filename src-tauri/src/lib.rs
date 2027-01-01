@@ -890,6 +890,7 @@ pub fn run() {
             commands::gdrive::gdrive_cancel_connect,
             commands::gdrive::gdrive_complete_connect,
             commands::gdrive::gdrive_disconnect,
+            commands::gdrive::gdrive_disconnect_abandoned_join,
             commands::gdrive::gdrive_wipe_cloud,
             commands::gdrive::gdrive_preflight_local_authoritative_recovery,
             commands::gdrive::gdrive_rebuild_cloud_from_local,

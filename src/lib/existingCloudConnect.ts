@@ -1,4 +1,8 @@
-import { gdriveDisconnect, type CloudProviderKind, type GdriveConnectOutcome } from './tauri'
+import {
+  gdriveDisconnectAbandonedJoin,
+  type CloudProviderKind,
+  type GdriveConnectOutcome,
+} from './tauri'
 
 /**
  * Disconnect a cloud that an abandoned join left connected on a device without
@@ -7,7 +11,7 @@ import { gdriveDisconnect, type CloudProviderKind, type GdriveConnectOutcome } f
  */
 export async function disconnectAbandonedConnect(): Promise<void> {
   try {
-    await gdriveDisconnect(true)
+    await gdriveDisconnectAbandonedJoin()
   } catch (err) {
     console.warn('disconnectAbandonedConnect failed:', err)
   }

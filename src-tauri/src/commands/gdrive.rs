@@ -815,15 +815,7 @@ pub(crate) async fn refuse_other_vault(
 pub async fn gdrive_disconnect(
     state: State<'_, AppState>,
     session_state: State<'_, GDriveSessionState>,
-    only_without_journal: Option<bool>,
 ) -> Result<(), String> {
-    // The clean-up of the welcome page must never reach a journal's settings.
-    if only_without_journal == Some(true)
-        && db::get_encryption_mode(&*state.lock()?).map_err(|e| e.to_string())?
-            != db::EncryptionMode::Unset
-    {
-        return Ok(());
-    }
     // IMPORTANT: Do NOT delete the keyring directory (.meta/keyring/) from Drive on disconnect.
     // The keyring directory is a shared recovery artifact that survives disconnects
     // indefinitely. Other devices (or this device after reinstall) need it
@@ -842,6 +834,21 @@ pub async fn gdrive_disconnect(
     }
 
     apply_disconnect_clear(&state, &session_state)
+}
+
+/// The welcome page's clean-up: [`gdrive_disconnect`] for a join that was given up
+/// on a device without a journal. Does nothing when there is one, whose sync
+/// settings it must never reach.
+#[tauri::command]
+pub async fn gdrive_disconnect_abandoned_join(
+    state: State<'_, AppState>,
+    session_state: State<'_, GDriveSessionState>,
+) -> Result<(), String> {
+    let mode = db::get_encryption_mode(&*state.lock()?).map_err(|e| e.to_string())?;
+    if mode != db::EncryptionMode::Unset {
+        return Ok(());
+    }
+    gdrive_disconnect(state, session_state).await
 }
 
 /// Wipe every file in the cloud `Memlore` Application Data folder.

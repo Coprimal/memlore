@@ -876,7 +876,7 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn the_clean_up_of_an_abandoned_join_spares_a_journal() {
-        use crate::commands::gdrive::gdrive_disconnect;
+        use crate::commands::gdrive::gdrive_disconnect_abandoned_join;
         let _lock = SYNC_GUARD_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -889,7 +889,7 @@ mod tests {
             .expect("connect");
         let settings = settings_of(&app);
 
-        gdrive_disconnect(app.state(), app.state(), Some(true))
+        gdrive_disconnect_abandoned_join(app.state(), app.state())
             .await
             .unwrap();
         assert_eq!(settings_of(&app), settings);
@@ -901,7 +901,7 @@ mod tests {
             let conn = state.lock().unwrap();
             db::set_setting(&conn, "sync_connected", "true").unwrap();
         }
-        gdrive_disconnect(empty.state(), empty.state(), Some(true))
+        gdrive_disconnect_abandoned_join(empty.state(), empty.state())
             .await
             .unwrap();
         assert!(!settings_of(&empty)
