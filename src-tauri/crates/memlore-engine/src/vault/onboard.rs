@@ -2503,6 +2503,89 @@ mod tests {
         vault.assert_opens_with(NEW_PASSWORD);
     }
 
+    /// Asks for the encryption mode whenever the re-pair talks to the cloud.
+    struct AskingProvider {
+        inner: crate::sync::keyring_v2::io::test_support::InMemoryKeyringProvider,
+        db: std::sync::Arc<std::sync::Mutex<Connection>>,
+        /// The answer, and whether the real database was away.
+        answers: std::sync::Mutex<Vec<(db::EncryptionMode, bool)>>,
+    }
+
+    impl AskingProvider {
+        fn ask(&self) {
+            let conn = self.db.try_lock().expect("the database is held");
+            self.answers.lock().unwrap().push((
+                db::get_encryption_mode(&conn).unwrap(),
+                conn.path().is_none_or(str::is_empty),
+            ));
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::sync::keyring_v2::KeyringV2Io for AskingProvider {
+        async fn read_file(&self, path: &str) -> Result<Vec<u8>, crate::sync::provider::SyncError> {
+            self.ask();
+            self.inner.read_file(path).await
+        }
+        async fn write_file(
+            &self,
+            path: &str,
+            data: &[u8],
+        ) -> Result<(), crate::sync::provider::SyncError> {
+            self.ask();
+            self.inner.write_file(path, data).await
+        }
+        async fn delete_file(&self, path: &str) -> Result<(), crate::sync::provider::SyncError> {
+            self.inner.delete_file(path).await
+        }
+        async fn list_files(
+            &self,
+            prefix: &str,
+        ) -> Result<Vec<String>, crate::sync::provider::SyncError> {
+            self.ask();
+            self.inner.list_files(prefix).await
+        }
+        async fn read_versioned_file(
+            &self,
+            path: &str,
+        ) -> Result<crate::sync::keyring_v2::VersionedFile, crate::sync::provider::SyncError>
+        {
+            self.ask();
+            self.inner.read_versioned_file(path).await
+        }
+    }
+
+    /// Found on 2027-01-01: a lock during a re-pair made the page ask, and the
+    /// answer `Unset` sent it to the set-up of a new journal, which then
+    /// disconnected the cloud.
+    #[tokio::test]
+    async fn a_running_re_pair_never_looks_like_a_new_install() {
+        let (inner, mnemonic) = other_cloud_vault().await;
+        for locked in [false, true] {
+            let vault = OldVault::new();
+            if locked {
+                vault.key_state.clear_key().unwrap();
+            }
+            let provider = AskingProvider {
+                inner: inner.clone(),
+                db: vault.state.db_handle(),
+                answers: Default::default(),
+            };
+
+            let result = vault.re_pair(&provider, &mnemonic).await;
+
+            assert_eq!(result.is_ok(), !locked, "{result:?}");
+            let answers = provider.answers.into_inner().unwrap();
+            assert!(answers.iter().any(|(_, away)| *away), "{answers:?}");
+            assert!(
+                answers
+                    .iter()
+                    .all(|(mode, _)| *mode == db::EncryptionMode::Password),
+                "{answers:?}"
+            );
+        }
+    }
+
     /// Removing the old OS key can wait for a prompt, and can fail. By then the
     /// re-pair is finished and the journal usable.
     #[tokio::test]

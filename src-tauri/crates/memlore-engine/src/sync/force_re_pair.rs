@@ -660,7 +660,9 @@ pub async fn complete_force_re_pair_inner<P: crate::sync::keyring_v2::KeyringV2I
             .map_err(|e| format!("placeholder conn failed: {e}"))?;
         db::schema::migrate(&placeholder)
             .map_err(|e| format!("Failed to migrate placeholder: {e}"))?;
-        db::set_encryption_mode(&placeholder, db::EncryptionMode::Unset)
+        // This device has a journal, also while its database is away: `Unset`
+        // would send a page that asks now to the set-up of a new one.
+        db::set_encryption_mode(&placeholder, db::EncryptionMode::Password)
             .map_err(|e| format!("Failed to seed placeholder mode: {e}"))?;
         let mut guard = state.lock()?;
         std::mem::replace(&mut *guard, placeholder)
