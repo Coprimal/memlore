@@ -136,6 +136,17 @@ pub fn startup_init(
     // user to recover with the 24-word phrase — never set the vault aside.
     let boot = match utils::boot_file::load(&boot_path) {
         Ok(b) => b,
+        Err(e) if e == utils::boot_file::NO_MODE_LINE_ERROR && holds_no_journal(db_path) => {
+            // An emptied boot file beside a database nobody has set up yet: a
+            // fresh install after all. Written again, because a set-up or a join
+            // reads it too.
+            log::warn!("startup: {e}; but there is no journal beside it, starting fresh");
+            let fresh = utils::boot_file::BootFile::default();
+            if let Err(e) = utils::boot_file::save(&fresh, &boot_path) {
+                log::warn!("startup: the empty boot file was not replaced: {e}");
+            }
+            fresh
+        }
         Err(e) => {
             log::error!(
                 "startup: boot file exists but is invalid ({e}) — \
@@ -295,6 +306,39 @@ fn quarantine_db_files(db_path: &Path) -> Result<(), String> {
         log::warn!("startup: set aside {} as {}", from.display(), to.display());
     }
     Ok(())
+}
+
+/// Whether there is certainly no journal at `db_path`: the file is absent, or it
+/// opens with the public bootstrap key, which a set-up or a join replaces before
+/// the first entry can be written.
+///
+/// Changes nothing on disk: `immutable` opens the file read-only, without a
+/// lock and without `-wal` / `-shm` files. It sees the database as of its last
+/// checkpoint, which is enough to tell whose key it is on. Every doubt (an
+/// unreadable file, a path that makes no URL) counts as a journal.
+fn holds_no_journal(db_path: &Path) -> bool {
+    match fs::symlink_metadata(db_path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(_) => return false,
+        Ok(_) => {}
+    }
+    let Ok(mut url) = url::Url::from_file_path(db_path) else {
+        return false;
+    };
+    url.set_query(Some("immutable=1"));
+    let opens = || -> rusqlite::Result<()> {
+        use rusqlite::OpenFlags;
+        let probe = rusqlite::Connection::open_with_flags(
+            url.as_str(),
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_URI
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let key = hex::encode(db::BOOTSTRAP_SQLCIPHER_KEY);
+        probe.pragma_update(None, "key", format!("x'{key}'"))?;
+        probe.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
+    };
+    opens().is_ok()
 }
 
 /// Open the file DB with the bootstrap SQLCipher key. If the key is rejected
@@ -737,6 +781,52 @@ mod startup_tests {
         for file in fs::read_dir(dir.path()).unwrap() {
             let name = file.unwrap().file_name().to_string_lossy().into_owned();
             assert!(!name.contains("quarantined"), "set aside as {name}");
+        }
+    }
+
+    /// Without a journal beside it, an emptied boot file must not be a dead end:
+    /// the recovery words the corrupt page asks for do not exist yet.
+    #[test]
+    fn startup_with_an_empty_boot_file_and_no_journal_is_a_first_launch() {
+        for with_database in [false, true] {
+            // A folder name that a URL has to escape.
+            let dir = TempDir::with_prefix("fresh install %20#").unwrap();
+            let db_path = dir.path().join("memlore.db");
+            let ks = EncryptionKeyState::new();
+            if with_database {
+                // What the first start of an install leaves, with a setting.
+                let (conn, mode) = startup_init(&db_path, &ks, &NoopHooks).unwrap();
+                assert_eq!(mode, StartupMode::FirstLaunch);
+                db::set_setting(&conn, "probe", "kept").unwrap();
+            }
+            let boot_path = crate::utils::boot_file::boot_path(&db_path);
+            fs::write(&boot_path, "").unwrap();
+
+            // The probe alone: nothing created, nothing changed.
+            let files = || {
+                let mut all: Vec<_> = fs::read_dir(dir.path())
+                    .unwrap()
+                    .map(|f| f.unwrap().path())
+                    .map(|p| (fs::read(&p).unwrap(), p))
+                    .collect();
+                all.sort();
+                all
+            };
+            let before = files();
+            assert!(holds_no_journal(&db_path));
+            assert!(files() == before, "the probe changed the folder");
+
+            let (conn, mode) = startup_init(&db_path, &ks, &NoopHooks).unwrap();
+
+            assert_eq!(mode, StartupMode::FirstLaunch, "database: {with_database}");
+            // The database is reused, not set aside, as with no boot file at all.
+            assert_eq!(
+                db::get_setting(&conn, "probe").unwrap().as_deref(),
+                with_database.then_some("kept")
+            );
+            // A join reads the boot file before it writes: it must load again.
+            let boot = crate::utils::boot_file::load(&boot_path).unwrap();
+            assert_eq!(boot.mode, db::EncryptionMode::Unset);
         }
     }
 

@@ -61,6 +61,12 @@ pub const KEY_MASTER_WRAPPED_DB_KEY: &str = "master_wrapped_db_key";
 /// Non-secret; omitted when `mode == Unset` along with all other key-material fields.
 pub const KEY_MIGRATION_IN_PROGRESS: &str = "migration_in_progress";
 
+/// What [`load`] returns for an existing file without a `mode=` line.
+/// `startup_init` matches it.
+pub(crate) const NO_MODE_LINE_ERROR: &str =
+    "boot file exists but has no mode line: it is empty or cut off, refusing to treat this as a \
+     fresh install";
+
 /// Which KEK(s) can unwrap the master on this device.
 ///
 /// This is orthogonal to [`EncryptionMode`] — `mode` is on/off for
@@ -337,11 +343,7 @@ fn load_impl(path: &Path, require_unlock_method: bool) -> Result<BootFile, Strin
     // Every release writes `mode=` first, so a file without it was cut off (a
     // power loss before its bytes reached the disk). Reading it as a fresh
     // install would set the vault beside it aside.
-    let mode = mode_line.ok_or_else(|| {
-        "boot file exists but has no mode line: it is empty or cut off, refusing to \
-         treat this as a fresh install"
-            .to_string()
-    })?;
+    let mode = mode_line.ok_or(NO_MODE_LINE_ERROR)?;
 
     // When mode is not Password, all key material is unconditionally discarded
     // even if present in the file on disk. This protects against a corrupted or
