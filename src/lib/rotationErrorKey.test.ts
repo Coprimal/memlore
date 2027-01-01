@@ -64,9 +64,9 @@ describe('rotationErrorKey', () => {
     ],
     [
       'onboard_complete: failed to read _content.json from cloud (x); please retry',
-      'error_fallback',
+      'error_general',
     ],
-    ['Failed to save the new keys: database is locked', 'error_fallback'],
+    ['Failed to save the new keys: database is locked', 'error_general'],
   ])('maps the failed re-pair "%s"', (error, key) => {
     expect(rePairErrorKey(error)).toBe(`auth:force_re_pair.${key}`)
   })

@@ -96,7 +96,7 @@ export function rePairErrorKey(error: string): string {
     return 'auth:onboard.passphrase_wrong'
   }
   const known = RE_PAIR_ERRORS.find(([start]) => error.startsWith(start))
-  return `auth:force_re_pair.${known ? known[1] : 'error_fallback'}`
+  return `auth:force_re_pair.${known ? known[1] : 'error_general'}`
 }
 
 /** The wizard's message for a failed `revoke_device`. */
