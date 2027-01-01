@@ -14,6 +14,7 @@ import { biometricName } from '@/src/components/SecurityPanel';
 import { BrandHeader } from '@/src/components/ui/BrandHeader';
 import { FormCard } from '@/src/components/ui/FormCard';
 import { NoticeBox } from '@/src/components/ui/NoticeBox';
+import { Title } from '@/src/components/ui/Title';
 import { useTheme } from '@/src/hooks/useTheme';
 import { useVault, type Vault } from '@/src/hooks/useVault';
 import { t } from '@/src/i18n';
@@ -77,9 +78,7 @@ export default function VaultScreen() {
     case 'boot_file_corrupt':
       body = (
         <>
-          <Text accessibilityRole="header" style={styles.title}>
-            {t('boot_file_corrupt.title')}
-          </Text>
+          <Title type="screenTitle">{t('boot_file_corrupt.title')}</Title>
           <Text style={styles.body}>{t('boot_file_corrupt.body')}</Text>
           <Text style={styles.body}>{t('boot_file_corrupt.safe_note')}</Text>
           <ActionButton
@@ -185,9 +184,7 @@ function CreateVault({ vault }: { vault: Vault }) {
 function RecoveryPhrase({ vault }: { vault: Vault }) {
   return (
     <>
-      <Text accessibilityRole="header" style={styles.title}>
-        {t('recovery.intro_title')}
-      </Text>
+      <Title type="screenTitle">{t('recovery.intro_title')}</Title>
       <Text style={styles.body}>{t('recovery.intro_body')}</Text>
       <PhraseCard testID="recovery-phrase" phrase={vault.recoveryPhrase ?? ''} />
       <ActionButton
@@ -269,10 +266,6 @@ const styles = StyleSheet.create((theme) => ({
   // As `FormScreen` spaces its own children.
   stack: {
     gap: theme.space(4),
-  },
-  title: {
-    ...theme.type.screenTitle,
-    color: theme.colors.fg,
   },
   body: {
     ...theme.type.label,

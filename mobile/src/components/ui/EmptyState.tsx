@@ -8,6 +8,7 @@ import { useTheme } from '@/src/hooks/useTheme';
 import { FADE_IN } from '@/src/theme/motion';
 
 import { Disc } from './Disc';
+import { Title } from './Title';
 
 /** What a list shows when it has nothing: a picture or a symbol in a disc, a title, a hint, an action. It fades in. */
 export function EmptyState(props: {
@@ -35,7 +36,9 @@ export function EmptyState(props: {
           <Disc symbol={props.symbol} large />
         ) : null}
         <View style={styles.text}>
-          <Text style={styles.title}>{props.title}</Text>
+          <Title type="section" header={false} style={styles.title}>
+            {props.title}
+          </Title>
           {props.hint ? <Text style={styles.hint}>{props.hint}</Text> : null}
         </View>
         {props.action}
@@ -60,9 +63,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space(1),
   },
   title: {
-    ...theme.type.section,
     textAlign: 'center',
-    color: theme.colors.fg,
   },
   hint: {
     ...theme.type.label,

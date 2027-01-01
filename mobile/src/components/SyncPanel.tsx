@@ -1,6 +1,6 @@
 import type { SFSymbol } from 'expo-symbols';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
-import { Alert, Linking, Text, View } from 'react-native';
+import { Alert, Linking, Text, useWindowDimensions, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { DriveStatus, SyncBlocked, SyncProgressEvent } from '@/modules/memlore-core';
@@ -16,6 +16,7 @@ import { Spinner } from '@/src/components/ui/Spinner';
 import { useDelayed } from '@/src/hooks/useDelayed';
 import { useRotationResume } from '@/src/hooks/useRotationResume';
 import { isDriveNotConfigured, isSyncBusy, useSync } from '@/src/hooks/useSync';
+import { useTheme } from '@/src/hooks/useTheme';
 import { errorCode } from '@/src/hooks/useVault';
 import { type TKey, t } from '@/src/i18n';
 import { success } from '@/src/lib/haptics';
@@ -79,6 +80,8 @@ export function connectErrorMessage(e: unknown, provider: SyncProvider): string 
  * behind the unlocked guard.
  */
 export function SyncPanel() {
+  const { theme } = useTheme();
+  const { fontScale } = useWindowDimensions();
   const sync = useSync();
   const rotationResume = useRotationResume();
   const [drive, setDrive] = useState<DriveStatus | null>(null);
@@ -313,7 +316,9 @@ export function SyncPanel() {
               <CardSection afterRow>
                 <View testID="sync-status" style={styles.stack}>
                   <View style={styles.status}>
-                    <View style={styles.dotBox}>
+                    <View
+                      style={[styles.dotBox, { height: theme.type.body.lineHeight * fontScale }]}
+                    >
                       {/* Beside the words below, never instead of them. */}
                       <View
                         style={[
@@ -515,12 +520,11 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: 'row',
     gap: theme.space(3),
   },
-  // As wide as `ListRow`'s disc and as tall as the first line: the texts line up.
+  // As wide as `ListRow`'s disc, and as tall as the first line (set where it is used): the texts line up.
   dotBox: {
     alignItems: 'center',
     justifyContent: 'center',
     width: theme.disc.md,
-    height: theme.type.body.lineHeight,
   },
   dot: {
     width: theme.space(2.5),

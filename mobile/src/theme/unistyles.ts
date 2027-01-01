@@ -157,6 +157,14 @@ const systemType: Type = {
   tab: systemFace(12, 16, '600'),
 };
 
+/** How large a big role gets with the phone's text size, in points. */
+const TYPE_CEILING = 58;
+
+/** `maxFontSizeMultiplier` of a title's role (wordmark, screen title, section, a row's name), in every skin's size of it. */
+export function typeCap(fontSize: number): number {
+  return Math.max(1, TYPE_CEILING / fontSize);
+}
+
 /** Heights of the controls (a slab's lip comes on top, see `rise`); `icon` is a round button, `mood` one of the mood sheet's faces. */
 const control = { sm: 40, md: 52, lg: 58, field: 56, icon: 48, iconSmall: 40, mood: 88 } as const;
 

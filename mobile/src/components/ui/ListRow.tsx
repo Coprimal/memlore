@@ -11,10 +11,12 @@ import {
 import Animated, { LayoutAnimationConfig } from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { useLargeText } from '@/src/hooks/useLargeText';
 import { useReduceMotion } from '@/src/hooks/useReduceMotion';
 import { useTheme } from '@/src/hooks/useTheme';
 import type { DiscHue } from '@/src/theme/discHues';
 import { FADE_IN, MARK_IN } from '@/src/theme/motion';
+import { typeCap } from '@/src/theme/unistyles';
 
 import { Disc } from './Disc';
 
@@ -24,7 +26,7 @@ import { Disc } from './Disc';
  * `trailing`, else in a chevron, or, as a picker's option (`checked`), in a check mark; with
  * `onLongPress` alone it ends in neither. A row with a control in `trailing`
  * stays a plain view, so the control keeps its own place in the accessibility
- * tree.
+ * tree. With large text the value goes under the label, and nothing is cut but an entry's own text.
  */
 export function ListRow(props: {
   testID?: string;
@@ -58,18 +60,24 @@ export function ListRow(props: {
   onAccessibilityAction?: (event: AccessibilityActionEvent) => void;
 }) {
   const { theme } = useTheme();
+  const large = useLargeText();
+  const valueUnder = props.value !== undefined && (props.stacked || large);
   const content = (
     <>
       {props.symbol ? <Disc symbol={props.symbol} hue={props.hue} color={props.color} /> : null}
       <View
         style={[
           styles.text,
-          (props.value === undefined || props.stacked) && styles.textAlone,
+          (props.value === undefined || props.stacked || large) && styles.textAlone,
           props.named && !props.hint && styles.textNamed,
         ]}
       >
         <Text
-          numberOfLines={props.clamped ? 1 : undefined}
+          numberOfLines={props.clamped && !large ? 1 : undefined}
+          // A name is a title: no larger than the screen's own title.
+          maxFontSizeMultiplier={
+            props.named ? typeCap(theme.type.rowTitle.fontSize) : undefined
+          }
           style={[
             styles.label,
             props.hint || props.symbol ? styles.labelStrong : null,
@@ -82,18 +90,22 @@ export function ListRow(props: {
         {props.hint ? (
           <Text
             style={[styles.hint, props.hintIsText && styles.hintText]}
-            numberOfLines={props.clamped ? 2 : undefined}
+            numberOfLines={props.clamped && (!large || props.hintIsText) ? 2 : undefined}
           >
             {props.hint}
           </Text>
         ) : null}
-        {props.stacked && props.value !== undefined ? (
-          <Text style={styles.label} numberOfLines={1} ellipsizeMode="tail">
+        {valueUnder ? (
+          <Text
+            style={props.stacked ? styles.label : styles.labelOverValue}
+            numberOfLines={large ? undefined : 1}
+            ellipsizeMode="tail"
+          >
             {props.value}
           </Text>
         ) : null}
       </View>
-      {props.value !== undefined && !props.stacked ? (
+      {props.value !== undefined && !valueUnder ? (
         <Text style={styles.value} numberOfLines={1} ellipsizeMode="middle">
           {props.value}
         </Text>

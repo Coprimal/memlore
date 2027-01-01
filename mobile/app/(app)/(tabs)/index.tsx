@@ -33,6 +33,7 @@ import { tapLight } from '@/src/lib/haptics';
 import { journalColors } from '@/src/lib/journalColors';
 import { notedPreviewLines, notePreviewLines, thumbEpoch } from '@/src/lib/thumbCache';
 import { closeGap, FADE_IN } from '@/src/theme/motion';
+import { typeCap } from '@/src/theme/unistyles';
 
 /** The lines a row's preview may take. */
 const PREVIEW_LINES = 2;
@@ -261,6 +262,7 @@ export default function EntriesScreen() {
           >
             <Text
               style={styles.filterLabel}
+              maxFontSizeMultiplier={typeCap(theme.type.screenTitle.fontSize)}
               numberOfLines={1}
               adjustsFontSizeToFit
               minimumFontScale={0.6}

@@ -14,6 +14,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { CONTROL_TEXT_CAP } from '@/src/hooks/useLargeText';
 import { useReduceMotion } from '@/src/hooks/useReduceMotion';
 import { useTheme } from '@/src/hooks/useTheme';
 import { FADE_IN, SLIDE } from '@/src/theme/motion';
@@ -72,7 +73,11 @@ export function Segmented<T extends number>(props: {
           <View pointerEvents="none" style={styles.unsqueezed}>
             <View ref={widestLabel} style={styles.segmentText}>
               {props.options.map(({ value, label }) => (
-                <Text key={value} style={styles.label}>
+                <Text
+                  key={value}
+                  style={styles.label}
+                  maxFontSizeMultiplier={CONTROL_TEXT_CAP}
+                >
                   {label}
                 </Text>
               ))}
@@ -107,7 +112,11 @@ export function Segmented<T extends number>(props: {
               onPress={() => props.onSelect(value)}
               style={styles.segment}
             >
-              <Text style={[styles.label, selected && styles.selected]} numberOfLines={1}>
+              <Text
+                style={[styles.label, selected && styles.selected]}
+                maxFontSizeMultiplier={CONTROL_TEXT_CAP}
+                numberOfLines={1}
+              >
                 {label}
               </Text>
             </Pressable>

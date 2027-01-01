@@ -1,8 +1,11 @@
 import { Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { CONTROL_TEXT_CAP, useLargeText } from '@/src/hooks/useLargeText';
+
 import { Slab } from './Slab';
 import { Spinner } from './Spinner';
+import { Title } from './Title';
 
 export type SheetButton = {
   label: string;
@@ -13,7 +16,7 @@ export type SheetButton = {
 
 /**
  * A sheet's title row: what leaves it on the left (Cancel, Close), what
- * finishes it on the right (Done, Save).
+ * finishes it on the right (Done, Save). With large text the title is under them.
  */
 export function SheetHeader(props: {
   title: string;
@@ -22,9 +25,33 @@ export function SheetHeader(props: {
   /** A spinner where the right button would be. */
   spinner?: boolean;
 }) {
+  const large = useLargeText();
+  const left = (
+    <View style={styles.side}>{props.left ? <HeaderButton button={props.left} /> : null}</View>
+  );
+  const right = (
+    <View style={[styles.side, styles.right]}>
+      {props.right ? <HeaderButton button={props.right} strong /> : null}
+      {props.spinner ? <Spinner /> : null}
+    </View>
+  );
+  if (large) {
+    return (
+      <View>
+        <View style={styles.header}>
+          {left}
+          {right}
+        </View>
+        {/* Two lines: it does not scroll, and a form needs the room that the keyboard leaves. */}
+        <Title type="section" maxLines={2} style={styles.titleBelow}>
+          {props.title}
+        </Title>
+      </View>
+    );
+  }
   return (
     <View style={styles.header}>
-      <View style={styles.side}>{props.left ? <HeaderButton button={props.left} /> : null}</View>
+      {left}
       <Text
         accessibilityRole="header"
         style={styles.title}
@@ -35,10 +62,7 @@ export function SheetHeader(props: {
       >
         {props.title}
       </Text>
-      <View style={[styles.side, styles.right]}>
-        {props.right ? <HeaderButton button={props.right} strong /> : null}
-        {props.spinner ? <Spinner /> : null}
-      </View>
+      {right}
     </View>
   );
 }
@@ -57,7 +81,12 @@ function HeaderButton(props: { button: SheetButton; strong?: boolean }) {
       onPress={button.onPress}
       faceStyle={styles.button}
     >
-      <Text style={[styles.label, props.strong && styles.strong]}>{button.label}</Text>
+      <Text
+        style={[styles.label, props.strong && styles.strong]}
+        maxFontSizeMultiplier={CONTROL_TEXT_CAP}
+      >
+        {button.label}
+      </Text>
     </Slab>
   );
 }
@@ -88,6 +117,10 @@ const styles = StyleSheet.create((theme) => ({
     textAlign: 'center',
     ...theme.type.section,
     color: theme.colors.fg,
+  },
+  titleBelow: {
+    paddingHorizontal: theme.layout.gutter,
+    textAlign: 'center',
   },
   button: {
     minHeight: theme.control.sm,

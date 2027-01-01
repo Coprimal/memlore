@@ -1,5 +1,5 @@
 import { SymbolView } from 'expo-symbols';
-import { Text, View } from 'react-native';
+import { Text, useWindowDimensions, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -14,13 +14,17 @@ export function NoticeBox(props: {
   numberOfLines?: number;
 }) {
   const { theme } = useTheme();
+  const { fontScale } = useWindowDimensions();
   const warning = props.tone === 'warning';
   return (
     // A new one for another skin: what is under an animated view is not repainted.
     <Animated.View key={theme.name} entering={FADE_IN}>
       <View style={[styles.box, warning ? styles.warning : styles.danger]}>
-        {/* Hidden: the text says it. */}
-        <View accessibilityElementsHidden style={styles.symbol}>
+        {/* Hidden: the text says it. In the middle of its first line. */}
+        <View
+          accessibilityElementsHidden
+          style={[styles.symbol, { height: theme.type.label.lineHeight * fontScale }]}
+        >
           <SymbolView
             name={warning ? 'exclamationmark.triangle.fill' : 'exclamationmark.circle.fill'}
             tintColor={warning ? theme.colors.warningText : theme.colors.dangerText}
@@ -48,10 +52,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   warning: theme.material.notice.warning,
   danger: theme.material.notice.danger,
-  // In the middle of the first line.
   symbol: {
     justifyContent: 'center',
-    height: theme.type.label.lineHeight,
   },
   text: {
     flex: 1,

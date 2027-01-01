@@ -25,6 +25,7 @@ import { FormCard } from '@/src/components/ui/FormCard';
 import { FadeIn } from '@/src/components/ui/FadeIn';
 import { ListRow } from '@/src/components/ui/ListRow';
 import { Spinner } from '@/src/components/ui/Spinner';
+import { Title } from '@/src/components/ui/Title';
 import { useDelayed } from '@/src/hooks/useDelayed';
 import { useSync } from '@/src/hooks/useSync';
 import { errorCode } from '@/src/hooks/useVault';
@@ -186,9 +187,9 @@ export default function OnboardScreen() {
   // A step with a field: the title at the top, the spinner beside it.
   const title = (
     <View style={styles.titleRow}>
-      <Text accessibilityRole="header" style={styles.title}>
+      <Title type="screenTitle" style={styles.title}>
         {t('onboard.title')}
-      </Text>
+      </Title>
       {/* Its room is always there: the title must not wrap again when it shows. */}
       <View style={styles.spinner}>{spinner ? <Spinner /> : null}</View>
     </View>
@@ -370,8 +371,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   title: {
     flex: 1,
-    ...theme.type.screenTitle,
-    color: theme.colors.fg,
   },
   spinner: {
     width: theme.space(5),
