@@ -595,6 +595,7 @@ pub fn run() {
                 let _ = main.set_title(&app_name);
             }
             commands::linux_desktop::kill_web_process_on_destroy(app.handle());
+            commands::linux_desktop::reload_after_web_process_crash(app.handle());
 
             // Phase 6 v2: idle-eviction tasks for the on-device embedder
             // and summary LLM are gone. Remote providers don't keep

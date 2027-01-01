@@ -1,7 +1,8 @@
 //! Linux replacements for two calls of Tauri plugins that do not work there:
 //! `sendNotification` and the autostart plugin's `enable`. The other OSes use
-//! the plugins. Also ends WebKit's web process when the app quits, and reads
-//! the pictures on the clipboard, which WebKitGTK keeps from the page.
+//! the plugins. Also ends WebKit's web process when the app quits, loads the
+//! page again when that process crashes, and reads the pictures on the
+//! clipboard, which WebKitGTK keeps from the page.
 //!
 //! TODO(later): remove the two replacements once the app is on Tauri 2.12 or newer,
 //! with `tauri-plugin-notification` and `tauri-plugin-autostart` 2.7 or newer,
@@ -130,6 +131,53 @@ pub(crate) fn kill_web_process_for_quit<R: Runtime>(app: &AppHandle<R>) {
 
         for window in app.webview_windows().values() {
             let _ = window.with_webview(|webview| webview.inner().terminate_web_process());
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = app;
+}
+
+/// Loads the page again when WebKit's web process crashed: WebKitGTK leaves the
+/// window blank, and its close button dead, because Tauri waits for the page to
+/// answer a close request. Quits when it crashes again soon after. Call it once
+/// at setup, when the windows exist. Does nothing off Linux.
+pub(crate) fn reload_after_web_process_crash<R: Runtime>(app: &AppHandle<R>) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::cell::Cell;
+        use std::time::{Duration, Instant};
+        use tauri::Manager;
+        use webkit2gtk::{WebProcessTerminationReason, WebViewExt};
+
+        const CRASH_LOOP: Duration = Duration::from_secs(15);
+
+        for window in app.webview_windows().values() {
+            let app = app.clone();
+            let hooked = window.with_webview(move |webview| {
+                let last_reload = Cell::new(None::<Instant>);
+                webview
+                    .inner()
+                    .connect_web_process_terminated(move |view, reason| {
+                        // Our own `terminate_web_process` at quit.
+                        if reason == WebProcessTerminationReason::TerminatedByApi {
+                            return;
+                        }
+                        let now = Instant::now();
+                        let last = last_reload.replace(Some(now));
+                        if last.is_some_and(|at| now.duration_since(at) < CRASH_LOOP) {
+                            log::error!("the web process ended again ({reason:?}), quitting");
+                            app.exit(0);
+                            return;
+                        }
+                        log::error!("the web process ended ({reason:?}), loading the page again");
+                        // Once WebKit is done with the end of the old process.
+                        let view = view.clone();
+                        gtk::glib::idle_add_local_once(move || view.reload());
+                    });
+            });
+            if let Err(e) = hooked {
+                log::warn!("no hook for a crash of the web process: {e}");
+            }
         }
     }
     #[cfg(not(target_os = "linux"))]
