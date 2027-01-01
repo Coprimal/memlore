@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useState, useCallback, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useCapabilities } from '../../hooks/useCapabilities'
-import { isWeb } from '../../lib/platform'
+import { isMacOS, isWeb } from '../../lib/platform'
 import {
   setEditorMounted,
   registerActiveEditorInstance,
@@ -1829,6 +1829,8 @@ export function EditorPanel({ entryId }: EditorPanelProps) {
                 }}
                 placeholder={t('panel.title_placeholder')}
                 rows={1}
+                // As in the text below, see `editorProps` in Editor.tsx.
+                autoCorrect={isMacOS() ? 'off' : undefined}
                 dir={rightToLeftEnabled ? 'rtl' : 'ltr'}
                 // Entry titles use the editorial serif (Fraunces) regardless of
                 // the editor body font picker — see --font-title in globals.css.

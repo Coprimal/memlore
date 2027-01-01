@@ -35,7 +35,7 @@ import { BODY_OVERLAY_HOST_ID } from '../../lib/overlayHost'
 import { FileViewerModal } from '../media/FileViewerModal'
 import { downloadAttachment } from '../../lib/attachmentDownload'
 import { toast } from '../../lib/toast'
-import { isLinux, isWeb } from '../../lib/platform'
+import { isLinux, isMacOS, isWeb } from '../../lib/platform'
 import { dropsPicture, pictureSource } from '../../lib/pastedPicture'
 import {
   createInlineMediaDeletionTracker,
@@ -675,6 +675,9 @@ export function Editor({
       ],
       editable,
       editorProps: {
+        // While macOS shows its autocorrect bubble, the app cannot quit. The spelling
+        // check stays on. TipTap's own role is lost when `attributes` is given.
+        ...(isMacOS() && { attributes: { role: 'textbox', autocorrect: 'off' } }),
         handlePaste(view, event, slice) {
           const currentEntryId = entryIdRef.current
           if (!currentEntryId) return false
