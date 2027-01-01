@@ -19,25 +19,16 @@ export function textAfterSelection({ doc, selection }: EditorState): Selection |
  * and Delete remove a selected photo, video or audio clip. Else it disappears from the
  * entry without the user asking for it.
  *
- * The caret goes to the next text, but only to one beside the clip. In a table, list or
- * code block after it, the content would become part of that, and pasted cells would
- * overwrite the table. A new line after the clip takes it instead.
+ * The caret goes into the paragraph right after the clip. In a heading, table, list or
+ * code block there, the content would become part of that, and pasted cells would
+ * overwrite the table: a new line after the clip takes it instead.
  */
 export function leaveSelectedMedia(view: EditorView): void {
   if (!isMediaSelected(view.state)) return
-  const { doc, schema, selection, tr } = view.state
-  const $end = doc.resolve(selection.to)
-  const { depth } = $end
-  const next = Selection.findFrom($end, 1, true)
-  const isBeside =
-    next?.$from.depth === depth + 1 &&
-    next.$from.start(depth) === $end.start(depth) &&
-    !next.$from.parent.type.spec.code
-  if (isBeside) tr.setSelection(next)
-  else {
-    tr.insert(selection.to, schema.nodes.paragraph.create())
-    tr.setSelection(TextSelection.create(tr.doc, selection.to + 1))
-  }
+  const { schema, selection, tr } = view.state
+  const { paragraph } = schema.nodes
+  if (selection.$to.nodeAfter?.type !== paragraph) tr.insert(selection.to, paragraph.create())
+  tr.setSelection(TextSelection.create(tr.doc, selection.to + 1))
   // The clip can be taller than the window, and a menu may open at the caret.
   view.dispatch(tr.scrollIntoView())
 }

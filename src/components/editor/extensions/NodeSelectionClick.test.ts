@@ -196,6 +196,7 @@ describe('a paste or an insert with a photo, video or audio clip selected', () =
     insert?: (editor: Editor) => void
   }
   const text: Way = { what: 'text', data: { 'text/plain': 'new ' } }
+  const lines: Way = { what: 'paragraphs', data: { 'text/html': '<p>one</p><p>two</p>' } }
   const rich: Way = { what: 'rich text', data: { 'text/html': '<p><strong>new</strong></p>' } }
   const cells: Way = {
     what: 'cells',
@@ -257,6 +258,7 @@ describe('a paste or an insert with a photo, video or audio clip selected', () =
 
     const clipboardData = {
       types: Object.keys(data ?? {}),
+      items: [],
       getData: (type: string) => data?.[type] ?? '',
     }
     const paste = new Event('paste', { bubbles: true, cancelable: true })
@@ -273,7 +275,7 @@ describe('a paste or an insert with a photo, video or audio clip selected', () =
           after: '<p><a>https://a.example</a>World</p>',
         },
         {
-          way: { what: 'paragraphs', data: { 'text/html': '<p>one</p><p>two</p>' } },
+          way: lines,
           after: '<p>one</p><p>twoWorld</p>',
         },
         // Copied in the entry, or from a page.
@@ -304,6 +306,9 @@ describe('a paste or an insert with a photo, video or audio clip selected', () =
     `<ul><li><p>a</p><img>${added}</li><li><p>b</p></li></ul><p></p>`
   const inCell = (added: string) =>
     `<table><tbody><tr><td><img>${added}</td><td><p>c2</p></td></tr></tbody></table><p></p>`
+  const beforeHeading = (added: string) => `<img>${added}<h2>T</h2><p></p>`
+  const beforeDivider = (added: string) => `<img>${added}<hr><p>b</p>`
+  const beforeVideo = (added: string) => `<img>${added}<video></video><p>b</p>`
   const beforeCode = (added: string) => `<img>${added}<pre><code>x</code></pre><p></p>`
   const places = [
     { where: 'before a table', at: beforeTable, way: text, added: '<p>new </p>' },
@@ -311,6 +316,11 @@ describe('a paste or an insert with a photo, video or audio clip selected', () =
     { where: 'before a table', at: beforeTable, way: bytes, added: '<img>' },
     { where: 'before a table', at: beforeTable, way: table, added: TABLE },
     { where: 'before a table', at: beforeTable, way: { what: 'nothing', data: {} }, added: '' },
+    { where: 'before a heading', at: beforeHeading, way: text, added: '<p>new </p>' },
+    { where: 'before a heading', at: beforeHeading, way: lines, added: '<p>one</p><p>two</p>' },
+    { where: 'before a divider', at: beforeDivider, way: text, added: '<p>new </p>' },
+    { where: 'before a video', at: beforeVideo, way: text, added: '<p>new </p>' },
+    { where: 'before a video', at: beforeVideo, way: bytes, added: '<img>' },
     { where: 'at the end of a list item', at: inItem, way: text, added: '<p>new </p>' },
     {
       where: 'at the end of a list item',
@@ -333,7 +343,7 @@ describe('a paste or an insert with a photo, video or audio clip selected', () =
     },
   ].map((c) => ({ what: c.way.what, ...c }))
   it.each(places)('$what goes right after a photo $where', async ({ at, way, added }) => {
-    act(at('').replace('<img>', '<img src="x">'), way)
+    act(at('').replace('<img>', '<img src="x">').replace('<video>', '<video src="v">'), way)
     // Without data ProseMirror waits for what the browser itself pastes.
     if (!added) await new Promise((resolve) => setTimeout(resolve, 60))
     expect(plain(editor.getHTML())).toBe(at(added))

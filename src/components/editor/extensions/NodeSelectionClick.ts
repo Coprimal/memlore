@@ -132,7 +132,8 @@ export const NodeSelectionClick = Extension.create({
             // caret there, also a picture that is saved first.
             paste: (view, event) => {
               // Nothing to paste. On Linux a copied picture looks the same.
-              const isEmpty = !event.clipboardData?.types.length && !isLinux()
+              const data = event.clipboardData
+              const isEmpty = !data?.types.length && !data?.items.length && !isLinux()
               if (view.editable && !isEmpty) leaveSelectedMedia(view)
               return false
             },
