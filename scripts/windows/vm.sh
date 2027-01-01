@@ -1286,6 +1286,15 @@ try {
   }
 } finally {
   & subst.exe $drive /D | Out-Null
+  # The data folders of `mock_app()` (src-tauri/src/test_support/mock_app.rs), of
+  # earlier runs too. Exactly that name: the app's own folders are beside them.
+  try {
+    Get-ChildItem -LiteralPath $env:APPDATA -Directory -ErrorAction SilentlyContinue |
+      Where-Object { $_.Name -match '^app\.memlore\.mock-app-[0-9]+-[0-9]+$' } |
+      Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+  } catch {
+    Say "warning: mock app folders left in APPDATA: $($_.Exception.Message)"
+  }
 }
 if ($failed.Count -gt 0) { Say "FAILED: $($failed -join ', ')"; exit 1 }
 Say "all test executables passed"
