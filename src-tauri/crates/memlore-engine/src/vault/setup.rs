@@ -35,6 +35,11 @@ pub struct FirstTimeSetupHandle {
     pub challenge_indices: Vec<usize>,
 }
 
+/// A first-time set-up on a device that has a journal. Nothing was changed.
+/// The frontend matches "encryption is already configured".
+pub const ALREADY_SET_UP_ERROR: &str =
+    "begin_first_time_setup refuses to run: encryption is already configured";
+
 /// Crate-internal implementation of `begin_first_time_setup`.
 ///
 /// Separated so tests can call it without Tauri state.
@@ -57,9 +62,7 @@ pub fn begin_first_time_setup_inner(
         .is_some_and(|s| !s.is_empty());
     let has_hash = db::is_password_hash_set(conn).map_err(|e| e.to_string())?;
     if current_mode != db::EncryptionMode::Unset || has_wrapped || has_hash {
-        return Err(
-            "begin_first_time_setup refuses to run: encryption is already configured".to_string(),
-        );
+        return Err(ALREADY_SET_UP_ERROR.to_string());
     }
 
     // ── Generate master key ──────────────────────────────────────────────────
@@ -239,8 +242,8 @@ pub struct V2KeyringPublishContext {
 /// Tauri-free part of the desktop `confirm_first_time_setup` command: swap
 /// the live connection for an `Unset` placeholder, run
 /// `confirm_first_time_setup_inner`, then install the rekeyed connection, or
-/// on failure restore a bootstrap connection (an emergency in-memory one if
-/// that also fails). Returns the context for the keyring publish, which the
+/// on failure restore a bootstrap connection (the placeholder stays if that
+/// also fails). Returns the context for the keyring publish, which the
 /// caller runs after this (the desktop: only when Drive is connected).
 #[allow(clippy::too_many_arguments)]
 pub fn confirm_first_time_setup(
@@ -256,15 +259,18 @@ pub fn confirm_first_time_setup(
 ) -> Result<V2KeyringPublishContext, String> {
     let boot_path = crate::utils::boot_file::boot_path(db_path);
 
+    // Before the swap: a failure below gives the real connection up and opens
+    // the file with the key of a new install.
+    if db::get_encryption_mode(&*state.lock()?).map_err(|e| e.to_string())?
+        != db::EncryptionMode::Unset
+    {
+        return Err(ALREADY_SET_UP_ERROR.to_string());
+    }
+
     // ── Extract the real connection, replace with placeholder ────────────────
     // Mirrors the swap pattern from `setup_first_time` (lines 98–110).
     let real_conn = {
-        let placeholder = rusqlite::Connection::open_in_memory()
-            .map_err(|e| format!("Failed to create placeholder connection: {e}"))?;
-        db::schema::migrate(&placeholder)
-            .map_err(|e| format!("Failed to migrate placeholder: {e}"))?;
-        db::set_encryption_mode(&placeholder, db::EncryptionMode::Unset)
-            .map_err(|e| format!("Failed to seed placeholder mode: {e}"))?;
+        let placeholder = super::busy_placeholder(db::EncryptionMode::Unset)?;
         let mut guard = state.lock()?;
         std::mem::replace(&mut *guard, placeholder)
     };
@@ -302,12 +308,8 @@ pub fn confirm_first_time_setup(
                 Err(open_err) => {
                     log::error!(
                         "confirm_first_time_setup: bootstrap re-open also failed ({open_err}); \
-                         using emergency placeholder"
+                         the placeholder stays and refuses every write"
                     );
-                    if let Ok(emergency) = rusqlite::Connection::open_in_memory() {
-                        let _ = db::schema::migrate(&emergency);
-                        let _ = state.set_connection(emergency);
-                    }
                 }
             }
             Err(e)

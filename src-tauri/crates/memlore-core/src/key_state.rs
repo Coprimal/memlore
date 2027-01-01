@@ -139,6 +139,28 @@ impl EncryptionKeyState {
         Ok(())
     }
 
+    /// [`Self::set_content_state`] for a flow that changes the keys of an
+    /// UNLOCKED app (re-pair, key rotation). When no keys are loaded, the app was
+    /// locked while the flow ran: they stay away, and the next unlock loads the
+    /// new ones. Returns whether they were loaded.
+    pub fn replace_content_state(
+        &self,
+        keys: std::collections::BTreeMap<u32, Zeroizing<[u8; 32]>>,
+        latest: u32,
+        db_key: Zeroizing<[u8; 32]>,
+        master: Zeroizing<[u8; 32]>,
+    ) -> Result<bool, String> {
+        let new = Self::new();
+        new.set_content_state(keys, latest, db_key, master)?;
+        let mut guard = self.lock_key();
+        if guard.is_none() {
+            log::info!("the app was locked while its keys changed: they are not loaded");
+            return Ok(false);
+        }
+        *guard = new.lock_key().take();
+        Ok(true)
+    }
+
     /// Remove the encryption key from memory. `Zeroizing` wipes the underlying
     /// bytes when the previous `Some` is dropped.
     pub fn clear_key(&self) -> Result<(), String> {

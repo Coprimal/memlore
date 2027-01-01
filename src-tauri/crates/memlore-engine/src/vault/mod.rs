@@ -24,6 +24,29 @@ pub mod unlock;
 /// keystore (`"true"` / `"false"`; absent reads as `false`).
 pub const BIOMETRIC_ENABLED_SETTING: &str = "biometric_unlock_enabled";
 
+/// What `AppState` holds while a flow (re-pair, first-time setup, join) has the
+/// real connection: an empty database that answers `mode`.
+///
+/// SQLite refuses every write to it. It is thrown away when the real connection
+/// comes back, so an accepted write would be lost after its caller heard
+/// "saved". Not for the locked app (`startup::password_locked_placeholder`),
+/// which turns a broken system unlock off in its placeholder.
+pub fn busy_placeholder(mode: crate::db::EncryptionMode) -> Result<rusqlite::Connection, String> {
+    let failed = |e: rusqlite::Error| format!("Failed to create placeholder connection: {e}");
+    let conn = rusqlite::Connection::open_in_memory().map_err(failed)?;
+    crate::db::schema::migrate(&conn).map_err(failed)?;
+    crate::db::set_encryption_mode(&conn, mode).map_err(failed)?;
+    conn.pragma_update(None, "query_only", true)
+        .map_err(failed)?;
+    Ok(conn)
+}
+
+/// Whether `conn` is a [`busy_placeholder`]: what it lacks is not really absent.
+pub fn is_busy_placeholder(conn: &rusqlite::Connection) -> bool {
+    conn.pragma_query_value(None, "query_only", |row| row.get(0))
+        .unwrap_or(false)
+}
+
 /// Minimum password length enforced at the command layer, counted in
 /// **Unicode scalar values** (what users perceive roughly as "characters"),
 /// not UTF-8 bytes. This matches the frontend's expectation of "characters"

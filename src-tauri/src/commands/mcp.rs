@@ -31,6 +31,10 @@ const MCP_LOCKED: &str = "Memlore is locked — unlock the app and retry.";
 /// setting off revokes already-accepted connections.
 const MCP_DISABLED: &str = "MCP is not enabled.";
 
+/// The journal's database is away (`vault::busy_placeholder`), and the toggle
+/// with it. Nothing was read or saved.
+const MCP_BUSY: &str = "Memlore is changing its keys — nothing was saved. Retry in a moment.";
+
 /// Same deniability as [`ENTRY_NOT_FOUND`]: do not say whether the journal
 /// is missing, deleted, or invisible.
 const JOURNAL_NOT_FOUND: &str = "Journal not found.";
@@ -412,18 +416,19 @@ fn reject_oversized_yjs(len: usize) -> Result<(), String> {
 
 /// Re-read the Settings toggle. Unlinking the socket later does not close
 /// already-accepted connections, so this is the revoke check.
-fn require_mcp_enabled(state: &AppState) -> Result<(), String> {
-    state.with_conn(|conn| {
-        let enabled = db::get_setting(conn, settings_keys::MCP_SERVER_ENABLED)
-            .map_err(|e| e.to_string())?
-            .as_deref()
-            == Some("true");
-        if enabled {
-            Ok(())
-        } else {
-            Err(MCP_DISABLED.to_string())
-        }
-    })
+fn require_mcp_enabled(conn: &Connection) -> Result<(), String> {
+    if memlore_engine::vault::is_busy_placeholder(conn) {
+        return Err(MCP_BUSY.to_string());
+    }
+    let enabled = db::get_setting(conn, settings_keys::MCP_SERVER_ENABLED)
+        .map_err(|e| e.to_string())?
+        .as_deref()
+        == Some("true");
+    if enabled {
+        Ok(())
+    } else {
+        Err(MCP_DISABLED.to_string())
+    }
 }
 
 fn map_lock_error(err: String) -> String {
@@ -441,10 +446,12 @@ fn mcp_gated<R>(
     key_state: &EncryptionKeyState,
     f: impl FnOnce(&Connection) -> Result<R, String>,
 ) -> Result<R, String> {
-    require_mcp_enabled(state)?;
+    state.with_conn(require_mcp_enabled)?;
     key_state
         .with_key(|_key| {
             let conn = state.lock()?;
+            // Again on the connection in use: it can have been swapped since.
+            require_mcp_enabled(&conn)?;
             f(&conn)
         })
         .map_err(map_lock_error)
@@ -1216,6 +1223,32 @@ mod tests {
         }
 
         assert_zero_writes(&state, &seed_id, &before, before_sync, entries_before);
+    }
+
+    /// While a re-pair has the real database, a tool must not answer from the
+    /// placeholder, nor create an entry there that is gone a moment later.
+    #[test]
+    fn a_running_re_pair_refuses_all_six_tools_and_create_works_afterwards() {
+        let state = setup_state();
+        enable_mcp(&state);
+        let (seed_id, before, before_sync) = seed_gated_fixture(&state);
+        let entries_before = entry_count(&state.lock().unwrap());
+        let key = unlocked_key();
+        let indexer = EntryIndexer::with_stub();
+        let app = emit_app();
+        let placeholder =
+            memlore_engine::vault::busy_placeholder(db::EncryptionMode::Password).unwrap();
+        let real = std::mem::replace(&mut *state.lock().unwrap(), placeholder);
+
+        for (name, result) in invoke_all_gated(app.handle(), &state, &key, &indexer, &seed_id) {
+            assert_eq!(result, Err(MCP_BUSY.to_string()), "{name}");
+        }
+
+        state.set_connection(real).unwrap();
+        assert_zero_writes(&state, &seed_id, &before, before_sync, entries_before);
+        let results = invoke_all_gated(app.handle(), &state, &key, &indexer, &seed_id);
+        assert_eq!(results[3], ("create_entry", Ok(())));
+        assert_eq!(entry_count(&state.lock().unwrap()), entries_before + 1);
     }
 
     #[test]

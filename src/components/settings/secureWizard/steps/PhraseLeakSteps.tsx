@@ -103,6 +103,9 @@ export function PhraseLeakSteps({ render }: SecureWizardStepProps) {
         description: t('settings:security.secure_wizard.words.reset_body'),
         content: (
           <div className="flex flex-col gap-1">
+            <Callout tone="warning" className="mb-3">
+              {t('settings:security.reset.other_devices')}
+            </Callout>
             <label className="text-fg-muted text-xs font-medium">
               {t('settings:security.reset.password_label')}
             </label>

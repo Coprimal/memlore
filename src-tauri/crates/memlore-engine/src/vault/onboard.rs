@@ -657,12 +657,17 @@ pub async fn onboard_complete_inner<P: crate::sync::keyring_v2::KeyringV2Io>(
 
     // 6. Load key into state.
     // Phase 3 T1: use set_content_state with the full content-key list.
-    if let Err(e) = key_state.set_content_state(
-        joiner_content_keys,
-        joiner_latest_epoch,
-        joiner_db_key,
-        Zeroizing::new(*master_key),
-    ) {
+    // Not after a lock that came during a re-pair: nothing below needs the keys.
+    let master = Zeroizing::new(*master_key);
+    let (keys, latest) = (joiner_content_keys, joiner_latest_epoch);
+    let loaded = if is_re_pair {
+        key_state
+            .replace_content_state(keys, latest, joiner_db_key, master)
+            .map(|_| ())
+    } else {
+        key_state.set_content_state(keys, latest, joiner_db_key, master)
+    };
+    if let Err(e) = loaded {
         return Err((conn, e));
     }
 
@@ -2503,6 +2508,175 @@ mod tests {
         vault.assert_opens_with(NEW_PASSWORD);
     }
 
+    /// What somebody who does not know about the re-pair may save meanwhile: an
+    /// entry, a setting, and a change of a row that only the real database has.
+    fn save_something(conn: &Connection) -> [Result<(), String>; 3] {
+        let journal_id = db::list_journals(conn, None).unwrap()[0].id.clone();
+        [
+            crate::ops::entries::create_entry_impl(
+                conn,
+                &journal_id,
+                Some("Written meanwhile"),
+                None,
+                None,
+                1_700_000_001,
+            )
+            .map(|_| ()),
+            db::set_setting(conn, "written_meanwhile", "1").map_err(|e| e.to_string()),
+            db::mark_reminder_fired(conn, "a reminder").map_err(|e| e.to_string()),
+        ]
+    }
+
+    /// Asks for the encryption mode whenever the re-pair talks to the cloud, and
+    /// tries to save something while the real database is away.
+    struct AskingProvider {
+        inner: crate::sync::keyring_v2::io::test_support::InMemoryKeyringProvider,
+        db: std::sync::Arc<std::sync::Mutex<Connection>>,
+        /// The answer, and whether the real database was away.
+        answers: std::sync::Mutex<Vec<(db::EncryptionMode, bool)>>,
+        saves: std::sync::Mutex<Vec<Result<(), String>>>,
+    }
+
+    impl AskingProvider {
+        fn ask(&self) {
+            let conn = self.db.try_lock().expect("the database is held");
+            let away = conn.path().is_none_or(str::is_empty);
+            let mode = db::get_encryption_mode(&conn).unwrap();
+            self.answers.lock().unwrap().push((mode, away));
+            if away {
+                self.saves.lock().unwrap().extend(save_something(&conn));
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::sync::keyring_v2::KeyringV2Io for AskingProvider {
+        async fn read_file(&self, path: &str) -> Result<Vec<u8>, crate::sync::provider::SyncError> {
+            self.ask();
+            self.inner.read_file(path).await
+        }
+        async fn write_file(
+            &self,
+            path: &str,
+            data: &[u8],
+        ) -> Result<(), crate::sync::provider::SyncError> {
+            self.ask();
+            self.inner.write_file(path, data).await
+        }
+        async fn delete_file(&self, path: &str) -> Result<(), crate::sync::provider::SyncError> {
+            self.inner.delete_file(path).await
+        }
+        async fn list_files(
+            &self,
+            prefix: &str,
+        ) -> Result<Vec<String>, crate::sync::provider::SyncError> {
+            self.ask();
+            self.inner.list_files(prefix).await
+        }
+        async fn read_versioned_file(
+            &self,
+            path: &str,
+        ) -> Result<crate::sync::keyring_v2::VersionedFile, crate::sync::provider::SyncError>
+        {
+            self.ask();
+            self.inner.read_versioned_file(path).await
+        }
+    }
+
+    /// Found on 2027-01-01: a lock during a re-pair made the page ask, and the
+    /// answer `Unset` sent it to the set-up of a new journal, which then
+    /// disconnected the cloud.
+    #[tokio::test]
+    async fn a_running_re_pair_never_looks_like_a_new_install() {
+        let (inner, mnemonic) = other_cloud_vault().await;
+        for locked in [false, true] {
+            let vault = OldVault::new();
+            if locked {
+                vault.key_state.clear_key().unwrap();
+            }
+            let provider = AskingProvider {
+                inner: inner.clone(),
+                db: vault.state.db_handle(),
+                answers: Default::default(),
+                saves: Default::default(),
+            };
+
+            let result = vault.re_pair(&provider, &mnemonic).await;
+
+            assert_eq!(result.is_ok(), !locked, "{result:?}");
+            let answers = provider.answers.into_inner().unwrap();
+            assert!(answers.iter().any(|(_, away)| *away), "{answers:?}");
+            assert!(
+                answers
+                    .iter()
+                    .all(|(mode, _)| *mode == db::EncryptionMode::Password),
+                "{answers:?}"
+            );
+        }
+    }
+
+    /// What is saved while the real database is away would be gone when it comes
+    /// back, so it is refused; the same is saved afterwards.
+    #[tokio::test]
+    async fn a_save_during_a_re_pair_is_refused_and_works_afterwards() {
+        let (inner, mnemonic) = other_cloud_vault().await;
+        let vault = OldVault::new();
+        let provider = AskingProvider {
+            inner,
+            db: vault.state.db_handle(),
+            answers: Default::default(),
+            saves: Default::default(),
+        };
+
+        vault.re_pair(&provider, &mnemonic).await.unwrap();
+
+        let saves = provider.saves.into_inner().unwrap();
+        assert!(!saves.is_empty());
+        assert!(saves.iter().all(Result::is_err), "{saves:?}");
+        let conn = vault.state.lock().unwrap();
+        assert_eq!(save_something(&conn), [Ok(()), Ok(()), Ok(())]);
+        assert_eq!(db::count_all_entries(&conn).unwrap(), 2);
+        assert!(!crate::vault::is_busy_placeholder(&conn));
+    }
+
+    /// A refused set-up keeps the journal's connection, settings and keys.
+    #[tokio::test]
+    async fn a_set_up_on_a_device_with_a_journal_changes_nothing() {
+        let vault = OldVault::new();
+        {
+            let conn = vault.state.lock().unwrap();
+            db::set_setting(&conn, "sync_provider", "local").unwrap();
+            db::set_setting(&conn, "sync_connected", "true").unwrap();
+            db::set_setting(&conn, "sync_config_json", r#"{"root_path":"/f"}"#).unwrap();
+        }
+        let before = vault.snapshot();
+        let refused = Err(crate::vault::setup::ALREADY_SET_UP_ERROR.to_string());
+
+        let begin = begin_first_time_setup_inner(
+            &vault.state.lock().unwrap(),
+            NEW_PASSWORD,
+            "New",
+            KdfParams::FAST,
+        );
+        assert_eq!(begin.map(|_| ()), refused);
+        let confirm = crate::vault::setup::confirm_first_time_setup(
+            &vault.db_path(),
+            &vault.state,
+            &vault.key_state,
+            "a set-up begun elsewhere",
+            &[],
+            NEW_PASSWORD,
+            None,
+            None,
+            &vault.hooks,
+        );
+        assert_eq!(confirm.map(|_| ()), refused);
+
+        assert!(vault.snapshot() == before);
+        vault.assert_entry_readable();
+        vault.assert_opens_with(OLD_PASSWORD);
+    }
+
     /// Removing the old OS key can wait for a prompt, and can fail. By then the
     /// re-pair is finished and the journal usable.
     #[tokio::test]
@@ -2526,6 +2700,93 @@ mod tests {
         vault.re_pair(&provider, &mnemonic).await.unwrap();
 
         assert!(finished.load(std::sync::atomic::Ordering::SeqCst));
+        vault.assert_opens_with(NEW_PASSWORD);
+    }
+
+    /// Locks the app between the moment the re-pair has read this device's
+    /// database key and the moment it would load the new keys.
+    struct LockingHooks<'a> {
+        inner: &'a FakeKeystoreHooks,
+        vault: &'a OldVault,
+        /// Whether keys were loaded when the old OS key was removed, and whether
+        /// the real database was back.
+        at_the_wipe: std::sync::Mutex<Option<(bool, bool)>>,
+    }
+
+    impl VaultPlatformHooks for LockingHooks<'_> {
+        fn wipe_biometric_keychain(&self) -> Result<(), String> {
+            let real = self
+                .vault
+                .state
+                .lock()?
+                .path()
+                .is_some_and(|p| !p.is_empty());
+            let loaded = self.vault.key_state.is_initialized()?;
+            *self.at_the_wipe.lock().unwrap() = Some((loaded, real));
+            self.inner.wipe_biometric_keychain()
+        }
+        fn post_unlock(&self, state: &crate::AppState) {
+            self.inner.post_unlock(state)
+        }
+        fn is_os_kek_available(&self) -> bool {
+            self.inner.is_os_kek_available()
+        }
+        fn generate_os_kek(&self) -> Result<Zeroizing<[u8; 32]>, String> {
+            self.inner.generate_os_kek()
+        }
+        fn get_os_kek(&self) -> Result<Zeroizing<[u8; 32]>, crate::vault::OsKekError> {
+            self.inner.get_os_kek()
+        }
+        fn remove_os_kek(&self) -> Result<(), String> {
+            self.inner.remove_os_kek()
+        }
+        fn sync_biometric_setting_for_unlock_method(
+            &self,
+            conn: &Connection,
+            method: crate::utils::boot_file::UnlockMethod,
+        ) -> Result<(), String> {
+            self.vault.key_state.clear_key()?;
+            self.inner
+                .sync_biometric_setting_for_unlock_method(conn, method)
+        }
+        fn consume_pending_cloud_session(
+            &self,
+            conn: &Connection,
+            session_id: &str,
+        ) -> Option<Result<(), String>> {
+            self.inner.consume_pending_cloud_session(conn, session_id)
+        }
+    }
+
+    /// Removing the old OS key can wait for a keyring prompt, with the real
+    /// database back in place. A journal locked before must be locked by then.
+    #[tokio::test]
+    async fn a_lock_during_a_re_pair_keeps_the_new_keys_away() {
+        let (provider, mnemonic) = other_cloud_vault().await;
+        let vault = OldVault::new();
+        let hooks = LockingHooks {
+            inner: &vault.hooks,
+            vault: &vault,
+            at_the_wipe: Default::default(),
+        };
+
+        crate::sync::force_re_pair::complete_force_re_pair_inner(
+            &vault.state,
+            &vault.key_state,
+            &provider,
+            &mnemonic,
+            NEW_PASSWORD,
+            Some(&vault.boot_path()),
+            &hooks,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(*hooks.at_the_wipe.lock().unwrap(), Some((false, true)));
+        assert!(!vault.key_state.is_initialized().unwrap());
+        assert!(!crate::sync::force_re_pair::force_re_pair_required(
+            &vault.state.lock().unwrap()
+        ));
         vault.assert_opens_with(NEW_PASSWORD);
     }
 

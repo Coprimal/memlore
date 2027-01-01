@@ -206,6 +206,11 @@ export function icloudLabelKeys(os: OsTraits['os']): {
       }
 }
 
+/** i18n key (namespace `auth`) of the note that names a backup of the unlock file. */
+export function backupNoteKey(os: OsTraits['os']): string {
+  return os === 'macos' ? 'boot_file_corrupt.backup_note' : 'boot_file_corrupt.backup_note_folder'
+}
+
 /** i18n key (namespace `export`) of the button that shows an export in the OS file manager. */
 export function revealLabelKey(os: OsTraits['os']): string {
   if (os === 'windows') return 'reveal_explorer'

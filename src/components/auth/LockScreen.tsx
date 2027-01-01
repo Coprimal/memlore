@@ -20,6 +20,10 @@ import {
 } from '../../lib/webUnlockErrors'
 import { osTraits, unlockLabelKeys } from '../../lib/platform'
 
+// The unlock waited for a re-pair, which may have changed the password. Mirrors the
+// constant in `src-tauri/src/commands/crypto.rs`.
+const INVALID_PASSWORD_AFTER_RE_PAIR = 'INVALID_PASSWORD_AFTER_RE_PAIR'
+
 const UNLOCK_LABELS = unlockLabelKeys(osTraits.unlockKind)
 
 /// LockScreen renders ONLY in password-locked mode. Device mode never
@@ -39,6 +43,9 @@ export function LockScreen() {
   )
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
+  // A refused password mounts the field again: it is disabled while it is checked,
+  // and a disabled field loses the focus.
+  const [refusals, setRefusals] = useState(0)
   const [isLoading, setIsLoading] = useState(false)
   const [isBiometricLoading, setIsBiometricLoading] = useState(false)
   const [showForgot, setShowForgot] = useState(false)
@@ -71,9 +78,12 @@ export function LockScreen() {
                   ? t('lock.storage_unavailable')
                   : result.error === WEB_STORAGE_FULL
                     ? t('lock.storage_full')
-                    : t('lock.invalid_password'),
+                    : result.error === INVALID_PASSWORD_AFTER_RE_PAIR
+                      ? t('lock.invalid_password_after_re_pair')
+                      : t('lock.invalid_password'),
         )
         setPassword('')
+        setRefusals((n) => n + 1)
       }
     } finally {
       setIsLoading(false)
@@ -133,6 +143,7 @@ export function LockScreen() {
       {/* Form */}
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
         <PasswordInput
+          key={refusals}
           value={password}
           onChange={setPassword}
           placeholder={t('lock.password_placeholder')}

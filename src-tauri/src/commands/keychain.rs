@@ -398,12 +398,13 @@ impl memlore_engine::vault::VaultPlatformHooks for DesktopVaultHooks {
 /// Errors surface as user-friendly strings so the frontend can fall back to
 /// password entry without leaking low-level OSStatus codes. A cancel and a
 /// refusal carry a code in front (see `unlock_error`).
-#[tauri::command(async)]
-pub fn unlock_with_biometric(
+#[tauri::command]
+pub async fn unlock_with_biometric(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     key_state: State<'_, EncryptionKeyState>,
 ) -> Result<(), String> {
+    let _turn = crate::commands::crypto::vault_keys_turn().await;
     let _op = biometric_op_guard();
     if !is_os_kek_available() {
         return Err("Biometric unlock is not available on this device".to_string());

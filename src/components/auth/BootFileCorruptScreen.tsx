@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { ShieldAlert } from 'lucide-react'
 import { AuthPageCard } from '../common/AuthPageCard'
 import { Button } from '../common/Button'
+import { backupNoteKey, osTraits } from '../../lib/platform'
 import { ForgotPasswordScreen } from './ForgotPasswordScreen'
 import { StartAgainModal } from './StartAgainModal'
 
@@ -61,7 +62,7 @@ export function BootFileCorruptScreen({ onRecovered }: Props) {
           {t('boot_file_corrupt.hint')}
         </p>
         <p className="text-fg-muted text-center text-xs leading-relaxed">
-          {t('boot_file_corrupt.backup_note')}
+          {t(backupNoteKey(osTraits.os))}
         </p>
       </div>
 
