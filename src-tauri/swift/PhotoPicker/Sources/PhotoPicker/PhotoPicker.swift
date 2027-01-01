@@ -517,3 +517,15 @@ public func xj_transcode_video(inPath: SRString, outPath: SRString, preset: SRSt
     try? FileManager.default.removeItem(at: outURL)
     return 0
 }
+
+// ─── Microphone permission ──────────────────────────────────────────────────
+
+/// Whether the app may use the microphone. macOS asks the user at the first use, and this
+/// waits for the answer; later it answers at once. Never call it on the main thread.
+@_cdecl("xj_request_microphone")
+public func xj_request_microphone() -> Bool {
+    let semaphore = DispatchSemaphore(value: 0)
+    AVCaptureDevice.requestAccess(for: .audio) { _ in semaphore.signal() }
+    semaphore.wait()
+    return AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+}

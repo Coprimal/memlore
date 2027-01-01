@@ -12,7 +12,7 @@
 //!
 //! | Command | Sync/Async | Description |
 //! |---------|-----------|-------------|
-//! | `start_recording` | sync | Opens mic, spawns recording thread, returns session ID |
+//! | `start_recording` | async | Waits for the permission, opens mic, spawns recording thread, returns session ID |
 //! | `stop_recording`  | sync | Signals thread to stop, joins it, writes WAV to temp file |
 //! | `save_audio_memo` | async | Reads WAV bytes, calls `save_media_to_media_dir`, inserts DB row |
 
@@ -37,6 +37,9 @@ const MAX_SAMPLES: usize = 48_000 * 60 * 30;
 
 /// How long a device may take to open.
 const START_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The recorder dialog has a message of its own for it.
+const NOT_ALLOWED: &str = "Microphone not allowed";
 
 pub(super) type Samples = Arc<Mutex<Vec<i16>>>;
 
@@ -80,8 +83,22 @@ pub struct Capture {
 }
 
 impl Capture {
+    /// At the first use this waits until the user has answered the system's
+    /// question, so never call it on the main thread.
     pub fn start(slot: MicrophoneGuard) -> Result<Self, String> {
-        Self::start_with(slot, open_default_input)
+        Self::start_if_allowed(slot, is_microphone_allowed, open_default_input)
+    }
+
+    /// `is_allowed` takes as long as the user does: only the device has a deadline.
+    fn start_if_allowed<S>(
+        slot: MicrophoneGuard,
+        is_allowed: impl FnOnce() -> bool,
+        open: impl FnOnce(Samples) -> Result<(S, u32), String> + Send + 'static,
+    ) -> Result<Self, String> {
+        if !is_allowed() {
+            return Err(NOT_ALLOWED.to_string());
+        }
+        Self::start_with(slot, open)
     }
 
     /// `open` runs on the capture thread. It returns the sample rate and the
@@ -156,6 +173,15 @@ impl Drop for Capture {
     }
 }
 
+/// macOS opens no device before its question is answered, and delivers only silence
+/// after a refusal. The other systems ask nothing.
+fn is_microphone_allowed() -> bool {
+    #[cfg(target_os = "macos")]
+    return crate::macos::microphone::is_allowed();
+    #[cfg(not(target_os = "macos"))]
+    true
+}
+
 fn open_default_input(samples: Samples) -> Result<(cpal::Stream, u32), String> {
     let device = cpal::default_host()
         .default_input_device()
@@ -214,7 +240,7 @@ pub struct StopRecordingResult {
 ///
 /// Returns the session UUID that must be passed to `stop_recording`.
 #[tauri::command]
-pub fn start_recording(
+pub async fn start_recording(
     microphone: State<'_, MicrophoneSlot>,
     recorder: State<'_, Recorder>,
 ) -> Result<String, String> {
@@ -224,7 +250,9 @@ pub fn start_recording(
     // Now, not after the user has spoken.
     memo_dir()?;
 
-    let capture = Capture::start(slot)?;
+    let capture = tauri::async_runtime::spawn_blocking(move || Capture::start(slot))
+        .await
+        .map_err(|e| e.to_string())??;
     let session_id = uuid::Uuid::new_v4().to_string();
     *recorder.lock() = Some((session_id.clone(), capture));
     Ok(session_id)
@@ -732,6 +760,28 @@ mod tests {
 
         recorder.discard();
         assert!(recorder.lock().is_none());
+        assert!(slot.reserve().is_some());
+    }
+
+    /// The first voice memo failed when the user took a while to answer.
+    #[test]
+    fn answer_to_the_permission_question_may_take_longer_than_the_device() {
+        let slot = MicrophoneSlot::default();
+        let answer = || {
+            std::thread::sleep(START_TIMEOUT + Duration::from_millis(200));
+            true
+        };
+        let start =
+            Capture::start_if_allowed(slot.reserve().unwrap(), answer, |_| Ok(((), 48_000)));
+        assert_eq!(start.map(|capture| capture.sample_rate()), Ok(48_000));
+    }
+
+    #[test]
+    fn refused_permission_opens_nothing_and_frees_the_microphone() {
+        let slot = MicrophoneSlot::default();
+        let open = |_| -> Result<((), u32), String> { panic!("opened") };
+        let start = Capture::start_if_allowed(slot.reserve().unwrap(), || false, open);
+        assert_eq!(start.err().as_deref(), Some(NOT_ALLOWED));
         assert!(slot.reserve().is_some());
     }
 

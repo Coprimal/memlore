@@ -12,6 +12,8 @@ import { WaveformIndicator } from './WaveformIndicator'
 
 /** What `start_recording` answers while dictation or another take has the microphone. */
 const MICROPHONE_IN_USE = 'Recording already in progress'
+/** What it answers when the user does not let Memlore use the microphone. */
+const MICROPHONE_NOT_ALLOWED = 'Microphone not allowed'
 
 interface VoiceMemoModalProps {
   entryId: string
@@ -76,7 +78,11 @@ export function VoiceMemoModal({ entryId, onSaved, onClose }: VoiceMemoModalProp
               className="border-danger-border text-danger-fg bg-danger-bg flex flex-col gap-2 rounded-xl border p-3 text-sm"
             >
               <span>
-                {error === MICROPHONE_IN_USE ? t('dictation.error.microphone_in_use') : error}
+                {error === MICROPHONE_IN_USE
+                  ? t('dictation.error.microphone_in_use')
+                  : error === MICROPHONE_NOT_ALLOWED
+                    ? t('dictation.error.microphone_unavailable')
+                    : error}
               </span>
               <Button
                 variant="ghost"
