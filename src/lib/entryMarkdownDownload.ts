@@ -4,6 +4,7 @@ import { save } from '@tauri-apps/plugin-dialog'
 import type { Entry } from '../types/entry'
 import { exportMarkdown } from './exportMarkdown'
 import { isWeb } from './platform'
+import { saveDialogPath } from './saveDialogPath'
 import {
   exportStatsFile,
   getEntry,
@@ -207,7 +208,7 @@ export async function downloadEntryMarkdown(entryId: string): Promise<EntryMarkd
       return 'saved'
     }
     const path = await save({
-      defaultPath: fileName,
+      defaultPath: await saveDialogPath(fileName),
       filters: [{ name: 'Markdown', extensions: ['md'] }],
     })
     if (typeof path !== 'string') return 'cancelled'
