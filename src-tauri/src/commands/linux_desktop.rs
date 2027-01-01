@@ -136,6 +136,15 @@ pub(crate) fn kill_web_process_for_quit<R: Runtime>(app: &AppHandle<R>) {
     let _ = app;
 }
 
+/// Whether the address of the session bus can be read. The single-instance
+/// plugin panics at start when it cannot (`DBUS_SESSION_BUS_ADDRESS` is set to
+/// nothing or to no address), and Memlore must start without the guard then.
+/// With an address but no bus behind it the plugin does nothing, by itself.
+#[cfg(target_os = "linux")]
+pub(crate) fn has_session_bus_address() -> bool {
+    zbus::connection::Builder::session().is_ok()
+}
+
 #[cfg(target_os = "linux")]
 mod notification {
     use std::collections::HashMap;

@@ -101,12 +101,13 @@ pub fn run() {
     // hands over to the running app and exits, so one process has the database
     // and the schedulers. `--mcp-stdio` returned above and is not affected.
     #[cfg(windows)]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.unminimize();
-            let _ = window.set_focus();
-        }
-    }));
+    let builder = builder.plugin(tauri_plugin_single_instance::init(focus_main_window));
+    #[cfg(target_os = "linux")]
+    let builder = if commands::linux_desktop::has_session_bus_address() {
+        builder.plugin(tauri_plugin_single_instance::init(focus_main_window))
+    } else {
+        builder
+    };
 
     let builder = builder
         .plugin(tauri_plugin_opener::init())
@@ -1159,6 +1160,15 @@ pub fn run() {
                 commands::linux_desktop::kill_web_process_for_quit(app);
             }
         });
+}
+
+/// Another process of this app was started and is about to exit.
+#[cfg(any(windows, target_os = "linux"))]
+fn focus_main_window(app: &tauri::AppHandle, _args: Vec<String>, _cwd: String) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
 }
 
 /// The main window was asked to close: stop the background workers and start a
