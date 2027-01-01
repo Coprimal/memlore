@@ -327,7 +327,7 @@ mod clipboard {
 
 /// The type to ask the clipboard for, of the ones it offers: `None` without a
 /// picture, `Some(None)` when every picture type there is one Memlore cannot store.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 fn picture_type(offered: &[String]) -> Option<Option<&'static str>> {
     const STORED: [&str; 7] = [
         "image/png",

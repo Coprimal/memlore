@@ -15,9 +15,18 @@ vi.mock('./useTabSessionRestore', () => ({
 
 vi.mock('../lib/toast', () => ({ toast: vi.fn() }))
 
+// Its own `invoke` would count as one of the updater's.
+vi.mock('./usePackagedApp', () => ({ usePackagedApp: () => false }))
+
+// The suite's Mac pin unless a case changes it: the updater reads the OS at
+// call time, so the holder plus a cache reset is enough.
+const osPlugin = vi.hoisted(() => ({ name: 'macos' }))
+vi.mock('@tauri-apps/plugin-os', () => ({ platform: () => osPlugin.name }))
+
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { registerEditorFlush } from '../lib/editorFlush'
+import { resetPlatformCacheForTests } from '../lib/platform'
 import { toast } from '../lib/toast'
 import { useUiStore } from '../stores/uiStore'
 import { flushTabSession } from './useTabSessionRestore'
@@ -57,6 +66,11 @@ beforeEach(() => {
   vi.mocked(listen).mockResolvedValue(() => {})
   globalThis.localStorage.clear()
   useUiStore.setState({ autoCheckUpdates: true })
+})
+
+afterEach(() => {
+  osPlugin.name = 'macos'
+  resetPlatformCacheForTests()
 })
 
 describe('useUpdater', () => {
@@ -434,6 +448,21 @@ describe('useUpdater', () => {
       expect(mockedInvoke).toHaveBeenCalledWith('restart_app')
       logged.mockRestore()
     })
+  })
+
+  it('tells the user when the Windows installer could not start', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    osPlugin.name = 'windows'
+    resetPlatformCacheForTests()
+    mockedInvoke.mockRejectedValue('access denied')
+
+    await restartApp()
+
+    expect(toast).toHaveBeenCalledWith(
+      'The update could not be installed. Please reopen Memlore.',
+      expect.anything(),
+    )
+    logged.mockRestore()
   })
 
   describe('a background install that failed', () => {

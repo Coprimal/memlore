@@ -548,7 +548,8 @@ pub(crate) fn mcp_set_entry_metadata<R: Runtime>(
 }
 
 /// `{ running, socketPath, binaryPath }`. `binaryPath` is
-/// `std::env::current_exe()` — never a hardcoded `/Applications/…` path.
+/// `std::env::current_exe()`, or the App Execution Alias in the packaged
+/// Windows build — never a hardcoded `/Applications/…` path.
 #[tauri::command]
 pub fn mcp_status(manager: State<'_, Arc<McpServerManager>>) -> Result<McpStatus, String> {
     Ok(mcp_status_snapshot(&manager))

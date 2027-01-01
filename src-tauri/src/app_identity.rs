@@ -68,7 +68,7 @@ pub fn mcp_socket_path(home: &Path, id: &str) -> PathBuf {
 /// Linux MCP socket: `$XDG_DATA_HOME/<id>/mcp.sock`, or
 /// `<home>/.local/share/<id>/mcp.sock` when `XDG_DATA_HOME` is unset, empty
 /// or relative (the XDG spec says to ignore a relative value). Same folder as
-/// Tauri's app data dir on Linux. Pure, so it is tested on every OS.
+/// Tauri's app data dir on Linux. Pure, so it is tested on macOS too.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn linux_mcp_socket_path(home: &Path, xdg_data_home: Option<&Path>, id: &str) -> PathBuf {
     let data_home = match xdg_data_home {
@@ -104,6 +104,51 @@ pub fn default_mcp_socket_path(id: &str) -> Option<PathBuf> {
     }
 }
 
+/// Windows MCP named pipe: `\\.\pipe\<id>.mcp.<user_sid>`. Per user (the SID
+/// is the user's string SID, e.g. `S-1-5-21-…`) and per identity, so two
+/// users or a dev and a production build never share a pipe. The server and
+/// the `--mcp-stdio` bridge both build the name here. Pure, so it is tested on
+/// every OS. Frozen by the first Windows release.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn mcp_pipe_name(id: &str, user_sid: &str) -> String {
+    format!(r"\\.\pipe\{id}.mcp.{user_sid}")
+}
+
+/// Windows Hello credential that wraps the os_kek. Part of the blob's AAD
+/// (`commands::hello_kek`), so changing it orphans every blob. Frozen by the
+/// first Windows release.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const fn hello_credential_name(id: &str) -> &'static str {
+    if is_prod(id) {
+        "app.memlore.os-kek"
+    } else {
+        "app.memlore.dev.os-kek"
+    }
+}
+
+/// Windows Hello blob file in the app data dir, per device and never synced.
+///
+/// The NSIS install (unpackaged) and the Store install (packaged,
+/// `windows::package::is_packaged`) share one vault, but each keeps its own
+/// file, and the file name is the only record of the context. Do not rely on
+/// either side being able, or unable, to open the other's blob: in the format
+/// spike a sideloaded package and an unpackaged process shared the credential
+/// (one could also delete it for both), and a Store-signed package is untested.
+///
+/// Ownership: the boot file has one `os_kek_wrapped_master` slot, and the
+/// context whose blob exists owns it. A context without a blob of its own while
+/// the other's (`hello_blob_file_name(!packaged)`) exists must report
+/// `Unavailable`, never `NotFound`: the self-heal on `NotFound` would wipe the
+/// slot the other install still uses.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const fn hello_blob_file_name(packaged: bool) -> &'static str {
+    if packaged {
+        "os_kek.store.hello"
+    } else {
+        "os_kek.nsis.hello"
+    }
+}
+
 /// Key of the server entry in the Claude Desktop `mcpServers` config.
 pub const fn mcp_server_name(id: &str) -> &'static str {
     if is_prod(id) {
@@ -126,6 +171,7 @@ mod tests {
                 icloud_folder_name(id),
                 mcp_socket_path(home, id),
                 mcp_server_name(id),
+                hello_credential_name(id),
             )
         };
 
@@ -137,16 +183,43 @@ mod tests {
             PathBuf::from("/Users/someone/Library/Application Support/app.memlore/mcp.sock")
         );
         assert_eq!(prod.3, "memlore");
+        assert_eq!(prod.4, "app.memlore.os-kek");
 
         let dev = values("app.memlore.dev");
         assert_ne!(dev.0, prod.0);
         assert_ne!(dev.1, prod.1);
         assert_ne!(dev.2, prod.2);
         assert_ne!(dev.3, prod.3);
+        assert_ne!(dev.4, prod.4);
+
+        // Same in both identities: their data dirs already differ.
+        assert_eq!(hello_blob_file_name(false), "os_kek.nsis.hello");
+        assert_eq!(hello_blob_file_name(true), "os_kek.store.hello");
+    }
+
+    /// Two users, or a dev and a production build, must never share the
+    /// Windows MCP pipe: the name carries both the identifier and the SID.
+    #[test]
+    fn mcp_pipe_name_is_per_user_and_per_identity() {
+        let sid = "S-1-5-21-1-2-3-1001";
+        assert_eq!(
+            mcp_pipe_name("app.memlore", sid),
+            r"\\.\pipe\app.memlore.mcp.S-1-5-21-1-2-3-1001"
+        );
+        assert_ne!(
+            mcp_pipe_name("app.memlore.dev", sid),
+            mcp_pipe_name("app.memlore", sid)
+        );
+        assert_ne!(
+            mcp_pipe_name("app.memlore", "S-1-5-21-1-2-3-1002"),
+            mcp_pipe_name("app.memlore", sid)
+        );
     }
 
     /// Guards that the bridge finds the server's socket on Linux: both go
-    /// through `default_mcp_socket_path`, which uses this formula.
+    /// through `default_mcp_socket_path`, which uses this formula. Unix only:
+    /// `/data/xdg` is not an absolute path on Windows.
+    #[cfg(unix)]
     #[test]
     fn linux_mcp_socket_path_follows_xdg_data_home() {
         let home = Path::new("/home/someone");

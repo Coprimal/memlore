@@ -12,3 +12,8 @@ pub mod claude;
 pub mod codex;
 pub mod prompt;
 pub mod runtime;
+#[cfg(test)]
+pub(crate) mod test_stub;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod windows_shim;

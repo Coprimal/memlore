@@ -1,12 +1,36 @@
 import { useCallback, useEffect, useState } from 'react'
 import { listen } from '@tauri-apps/api/event'
 import * as tauri from '../lib/tauri'
+import { parseBiometricError } from '../lib/biometricErrors'
 import { lockApp } from '../lib/lock'
 import { isWeb } from '../lib/platform'
 import { useSettingsStore } from '../stores/settingsStore'
 import { useSyncStore } from '../stores/syncStore'
 import { resetMapSourceSnapshot } from './useMapSourceSettings'
 import type { EncryptionMode } from '../lib/tauri'
+
+/**
+ * Result of a biometric action. The caller localizes the reason: nothing to show
+ * for `cancelled` (the user dismissed the OS prompt); `turned_off` means biometric
+ * unlock no longer works on this device and is off until it is enabled again.
+ */
+export type BiometricResult =
+  | { success: true }
+  | { success: false; reason: 'cancelled' | 'turned_off' | 'failed' }
+
+/**
+ * Shows what the backend says about biometric unlock. Call it after every key
+ * rotation, a failed one too: the backend turns the unlock off when it could not
+ * wrap the new key, for example after a dismissed prompt. Never throws.
+ */
+export async function refreshBiometricEnabled(): Promise<void> {
+  try {
+    const enabled = await tauri.isBiometricUnlockEnabled()
+    useSettingsStore.getState().setBiometricEnabled(enabled)
+  } catch (error) {
+    console.warn('Failed to read whether biometric unlock is on:', error)
+  }
+}
 
 /// `useAuth` owns the app-lock + encryption-key lifecycle.
 ///
@@ -215,49 +239,56 @@ export function useAuth() {
     [setBiometricEnabled],
   )
 
-  // Biometric unlock — triggers the macOS Touch ID prompt. On failure we stay
-  // locked so the user can fall back to password entry.
-  // TODO(later): invoke rejects with a string, so the reason is dropped; see
-  // docs/LATER.md ("Touch ID lock screen hides the backend reason").
-  const unlockWithBiometric = useCallback(async () => {
+  // Biometric unlock — triggers the OS prompt (Touch ID, Windows Hello, …). On
+  // failure we stay locked so the user can fall back to password entry.
+  const unlockWithBiometric = useCallback(async (): Promise<BiometricResult> => {
     try {
       await tauri.unlockWithBiometric()
       setLocked(false)
       return { success: true }
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Biometric unlock failed'
-      return { success: false, error: message }
+      const kind = parseBiometricError(error)
+      if (kind === 'cancelled') return { success: false, reason: 'cancelled' }
+      console.warn('Biometric unlock failed:', error)
+      if (kind === 'disabled') {
+        // The backend also refuses without turning it off (a vault that needs the
+        // password once), so ask. No answer: stop offering it, the password works.
+        const stillEnabled = await tauri.isBiometricUnlockEnabled().catch(() => false)
+        setBiometricEnabled(stillEnabled)
+        if (!stillEnabled) return { success: false, reason: 'turned_off' }
+      }
+      return { success: false, reason: 'failed' }
     }
-  }, [setLocked])
+  }, [setLocked, setBiometricEnabled])
 
   // Turn biometric unlock on: requires the app to be already unlocked.
-  const enableBiometric = useCallback(async () => {
+  const enableBiometric = useCallback(async (): Promise<BiometricResult> => {
     try {
       await tauri.enableBiometricUnlock()
       setBiometricEnabled(true)
       return { success: true }
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to enable biometric'
-      return { success: false, error: message }
+      if (parseBiometricError(error) === 'cancelled') return { success: false, reason: 'cancelled' }
+      console.warn('Failed to enable biometric unlock:', error)
+      return { success: false, reason: 'failed' }
     }
   }, [setBiometricEnabled])
 
   // Turn biometric unlock off: wipes the Keychain item. Idempotent on the
   // backend — a missing item is not an error. A failure can still leave it off
   // (only the key removal failed), so the toggle shows what the backend says.
-  // TODO(later): the backend's "off, but its key may remain" reason is dropped
-  // (invoke rejects with a string); see docs/LATER.md ("System unlock 'off,
-  // key may remain' follow-ups").
-  const disableBiometric = useCallback(async () => {
+  // TODO(later): the backend's "off, but its key may remain" reason is only
+  // logged; see docs/LATER.md ("System unlock 'off, key may remain' follow-ups").
+  const disableBiometric = useCallback(async (): Promise<BiometricResult> => {
     try {
       await tauri.disableBiometricUnlock()
       setBiometricEnabled(false)
       return { success: true }
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to disable biometric'
+      console.warn('Failed to disable biometric unlock:', error)
       const enabled = await tauri.isBiometricUnlockEnabled().catch(() => null)
       if (enabled !== null) setBiometricEnabled(enabled)
-      return { success: false, error: message }
+      return { success: false, reason: 'failed' }
     }
   }, [setBiometricEnabled])
 
@@ -280,6 +311,8 @@ export function useAuth() {
               ? error.message
               : 'Failed to rotate master key'
         return { success: false, error: message }
+      } finally {
+        await refreshBiometricEnabled()
       }
     },
     [],
@@ -305,6 +338,8 @@ export function useAuth() {
               ? error.message
               : 'Failed to reset recovery phrase'
         return { success: false, error: message }
+      } finally {
+        await refreshBiometricEnabled()
       }
     },
     [],

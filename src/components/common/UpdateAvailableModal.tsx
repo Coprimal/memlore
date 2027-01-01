@@ -2,6 +2,7 @@ import { AlertTriangle, ArrowDownToLine, CheckCircle2, Loader2 } from 'lucide-re
 import { useTranslation } from 'react-i18next'
 import { Button } from './Button'
 import { Modal } from './Modal'
+import { osTraits, updaterLabelKeys } from '../../lib/platform'
 import { renderSimpleMarkdown } from '../../lib/simpleMarkdown'
 import { useUpdater, type UpdaterStatus } from '../../hooks/useUpdater'
 
@@ -35,9 +36,26 @@ const TITLE_KEY: Record<ModalStatus, string> = {
  */
 export function UpdateAvailableModal() {
   const { t } = useTranslation('common')
-  const { status, update, error, install, dismiss } = useUpdater()
+  const { status, update, error, storeManaged, install, dismiss } = useUpdater()
 
   if (!isModalStatus(status)) return null
+
+  // One answer for every status, so a check never flashes "Checking…" first.
+  if (storeManaged) {
+    return (
+      <Modal onClose={dismiss}>
+        <Modal.Header>{t('settings:general.store_updates.title')}</Modal.Header>
+        <Modal.Body fitContent>
+          <p className="text-fg-secondary text-sm">{t('settings:general.store_updates.hint')}</p>
+        </Modal.Body>
+        <Modal.Footer>
+          <Button variant="secondary" size="md" onClick={dismiss}>
+            {t('updater.close')}
+          </Button>
+        </Modal.Footer>
+      </Modal>
+    )
+  }
 
   return (
     <Modal onClose={dismiss}>
@@ -70,7 +88,7 @@ export function UpdateAvailableModal() {
         {status === 'available' && update != null && (
           <>
             <p className="text-fg text-sm">
-              {t('updater.available_body', { version: update.version })}
+              {t(updaterLabelKeys(osTraits.os).availableBody, { version: update.version })}
             </p>
             {update.notes != null && update.notes.trim() !== '' && (
               <div className="space-y-1">

@@ -393,6 +393,7 @@ const SAFE_DEFAULTS: Record<string, unknown | ((args: Record<string, unknown>) =
   get_pending_rotation_recovery: null,
   get_pending_first_time_setup: null,
   get_device_id: 'web-preview-device',
+  is_packaged_app: false,
   // The demo shows the macOS compression row, not the "unavailable" note.
   get_video_transcode_availability: 'available',
   get_streak: { current_streak: 0, longest_streak: 0, last_entry_date: null },
@@ -424,6 +425,7 @@ const SAFE_DEFAULTS: Record<string, unknown | ((args: Record<string, unknown>) =
   get_sync_scope_upgrade_required: false,
   is_biometric_available: false,
   is_biometric_unlock_enabled: false,
+  windows_hello_in_other_install: false,
   list_ai_audit_log: [],
   get_ai_audit_retention_days: 90,
   clear_ai_audit_log: 0,

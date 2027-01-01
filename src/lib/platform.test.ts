@@ -118,7 +118,7 @@ describe('platform', () => {
       os: 'windows',
       chrome: 'custom-controls',
       icloud: true,
-      biometric: false,
+      biometric: true,
     },
     // The plugin throws: the navigator sniff decides.
     {
@@ -146,7 +146,7 @@ describe('platform', () => {
       os: 'windows',
       chrome: 'custom-controls',
       icloud: true,
-      biometric: false,
+      biometric: true,
     },
     {
       source: 'navigator',

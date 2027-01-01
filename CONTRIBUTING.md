@@ -124,7 +124,38 @@ GUI smoke tests of those builds run in a separate, test-only Linux VM through `s
 
 **Video playback on Linux.** The AppImage uses only the GStreamer plugins it ships: it plays VP9/WebM, not H.264 or HEVC, and no package installed on the system changes that. The `.deb` uses the system's plugins, so what it plays depends on them.
 
-There is no CI for Linux, x64 or Windows checks: every check runs on the maintainer's Mac (Windows builds per its own port plan). Maintainers keep a feature × OS parity table locally and update it with every desktop change.
+There is no CI for Linux, x64 or Windows checks: every check runs on the maintainer's Mac. Maintainers keep a feature × OS parity table locally and update it with every desktop change.
+
+### Windows development
+
+Every Windows binary, arm64 and x64, is cross-built on the maintainer's Mac through `scripts/windows/vm.sh`, never on GitHub Actions. The Windows VM (Windows 11 on ARM64) runs the tests and the installers. It compiles only the pinned OpenSSL. The x64 test PC only runs finished installers.
+
+The Mac side uses:
+
+- **cargo-xwin** with Homebrew `llvm`: the MSVC CRT and Windows SDK, cached in `/Volumes/Thi2TB/cargo-target/xwin-cache`.
+- **makensis** (Homebrew): builds the NSIS `setup.exe`.
+- **A prebuilt static OpenSSL** per target, in `/Volumes/Thi2TB/cargo-target/memlore-openssl/<triple>/`. When `Cargo.lock` bumps `openssl-src`, set `$OpenSslVersion` and `$OpenSslSha256` in `scripts/windows/vm-setup.ps1` to the new version, then rerun `vm.sh setup`. Until then, builds stop with an error.
+- **ONNX Runtime**, arm64 only: Microsoft's official win-arm64 release, linked dynamically, because `ort-sys` downloads x64 objects for that target. The arm64 installer ships `onnxruntime.dll` next to `memlore.exe`. x64 links it statically.
+- **The Visual C++ runtime**: Microsoft's redistributable DLLs, shipped next to `memlore.exe` because a fresh Windows has none. Every build checks that `memlore.exe` and the DLLs next to it import nothing else that Windows lacks (the x64 build imports `directml.dll` and `dxcore.dll`, so it starts on Windows 10 2004, build 19041, or newer). When Microsoft ships a security update of the runtime, raise the `VCRT_*` pins in `scripts/windows/vm.sh`, then rerun `vm.sh setup`.
+
+VMs are named by role. The script takes their VMPal names from the environment only: `MEMLORE_WIN_VM` (the Windows VM) and `MEMLORE_WIN_X64_PC` (the x64 test PC, for `install --pc`).
+
+```sh
+bash scripts/windows/vm.sh setup --mac-only          # Mac toolchains; without the flag also the VM and OpenSSL
+bash scripts/windows/vm.sh check --arch arm64        # or --arch x64; no VM needed. `clippy` works the same way
+bash scripts/windows/vm.sh test --arch arm64         # runs in the Windows VM; --package <crate> for one crate
+bash scripts/windows/vm.sh example <name>            # builds an example, copies it to the VM's Downloads
+bash scripts/windows/vm.sh build-debug --arch arm64  # NSIS installer of "Memlore Dev" (app.memlore.dev)
+bash scripts/windows/vm.sh build-rc --arch arm64     # release profile (app.memlore); also build-release
+bash scripts/windows/vm.sh install                   # copies the installer to the VM's Downloads
+bash scripts/windows/vm.sh disk                      # the VM's free space and the size of C:\Build\Memlore
+```
+
+A run succeeded only when its last line is `WIN OK <mode> <arch>`.
+
+`test` cross-builds the Rust test executables on the Mac, copies them with their fixtures to `C:\Build\Memlore\test` in the VM and runs them there. It refuses a VM that is stopped or in use. Vitest does not run on Windows. Test code compiles only in `test`: `check` covers the library and the binaries.
+
+Disk budget: 10 to 15 GB per architecture in the checkout's target folder (`<triple>/`), 1.1 GB for the xwin cache, 126 MB for OpenSSL and 75 MB for ONNX Runtime. The VM needs about 1.2 GB, all under `C:\Build\Memlore`. Free the Mac side with `cargo sweep`, as above.
 
 ## UI playground (`mockup/`)
 

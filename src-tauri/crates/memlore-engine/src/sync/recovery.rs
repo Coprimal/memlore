@@ -818,11 +818,38 @@ pub fn free_disk_bytes(path: &std::path::Path) -> Result<u64, String> {
             Ok(stat.f_bavail as u64 * stat.f_frsize as u64)
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        // `join("")` ends the path with a separator, which a UNC path needs.
+        let mut wide: Vec<u16> = path.join("").as_os_str().encode_wide().collect();
+        if wide.contains(&0) {
+            return Err("invalid path for free-space probe: nul byte found in path".to_string());
+        }
+        wide.push(0);
+        let mut available = 0u64;
+        // Safety: `wide` is nul-terminated and outlives the call, which only
+        // writes the caller-available byte count into `available`.
+        let ok = unsafe {
+            windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+                wide.as_ptr(),
+                &mut available,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(format!(
+                "free-space probe failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(available)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = path;
-        // Windows free-space probing lands with the Windows recovery path;
-        // fail closed so preflight never assumes unlimited disk.
+        // Fail closed so preflight never assumes unlimited disk.
         Err("free-space probe is not implemented on this platform".to_string())
     }
 }

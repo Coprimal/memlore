@@ -8,6 +8,7 @@ import {
   type MediaStatus,
 } from '../../lib/tauri'
 import { emitMediaCached } from '../../lib/mediaEvents'
+import { hasHeifHeader } from '../../lib/heif'
 import { isWeb, osTraits } from '../../lib/platform'
 
 /**
@@ -42,13 +43,18 @@ import { isWeb, osTraits } from '../../lib/platform'
  * already gone on disk).
  */
 
+export interface ResolvedStatus extends MediaStatus {
+  /** The blob of this HEIC row really holds HEIF, not a JPEG with that name. */
+  isHeif?: boolean
+}
+
 export interface CachedMedia {
   /** The blob URL ready to assign to `<img src>` / `<video src>`. */
   blobUrl: string
   /** What `blobUrl` points to. */
   blob: Blob
   /** Status row at the moment the blob was created. */
-  status: MediaStatus
+  status: ResolvedStatus
   /** Whether the blob was read from the thumbnail file or the full image. */
   useThumbnail: boolean
 }
@@ -284,11 +290,14 @@ export function resolveCachedMedia(
     // for every format the webview itself can render (which is the
     // only situation that matters, since we're about to show this
     // image anyway). Audio/video skip this path.
-    let finalStatus = status
+    let finalStatus: ResolvedStatus = status
+    if (/^image\/hei[cf]$/.test(status.fileType) && hasHeifHeader(bytes)) {
+      finalStatus = { ...status, isHeif: true }
+    }
     if (status.fileType.startsWith('image/') && (status.width == null || status.height == null)) {
       const dims = await measureImageDims(blobUrl)
       if (dims) {
-        finalStatus = { ...status, width: dims.width, height: dims.height }
+        finalStatus = { ...finalStatus, width: dims.width, height: dims.height }
       }
     }
     const entry: CachedMedia = { blobUrl, blob, status: finalStatus, useThumbnail }
@@ -314,7 +323,7 @@ export function resolveCachedMedia(
  * Used to render the aspect-ratio skeleton box BEFORE we know whether
  * bytes are local or cloud-only.
  */
-export function peekCachedStatus(mediaId: string): MediaStatus | null {
+export function peekCachedStatus(mediaId: string): ResolvedStatus | null {
   // Prefer the thumbnail variant since it's the most-used in the gallery,
   // then fall back to the full variant for the editor.
   for (const useThumbnail of [false, true]) {

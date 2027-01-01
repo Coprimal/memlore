@@ -6,17 +6,21 @@
 //! `is_available()` and keep the engine orchestration; a backend only
 //! stores, retrieves and removes the 32-byte os_kek.
 //!
-//! Linux uses `linux.rs` (Secret Service); the Windows plan adds `windows.rs`
-//! (Windows Hello). Contract: the "Seam contract" → "OsKeyStore"
+//! Linux uses `linux.rs` (Secret Service), Windows `windows.rs` (Windows
+//! Hello). Contract: the "Seam contract" → "OsKeyStore"
 //! section of `docs/plans/2026-12-03-desktop-cross-platform-foundation/README.md`.
 
 use memlore_engine::vault::OsKekError;
 use zeroize::Zeroizing;
 
+#[cfg(any(windows, test))]
+pub(crate) mod hello;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(all(windows, not(test)))]
+mod windows;
 
 /// Which OS unlock a backend provides. Maps 1:1 to the frontend
 /// `osTraits.unlockKind` string; no backend means `unlockKind: null`. A new
@@ -29,8 +33,8 @@ pub(crate) enum OsKeyStoreKind {
     /// `'system_keyring'`: `SecretServiceStore`.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     SystemKeyring,
-    /// `'windows_hello'`: Windows Hello (Windows plan).
-    #[allow(dead_code)] // seam for the Linux/Windows plans
+    /// `'windows_hello'`: `HelloKeyStore`.
+    #[cfg_attr(not(all(windows, not(test))), allow(dead_code))]
     WindowsHello,
 }
 
@@ -57,25 +61,27 @@ pub(crate) enum OsKeyStoreKind {
 ///   prompt also finds no item: a Cancel can come back as
 ///   `errSecItemNotFound` (MACQA 2026-12-07). Both queries are pinned to the
 ///   data-protection keychain. Everything else → `Other`.
-/// * **Allowed Windows rule.** The Hello implementation keeps a blob
-///   encrypted with a key derived from a Hello signature. `NotFound` is also
-///   correct in three cases where the os_kek is permanently unrecoverable:
-///   * the blob file of this install context is missing AND no other install
-///     context's blob exists. Otherwise the result is `Unavailable`, because
-///     the NSIS and Store installs share one `os_kek_wrapped_master` slot;
-///   * the Hello credential no longer exists (PIN or Hello reset);
-///   * the blob cannot be read after a credential change.
-///
-///   The self-heal plus the password is the right outcome there. Windows maps
-///   a dismissed prompt to `Cancelled` and "Hello not set up" to
-///   `Unavailable`.
+/// * **Allowed Windows rule.** The Hello implementation (`hello.rs`) keeps a
+///   blob encrypted with a key derived from a Hello signature. The NSIS and
+///   Store installs share one `os_kek_wrapped_master` slot and one credential,
+///   and each has a blob file of its own.
+///   * `NotFound`, only where the os_kek is gone for good, so that the
+///     self-heal plus the password is the right outcome: neither install has a
+///     blob; or this one has, and Hello is set up without the credential (PIN
+///     or Hello reset).
+///   * `Unavailable`: Hello is not set up; a newer Memlore wrote the blob; or
+///     only the other install has a blob, so the slot is not ours.
+///   * `Cancelled`: the prompt was dismissed.
+///   * `Other(msg)`: anything else. That includes a blob that is damaged, that
+///     cannot be read, or that does not open with the current credential.
 pub(crate) trait OsKeyStore: Send + Sync {
-    #[allow(dead_code)] // seam for the Linux/Windows plans
     fn kind(&self) -> OsKeyStoreKind;
     /// Coarse check: whether this store can be used at all. Real hardware or
     /// enrolment is verified lazily by the OS when the item is accessed.
     fn is_available(&self) -> bool;
-    /// Store the os_kek, replacing any existing item.
+    /// Store the os_kek, replacing any existing item. When the user dismissed the
+    /// OS prompt, the error is exactly `OsKekError::Cancelled.to_string()`:
+    /// `commands::keychain` tells a cancel by it.
     fn store(&self, kek: &[u8; 32]) -> Result<(), String>;
     /// Retrieve the os_kek (may show the OS prompt). See the error mapping above.
     fn retrieve(&self) -> Result<Zeroizing<Vec<u8>>, OsKekError>;
@@ -85,10 +91,11 @@ pub(crate) trait OsKeyStore: Send + Sync {
 
 /// The OS key store of the build OS, or `None` where there is none yet.
 ///
-/// Linux test builds have none either: some tests run whole commands (recovery
-/// wipes the os_kek), and the Secret Service lets any process delete the item,
-/// so a plain `cargo test` on a developer's desktop would remove their real
-/// key. The tests in `linux.rs` build their own store on a throwaway bus.
+/// Linux and Windows test builds have none either: some tests run whole commands
+/// (recovery wipes the os_kek), and those must never reach the user's real key.
+/// The Secret Service lets any process delete the item; the tests in `linux.rs`
+/// build their own store on a throwaway bus. The Windows Hello rules are tested
+/// in `hello.rs`.
 pub(crate) fn backend() -> Option<&'static dyn OsKeyStore> {
     #[cfg(target_os = "macos")]
     {
@@ -99,8 +106,36 @@ pub(crate) fn backend() -> Option<&'static dyn OsKeyStore> {
         static STORE: linux::SecretServiceStore = linux::SecretServiceStore::new();
         Some(&STORE)
     }
-    #[cfg(not(any(target_os = "macos", all(target_os = "linux", not(test)))))]
+    #[cfg(all(windows, not(test)))]
+    {
+        windows::store().map(|store| store as &dyn OsKeyStore)
+    }
+    #[cfg(not(any(target_os = "macos", all(any(target_os = "linux", windows), not(test)))))]
     {
         None
+    }
+}
+
+/// Tells the Windows store which folder holds the vault. There is no backend
+/// before that, so it runs before anything touches the vault.
+#[cfg(windows)]
+pub(crate) fn init(data_dir: &std::path::Path) {
+    #[cfg(not(test))]
+    windows::init(data_dir);
+    #[cfg(test)]
+    let _ = data_dir;
+}
+
+/// Whether the os_kek belongs to the other Memlore install on this computer (the
+/// NSIS and the Microsoft Store build share one vault). Always `false` off
+/// Windows.
+pub(crate) fn held_by_other_install() -> bool {
+    #[cfg(all(windows, not(test)))]
+    {
+        windows::store().is_some_and(|store| store.held_by_other_install())
+    }
+    #[cfg(not(all(windows, not(test))))]
+    {
+        false
     }
 }

@@ -7,6 +7,8 @@
 //!
 //! Stop happens on toggle-OFF and on app exit only.
 
+use std::path::PathBuf;
+
 use rusqlite::Connection;
 
 use crate::ai::provider::settings_keys;
@@ -95,9 +97,22 @@ pub fn spawn_maybe_start_mcp_on_unlock<R: tauri::Runtime>(app: &tauri::AppHandle
     if !enabled {
         return;
     }
+    let app = app.clone();
     tauri::async_runtime::spawn(async move {
         if let Err(e) = start_mcp_if_enabled(true, &manager).await {
             log::warn!("mcp: ensure_running on unlock failed: {e}");
+            return;
+        }
+        // The user can turn the server off before the start above got its turn:
+        // that stop found nothing to stop. An unreadable setting counts as off.
+        let still_enabled = app
+            .state::<crate::AppState>()
+            .with_conn(|conn| Ok(mcp_server_enabled(conn)))
+            .unwrap_or(false);
+        if !still_enabled {
+            if let Err(e) = manager.stop().await {
+                log::warn!("mcp: stop after a late toggle failed: {e}");
+            }
         }
     });
 }
@@ -147,7 +162,7 @@ fn own_appimage() -> Option<std::path::PathBuf> {
     can_be_shown(&file).then_some(file)
 }
 
-/// The program an MCP client starts: the running executable, never a hardcoded
+/// The program this process runs from: the running executable, never a hardcoded
 /// `/Applications/…` path. An AppImage's executable is in a mount that is gone
 /// once the app quits, so there it is the AppImage file.
 fn connect_program() -> std::io::Result<std::path::PathBuf> {
@@ -158,14 +173,43 @@ fn connect_program() -> std::io::Result<std::path::PathBuf> {
     std::env::current_exe()
 }
 
-/// Snapshot for the `mcp_status` command.
+/// The program an MCP client starts: this executable or, in the packaged
+/// Windows build, its App Execution Alias. The packaged executable is in a
+/// folder that other programs may not start from and that is renamed by every
+/// update.
+fn client_binary_path(
+    packaged: bool,
+    local_app_data: Option<PathBuf>,
+    exe: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if !packaged {
+        return exe;
+    }
+    local_app_data.map(|dir| {
+        dir.join("Microsoft")
+            .join("WindowsApps")
+            .join("memlore.exe")
+    })
+}
+
+/// Snapshot for the `mcp_status` command. `binary_path` comes from
+/// [`client_binary_path`] — never a hardcoded `/Applications/…` path.
 pub fn mcp_status_snapshot(manager: &McpServerManager) -> McpStatus {
+    let state = manager.state();
     McpStatus {
-        running: matches!(manager.state(), crate::mcp::server::ServerState::Running),
+        running: matches!(state, crate::mcp::server::ServerState::Running),
+        error: match state {
+            crate::mcp::server::ServerState::Failed { message } => Some(message),
+            _ => None,
+        },
         socket_path: manager.socket_path().display().to_string(),
-        binary_path: connect_program()
-            .map(|p| p.display().to_string())
-            .unwrap_or_default(),
+        binary_path: client_binary_path(
+            crate::commands::packaging::is_packaged(),
+            std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+            connect_program().ok(),
+        )
+        .map(|p| p.display().to_string())
+        .unwrap_or_default(),
         server_name: crate::app_identity::MCP_SERVER_NAME.to_string(),
     }
 }
@@ -175,6 +219,11 @@ pub fn mcp_status_snapshot(manager: &McpServerManager) -> McpStatus {
 #[serde(rename_all = "camelCase")]
 pub struct McpStatus {
     pub running: bool,
+    /// Why the last start failed (e.g. the endpoint is already in use by
+    /// another instance or, on Windows, a squatted pipe). Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The socket path, or on Windows the pipe name (`\\.\pipe\…`).
     pub socket_path: String,
     pub binary_path: String,
     /// `mcpServers` key for the client config: `memlore` in production,
@@ -200,8 +249,43 @@ mod tests {
 
     fn temp_socket() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().expect("tempdir");
+        #[cfg(unix)]
         let path = dir.path().join("mcp.sock");
+        #[cfg(windows)]
+        let path = crate::mcp::pipe_windows::test_pipe_name();
         (dir, path)
+    }
+
+    /// The socket file, or the Windows pipe name (never `Path::exists` on a
+    /// pipe: opening it takes a server instance).
+    fn endpoint_exists(path: &std::path::Path) -> bool {
+        #[cfg(unix)]
+        {
+            path.exists()
+        }
+        #[cfg(windows)]
+        {
+            crate::mcp::pipe_windows::pipe_exists(path)
+        }
+    }
+
+    /// After `stop`: the socket file is unlinked at once; a pipe name goes
+    /// once the reactor has closed its last instance, so poll for it.
+    async fn endpoint_gone(path: &std::path::Path) -> bool {
+        #[cfg(unix)]
+        {
+            !path.exists()
+        }
+        #[cfg(windows)]
+        {
+            for _ in 0..100 {
+                if !endpoint_exists(path) {
+                    return true;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            false
+        }
     }
 
     fn manager_at(app: &tauri::App<tauri::test::MockRuntime>, path: PathBuf) -> McpServerManager {
@@ -221,7 +305,7 @@ mod tests {
 
         assert_eq!(manager.state(), ServerState::Running);
         assert!(
-            path.exists(),
+            endpoint_exists(&path),
             "toggle ON must bind the socket at {}",
             path.display()
         );
@@ -242,7 +326,7 @@ mod tests {
 
         assert_eq!(manager.state(), ServerState::Stopped);
         assert!(
-            !path.exists(),
+            endpoint_gone(&path).await,
             "toggle OFF must unlink the socket, {} still exists",
             path.display()
         );
@@ -306,11 +390,31 @@ mod tests {
             "lock (clear_key) must leave the MCP socket up"
         );
         assert!(
-            path.exists(),
+            endpoint_exists(&path),
             "lock must not unlink the socket, {} missing",
             path.display()
         );
         manager.stop().await.unwrap();
+    }
+
+    /// Users paste this path into their MCP client's config.
+    #[test]
+    fn packaged_build_hands_out_its_execution_alias() {
+        let local = PathBuf::from("Local");
+        let exe = PathBuf::from("memlore-exe");
+        let path = |packaged, local| client_binary_path(packaged, local, Some(exe.clone()));
+
+        assert_eq!(path(false, Some(local.clone())), Some(exe.clone()));
+        assert_eq!(
+            path(true, Some(local.clone())),
+            Some(
+                local
+                    .join("Microsoft")
+                    .join("WindowsApps")
+                    .join("memlore.exe")
+            )
+        );
+        assert_eq!(path(true, None), None, "no path beats one that cannot run");
     }
 
     #[cfg(unix)]

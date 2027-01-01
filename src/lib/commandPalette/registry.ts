@@ -41,6 +41,7 @@ import { AiIcon } from '../../components/common/AiIcon'
 import { canLock, lockApp } from '../lock'
 import { capabilities } from '../platform'
 import { currentCapabilities } from '../../hooks/useCapabilities'
+import { getPackagedApp } from '../../hooks/usePackagedApp'
 import { checkForUpdates } from '../../hooks/useUpdater'
 import { triggerNewEntry } from '../newEntry'
 import {
@@ -1096,7 +1097,8 @@ export const TOGGLE_SETTINGS: readonly ToggleSetting[] = [
     keywords: ['startup', 'launch', 'boot', 'autostart'],
     get: getStartAtLogin,
     set: (next) => void setStartAtLogin(next),
-    available: () => capabilities.updater && isStartAtLoginHydrated(),
+    // Like its Settings row: no autostart entry works in the packaged build.
+    available: () => capabilities.updater && !getPackagedApp() && isStartAtLoginHydrated(),
   },
   // ── Editor · general ──
   {

@@ -1,5 +1,6 @@
 //! Complete local uninstall — erase every on-disk trace of Memlore from the
-//! current machine and, on macOS, remove the application bundle itself.
+//! current machine and remove the application itself: the `.app` bundle on
+//! macOS, the NSIS install on Windows.
 //!
 //! # Why a reaper process
 //!
@@ -43,9 +44,21 @@
 //!
 //! Cloud data (Google Drive appdata, the iCloud/local sync folder) is shared
 //! with the user's other devices and is never touched here — Settings → Sync
-//! owns that. On Windows, and on Linux for a `.deb` install, the application
-//! binary is left in place: removing it correctly means the NSIS/MSI
-//! uninstaller or the package manager.
+//! owns that. On Linux a `.deb` install's binary is left in place: removing it
+//! correctly means the package manager.
+//!
+//! # Windows
+//!
+//! After the data, the reaper runs the installer's own `uninstall.exe /S`, which
+//! removes the app, its shortcuts and its Apps & features entry. A copy that was
+//! not installed (no matching uninstall entry) stays, and a note says so.
+//!
+//! The Microsoft Store build shares this vault. While it is installed, the data
+//! is kept and only the NSIS install goes: see [`store_build_uses_vault`].
+//!
+//! The Store build itself is removed by Windows, not from here: its uninstall
+//! erases the data and opens Installed apps, and only when no NSIS install is
+//! there to use the vault: see [`data_kept`].
 
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -71,6 +84,9 @@ const REAPER_PASSES: u32 = 3;
 /// is left running to translate it.
 const FAILURE_LOG_NAME: &str = "memlore-uninstall-failed.log";
 
+/// Says where a portable copy was left. Not a failure, so not in that log.
+const PORTABLE_NOTE_NAME: &str = "memlore-uninstall-note.txt";
+
 /// Minimum number of path components a data target must have *below* `$HOME`.
 /// `~/.config/app.memlore` is the shallowest real case (2).
 const MIN_DEPTH_BELOW_HOME: usize = 2;
@@ -85,11 +101,15 @@ pub struct UninstallPreview {
     /// they will survive. Non-empty means the wipe is knowingly incomplete —
     /// the UI must say so rather than promise total erasure.
     pub skipped: Vec<String>,
+    /// Why the data stays; then `paths` is empty and `skipped` lists it.
+    pub data_kept: Option<DataKept>,
     /// Total on-disk size of `paths`.
     pub total_bytes: u64,
-    /// The application bundle, when this platform + install can remove it.
+    /// The application itself (`.app` bundle, AppImage file or Windows install
+    /// folder), when this platform + install can remove it.
     pub app_path: Option<String>,
-    /// `true` only when `app_path` is present and its parent is writable.
+    /// `true` only when `app_path` is present and can be removed: a writable
+    /// parent on macOS, an uninstaller on Windows.
     pub app_removable: bool,
     /// `"macos"` | `"windows"` | `"linux"` | `"other"`.
     pub platform: &'static str,
@@ -98,12 +118,60 @@ pub struct UninstallPreview {
     pub package_manager_hint: Option<String>,
 }
 
+/// Why an uninstall on Windows keeps the data.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub enum DataKept {
+    /// The installed Microsoft Store build uses the same vault.
+    StoreVersion,
+    /// This is the Store build, and the NSIS install uses the same vault.
+    InstallerVersion,
+    /// This is the Store build, and nothing proves that no NSIS install is
+    /// there.
+    Unknown,
+}
+
 /// Accepted and rejected candidates from one filtering pass.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct TargetPlan {
     pub accepted: Vec<PathBuf>,
     /// Existing candidates the allow-list refused. Surfaced, never deleted.
     pub skipped: Vec<PathBuf>,
+    /// Set when nothing is accepted because another install needs the data.
+    pub kept: Option<DataKept>,
+}
+
+/// Refusal when the dialog no longer describes what would happen.
+const PLAN_CHANGED: &str = "uninstall: nothing was deleted, because the Memlore versions on this \
+     computer changed. Close this dialog and open it again.";
+
+impl TargetPlan {
+    /// The data to erase, given what the user was told in the dialog.
+    ///
+    /// `erase_data` only restricts. `false` means "your journal stays", so a plan
+    /// that would erase it now is refused; `true` never overrides a plan that
+    /// keeps the data.
+    fn agreed_targets(&self, erase_data: bool) -> Result<Vec<PathBuf>, String> {
+        match (self.kept, erase_data) {
+            (Some(_), _) => Ok(Vec::new()),
+            (None, true) => Ok(self.accepted.clone()),
+            (None, false) => Err(PLAN_CHANGED.to_string()),
+        }
+    }
+}
+
+/// The user's answer to the native dialog holds only for the plan it described:
+/// the dialog can stay open while the other install comes or goes.
+fn check_still_as_confirmed(
+    confirmed: Option<DataKept>,
+    now: Option<DataKept>,
+) -> Result<(), String> {
+    if now == confirmed {
+        Ok(())
+    } else {
+        Err(PLAN_CHANGED.to_string())
+    }
 }
 
 pub(crate) fn platform_id() -> &'static str {
@@ -200,7 +268,7 @@ pub(crate) fn is_safe_bundle_path(p: &Path) -> bool {
     // Must have a real parent — never a bundle sitting at a filesystem root.
     match p.parent() {
         None => return false,
-        Some(parent) if parent.components().count() <= 1 => return false,
+        Some(parent) if parent.parent().is_none() => return false,
         Some(_) => {}
     }
     p.file_name().is_some_and(|n| n == MAC_BUNDLE_NAME)
@@ -440,16 +508,298 @@ fn resolve_home(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|e| format!("uninstall: failed to resolve home dir: {e}"))
 }
 
+/// The data an uninstall erases. Empty when another install may still use the
+/// vault ([`data_kept`]): everything found is then reported as skipped.
+fn plan_data(app: &AppHandle, home: &Path) -> TargetPlan {
+    let temp = std::env::temp_dir();
+    let identifier = &app.config().identifier;
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut plan = plan_targets(
+        &candidate_paths(app, home, &temp, identifier),
+        home,
+        &temp,
+        identifier,
+    );
+    #[cfg(windows)]
+    {
+        // The logs live inside the local data dir here and go with it, so the
+        // dialog must not list them as kept.
+        plan.skipped
+            .retain(|s| !plan.accepted.iter().any(|a| s.starts_with(a)));
+        plan.kept = data_kept(
+            super::packaging::is_packaged(),
+            || nsis_key_state(app),
+            || {
+                app.path().app_data_dir().map_or(true, |dir| {
+                    store_build_uses_vault(&dir, is_package_installed)
+                })
+            },
+        );
+        if let Some(reason) = plan.kept {
+            log::info!(
+                "uninstall: another install may use this vault ({reason:?}), keeping the data"
+            );
+            plan.skipped.append(&mut plan.accepted);
+        }
+    }
+    plan
+}
+
+/// What the registry says about an NSIS install of this product.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NsisKey {
+    Absent,
+    Present,
+    ReadFailed,
+}
+
+#[cfg(any(windows, test))]
+impl NsisKey {
+    /// From the result code of opening the install's uninstall key.
+    fn from_open_result(code: u32) -> Self {
+        match code {
+            0 => Self::Present,
+            // ERROR_FILE_NOT_FOUND, the only proof that the key is not there.
+            2 => Self::Absent,
+            _ => Self::ReadFailed,
+        }
+    }
+}
+
+/// Must the data stay for another install? `None` lets it go.
+///
+/// The two Windows installs share one vault, so each asks about the other one.
+/// Fails closed: this deletes a journal, so only a confirmed "not there" erases.
+#[cfg(any(windows, test))]
+fn data_kept(
+    packaged: bool,
+    nsis_key: impl FnOnce() -> NsisKey,
+    store_build_uses_vault: impl FnOnce() -> bool,
+) -> Option<DataKept> {
+    if !packaged {
+        return store_build_uses_vault().then_some(DataKept::StoreVersion);
+    }
+    match nsis_key() {
+        NsisKey::Absent => None,
+        NsisKey::Present => Some(DataKept::InstallerVersion),
+        NsisKey::ReadFailed => Some(DataKept::Unknown),
+    }
+}
+
+/// File the Microsoft Store build leaves in the vault folder. It holds that
+/// build's package family name.
+#[cfg(any(windows, test))]
+const STORE_MARKER: &str = ".store-install";
+
+/// Write the marker, for [`store_build_uses_vault`] in the NSIS install and for
+/// its uninstaller (`windows/installer-hooks.nsh`).
+#[cfg(any(windows, test))]
+pub(crate) fn write_store_marker(app_data: &Path, family: &str) -> std::io::Result<()> {
+    std::fs::write(app_data.join(STORE_MARKER), family)
+}
+
+/// For a packaged build that cannot read its family name: a marker without one
+/// keeps the data too. An older marker stays as it is.
+#[cfg(any(windows, test))]
+pub(crate) fn write_unnamed_store_marker(app_data: &Path) -> std::io::Result<()> {
+    match std::fs::File::create_new(app_data.join(STORE_MARKER)) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Does an installed Microsoft Store build share the vault in `app_data`?
+///
+/// Fails closed: with a marker present, only a confirmed "not installed" answer
+/// lets the data go. An unreadable or malformed marker, or a failed lookup,
+/// keeps it. A stale marker goes away with the folder it is in.
+#[cfg(any(windows, test))]
+fn store_build_uses_vault(
+    app_data: &Path,
+    is_installed: impl FnOnce(&str) -> Result<bool, String>,
+) -> bool {
+    let marker = app_data.join(STORE_MARKER);
+    match marker.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+        Ok(_) => {}
+    }
+    let Ok(text) = std::fs::read_to_string(&marker) else {
+        return true;
+    };
+    let family = text.trim();
+    if !is_package_family_name(family) {
+        return true;
+    }
+    is_installed(family).unwrap_or_else(|e| {
+        log::warn!("uninstall: {e}");
+        true
+    })
+}
+
+/// `<package name>_<13-character publisher id>`.
+#[cfg(any(windows, test))]
+fn is_package_family_name(s: &str) -> bool {
+    s.rsplit_once('_').is_some_and(|(name, publisher)| {
+        (3..=50).contains(&name.len())
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+            && publisher.len() == 13
+            && publisher.chars().all(|c| c.is_ascii_alphanumeric())
+    })
+}
+
+/// Is a package of this family installed for the current user?
+#[cfg(windows)]
+fn is_package_installed(family: &str) -> Result<bool, String> {
+    use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
+    use windows_sys::Win32::Storage::Packaging::Appx::GetPackagesByPackageFamily;
+
+    let family_w: Vec<u16> = family.encode_utf16().chain([0]).collect();
+    let (mut count, mut buffer_len) = (0u32, 0u32);
+    // SAFETY: `family_w` is NUL-terminated. Null buffers with zero lengths ask
+    // for the sizes only.
+    let rc = unsafe {
+        GetPackagesByPackageFamily(
+            family_w.as_ptr(),
+            &mut count,
+            std::ptr::null_mut(),
+            &mut buffer_len,
+            std::ptr::null_mut(),
+        )
+    };
+    match rc {
+        ERROR_SUCCESS => Ok(count > 0),
+        ERROR_INSUFFICIENT_BUFFER => Ok(true),
+        code => Err(format!("package lookup for {family} failed: error {code}")),
+    }
+}
+
+/// The NSIS install this process runs from. Always `None` off Windows.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) struct NsisInstall {
+    uninstaller: PathBuf,
+    /// Its Apps & features key, below `HKEY_CURRENT_USER`. The uninstaller
+    /// deletes it after the files and shortcuts.
+    registry_key: String,
+}
+
+#[cfg(not(windows))]
+fn nsis_install(_app: &AppHandle) -> Option<NsisInstall> {
+    None
+}
+
+/// `None` for a portable copy, also when another copy is installed: only the
+/// install that holds the running executable may be removed.
+#[cfg(windows)]
+fn nsis_install(app: &AppHandle) -> Option<NsisInstall> {
+    let registry_key = nsis_registry_key(app)?;
+    let command = read_user_registry_string(&registry_key, "UninstallString")?;
+    let uninstaller = uninstaller_beside(&std::env::current_exe().ok()?, &command)?;
+    uninstaller.is_file().then_some(NsisInstall {
+        uninstaller,
+        registry_key,
+    })
+}
+
+/// Tauri's NSIS template names the key after `productName`.
+#[cfg(windows)]
+fn nsis_registry_key(app: &AppHandle) -> Option<String> {
+    let product = app.config().product_name.as_deref()?;
+    Some(format!(
+        r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{product}"
+    ))
+}
+
+/// Is there an NSIS install of this product, for the packaged build? Any copy
+/// counts, wherever it is. A package without a family name is no clear answer
+/// about who is asking, so it counts as a failed read.
+#[cfg(windows)]
+fn nsis_key_state(app: &AppHandle) -> NsisKey {
+    match nsis_registry_key(app) {
+        Some(key) if crate::windows::package::package_family_name().is_some() => {
+            user_registry_key_state(&key)
+        }
+        _ => NsisKey::ReadFailed,
+    }
+}
+
+#[cfg(windows)]
+fn user_registry_key_state(key: &str) -> NsisKey {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, HKEY_CURRENT_USER, KEY_QUERY_VALUE,
+    };
+
+    let key_w: Vec<u16> = key.encode_utf16().chain([0]).collect();
+    let mut handle = std::ptr::null_mut();
+    // SAFETY: `key_w` is NUL-terminated and `handle` outlives the call.
+    let rc = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            key_w.as_ptr(),
+            0,
+            KEY_QUERY_VALUE,
+            &mut handle,
+        )
+    };
+    if rc == ERROR_SUCCESS {
+        // SAFETY: the call above opened `handle`.
+        unsafe { RegCloseKey(handle) };
+    }
+    let state = NsisKey::from_open_result(rc);
+    if state == NsisKey::ReadFailed {
+        log::warn!("uninstall: registry lookup of {key} failed: error {rc}");
+    }
+    state
+}
+
+/// `uninstall.exe` next to `exe`, when `UninstallString` names that very file.
+/// The registry value is only compared, never run: any program of this user can
+/// write it.
+#[cfg(any(windows, test))]
+fn uninstaller_beside(exe: &Path, uninstall_string: &str) -> Option<PathBuf> {
+    let expected = exe.parent()?.join("uninstall.exe");
+    let named = uninstall_string.trim().trim_matches('"');
+    named
+        .eq_ignore_ascii_case(expected.to_str()?)
+        .then_some(expected)
+}
+
+#[cfg(windows)]
+fn read_user_registry_string(key: &str, value: &str) -> Option<String> {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (key, value) = (wide(key), wide(value));
+    let mut buffer = [0u16; 1024];
+    let mut bytes = size_of_val(&buffer) as u32;
+    // SAFETY: both names are NUL-terminated, and `bytes` is the size of
+    // `buffer`. RegGetValueW NUL-terminates what it writes.
+    let rc = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buffer.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    };
+    if rc != ERROR_SUCCESS {
+        return None;
+    }
+    let len = buffer.iter().position(|&c| c == 0)?;
+    String::from_utf16(&buffer[..len]).ok()
+}
+
 fn build_preview(app: &AppHandle) -> Result<UninstallPreview, String> {
     let home = resolve_home(app)?;
-    let temp = std::env::temp_dir();
-    let identifier = app.config().identifier.clone();
-    let plan = plan_targets(
-        &candidate_paths(app, &home, &temp, &identifier),
-        &home,
-        &temp,
-        &identifier,
-    );
+    let plan = plan_data(app, &home);
     let total_bytes = plan.accepted.iter().map(|p| path_size(p)).sum();
 
     let bundle = removable_app(&home);
@@ -457,6 +807,8 @@ fn build_preview(app: &AppHandle) -> Result<UninstallPreview, String> {
         .as_ref()
         .and_then(|b| b.parent())
         .is_some_and(dir_is_writable);
+    let nsis_dir = nsis_install(app).and_then(|n| n.uninstaller.parent().map(Path::to_path_buf));
+    let app_removable = app_removable || nsis_dir.is_some();
 
     Ok(UninstallPreview {
         paths: plan
@@ -469,8 +821,11 @@ fn build_preview(app: &AppHandle) -> Result<UninstallPreview, String> {
             .iter()
             .map(|p| p.to_string_lossy().into_owned())
             .collect(),
+        data_kept: plan.kept,
         total_bytes,
-        app_path: bundle.map(|b| b.to_string_lossy().into_owned()),
+        app_path: bundle
+            .or(nsis_dir)
+            .map(|b| b.to_string_lossy().into_owned()),
         app_removable,
         platform: platform_id(),
         package_manager_hint: package_manager_hint(app),
@@ -585,9 +940,20 @@ exit 0
 
 /// Single-quote a value for PowerShell (doubling is the only escape needed
 /// inside a single-quoted string; newlines are literal and harmless).
-#[cfg(windows)]
+///
+/// PowerShell also ends such a string at the typographic quotes U+2018 to
+/// U+201B, and a profile folder can hold one ("O\u{2019}Brien").
+#[cfg(any(windows, test))]
 pub(crate) fn ps_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
+    let mut out = String::from("'");
+    for c in s.chars() {
+        if matches!(c, '\'' | '\u{2018}'..='\u{201B}') {
+            out.push(c);
+        }
+        out.push(c);
+    }
+    out.push('\'');
+    out
 }
 
 /// PowerShell reaper source, for `-Command`.
@@ -601,13 +967,37 @@ pub(crate) fn ps_quote(s: &str) -> String {
 /// traverses junctions and reparse points and deletes their *contents* —
 /// a media directory relocated to a second drive would take out data outside
 /// the target set. `Directory.Delete` removes the junction itself.
+///
+/// The NSIS uninstaller runs last. It copies itself to the temp folder and
+/// returns at once, so the script waits for its registry key to go. For the
+/// packaged build the script opens Installed apps instead: removing the app
+/// there ends this script too, so the data must be gone by then.
+// TODO(later): `/S` leaves the key `HKCU\Software\memlore\<product>`; delete it
+// here too. See docs/LATER.md, "Windows plan — Phase 4 notes".
 #[cfg(windows)]
 pub(crate) fn render_reaper_windows(
     pid: u32,
     start_ticks: Option<i64>,
     log_path: &Path,
     targets: &[PathBuf],
+    nsis: Option<&NsisInstall>,
+    packaged: bool,
 ) -> String {
+    let uninstall = match nsis {
+        Some(nsis) => format!(
+            r#"$uninstaller = {uninstaller}
+$key = {key}
+Start-Process -FilePath $uninstaller -ArgumentList '/S'
+for ($i = 0; $i -lt {wait} -and (Test-Path -LiteralPath $key); $i++) {{ Start-Sleep -Seconds 1 }}
+if ((Test-Path -LiteralPath $key) -or (Test-Path -LiteralPath $uninstaller)) {{ $failed += $uninstaller }}
+"#,
+            uninstaller = ps_quote(&nsis.uninstaller.to_string_lossy()),
+            key = ps_quote(&format!(r"HKCU:\{}", nsis.registry_key)),
+            wait = REAPER_WAIT_SECS,
+        ),
+        None if packaged => "Start-Process 'ms-settings:appsfeatures'\n".to_owned(),
+        None => String::new(),
+    };
     let list = targets
         .iter()
         .map(|t| ps_quote(&t.to_string_lossy()))
@@ -650,14 +1040,15 @@ for ($n = 0; $n -lt {passes}; $n++) {{
   if ($n -lt {passes} - 1) {{ Start-Sleep -Seconds 1 }}
 }}
 $failed = @($targets | Where-Object {{ Test-Path -LiteralPath $_ }})
-if ($failed.Count -gt 0) {{
-  Set-Content -LiteralPath $log -Value (@('Memlore uninstall could not remove:') + $failed)
+{uninstall}if ($failed.Count -gt 0) {{
+  Add-Content -LiteralPath $log -Value (@('Memlore uninstall could not remove:') + $failed)
   exit 1
 }}
 exit 0
 "#,
         log = ps_quote(&log_path.to_string_lossy()),
         list = list,
+        uninstall = uninstall,
         guard = guard,
         passes = REAPER_PASSES,
         wait = REAPER_WAIT_SECS,
@@ -666,7 +1057,9 @@ exit 0
 
 #[cfg(windows)]
 fn process_start_ticks(pid: u32) -> Option<i64> {
+    use std::os::windows::process::CommandExt as _;
     let out = std::process::Command::new(powershell_path())
+        .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -687,11 +1080,17 @@ fn powershell_path() -> PathBuf {
 }
 
 /// Start the detached reaper. Returns once the child is spawned; it outlives us.
-fn spawn_reaper(targets: &[PathBuf], log_path: &Path) -> Result<(), String> {
+fn spawn_reaper(
+    targets: &[PathBuf],
+    log_path: &Path,
+    nsis: Option<&NsisInstall>,
+    packaged: bool,
+) -> Result<(), String> {
     let pid = std::process::id();
 
     #[cfg(unix)]
     {
+        let _ = (nsis, packaged);
         let script = render_reaper_unix(pid, &process_start_stamp(pid));
         // `sh -c SCRIPT sh LOG TARGET...` — the second `sh` becomes `$0`, the
         // log becomes `$1`, and every target lands in `"$@"` after the shift.
@@ -711,8 +1110,22 @@ fn spawn_reaper(targets: &[PathBuf], log_path: &Path) -> Result<(), String> {
 
     #[cfg(windows)]
     {
-        let script = render_reaper_windows(pid, process_start_ticks(pid), log_path, targets);
+        let script = render_reaper_windows(
+            pid,
+            process_start_ticks(pid),
+            log_path,
+            targets,
+            nsis,
+            packaged,
+        );
+        // The app's current folder is the install folder when it was started
+        // from its shortcut, and a process's current folder cannot be removed.
+        let outside = log_path.parent().unwrap_or(log_path);
+        use std::os::windows::process::CommandExt as _;
         std::process::Command::new(powershell_path())
+            // `-WindowStyle Hidden` comes too late: the console flashes.
+            .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+            .current_dir(outside)
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -733,7 +1146,7 @@ fn spawn_reaper(targets: &[PathBuf], log_path: &Path) -> Result<(), String> {
 
     #[cfg(not(any(unix, windows)))]
     {
-        let _ = (targets, log_path, pid);
+        let _ = (targets, log_path, nsis, packaged, pid);
         Err("uninstall: unsupported platform".to_string())
     }
 }
@@ -781,33 +1194,55 @@ fn disable_autostart(app: &AppHandle) {
 /// command directly and destroy the vault with no prompt. Renderer code cannot
 /// click an OS-owned dialog, so this closes that hole; the in-app ceremony
 /// stays as the considered, informative gate.
-fn confirm_natively(app: &AppHandle, paths: usize) -> bool {
+fn confirm_natively(app: &AppHandle, paths: usize, kept: Option<DataKept>) -> bool {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    let (title, message, confirm) = if paths == 0 {
+        let why = if kept.is_some() {
+            "Your journal stays for the Microsoft Store version."
+        } else {
+            "No journal data that can be erased was found."
+        };
+        (
+            "Uninstall Memlore?",
+            format!("This removes Memlore from this computer. {why}"),
+            "Uninstall",
+        )
+    } else {
+        (
+            "Erase all Memlore data?",
+            format!(
+                "This permanently erases {paths} location(s) of Memlore data on this computer, \
+                 including your encrypted journal. It cannot be undone."
+            ),
+            "Erase everything",
+        )
+    };
     app.dialog()
-        .message(format!(
-            "This permanently erases {paths} location(s) of Memlore data on this computer, \
-             including your encrypted journal. It cannot be undone."
-        ))
-        .title("Erase all Memlore data?")
+        .message(message)
+        .title(title)
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(
-            "Erase everything".to_string(),
+            confirm.to_string(),
             "Cancel".to_string(),
         ))
         .blocking_show()
 }
 
-fn run_uninstall(app: &AppHandle, remove_app_bundle: bool) -> Result<(), String> {
+fn run_uninstall(app: &AppHandle, remove_app_bundle: bool, erase_data: bool) -> Result<(), String> {
     let home = resolve_home(app)?;
-    let temp = std::env::temp_dir();
-    let identifier = app.config().identifier.clone();
-    let plan = plan_targets(
-        &candidate_paths(app, &home, &temp, &identifier),
-        &home,
-        &temp,
-        &identifier,
-    );
-    let mut targets = plan.accepted;
+    let packaged = super::packaging::is_packaged();
+    let plan = plan_data(app, &home);
+    if packaged && plan.kept.is_some() {
+        // Windows removes the package itself, so nothing is left to do here.
+        return Err(
+            "uninstall: nothing was deleted, another Memlore on this computer may use this journal"
+                .to_string(),
+        );
+    }
+    let mut targets = plan.agreed_targets(erase_data)?;
+    let installed = nsis_install(app);
+    let portable = cfg!(windows) && !packaged && installed.is_none();
+    let nsis = installed.filter(|_| remove_app_bundle);
 
     if remove_app_bundle {
         if let Some(bundle) = removable_app(&home) {
@@ -816,20 +1251,44 @@ fn run_uninstall(app: &AppHandle, remove_app_bundle: bool) -> Result<(), String>
         }
     }
 
-    if targets.is_empty() {
+    if targets.is_empty() && nsis.is_none() {
         return Err("uninstall: nothing to remove".to_string());
     }
 
-    if !confirm_natively(app, targets.len()) {
+    if !confirm_natively(app, targets.len(), plan.kept) {
         return Err("uninstall: cancelled".to_string());
     }
+    check_still_as_confirmed(plan.kept, plan_data(app, &home).kept)?;
 
     // Spawn FIRST. Everything below is irreversible, and `spawn_reaper` is the
     // only fallible step — doing it first means a spawn failure is a clean
     // no-op instead of leaving a live app with biometric unlock destroyed and
     // its schedulers dead.
-    spawn_reaper(&targets, &home.join(FAILURE_LOG_NAME))?;
+    let log_path = home.join(FAILURE_LOG_NAME);
+    spawn_reaper(&targets, &log_path, nsis.as_ref(), packaged)?;
     log::info!("uninstall: reaper spawned for {} target(s)", targets.len());
+
+    if portable {
+        let exe = std::env::current_exe().unwrap_or_default();
+        let note = format!(
+            "Memlore was not installed by its installer, so the application itself was left at:\r\n{}\r\n",
+            exe.display()
+        );
+        if let Err(e) = std::fs::write(home.join(PORTABLE_NOTE_NAME), note) {
+            log::warn!("uninstall: failed to write the note about the portable copy: {e}");
+        }
+    }
+
+    // It goes with its folder, but a folder that cannot be deleted must not
+    // keep telling a later NSIS install that this build uses the vault.
+    #[cfg(windows)]
+    if packaged {
+        if let Ok(dir) = app.path().app_data_dir() {
+            if let Err(e) = std::fs::remove_file(dir.join(STORE_MARKER)) {
+                log::warn!("uninstall: failed to delete the Store marker: {e}");
+            }
+        }
+    }
 
     stop_background_workers(app);
     disable_autostart(app);
@@ -837,6 +1296,8 @@ fn run_uninstall(app: &AppHandle, remove_app_bundle: bool) -> Result<(), String>
     // contract) on purpose: the reaper is already committed, so the DB holding
     // that setting is about to be deleted along with the boot file. There is no
     // surviving-DB path from here.
+    // On Windows the Hello credential stays while the Microsoft Store build has
+    // a blob that needs it (`os_key_store::hello`).
     if let Err(e) = crate::commands::keychain::wipe_biometric_keychain() {
         log::warn!("uninstall: failed to wipe biometric Keychain entry: {e}");
     }
@@ -848,14 +1309,22 @@ fn run_uninstall(app: &AppHandle, remove_app_bundle: bool) -> Result<(), String>
 /// Erase Memlore from this machine and quit.
 ///
 /// `remove_app_bundle` is honoured only when the running executable resolves to
-/// a genuine `.app` bundle or AppImage file — see [`removable_app`]. A native
+/// a genuine `.app` bundle or AppImage file — see [`removable_app`] — or, on
+/// Windows, to its NSIS install ([`nsis_install`]). A native
 /// OS confirmation is required regardless of what the caller passes; there is
 /// no undo.
 ///
+/// `erase_data` is what the preview told the user. It can only make this command
+/// refuse, never erase more: see [`TargetPlan::agreed_targets`].
+///
 /// `async`: `blocking_show` must not run on the main thread.
 #[tauri::command]
-pub async fn uninstall_app(app: AppHandle, remove_app_bundle: bool) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || run_uninstall(&app, remove_app_bundle))
+pub async fn uninstall_app(
+    app: AppHandle,
+    remove_app_bundle: bool,
+    erase_data: bool,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || run_uninstall(&app, remove_app_bundle, erase_data))
         .await
         .map_err(|e| format!("uninstall: task failed: {e}"))?
 }
@@ -866,12 +1335,22 @@ mod tests {
 
     const ID: &str = "app.memlore";
 
+    /// `p` as an absolute path on this OS. Without a drive, Windows treats
+    /// `/Users/…` as relative and every reject test would pass vacuously.
+    fn abs(p: &str) -> PathBuf {
+        PathBuf::from(if cfg!(windows) {
+            format!("C:{p}")
+        } else {
+            p.to_owned()
+        })
+    }
+
     fn home() -> PathBuf {
-        PathBuf::from("/Users/tester")
+        abs("/Users/tester")
     }
 
     fn temp() -> PathBuf {
-        PathBuf::from("/var/folders/ab/T")
+        abs("/var/folders/ab/T")
     }
 
     // ── is_safe_data_path ────────────────────────────────────────────────────
@@ -891,7 +1370,7 @@ mod tests {
             "/Users/tester/.local/share/app.memlore",
         ] {
             assert!(
-                is_safe_data_path(Path::new(p), &home(), ID),
+                is_safe_data_path(&abs(p), &home(), ID),
                 "must accept real data path {p}"
             );
         }
@@ -911,10 +1390,7 @@ mod tests {
             "/tmp/app.memlore",
             "/Users/other/Library/Caches/app.memlore",
         ] {
-            assert!(
-                !is_safe_data_path(Path::new(p), &home(), ID),
-                "must reject {p}"
-            );
+            assert!(!is_safe_data_path(&abs(p), &home(), ID), "must reject {p}");
         }
     }
 
@@ -922,13 +1398,13 @@ mod tests {
     fn rejects_paths_whose_leaf_is_not_exactly_an_owned_name() {
         // A sibling directory in the very same parent must not qualify.
         assert!(!is_safe_data_path(
-            Path::new("/Users/tester/Library/Caches/com.apple.Safari"),
+            &abs("/Users/tester/Library/Caches/com.apple.Safari"),
             &home(),
             ID
         ));
         // Nor may a *child* of a real target sneak past on its parent's name.
         assert!(!is_safe_data_path(
-            Path::new("/Users/tester/Library/Application Support/app.memlore/media"),
+            &abs("/Users/tester/Library/Application Support/app.memlore/media"),
             &home(),
             ID
         ));
@@ -955,7 +1431,7 @@ mod tests {
             ID
         ));
         assert!(!is_safe_data_path(
-            Path::new("/Users/tester/Library/../../../etc/app.memlore"),
+            &abs("/Users/tester/Library/../../../etc/app.memlore"),
             &home(),
             ID
         ));
@@ -964,7 +1440,7 @@ mod tests {
     #[test]
     fn rejects_empty_identifier() {
         assert!(!is_safe_data_path(
-            Path::new("/Users/tester/Library/Caches/anything"),
+            &abs("/Users/tester/Library/Caches/anything"),
             &home(),
             ""
         ));
@@ -975,7 +1451,7 @@ mod tests {
         // `strip_prefix` is component-wise, so /Users/tester2 must not match
         // home=/Users/tester. Guards the classic textual-prefix trap.
         assert!(!is_safe_data_path(
-            Path::new("/Users/tester2/Library/Caches/app.memlore"),
+            &abs("/Users/tester2/Library/Caches/app.memlore"),
             &home(),
             ID
         ));
@@ -1032,7 +1508,7 @@ mod tests {
         ));
         // Same leaf, different directory.
         assert!(!is_safe_temp_path(
-            Path::new("/Users/tester/memlore-import-media"),
+            &abs("/Users/tester/memlore-import-media"),
             &temp(),
             ID
         ));
@@ -1042,21 +1518,19 @@ mod tests {
 
     #[test]
     fn rejects_translocated_and_misnamed_bundles() {
-        assert!(!is_safe_bundle_path(Path::new(
+        assert!(!is_safe_bundle_path(&abs(
             "/private/var/folders/ab/AppTranslocation/1234/d/Memlore.app"
         )));
-        assert!(!is_safe_bundle_path(Path::new("/Applications/Safari.app")));
-        assert!(!is_safe_bundle_path(Path::new("/Memlore.app")));
+        assert!(!is_safe_bundle_path(&abs("/Applications/Safari.app")));
+        assert!(!is_safe_bundle_path(&abs("/Memlore.app")));
         assert!(!is_safe_bundle_path(Path::new("relative/Memlore.app")));
     }
 
     #[test]
     fn bundle_root_walks_up_from_the_executable() {
         assert_eq!(
-            bundle_root_from_exe(Path::new(
-                "/Applications/Memlore.app/Contents/MacOS/Memlore"
-            )),
-            Some(PathBuf::from("/Applications/Memlore.app"))
+            bundle_root_from_exe(&abs("/Applications/Memlore.app/Contents/MacOS/Memlore")),
+            Some(abs("/Applications/Memlore.app"))
         );
     }
 
@@ -1064,7 +1538,7 @@ mod tests {
     fn bundle_root_is_none_for_a_dev_build() {
         // `pnpm tauri dev` — the UI must never offer to delete this.
         assert_eq!(
-            bundle_root_from_exe(Path::new(
+            bundle_root_from_exe(&abs(
                 "/Users/tester/git/Memlore/src-tauri/target/debug/memlore"
             )),
             None
@@ -1074,7 +1548,7 @@ mod tests {
     #[test]
     fn bundle_root_is_none_when_translocated() {
         assert_eq!(
-            bundle_root_from_exe(Path::new(
+            bundle_root_from_exe(&abs(
                 "/private/var/folders/ab/AppTranslocation/1234/d/Memlore.app/Contents/MacOS/Memlore"
             )),
             None
@@ -1404,6 +1878,8 @@ mod tests {
             Some(12345),
             Path::new(r"C:\Users\t\memlore-uninstall-failed.log"),
             &[PathBuf::from(r"C:\Users\t\AppData\Roaming\app.memlore")],
+            None,
+            false,
         );
         assert!(script.contains(r"$targets = @('C:\Users\t\AppData\Roaming\app.memlore')"));
         assert!(
@@ -1421,11 +1897,177 @@ mod tests {
         assert!(script.contains("could not remove"));
     }
 
+    /// Security: no character of a path can end the quoted string.
+    #[test]
+    fn ps_quote_doubles_every_quote_powershell_knows() {
+        assert_eq!(ps_quote(r"C:\a b"), r"'C:\a b'");
+        for q in ['\'', '\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}'] {
+            assert_eq!(ps_quote(&format!("O{q}Brien")), format!("'O{q}{q}Brien'"));
+        }
+        assert_eq!(
+            ps_quote("a'\u{2019}; calc #\u{201B}\u{201C}b"),
+            "'a''\u{2019}\u{2019}; calc #\u{201B}\u{201B}\u{201C}b'"
+        );
+    }
+
+    // ── Microsoft Store guard and NSIS install ───────────────────────────────
+
+    /// Security: the vault of an installed Store build is never erased, and any
+    /// doubt keeps it.
+    #[test]
+    fn store_marker_keeps_the_vault_unless_the_package_is_confirmed_absent() {
+        const FAMILY: &str = "Coprimal.Memlore_8wekyb3d8bbwe";
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = tmp.path().join(STORE_MARKER);
+        let absent = |_: &str| Ok(false);
+
+        assert!(!store_build_uses_vault(tmp.path(), |_| panic!("no marker")));
+
+        std::fs::write(&marker, format!("{FAMILY}\r\n")).unwrap();
+        assert!(store_build_uses_vault(tmp.path(), |family| {
+            assert_eq!(family, FAMILY);
+            Ok(true)
+        }));
+        assert!(store_build_uses_vault(tmp.path(), |_| Err("lookup".into())));
+        // As the Store build writes it: understood, so a stale one lets go.
+        write_store_marker(tmp.path(), FAMILY).unwrap();
+        assert!(!store_build_uses_vault(tmp.path(), absent));
+        // A Store build that cannot read its name: keeps an older marker, and
+        // without one leaves a marker that keeps the data.
+        write_unnamed_store_marker(tmp.path()).unwrap();
+        assert!(!store_build_uses_vault(tmp.path(), absent));
+        std::fs::remove_file(&marker).unwrap();
+        write_unnamed_store_marker(tmp.path()).unwrap();
+        assert!(store_build_uses_vault(tmp.path(), absent));
+
+        for malformed in ["", "Memlore", "Memlore_short", "a b_8wekyb3d8bbwe", "\0"] {
+            std::fs::write(&marker, malformed).unwrap();
+            assert!(
+                store_build_uses_vault(tmp.path(), absent),
+                "{malformed:?} must keep the data"
+            );
+        }
+        std::fs::write(&marker, [0xff, 0xfe]).unwrap();
+        assert!(store_build_uses_vault(tmp.path(), absent), "not UTF-8");
+        std::fs::remove_file(&marker).unwrap();
+        std::fs::create_dir(&marker).unwrap();
+        assert!(store_build_uses_vault(tmp.path(), absent), "not a file");
+    }
+
+    /// Security: this decides whether a journal is erased. Each Windows install
+    /// asks about the other one, and any doubt keeps the data.
+    #[test]
+    fn data_goes_only_when_the_other_windows_install_is_confirmed_absent() {
+        const ACCESS_DENIED: u32 = 5;
+        const PATH_NOT_FOUND: u32 = 3;
+        const KEY_DELETED: u32 = 1018;
+        let kept_when_packaged = |open_result: u32| {
+            data_kept(
+                true,
+                || NsisKey::from_open_result(open_result),
+                || panic!("the Store build must not ask about itself"),
+            )
+        };
+        assert_eq!(kept_when_packaged(2), None, "ERROR_FILE_NOT_FOUND");
+        assert_eq!(kept_when_packaged(0), Some(DataKept::InstallerVersion));
+        for code in [ACCESS_DENIED, PATH_NOT_FOUND, KEY_DELETED, u32::MAX] {
+            assert_eq!(
+                kept_when_packaged(code),
+                Some(DataKept::Unknown),
+                "error {code} proves nothing"
+            );
+        }
+
+        let kept_when_unpackaged = |store_uses_vault: bool| {
+            data_kept(
+                false,
+                || panic!("the NSIS install must not ask about itself"),
+                || store_uses_vault,
+            )
+        };
+        assert_eq!(kept_when_unpackaged(false), None);
+        assert_eq!(kept_when_unpackaged(true), Some(DataKept::StoreVersion));
+    }
+
+    /// Security: a user who read "your journal stays" never loses it, whatever
+    /// happened to the other install since, and the webview cannot ask for more
+    /// than the backend's own plan erases.
+    #[test]
+    fn the_webview_flag_only_restricts_what_is_erased() {
+        let vault = abs("/Users/tester/AppData/Roaming/app.memlore");
+        let plan = |kept| TargetPlan {
+            accepted: vec![vault.clone()],
+            skipped: vec![],
+            kept,
+        };
+        let kept = Some(DataKept::StoreVersion);
+
+        assert_eq!(plan(None).agreed_targets(true), Ok(vec![vault.clone()]));
+        assert!(plan(None).agreed_targets(false).is_err(), "told it stays");
+        assert_eq!(plan(kept).agreed_targets(true), Ok(vec![]));
+        assert_eq!(plan(kept).agreed_targets(false), Ok(vec![]));
+    }
+
+    /// Security: the other install came or went while the native dialog was open.
+    #[test]
+    fn a_plan_that_changed_since_the_confirmation_is_refused() {
+        let kept = Some(DataKept::StoreVersion);
+        assert!(check_still_as_confirmed(kept, None).is_err());
+        assert!(check_still_as_confirmed(None, kept).is_err());
+        assert_eq!(check_still_as_confirmed(None, None), Ok(()));
+        assert_eq!(check_still_as_confirmed(kept, kept), Ok(()));
+    }
+
+    /// The real registry, with a key every user has and one nobody has.
     #[cfg(windows)]
     #[test]
-    fn ps_quote_doubles_single_quotes() {
-        assert_eq!(ps_quote(r"C:\a b"), r"'C:\a b'");
-        assert_eq!(ps_quote("it's"), "'it''s'");
+    fn registry_lookup_tells_present_from_absent() {
+        assert_eq!(user_registry_key_state("Software"), NsisKey::Present);
+        assert_eq!(
+            user_registry_key_state(
+                r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Memlore No Such Product"
+            ),
+            NsisKey::Absent
+        );
+    }
+
+    /// The real lookup, with a package every Windows has (Settings) and one
+    /// that does not exist.
+    #[cfg(windows)]
+    #[test]
+    fn package_lookup_tells_installed_from_absent() {
+        let settings = "windows.immersivecontrolpanel_cw5n1h2txyewy";
+        assert_eq!(is_package_installed(settings), Ok(true));
+        assert_eq!(
+            is_package_installed("Coprimal.NoSuchApp_8wekyb3d8bbwe"),
+            Ok(false)
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join(STORE_MARKER), settings).unwrap();
+        assert!(store_build_uses_vault(tmp.path(), is_package_installed));
+    }
+
+    /// Security: the registry never chooses what runs.
+    #[test]
+    fn only_the_uninstaller_beside_the_running_app_is_used() {
+        let exe = abs("/Users/tester/AppData/Local/Memlore/memlore.exe");
+        let own = exe.with_file_name("uninstall.exe");
+        let quoted = format!("\"{}\"", own.display());
+        assert_eq!(uninstaller_beside(&exe, &quoted), Some(own.clone()));
+        assert_eq!(
+            uninstaller_beside(&exe, &quoted.to_uppercase()),
+            Some(own.clone())
+        );
+        for other in [
+            String::new(),
+            format!("{quoted} /S"),
+            format!("\"{}\"", abs("/Temp/uninstall.exe").display()),
+            format!("\"{}\"", exe.with_file_name("evil.exe").display()),
+            format!("cmd /c {}", own.display()),
+        ] {
+            assert_eq!(uninstaller_beside(&exe, &other), None, "{other}");
+        }
     }
 
     // ── dir_is_writable ──────────────────────────────────────────────────────

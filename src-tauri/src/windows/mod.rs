@@ -1,0 +1,5 @@
+//! Windows-only code. The module has the same name as the `windows` crate, so
+//! paths to the crate start with `::windows`.
+
+pub mod hello;
+pub mod package;

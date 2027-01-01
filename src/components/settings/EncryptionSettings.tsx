@@ -2,6 +2,7 @@ import { CircleHelp, ShieldCheck } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '../../hooks/useAuth'
+import { useMoveWindowsHello } from '../../hooks/useMoveWindowsHello'
 import { Button } from '../common/Button'
 import { Callout } from '../common/Callout'
 import { Modal } from '../common/Modal'
@@ -29,6 +30,7 @@ import {
 import { osTraits, unlockLabelKeys } from '../../lib/platform'
 
 const UNLOCK_LABELS = unlockLabelKeys(osTraits.unlockKind)
+const IS_KEYRING = osTraits.unlockKind === 'system_keyring'
 
 const SECURITY_TABS: { id: SecurityTab; labelKey: string; defaultLabel: string }[] = [
   {
@@ -83,6 +85,7 @@ export function EncryptionSettings() {
     enableBiometric,
     disableBiometric,
   } = useAuth()
+  const { inOtherInstall, moveHere } = useMoveWindowsHello()
   const rotationBusy = useUiStore((s) => s.rotationBusy)
   // Change-password form state.
   const [showChangeForm, setShowChangeForm] = useState(false)
@@ -155,11 +158,9 @@ export function EncryptionSettings() {
       // Use the Toggle's intended next-state directly — avoids races where
       // a rapid second toggle would otherwise outrun the store update.
       const result = next ? await enableBiometric() : await disableBiometric()
-      if (!result.success) {
+      if (!result.success && result.reason !== 'cancelled') {
         setBiometricError(
-          osTraits.unlockKind === 'system_keyring'
-            ? t('security.biometric.failed_keyring')
-            : result.error || t('security.biometric.failed'),
+          t(IS_KEYRING ? 'security.biometric.failed_keyring' : 'security.biometric.failed'),
         )
       }
     } finally {
@@ -167,7 +168,18 @@ export function EncryptionSettings() {
     }
   }
 
-  const canSubmitChange = changeCredentials.isValid && !isChangeBusy
+  const handleMoveHello = async () => {
+    setBiometricError('')
+    setIsBiometricBusy(true)
+    try {
+      if (!(await moveHere())) setBiometricError(t('security.biometric.move_failed_hello'))
+    } finally {
+      setIsBiometricBusy(false)
+    }
+  }
+
+  const canSubmitChange =
+    changeCredentials.isValid && !isChangeBusy && !isBiometricBusy && !rotationBusy
 
   // ── Tabs ────────────────────────────────────────────────────────────────
   // Per-app-tab so two Settings tabs can show different security sub-tabs.
@@ -250,22 +262,43 @@ export function EncryptionSettings() {
               id="settings-anchor-biometric"
               divider={false}
               title={t(UNLOCK_LABELS.settingsTitle)}
-              hint={t(UNLOCK_LABELS.settingsHint)}
+              hint={t(
+                inOtherInstall
+                  ? 'security.biometric.other_install_hello'
+                  : UNLOCK_LABELS.settingsHint,
+              )}
             >
-              <Toggle
-                checked={isBiometricEnabled}
-                onChange={(next) => {
-                  if (next && UNLOCK_LABELS.warning) setConfirmKeyring(true)
-                  else void handleBiometricToggle(next)
-                }}
-                ariaLabel={
-                  osTraits.unlockKind === 'system_keyring'
-                    ? t(UNLOCK_LABELS.settingsTitle)
-                    : t('security.biometric.aria')
-                }
-                disabled={isBiometricBusy}
-              />
+              {inOtherInstall ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleMoveHello}
+                  loading={isBiometricBusy}
+                  disabled={isBiometricBusy || isChangeBusy || rotationBusy}
+                >
+                  {t('security.biometric.move_hello')}
+                </Button>
+              ) : (
+                <Toggle
+                  checked={isBiometricEnabled}
+                  onChange={(next) => {
+                    if (next && IS_KEYRING) setConfirmKeyring(true)
+                    else void handleBiometricToggle(next)
+                  }}
+                  ariaLabel={t(
+                    IS_KEYRING ? UNLOCK_LABELS.settingsTitle : 'security.biometric.aria',
+                  )}
+                  disabled={
+                    isBiometricBusy || isChangeBusy || rotationBusy || inOtherInstall === null
+                  }
+                />
+              )}
             </SettingsRow>
+            {!IS_KEYRING && UNLOCK_LABELS.warning && (
+              <Callout tone="warning" size="sm" className="mb-3">
+                {t(UNLOCK_LABELS.warning)}
+              </Callout>
+            )}
             {biometricError && <p className="text-danger-text pb-3 text-sm">{biometricError}</p>}
           </div>
         ) : (
@@ -405,7 +438,7 @@ export function EncryptionSettings() {
             {t('security.biometric.confirm_title_keyring')}
           </Modal.Header>
           <Modal.Body>
-            <Callout tone="warning">{t(UNLOCK_LABELS.warning, { ns: 'auth' })}</Callout>
+            <Callout tone="warning">{t(UNLOCK_LABELS.warning)}</Callout>
           </Modal.Body>
           <Modal.Footer>
             <Button variant="ghost" size="sm" onClick={() => setConfirmKeyring(false)}>

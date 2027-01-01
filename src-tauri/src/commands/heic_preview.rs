@@ -43,6 +43,21 @@ fn is_media_id(id: &str) -> bool {
     id.len() == 36 && uuid::Uuid::parse_str(id).is_ok()
 }
 
+/// Whether the photo of a HEIC row is really a picture that the webview shows as
+/// it is. The stored type is only a guess from the file name: a JPEG can be
+/// called `IMG_1234.HEIC`.
+#[cfg(any(target_os = "linux", test))]
+fn is_plain_picture(photo: &Path) -> bool {
+    use image::ImageFormat::{Gif, Jpeg, Png, WebP};
+    use std::io::Read;
+
+    let mut head = Vec::new();
+    std::fs::File::open(photo)
+        .and_then(|file| file.take(12).read_to_end(&mut head))
+        .is_ok()
+        && matches!(image::guess_format(&head), Ok(Jpeg | Png | Gif | WebP))
+}
+
 /// The bytes to show for a media item. On Linux that is a JPEG preview for a
 /// HEIC photo, the same one for both values of `thumbnail`, since HEIC has no
 /// thumbnail file. Everything else is what `read_media_bytes` and
@@ -233,8 +248,8 @@ mod linux {
     use tokio::sync::Semaphore;
 
     use super::{
-        attempt_marker, is_real_dir, preview_file, remove_if_present, HEIC_PREVIEW_DIR,
-        MAX_ATTEMPTS, TEMP_PREFIX,
+        attempt_marker, is_plain_picture, is_real_dir, preview_file, remove_if_present,
+        HEIC_PREVIEW_DIR, MAX_ATTEMPTS, TEMP_PREFIX,
     };
     use crate::commands::import::open_source_nofollow;
     use crate::commands::media::require_media_unlocked;
@@ -308,8 +323,9 @@ mod linux {
         HeicError::Storage
     }
 
-    /// The original of a HEIC photo, `None` for any other media. The checks and
-    /// errors of `read_media_bytes`. The database is free again on return.
+    /// The original of a HEIC photo, `None` for any other media, also for a JPEG
+    /// with the name of a HEIC. The checks and errors of `read_media_bytes`. The
+    /// database is free again on return.
     pub(super) fn heic_source<R: Runtime>(
         app: &AppHandle<R>,
         media_id: &str,
@@ -326,6 +342,9 @@ mod linux {
         let source = PathBuf::from(media.storage_path);
         if !source.is_file() {
             return Err(format!("Media file not cached locally: {media_id}"));
+        }
+        if is_plain_picture(&source) {
+            return Ok(None);
         }
         Ok(Some(source))
     }
@@ -939,6 +958,28 @@ mod tests {
             let result = display_media_bytes(app.handle().clone(), id.into(), false).await;
             assert_eq!(result, Err("Invalid media id".to_string()), "{id}");
         }
+    }
+
+    /// On Linux libheif refused such a photo, and a placeholder hid it.
+    #[tokio::test]
+    async fn heic_name_on_a_jpeg_shows_the_jpeg_itself() {
+        let jpeg = b"\xff\xd8\xff\xe0\0\x10JFIF\0\x01the rest of the picture";
+        let photo = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(photo.path(), jpeg).unwrap();
+        let (conn, id) = vault_with(photo.path());
+        let app = app_with(conn);
+
+        for thumbnail in [false, true] {
+            let shown = display_media_bytes(app.handle().clone(), id.clone(), thumbnail).await;
+            assert_eq!(shown.as_deref(), Ok(&jpeg[..]), "thumbnail: {thumbnail}");
+        }
+        assert!(files_of(preview_dir(), &id).is_empty());
+
+        // What Linux decides by. A real HEIC and a damaged file still go to libheif.
+        assert!(is_plain_picture(photo.path()));
+        assert!(!is_plain_picture(&fixture()));
+        std::fs::write(photo.path(), [0; 64]).unwrap();
+        assert!(!is_plain_picture(photo.path()));
     }
 
     #[tokio::test]
