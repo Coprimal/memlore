@@ -20,6 +20,7 @@ import { Button } from '../../../common/Button'
 import { Callout } from '../../../common/Callout'
 import { PasswordInput } from '../../../common/PasswordInput'
 import { CloudAccessGuidance } from '../CloudAccessGuidance'
+import { closeUnfinishedRevoke } from '../closeUnfinishedRevoke'
 import {
   RevokeCredentialFields,
   type RevokeCredentialValues,
@@ -50,7 +51,6 @@ interface CutoffRevokeStepProps extends SecureWizardStepProps {
 function CutoffRevokeStep({ deviceId, running, run, render }: CutoffRevokeStepProps) {
   const { t } = useTranslation()
   const errorKey = useSecureWizardStore((store) => store.errorKey)
-  const close = useSecureWizardStore((store) => store.close)
   const setStepStatus = useSecureWizardStore((store) => store.setStepStatus)
   const [credentials, setCredentials] = useState<RevokeCredentialValues>(EMPTY_REVOKE_CREDENTIALS)
   const [fieldsKey, setFieldsKey] = useState(0)
@@ -68,13 +68,17 @@ function CutoffRevokeStep({ deviceId, running, run, render }: CutoffRevokeStepPr
     setFieldsKey((key) => key + 1)
     setStepStatus('idle')
     const failure = await run(args)
+    if (failure === REVOKE_UNFINISHED_KEY) setCredentials(EMPTY_REVOKE_CREDENTIALS)
     if (failure) setStepStatus('error', failure)
   }
 
   if (errorKey === REVOKE_UNFINISHED_KEY) {
     return render({
       content: <Callout tone="danger">{t(errorKey)}</Callout>,
-      primaryAction: { label: t('settings:security.how_security_works.close'), onClick: close },
+      primaryAction: {
+        label: t('settings:security.secure_wizard.close'),
+        onClick: closeUnfinishedRevoke,
+      },
     })
   }
 

@@ -1141,7 +1141,7 @@
       "revoke": {
         "confirm_body": "Xác nhận bằng cụm từ khôi phục hiện tại và mật khẩu thiết bị để thu hồi {{device}}. Thao tác này xoay master key cho các mục mới.",
         "running": "Đang thu hồi thiết bị và xoay master key…",
-        "unfinished": "Memlore không thể xác nhận thiết bị đã được thu hồi, và việc đổi khóa có thể mới xong một nửa. Chưa nên làm lại ngay. Hãy khóa Memlore rồi mở khóa bằng mật khẩu: nếu còn việc dở dang, Memlore sẽ yêu cầu bạn hoàn tất. Nếu Memlore không yêu cầu gì, bạn có thể làm lại từ đầu.",
+        "unfinished": "Memlore không thể xác nhận thiết bị đã được thu hồi, và việc đổi khóa có thể mới xong một nửa. Đừng làm lại lúc này. Khi bạn đóng cửa sổ này, Memlore sẽ hỏi lại mật khẩu và 24 từ khôi phục của bạn, kiểm tra xem còn việc nào dở dang không và hoàn tất việc đó. Nếu sau đó thiết bị vẫn còn trong danh sách, bạn có thể làm lại từ đầu.",
         "done_title": "Đã thu hồi thiết bị",
         "done_fact_new_entries": "Thiết bị đó không còn đọc được các mục mới.",
         "done_fact_old_data": "Thiết bị vẫn đọc được mọi mục đã viết trước thời điểm này — cả dữ liệu đã lưu trên đó lẫn dữ liệu nó tải về từ đám mây, vì phần dữ liệu đó vẫn giữ khóa cũ.",
@@ -1420,6 +1420,7 @@
       "modal_title": "Tiếp tục xoay khóa bị gián đoạn",
       "warning": "Quá trình xoay khóa đã bị gián đoạn (ví dụ do ứng dụng bị tắt đột ngột) và cần hoàn tất trước khi kho lưu trữ được bảo mật đầy đủ. Nhập mật khẩu và cụm từ khôi phục để hoàn tất.",
       "warning_rotate": "Quá trình xoay khóa đã bị gián đoạn (ví dụ do ứng dụng bị tắt đột ngột) và cần hoàn tất trước khi kho lưu trữ được bảo mật đầy đủ. Nhập mật khẩu để hoàn tất.",
+      "nothing_left": "Nếu không còn gì cần hoàn tất, cửa sổ này sẽ đóng lại và không có gì thay đổi.",
       "password_label": "Mật khẩu hiện tại của bạn",
       "password_placeholder": "Mật khẩu hiện tại",
       "passphrase_label": "Cụm từ khôi phục",

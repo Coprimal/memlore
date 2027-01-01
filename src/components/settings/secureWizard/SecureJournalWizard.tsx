@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next'
+import { useRotationResumeStore } from '../../../hooks/useRotationResume'
 import { REVOKE_UNFINISHED_KEY } from '../../../lib/rotationErrorKey'
 import { prevStep, stepCounter, type SecureWizardStep } from '../../../lib/secureWizardGraph'
 import { useSecureWizardStore } from '../../../stores/secureWizardStore'
@@ -6,6 +7,7 @@ import { useUiStore } from '../../../stores/uiStore'
 import { Button } from '../../common/Button'
 import { Modal } from '../../common/Modal'
 import { Tooltip } from '../../common/Tooltip'
+import { closeUnfinishedRevoke } from './closeUnfinishedRevoke'
 import { CutoffSteps } from './steps/CutoffSteps'
 import { DeviceBranchSteps } from './steps/DeviceBranchSteps'
 import { PasswordLeakSteps } from './steps/PasswordLeakSteps'
@@ -73,6 +75,7 @@ export function SecureJournalWizard() {
   const back = useSecureWizardStore((store) => store.back)
   const rotationBusy = useUiStore((store) => store.rotationBusy)
   const pendingRotationPhrase = useUiStore((store) => store.pendingRotationPhrase)
+  const resumeRequired = useRotationResumeStore((store) => store.resumeRequired)
 
   const running = stepStatus === 'running'
   const interactionLocked = rotationBusy || running
@@ -84,6 +87,10 @@ export function SecureJournalWizard() {
     errorKey !== REVOKE_UNFINISHED_KEY
   const handleClose = () => {
     if (interactionLocked) return
+    if (errorKey === REVOKE_UNFINISHED_KEY) {
+      closeUnfinishedRevoke()
+      return
+    }
     close()
   }
 
@@ -93,6 +100,8 @@ export function SecureJournalWizard() {
   // closing so the only surviving mnemonic is never obscured, while the
   // wizard session stays intact and resumes at the same step after reveal.
   if (pendingRotationPhrase !== null) return null
+  // The resume dialog is such a portal too.
+  if (resumeRequired) return null
 
   const renderStep = ({ description, content, primaryAction }: SecureWizardStepView) => {
     const primaryDisabled =

@@ -1144,7 +1144,7 @@
       "revoke": {
         "confirm_body": "Confirm with your current recovery phrase and device password to revoke {{device}}. This rotates the master key for new entries.",
         "running": "Revoking the device and rotating the master key…",
-        "unfinished": "Memlore could not confirm that the device was revoked, and the key change may be half finished. Do not start it again yet. Lock Memlore and unlock it with your password: if something is left to finish, Memlore asks you to complete it. If it asks for nothing, you can start again.",
+        "unfinished": "Memlore could not confirm that the device was revoked, and the key change may be half finished. Do not start it again yet. When you close this, Memlore asks for your password and your 24 recovery words again, checks whether something is left to finish, and finishes it. If the device is still in the list after that, you can start again.",
         "done_title": "Device revoked",
         "done_fact_new_entries": "That device can no longer read new entries.",
         "done_fact_old_data": "It can still read every entry written before now — both what is stored on it and anything it downloads from the cloud, because that data keeps its old key.",
@@ -1423,6 +1423,7 @@
       "modal_title": "Resume interrupted key rotation",
       "warning": "A key rotation was interrupted (e.g. by an app crash) and must be completed before the vault is fully secured. Enter your password and recovery phrase to finish.",
       "warning_rotate": "A key rotation was interrupted (e.g. by an app crash) and must be completed before the vault is fully secured. Enter your password to finish.",
+      "nothing_left": "If nothing is left to finish, this window closes and nothing changes.",
       "password_label": "Your current password",
       "password_placeholder": "Current password",
       "passphrase_label": "Recovery phrase",

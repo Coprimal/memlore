@@ -11,6 +11,7 @@ import { Button } from '../../../common/Button'
 import { Callout } from '../../../common/Callout'
 import { InlineOrb } from '../../../common/ThinkingOrb'
 import { CloudAccessGuidance } from '../CloudAccessGuidance'
+import { closeUnfinishedRevoke } from '../closeUnfinishedRevoke'
 import {
   RevokeCredentialFields,
   type RevokeCredentialValues,
@@ -346,7 +347,7 @@ export function DeviceBranchSteps({ render }: SecureWizardStepProps) {
           errorKey !== null ? <Callout tone="danger">{t(errorKey)}</Callout> : <RevokeRunning />,
         primaryAction:
           errorKey !== null
-            ? { label: t('settings:security.how_security_works.close'), onClick: close }
+            ? { label: t('settings:security.secure_wizard.close'), onClick: closeUnfinishedRevoke }
             : null,
       })
 
