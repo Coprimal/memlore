@@ -109,7 +109,8 @@ pub fn get_export_folder<R: Runtime>(
 }
 
 /// Ask the user for the folder of the next exports. Returns it for display;
-/// `None` is a cancel and keeps the folder. Refuses while the app is locked.
+/// `None` is a cancel and keeps the folder. Refuses while the app is locked,
+/// before the dialog opens and again after it.
 #[tauri::command]
 pub async fn pick_export_folder(
     window: tauri::Window,
@@ -120,9 +121,21 @@ pub async fn pick_export_folder(
     key_state.with_key(|_key| Ok(()))?;
     let chosen = ask_folder(window, current_folder(&app, &folder)?).await?;
     if let Some(chosen) = &chosen {
-        *folder.0.lock().map_err(|e| e.to_string())? = Some(PathBuf::from(chosen));
+        keep_export_folder(&key_state, &folder, chosen)?;
     }
     Ok(chosen)
+}
+
+/// The part after the dialog. Checks the lock again: the app can lock while the
+/// dialog is open.
+fn keep_export_folder(
+    key_state: &EncryptionKeyState,
+    folder: &ExportFolder,
+    chosen: &str,
+) -> Result<(), String> {
+    key_state.with_key(|_key| Ok(()))?;
+    *folder.0.lock().map_err(|e| e.to_string())? = Some(PathBuf::from(chosen));
+    Ok(())
 }
 
 /// The file of an export on `date` (`YYYY-MM-DD`): the first free name, because
@@ -319,6 +332,23 @@ mod tests {
     #[test]
     fn reveal_has_no_path_before_an_export() {
         assert!(last_export_path(&LastExportPath::default()).is_err());
+    }
+
+    #[test]
+    fn the_export_folder_stays_when_the_app_locked_behind_the_dialog() {
+        let folder = ExportFolder::default();
+        let kept = || folder.0.lock().unwrap().clone();
+
+        let err = keep_export_folder(&EncryptionKeyState::new(), &folder, "/new").unwrap_err();
+        assert!(err.to_lowercase().contains("locked"), "got: {err}");
+        assert_eq!(kept(), None);
+
+        let unlocked = EncryptionKeyState::new();
+        unlocked
+            .set_key(zeroize::Zeroizing::new([7u8; 32]))
+            .unwrap();
+        keep_export_folder(&unlocked, &folder, "/new").unwrap();
+        assert_eq!(kept(), Some(PathBuf::from("/new")));
     }
 
     // No dialog asks here, so an export never replaces a file, nor the `.tmp`
