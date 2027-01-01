@@ -199,8 +199,9 @@ export default function JournalsScreen() {
       await list.setInvisible(journal.id, invisible);
     } catch (e) {
       const code = errorCode(e);
-      // The lock screen shows, or the journal is gone (the list reloaded).
-      if (code === 'ERR_LOCKED' || code === 'ERR_NOT_FOUND') return;
+      // The lock screen shows.
+      if (code === 'ERR_LOCKED') return;
+      // Also for a journal that is gone (the list reloaded): every refusal has the same words.
       Alert.alert(t('editor:entry_context.invisible_mark_error'));
     }
   }
@@ -218,8 +219,9 @@ export default function JournalsScreen() {
   }
 
   /**
-   * Asks first, with desktop's copy and count (live entries, locked ones
-   * included), then deletes the journal and every entry in it.
+   * Asks first, with desktop's copy and the row's count, then deletes the
+   * journal and every entry in it. That hidden and trashed entries go too is
+   * always said: said only when there are some, it would give them away.
    */
   async function confirmDelete(journal: Journal, retried = false) {
     const count = await list.entryCount(journal.id);
@@ -236,6 +238,7 @@ export default function JournalsScreen() {
       const noun = t('settings:journals_section.entry', { count });
       body += ` ${t('settings:journals_section.delete_with_entries', { count, noun })}`;
     }
+    body += ` ${t('mobile.journal.delete_hidden_too')}`;
     body += `\n\n${t('settings:journals_section.delete_sync_warning')}`;
     Alert.alert(t('settings:journals_section.delete_title'), body, [
       { text: t('settings:journals_section.form.cancel'), style: 'cancel' },

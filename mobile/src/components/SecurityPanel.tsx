@@ -21,9 +21,10 @@ import { useCloudConnected } from '@/src/hooks/useCloudConnected';
 import { useDelayed } from '@/src/hooks/useDelayed';
 import { useRotationResume } from '@/src/hooks/useRotationResume';
 import { useSync } from '@/src/hooks/useSync';
-import type { useVault } from '@/src/hooks/useVault';
+import { errorCode, type useVault } from '@/src/hooks/useVault';
 import { type AuthKey, t } from '@/src/i18n';
 import { offerBiometricAgain } from '@/src/lib/biometricOffer';
+import { MIN_PASSWORD_LEN } from '@/src/lib/password';
 
 type Vault = ReturnType<typeof useVault>;
 
@@ -34,10 +35,6 @@ const AUTO_LOCK_OPTIONS: readonly { seconds: AutoLockSeconds; spoken: AuthKey }[
   { seconds: 300, spoken: 'mobile.auto_lock_300' },
   { seconds: 900, spoken: 'mobile.auto_lock_900' },
 ];
-
-// Mirrors MIN_PASSWORD_LEN in memlore-engine (vault/mod.rs), which still
-// validates it.
-const MIN_PASSWORD_LEN = 8;
 
 /** The product name, never translated. */
 export function biometricName(kind: BiometricKind): string {
@@ -181,16 +178,19 @@ export function DeleteVaultButton() {
   // A second tap while Drive is read must not stack a second confirmation.
   const confirming = useRef(false);
 
-  /** The body, plus what sync has not saved; the body alone if Drive cannot be read. */
-  async function readWarning(): Promise<string> {
+  /**
+   * The body, plus what sync has not saved; the body alone if Drive cannot be read. Null when
+   * the vault has locked meanwhile: the lock screen shows, and nothing may open over it.
+   */
+  async function readWarning(): Promise<string | null> {
     const body = t('mobile.delete_vault.body');
     try {
       const drive = await sync.driveStatus();
       if (!drive.connected) return `${body}\n\n${t('mobile.delete_vault.not_synced')}`;
       const count = drive.pendingCount;
       return count > 0 ? `${body}\n\n${t('mobile.delete_vault.pending', { count })}` : body;
-    } catch {
-      return body;
+    } catch (e) {
+      return errorCode(e) === 'ERR_LOCKED' ? null : body;
     }
   }
 
@@ -199,6 +199,7 @@ export function DeleteVaultButton() {
     confirming.current = true;
     const text = await readWarning();
     confirming.current = false;
+    if (text === null) return;
     setWarning(text);
     Alert.alert(t('mobile.delete_vault.title'), text, [
       { text: t('common:confirm_dialog.cancel'), style: 'cancel' },

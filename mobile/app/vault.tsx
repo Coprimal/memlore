@@ -18,11 +18,8 @@ import { Title } from '@/src/components/ui/Title';
 import { useTheme } from '@/src/hooks/useTheme';
 import { useVault, type Vault } from '@/src/hooks/useVault';
 import { t } from '@/src/i18n';
+import { MIN_PASSWORD_LEN } from '@/src/lib/password';
 import { FADE_IN } from '@/src/theme/motion';
-
-// Mirrors MIN_PASSWORD_LEN in memlore-engine (vault/mod.rs), which still
-// validates it.
-const MIN_PASSWORD_LEN = 8;
 
 /**
  * Everything shown while the vault is not unlocked. The root layout guards

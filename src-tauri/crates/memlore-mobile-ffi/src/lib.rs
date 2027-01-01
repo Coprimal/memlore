@@ -582,9 +582,10 @@ impl MemloreEngine {
     /// the vault password, checked against the boot file first: a wrong one
     /// changes nothing. Then the running sync ends, the vault locks, its
     /// files (DB, `-wal`, `-shm`, boot file, conversion leftovers) and the
-    /// media folder go, and both Keychain items (os_kek, Drive token) are
-    /// wiped, and the iCloud folder bookmark is forgotten. The memory state
-    /// of the deleted vault goes too (the lock drops
+    /// media folder go, with every database and media folder an earlier
+    /// start-up quarantined beside them. Both Keychain items (os_kek, Drive
+    /// token) are wiped, and the iCloud folder bookmark is forgotten. The
+    /// memory state of the deleted vault goes too (the lock drops
     /// the Drive session and sign-in; the last sync's outcome, the
     /// scheduler's state and the phrase of an unfinished reset are reset).
     /// The vault folder itself stays: Swift
@@ -941,11 +942,73 @@ fn startup(
     Ok((conn, mode))
 }
 
-/// Remove the vault's files next to `db_path`, and its media folder.
-/// Conversion leftovers go first (startup recovery would restore a
-/// `.db.bak` over a missing DB), then the boot file: without it the next
-/// launch is a first launch whatever else is left.
+/// Remove what the engine's start-up quarantined next to `db_path`
+/// (`quarantine_db_files`, which defines the names):
+/// `media.quarantined-<digits>` and `<db file name>.quarantined-<digits>` with
+/// its `-wal` and `-shm`. No other name is touched, and a symlink is unlinked,
+/// never followed. One that cannot be removed does not stop the others; the
+/// first error is returned.
+fn remove_quarantined(db_path: &Path) -> Result<(), String> {
+    let failed = |e: std::io::Error| format!("Failed to delete a quarantined vault: {e}");
+    let (Some(dir), Some(db_name)) = (
+        db_path.parent(),
+        db_path.file_name().and_then(|name| name.to_str()),
+    ) else {
+        return Err(format!("Not a database path: {}", db_path.display()));
+    };
+    let is_number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let is_quarantined = |name: &str| {
+        if let Some(number) = name.strip_prefix("media.quarantined-") {
+            return is_number(number);
+        }
+        name.strip_prefix(db_name)
+            .and_then(|rest| rest.strip_prefix(".quarantined-"))
+            .is_some_and(|rest| {
+                let number = rest
+                    .strip_suffix("-wal")
+                    .or_else(|| rest.strip_suffix("-shm"))
+                    .unwrap_or(rest);
+                is_number(number)
+            })
+    };
+
+    // Listed to the end first: a removal during the listing could hide others.
+    let entries: Vec<_> = std::fs::read_dir(dir).map_err(failed)?.collect();
+    let mut result = Ok(());
+    for entry in entries {
+        let removed = entry.and_then(|entry| {
+            if !entry.file_name().to_str().is_some_and(is_quarantined) {
+                return Ok(());
+            }
+            let path = entry.path();
+            if std::fs::symlink_metadata(&path)?.is_dir() {
+                std::fs::remove_dir_all(&path)
+            } else {
+                std::fs::remove_file(&path)
+            }
+        });
+        match removed {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                result = result.and(Err(failed(e)));
+            }
+            _ => {}
+        }
+    }
+    result
+}
+
+/// Remove the vault's files next to `db_path`, its media folder, and the
+/// databases and media folders an earlier start-up quarantined there.
+/// The quarantined ones go first: if the process is killed there, the vault is
+/// still whole and can be deleted again. An error there does not stop the rest:
+/// it is returned at the end, only if removing the vault files and the media
+/// folder reports no error of its own. Then conversion leftovers (startup
+/// recovery would restore a `.db.bak` over a missing DB), then the boot file:
+/// without it the next launch is a first launch whatever else is left.
+///
+/// TODO(later): `boot.tmp` and `*.cloud-restore-rollback` are not removed, see docs/LATER.md.
 fn remove_vault_files(db_path: &Path) -> Result<(), String> {
+    let quarantined = remove_quarantined(db_path);
     let boot = boot_file::boot_path(db_path);
     let sibling = |suffix: &str| {
         let mut path = db_path.as_os_str().to_owned();
@@ -974,7 +1037,7 @@ fn remove_vault_files(db_path: &Path) -> Result<(), String> {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
             Err(format!("Failed to delete the media folder: {e}"))
         }
-        _ => Ok(()),
+        _ => quarantined,
     }
 }
 
@@ -2652,9 +2715,10 @@ mod tests {
 
     /// Delete the phone vault: a wrong password changes nothing (files,
     /// both Keychain items, startup mode, the open vault); the right one
-    /// removes the vault files and the media folder, wipes the os_kek and
-    /// the Drive token and returns to first launch, so a new vault can be
-    /// created in its place, on disk.
+    /// removes the vault files and the media folder, also the ones a start-up
+    /// quarantined (and no other name), wipes the os_kek and the Drive token
+    /// and returns to first launch, so a new vault can be created in its
+    /// place, on disk.
     #[test]
     fn delete_vault_is_password_gated_and_wipes_everything() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -2679,12 +2743,32 @@ mod tests {
         let media = dir.path().join("media");
         std::fs::create_dir_all(&media).unwrap();
         std::fs::write(media.join("photo.bin"), b"media").unwrap();
+        // What a start-up quarantined earlier, and a name that only looks so.
+        let quarantined = [
+            "media.quarantined-1700000000",
+            "memlore.db.quarantined-1700000000",
+            "memlore.db.quarantined-1700000000-wal",
+            "memlore.db.quarantined-1700000000-shm",
+        ]
+        .map(|name| dir.path().join(name));
+        let unrelated = dir.path().join("media.quarantined-abc");
+        for folder in [&quarantined[0], &unrelated] {
+            std::fs::create_dir(folder).unwrap();
+            std::fs::write(folder.join("old.bin"), b"old media").unwrap();
+        }
+        for file in &quarantined[1..] {
+            std::fs::write(file, b"old database").unwrap();
+        }
 
         assert!(matches!(
             engine.delete_vault("wrong-password".to_string()),
             Err(MemloreError::WrongPassword)
         ));
         assert!(db_path.exists() && boot.exists() && media.join("photo.bin").exists());
+        assert!(
+            quarantined.iter().all(|path| path.exists()),
+            "wrong password removed a quarantined vault"
+        );
         assert!(
             keystore.retrieve().is_ok(),
             "wrong password wiped the os_kek"
@@ -2702,6 +2786,14 @@ mod tests {
         engine.delete_vault("password12".to_string()).unwrap();
         assert!(!boot.exists(), "the boot file survived");
         assert!(!media.exists(), "the media folder survived");
+        for path in &quarantined {
+            assert!(!path.exists(), "{} survived", path.display());
+        }
+        assert!(
+            unrelated.join("old.bin").exists(),
+            "an unrelated folder was removed"
+        );
+        std::fs::remove_dir_all(&unrelated).unwrap();
         assert!(matches!(
             keystore.retrieve(),
             Err(vault::OsKekError::NotFound)

@@ -99,9 +99,13 @@ impl MemloreEngine {
         })
     }
 
-    /// The delete confirmation's count for a listed journal (desktop's): live
-    /// entries, locked ones included. Trashed and invisible entries also go
-    /// with the journal but are not counted.
+    /// A listed journal's count of live entries, locked ones included. Trashed
+    /// and invisible entries also go with the journal but are not counted. The
+    /// phone app no longer calls it: the number includes hidden locked entries
+    /// and must never reach a screen. Screens use
+    /// [`Self::listed_entry_count`].
+    ///
+    /// TODO(later): remove this export, see docs/LATER.md ("journalEntryCount has no caller").
     pub fn journal_entry_count(&self, id: String) -> Result<u64, MemloreError> {
         self.with_scope(|conn, scope| {
             require_listed_journal(conn, scope, &id)?;

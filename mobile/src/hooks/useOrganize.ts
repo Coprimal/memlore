@@ -132,8 +132,8 @@ const loadTags = () => MemloreCore.listTags();
 /**
  * How many entries the Entries tab lists for the journal now: a hidden locked
  * entry, or an invisible one outside its open vault, is not counted. For a
- * caption, never for the delete confirmation (`entryCount`). Null when it
- * could not be read: no reload and no lock screen, the list's own reads do that.
+ * caption (the delete confirmation has `entryCount`). Null when it could not
+ * be read: no reload and no lock screen, the list's own reads do that.
  */
 async function visibleEntryCount(id: string): Promise<number | null> {
   try {
@@ -282,14 +282,15 @@ export function useJournals() {
   const failed = useCodedFailure(refresh);
 
   /**
-   * The delete confirmation's count (desktop's): live entries, locked ones
-   * included; trashed and invisible entries also go but are not counted.
-   * Resolves the refusal's code when it could not be read.
+   * The delete confirmation's count: the row's (`visibleEntryCount`), never
+   * the module's `journalEntryCount`, which counts hidden locked entries and
+   * so gives them away. Resolves the refusal's code when it could not be read
+   * (ERR_SECOND_LOCK_REQUIRED for a covered journal).
    */
   const entryCount = useCallback(
     async (id: string): Promise<number | MemloreErrorCode> => {
       try {
-        return await MemloreCore.journalEntryCount(id);
+        return await MemloreCore.listedEntryCount(id);
       } catch (e) {
         return failed(e);
       }
@@ -344,8 +345,7 @@ export function useJournals() {
    * Moves the journal and its entries into the open invisible vault, or out
    * of it, then reads the list again. Moving in clears the journal's second
    * lock (engine rule) and needs an open vault. Rejects like `setLocked`
-   * (any refusal but ERR_LOCKED and ERR_NOT_FOUND is the generic "Unable to
-   * update").
+   * (any refusal but ERR_LOCKED is the generic "Unable to update").
    */
   const setInvisible = useCallback(
     async (id: string, invisible: boolean): Promise<void> => {

@@ -148,8 +148,9 @@ impl MemloreEngine {
     }
 
     /// How many entries [`Self::list_entries`] lists for a journal now (its
-    /// `total`), refused like it. For captions; the delete confirmation has
-    /// [`Self::journal_entry_count`].
+    /// `total`), refused like it. For captions and for the delete confirmation,
+    /// which must show the same number as the journal row so that hidden locked
+    /// entries are not given away.
     pub fn listed_entry_count(&self, journal_id: String) -> Result<u64, MemloreError> {
         self.with_scope(|conn, scope| {
             Ok(u64::from(journal_page(conn, scope, &journal_id, 1)?.total))

@@ -45,6 +45,9 @@ export function SecondLockPanel() {
   const [locking, setLocking] = useState(false);
   // A setting refused with ERR_SECOND_LOCK_REQUIRED, run again after a reveal.
   const retry = useRef<(() => Promise<void>) | null>(null);
+  // What the sheet is, or last was: it keeps its text and fields while it slides away.
+  const lastSheet = useRef<SheetMode>('reveal');
+  if (sheet !== null) lastSheet.current = sheet;
 
   /**
    * Runs a setting change (shown at once by the hook). Needing the reveal
@@ -91,7 +94,19 @@ export function SecondLockPanel() {
       <View testID="second-lock-panel">
         <SectionHeader title={t('settings:security.tabs.second_lock')} symbol="lock.shield.fill" />
         <Card>
-          <View style={styles.placeholder} />
+          {session.failed ? (
+            <CardSection first>
+              <ErrorText message={t('mobile.error')} />
+              <ActionButton
+                testID="second-lock-retry"
+                variant="secondary"
+                label={t('mobile.retry')}
+                onPress={session.retry}
+              />
+            </CardSection>
+          ) : (
+            <View style={styles.placeholder} />
+          )}
         </Card>
       </View>
     );
@@ -130,7 +145,7 @@ export function SecondLockPanel() {
       <PasswordSheet
         visible={sheet !== null}
         onClose={closeSheet}
-        {...sheetProps(sheet, session, () => retry.current)}
+        {...sheetProps(lastSheet.current, session, () => retry.current)}
       />
     </View>
   );
@@ -239,7 +254,7 @@ function EnabledControls(props: {
 
 /** The sheet's text and call for each flow (visible and onClose come from the panel). */
 function sheetProps(
-  mode: SheetMode | null,
+  mode: SheetMode,
   session: LockSession,
   takeRetry: () => (() => Promise<void>) | null,
 ): Omit<PasswordSheetProps, 'visible' | 'onClose'> {
@@ -279,8 +294,6 @@ function sheetProps(
         onSubmit: (password) => session.disable(password),
       };
     case 'reveal':
-    case null:
-      // null: the sheet is hidden; any text keeps the props complete.
       return {
         title: t('nav:sidebar.unlock_second_lock'),
         description: t('nav:sidebar.unlock_second_lock_description'),

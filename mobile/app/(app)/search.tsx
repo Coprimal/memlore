@@ -1,7 +1,7 @@
 import { Stack, useRouter } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import { SymbolView } from 'expo-symbols';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   FlatList,
   KeyboardAvoidingView,
@@ -71,6 +71,11 @@ export default function SearchScreen() {
   const search = useSearch(query, filters);
   const { journals } = useJournals();
   const showSpinner = useDelayed(search.loading && search.results.length === 0);
+  // The filter's journal is gone, or locked or invisible now (a re-lock): back to all journals, as
+  // in the Entries tab.
+  useEffect(() => {
+    if (search.journalGone) setFilters((f) => ({ ...f, journalId: null }));
+  }, [search.journalGone]);
   const trimmed = query.trim();
   const found = search.results.length > 0;
 

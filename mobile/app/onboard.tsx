@@ -30,11 +30,8 @@ import { useDelayed } from '@/src/hooks/useDelayed';
 import { useSync } from '@/src/hooks/useSync';
 import { errorCode } from '@/src/hooks/useVault';
 import { t } from '@/src/i18n';
+import { MIN_PASSWORD_LEN } from '@/src/lib/password';
 import { FADE_IN } from '@/src/theme/motion';
-
-// Mirrors MIN_PASSWORD_LEN in memlore-engine (vault/mod.rs), which still
-// validates it (ERR_FORMAT).
-const MIN_PASSWORD_LEN = 8;
 
 type Step =
   /** Google Drive or iCloud Drive; a cancelled or failed connect comes back here. */
@@ -69,6 +66,8 @@ export default function OnboardScreen() {
   // The onboarding session the connect left (it holds the Drive token or the
   // iCloud folder), until it is used.
   const session = useRef<string | null>(null);
+  // The screen has gone: a session that a late answer brings is dropped at once.
+  const unmounted = useRef(false);
 
   function dropSession() {
     if (session.current === null) return;
@@ -76,7 +75,13 @@ export default function OnboardScreen() {
     session.current = null;
   }
 
-  useEffect(() => dropSession, []);
+  useEffect(() => {
+    unmounted.current = false;
+    return () => {
+      unmounted.current = true;
+      dropSession();
+    };
+  }, []);
 
   /** The tap switches to the progress state at once; the sheet or picker follows. */
   async function start(provider: SyncProvider) {
@@ -90,6 +95,7 @@ export default function OnboardScreen() {
         setStep({ kind: 'choose_provider', error: null });
       } else if (outcome.kind === 'needs_onboarding') {
         session.current = outcome.sessionId;
+        if (unmounted.current) return dropSession();
         setStep({ kind: 'phrase', provider, sessionId: outcome.sessionId });
       } else if (outcome.kind === 'no_cloud_vault') {
         setStep({ kind: 'no_cloud_vault', provider });
@@ -98,7 +104,7 @@ export default function OnboardScreen() {
         setStep({ kind: 'choose_provider', error: t('onboard.error_fallback') });
       }
     } catch (e) {
-      setStep({ kind: 'choose_provider', error: connectErrorMessage(e, provider) });
+      setStep({ kind: 'choose_provider', error: connectErrorMessage(e, provider, true) });
     }
   }
 
@@ -129,7 +135,7 @@ export default function OnboardScreen() {
       code === 'ERR_FOLDER_UNAVAILABLE' ||
       code === 'ERR_NOT_SYNC_FOLDER'
     ) {
-      return connectErrorMessage(e, provider);
+      return connectErrorMessage(e, provider, true);
     }
     return t('onboard.error_fallback');
   }
@@ -173,6 +179,7 @@ export default function OnboardScreen() {
       await sync.onboardComplete(sessionId, normalizePhrase(phrase), password);
     } catch (e) {
       session.current = sessionId;
+      if (unmounted.current) return dropSession();
       const code = errorCode(e);
       setPassword('');
       setConfirm('');

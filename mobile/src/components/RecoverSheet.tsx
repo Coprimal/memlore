@@ -17,11 +17,8 @@ import { Sheet } from '@/src/components/ui/Sheet';
 import { useDelayed } from '@/src/hooks/useDelayed';
 import { useVault } from '@/src/hooks/useVault';
 import { t } from '@/src/i18n';
+import { MIN_PASSWORD_LEN } from '@/src/lib/password';
 import { SHEET } from '@/src/theme/motion';
-
-// Mirrors MIN_PASSWORD_LEN in memlore-engine (vault/mod.rs), which still
-// validates it (ERR_FORMAT).
-const MIN_PASSWORD_LEN = 8;
 
 /**
  * Away from the app for longer than this, the sheet closes on return and forgets what was typed:

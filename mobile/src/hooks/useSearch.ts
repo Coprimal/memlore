@@ -29,9 +29,33 @@ export function hasAnyFilter(filters: SearchUiFilters): boolean {
 }
 
 /** The answer for one query and filter set (`key`), read in lock state `lockState`. */
-type Done = { key: string; lockState: string; results: SearchResult[]; error: boolean };
+type Done = {
+  key: string;
+  lockState: string;
+  results: SearchResult[];
+  error: boolean;
+  journalGone: boolean;
+};
 
-const NONE: Done = { key: '', lockState: '', results: [], error: false };
+const NONE: Done = { key: '', lockState: '', results: [], error: false, journalGone: false };
+
+/**
+ * One search. The engine answers a filter on a journal it does not show with no
+ * results, not with a refusal, so the journal is asked about first:
+ * `listedEntryCount` refuses it as the Entries list does.
+ */
+async function runSearch(query: string, filters: SearchUiFilters): Promise<SearchResult[]> {
+  if (filters.journalId !== null) await MemloreCore.listedEntryCount(filters.journalId);
+  // The range is resolved when the search runs ("this week" as of now).
+  const bounds = rangeBounds(filters.range);
+  return MemloreCore.searchEntries(query, {
+    from: bounds?.from ?? null,
+    toExclusive: bounds?.toExclusive ?? null,
+    journalIds: filters.journalId === null ? [] : [filters.journalId],
+    tagIds: filters.tagIds,
+    emotions: filters.emotions,
+  });
+}
 
 /**
  * Keyword search (at most 50 hits): runs 300 ms after the trimmed query or the
@@ -41,7 +65,9 @@ const NONE: Done = { key: '', lockState: '', results: [], error: false };
  * results stay meanwhile. `error` is a failed search; ERR_LOCKED shows the
  * lock screen instead. A reveal or re-lock (the lock session's `generation`),
  * or a lock change of an entry or journal (`markEntryListsDirty`), drops the
- * results at once and runs the search again without the delay.
+ * results at once and runs the search again without the delay. `journalGone`:
+ * the filter's journal is deleted, hidden or covered now; the screen clears the
+ * filter, and `loading` holds until the search without it has answered.
  */
 export function useSearch(query: string, filters: SearchUiFilters) {
   const vault = useVault();
@@ -88,23 +114,22 @@ export function useSearch(query: string, filters: SearchUiFilters) {
       return;
     }
     const timer = setTimeout(() => {
-      // The range is resolved when the search runs ("this week" as of now).
-      const bounds = rangeBounds(filters.range);
-      MemloreCore.searchEntries(trimmed, {
-        from: bounds?.from ?? null,
-        toExclusive: bounds?.toExclusive ?? null,
-        journalIds: filters.journalId === null ? [] : [filters.journalId],
-        tagIds: filters.tagIds,
-        emotions: filters.emotions,
-      }).then(
+      runSearch(trimmed, filters).then(
         (results) => {
           if (gen !== generation.current) return;
-          setDone({ key, lockState, results, error: false });
+          setDone({ key, lockState, results, error: false, journalGone: false });
         },
         (e: unknown) => {
           if (gen !== generation.current) return;
-          if (errorCode(e) === 'ERR_LOCKED') vault.markLocked();
-          else setDone({ key, lockState, results: [], error: true });
+          const code = errorCode(e);
+          if (code === 'ERR_LOCKED') {
+            vault.markLocked();
+            return;
+          }
+          const journalGone =
+            filters.journalId !== null &&
+            (code === 'ERR_SECOND_LOCK_REQUIRED' || code === 'ERR_NOT_FOUND');
+          setDone({ key, lockState, results: [], error: !journalGone, journalGone });
         },
       );
     }, lockChanged ? 0 : DEBOUNCE_MS);
@@ -115,10 +140,12 @@ export function useSearch(query: string, filters: SearchUiFilters) {
   // even for the frame before the effect drops it.
   const fresh = done.lockState === lockState;
   const settled = fresh && done.key === key;
+  const journalGone = active && settled && done.journalGone;
   return {
     results: active && fresh ? done.results : [],
-    loading: active && !settled,
+    loading: active && (!settled || journalGone),
     error: active && settled && done.error,
+    journalGone,
     active,
   };
 }

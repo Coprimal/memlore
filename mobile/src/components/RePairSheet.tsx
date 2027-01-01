@@ -11,25 +11,23 @@ import {
   phraseWordCount,
   RecoveryPhraseInput,
 } from '@/src/components/RecoveryPhraseInput';
+import { biometricName } from '@/src/components/SecurityPanel';
 import { FormCard } from '@/src/components/ui/FormCard';
 import { Sheet } from '@/src/components/ui/Sheet';
 import { useDelayed } from '@/src/hooks/useDelayed';
 import { useSync } from '@/src/hooks/useSync';
-import { errorCode } from '@/src/hooks/useVault';
+import { errorCode, useVault } from '@/src/hooks/useVault';
 import { t } from '@/src/i18n';
-
-// Mirrors MIN_PASSWORD_LEN in memlore-engine (vault/mod.rs), which still
-// validates it (ERR_FORMAT).
-const MIN_PASSWORD_LEN = 8;
+import { MIN_PASSWORD_LEN } from '@/src/lib/password';
 
 /**
  * Re-pairs this phone with the cloud vault through the recovery phrase: after
  * another device rotated the keys, or when an empty phone vault joins the
  * vault in this Drive. The vault takes the cloud's keys and the new password
  * typed here (twice: nothing checks the old one, so a typo would lock the
- * phone out). The phone's entries are kept. The phrase and passwords live
- * only in this sheet's state, are cleared whenever it is hidden and are
- * never logged.
+ * phone out). The phone's entries are kept; the engine turns Face ID/Touch ID
+ * off, which the sheet says. The phrase and passwords live only in this
+ * sheet's state, are cleared whenever it is hidden and are never logged.
  *
  * Mount it outside any ScrollView, or under one with keyboardShouldPersistTaps
  * "handled" (see `PasswordSheet`).
@@ -37,6 +35,7 @@ const MIN_PASSWORD_LEN = 8;
 export function RePairSheet(props: { visible: boolean; onClose: () => void }) {
   const { visible } = props;
   const sync = useSync();
+  const { biometric } = useVault();
   const [phrase, setPhrase] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
@@ -120,6 +119,12 @@ export function RePairSheet(props: { visible: boolean; onClose: () => void }) {
       tall
     >
       <Text style={styles.description}>{t('mobile.sync.re_pair_body')}</Text>
+      {/* Not by `enabled`: a re-pair turns that off while this sheet still slides away. */}
+      {biometric.available ? (
+        <Text style={styles.description}>
+          {t('mobile.sync.re_pair_biometric', { kind: biometricName(biometric.kind) })}
+        </Text>
+      ) : null}
       <FormCard>
         <RecoveryPhraseInput
           testID="re-pair-phrase-input"

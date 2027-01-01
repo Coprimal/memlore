@@ -9,6 +9,9 @@ import { dropCachedRows } from '@/src/lib/rowCache';
 /** How long a re-lock waits for the open editor's saves (the manual vault lock's). */
 const RELOCK_FLUSH_MS = 2000;
 
+/** How long after a first `lockState()` that failed the second try waits. */
+const RETRY_MS = 300;
+
 /** Until the first `lockState()` answers: nothing revealed, nothing open. */
 const CLOSED: LockState = {
   enabled: false,
@@ -86,6 +89,8 @@ function useLockSessionState() {
   const [generation, setGeneration] = useState(0);
   // The first `lockState()` answered.
   const [loaded, setLoaded] = useState(false);
+  // It failed twice, and no read has answered since.
+  const [failed, setFailed] = useState(false);
   // How many re-locks and closes of the vault run (see `useSessionEnding`).
   const [endings, setEndings] = useState(0);
   // The app is not in the foreground, or just came back and its state is still being read.
@@ -95,10 +100,18 @@ function useLockSessionState() {
   // Bumped by each read and local change: an older answer is dropped.
   const latest = useRef(0);
   const alive = useRef(true);
+  // A read answered (`loaded`, without a stale closure).
+  const answered = useRef(false);
+  // The first read was tried once more already.
+  const retried = useRef(false);
 
   function apply(next: LockState) {
     const prev = current.current;
     current.current = next;
+    // Whatever closed them: rows and pictures read while revealed or while the vault was open are
+    // what it hid. Here and not at each end, as a read alone can bring one too (the open vault was
+    // empty and removed, a sync took the second lock's password away).
+    if ((prev.revealed && !next.revealed) || (prev.vaultOpen && !next.vaultOpen)) dropCachedRows();
     // `enabled` and `showExistence` pick the engine's view too (Hidden or
     // Covered): a sync that pulled a peer's change must refetch the lists.
     // Not on the first read: the lists already read in the engine's view, and
@@ -120,7 +133,9 @@ function useLockSessionState() {
 
   /**
    * Re-reads `lockState()`. Never rejects: ERR_LOCKED shows the lock screen,
-   * any other failure keeps the last state.
+   * any other failure keeps the last state. While there is none yet, the first
+   * failure is tried once more and the next one sets `failed`: still shown
+   * closed, as nothing is known.
    */
   async function refresh(): Promise<void> {
     const seq = ++latest.current;
@@ -128,44 +143,62 @@ function useLockSessionState() {
       const next = await MemloreCore.lockState();
       if (!alive.current || seq !== latest.current) return;
       apply(next);
+      answered.current = true;
       setLoaded(true);
+      setFailed(false);
     } catch (e) {
-      if (alive.current && errorCode(e) === 'ERR_LOCKED') vault.markLocked();
+      if (!alive.current) return;
+      if (errorCode(e) === 'ERR_LOCKED') {
+        vault.markLocked();
+        return;
+      }
+      // A newer read speaks for itself.
+      if (answered.current || seq !== latest.current) return;
+      if (retried.current) {
+        setFailed(true);
+        return;
+      }
+      retried.current = true;
+      await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
+      if (alive.current && seq === latest.current) await refresh();
     }
+  }
+
+  /** From the error state: back to waiting at once, then the first read again. */
+  function retry(): void {
+    setFailed(false);
+    void refresh();
   }
 
   /**
    * The reveal or the open vault ended (natively, by a re-lock or by
-   * disabling): shown closed at once (fail closed), rows read while revealed
-   * are dropped, then the state is read again. Native sends this on every
-   * background, so the warm-start cache is kept when nothing was revealed or
-   * open (it never holds a locked or invisible row anyway).
+   * disabling): shown closed at once (fail closed; `apply` drops the rows
+   * read while revealed), then the state is read again. Native sends this on
+   * every background, so the warm-start cache is kept when nothing was
+   * revealed or open (it never holds a locked or invisible row anyway).
    */
   function endSession(): Promise<void> {
-    if (current.current.revealed || current.current.vaultOpen) dropCachedRows();
     applyLocal({ revealed: false, vaultOpen: false });
     return refresh();
   }
 
   /**
-   * The open vault ended (closed here or by a removal): shown closed at once,
-   * rows read while it was open are dropped, then the state is read again.
-   * The reveal is left alone: closing the vault does not end it natively.
+   * The open vault was closed here: shown closed at once (`apply` drops the
+   * rows read while it was open), then the state is read again. The reveal is
+   * left alone: closing the vault does not end it natively.
    */
   function endVault(): Promise<void> {
-    if (current.current.vaultOpen) dropCachedRows();
     applyLocal({ vaultOpen: false });
     return refresh();
   }
 
   /**
-   * The reveal ended here (the re-lock timer, Lock now): shown at once, rows
-   * read while revealed are dropped, then the state is read again. The open
+   * The reveal ended here (the re-lock timer, Lock now): shown at once (`apply`
+   * drops the rows read while revealed), then the state is read again. The open
    * vault is left alone: `lockSecondLock` does not close it natively, so it
    * must not flicker closed (and refetch every list twice) on the way.
    */
   function endReveal(): Promise<void> {
-    if (current.current.revealed) dropCachedRows();
     applyLocal({ revealed: false });
     return refresh();
   }
@@ -201,7 +234,9 @@ function useLockSessionState() {
 
   /**
    * Closes the invisible vault: the open editor's saves first (bounded), so
-   * the last edit of an invisible entry is not refused. Never rejects.
+   * the last edit of an invisible entry is not refused. So it is not shown
+   * closed before they ended either: the entry screen leaves without saving
+   * once `vaultOpen` is false. Never rejects.
    */
   async function closeVault(): Promise<void> {
     setEndings((count) => count + 1);
@@ -367,8 +402,10 @@ function useLockSessionState() {
     ...state,
     generation,
     loaded,
+    failed,
     ending: endings > 0 || away,
     refresh,
+    retry,
     reveal,
     lockNow: relock,
     setPassword,

@@ -52,10 +52,18 @@ type Action = 'connect' | 'connect_icloud' | 'disconnect' | 'sync';
  * The message for a failed connect (Google sign-in or iCloud folder, Settings
  * and onboarding). The refusal (ERR_VAULT_NOT_EMPTY) says what to do instead;
  * an iCloud folder that cannot be used says which folder to choose.
+ * `onboarding`: there is no vault and no Settings yet, so the refusal is another text.
  */
-export function connectErrorMessage(e: unknown, provider: SyncProvider): string {
+export function connectErrorMessage(
+  e: unknown,
+  provider: SyncProvider,
+  onboarding = false,
+): string {
   switch (errorCode(e)) {
     case 'ERR_VAULT_NOT_EMPTY':
+      if (onboarding) {
+        return t('mobile.onboard.vault_not_empty', { provider: providerName(provider) });
+      }
       return provider === 'icloud'
         ? t('mobile.sync.icloud_vault_not_empty')
         : t('mobile.sync.vault_not_empty');
@@ -103,26 +111,25 @@ export function SyncPanel() {
     }
   }
 
-  // On mount (even while the first sync after onboarding runs)…
+  // On mount (even while the first sync after onboarding runs), and with each new
+  // status: a sync's end (it may have found the sign-in gone), and the return to the
+  // app, which counts what waits also while sync is blocked or offline.
   useEffect(() => {
     void readDrive();
-  }, []);
-
-  // …and whenever a sync ends (it may have found the sign-in gone).
-  const wasRunning = useRef(running);
-  useEffect(() => {
-    if (wasRunning.current && !running) void readDrive();
-    wasRunning.current = running;
-  }, [running]);
+  }, [sync.status]);
 
   // "Sync now" was tapped: the status it started from, until that sync ends.
   const syncedFrom = useRef<typeof sync.status | undefined>(undefined);
+  // The status that sync failed with: its reason is spoken. Every other status is a
+  // sync that runs by itself (or the same failure read again), which stays silent.
+  const [failedWith, setFailedWith] = useState<typeof sync.status>(null);
   useEffect(() => {
     const { status } = sync;
     if (syncedFrom.current === undefined || status === syncedFrom.current) return;
     if (status === null || status.running) return;
     syncedFrom.current = undefined;
     if (status.phase !== 'error' && status.blocked === null) success();
+    else if (status.phase === 'error') setFailedWith(status);
   }, [sync.status]);
 
   async function connect(provider: SyncProvider) {
@@ -244,6 +251,7 @@ export function SyncPanel() {
   const lastSyncMs = sync.status?.lastSyncMs ?? drive.lastSyncMs;
   const pendingCount = drive.pendingCount;
   const failed = !running && sync.status?.phase === 'error';
+  const announce = failedWith !== null && sync.status === failedWith;
   // A reconnect or choose-the-folder notice brings its own button.
   const showConnect =
     !drive.connected && blocked?.kind !== 'needs_reconnect' && blocked?.kind !== 'needs_folder';
@@ -286,6 +294,7 @@ export function SyncPanel() {
           {blocked !== null ? (
             <BlockedNotice
               blocked={blocked}
+              announce={announce}
               busy={action !== null}
               onRePair={() => setRePairOpen(true)}
               onReconnect={() => void connect('gdrive')}
@@ -355,6 +364,8 @@ export function SyncPanel() {
                       tone="danger"
                       text={sync.status.error}
                       numberOfLines={3}
+                      // A blocked sync has its notice spoken: what to do, not why.
+                      announce={announce && blocked === null}
                     />
                   ) : null}
                 </View>
@@ -403,17 +414,20 @@ export function SyncPanel() {
 
 function BlockedNotice(props: {
   blocked: SyncBlocked;
+  /** The sync the user started ended here. */
+  announce: boolean;
   busy: boolean;
   onRePair: () => void;
   onReconnect: () => void;
   onChooseFolder: () => void;
   onFinishRotation: () => void;
 }) {
-  const { blocked } = props;
+  const { blocked, announce } = props;
   switch (blocked.kind) {
     case 'needs_re_pair':
       return (
         <Notice
+          announce={announce}
           text={
             blocked.reason === 'inconclusive'
               ? t('nav:sync.force_re_pair_inconclusive')
@@ -429,10 +443,10 @@ function BlockedNotice(props: {
         </Notice>
       );
     case 'fenced':
-      return <Notice text={t('mobile.sync.fenced')} />;
+      return <Notice announce={announce} text={t('mobile.sync.fenced')} />;
     case 'needs_reconnect':
       return (
-        <Notice text={t('settings:gdrive.token_revoked.body')}>
+        <Notice announce={announce} text={t('settings:gdrive.token_revoked.body')}>
           <ActionButton
             testID="sync-reconnect"
             label={t('settings:gdrive.token_revoked.cta')}
@@ -443,7 +457,7 @@ function BlockedNotice(props: {
       );
     case 'needs_folder':
       return (
-        <Notice text={t('mobile.sync.icloud_folder_gone')}>
+        <Notice announce={announce} text={t('mobile.sync.icloud_folder_gone')}>
           <ActionButton
             testID="sync-choose-folder"
             label={t('mobile.sync.icloud_choose_folder')}
@@ -454,7 +468,7 @@ function BlockedNotice(props: {
       );
     case 'rotation_pending':
       return (
-        <Notice text={t('mobile.account.rotation_interrupted')}>
+        <Notice announce={announce} text={t('mobile.account.rotation_interrupted')}>
           <ActionButton
             testID="sync-finish-rotation"
             label={t('mobile.account.finish_now')}
@@ -467,10 +481,10 @@ function BlockedNotice(props: {
 }
 
 /** Why sync is stopped, in a warning box, then the button that gets it going again. */
-function Notice(props: { text: string; children?: ReactNode }) {
+function Notice(props: { text: string; announce: boolean; children?: ReactNode }) {
   return (
     <CardSection testID="sync-blocked">
-      <NoticeBox tone="warning" text={props.text} />
+      <NoticeBox tone="warning" text={props.text} announce={props.announce} />
       {props.children}
     </CardSection>
   );
