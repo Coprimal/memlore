@@ -539,7 +539,7 @@
   "about_section": {
     "heading_title": "Memlore",
     "version": "Version {{version}}",
-    "webview_problems": "Some browser features of this window could not be turned off ({{problems}}). Restart Memlore; if this line stays, please report it.",
+    "webview_problems": "Memlore could not turn off or clean up everything Microsoft WebView2 does on its own ({{problems}}). Restart Memlore; if this line stays, please report it.",
     "web": {
       "title": "About the web version",
       "intro": "Memlore Web is a companion to the desktop app. It opens the encrypted journal you already sync to Google Drive, right in your browser — but it does less than the desktop app.",
