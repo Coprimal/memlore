@@ -52,6 +52,8 @@ export default function DevicesScreen() {
   const [answered, setAnswered] = useState(false);
   const [offline, setOffline] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
+  // Of removals: one refused at once sets the same text again in one render.
+  const [removeAttempt, setRemoveAttempt] = useState(0);
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [naming, setNaming] = useState(false);
@@ -109,6 +111,7 @@ export default function DevicesScreen() {
   }
 
   async function remove(device: Device) {
+    setRemoveAttempt((n) => n + 1);
     setRemoveError(null);
     // Refused at once while another call runs: the row that one works on keeps its spinner.
     if (accountRef.current.working === null) setRemovingId(device.id);
@@ -191,7 +194,7 @@ export default function DevicesScreen() {
               text={t('mobile.account.devices_offline')}
             />
           ) : null}
-          <ErrorText message={removeError} />
+          <ErrorText message={removeError} attempt={removeAttempt} />
         </View>
       ) : null}
       <FlatList

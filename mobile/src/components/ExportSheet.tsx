@@ -15,6 +15,7 @@ import { ListRow } from '@/src/components/ui/ListRow';
 import { NoticeBox } from '@/src/components/ui/NoticeBox';
 import { Sheet } from '@/src/components/ui/Sheet';
 import { Spinner } from '@/src/components/ui/Spinner';
+import { useAnnounce } from '@/src/hooks/useAnnounce';
 import { useDelayed } from '@/src/hooks/useDelayed';
 import { useLockSession } from '@/src/hooks/useLockSession';
 import { useTransfer } from '@/src/hooks/useTransfer';
@@ -59,6 +60,8 @@ export function ExportSheet({ visible, onClose }: { visible: boolean; onClose: (
   const [password, setPassword] = useState('');
   // Of a start that was refused, or of the share sheet.
   const [error, setError] = useState<string | null>(null);
+  // Of starts and shares: an error that stays the same is spoken again.
+  const [attempt, setAttempt] = useState(0);
 
   // The provider's state is an import's too.
   const { state } = transfer;
@@ -68,6 +71,9 @@ export function ExportSheet({ visible, onClose }: { visible: boolean; onClose: (
   const shown = useRef<TransferState>(own);
   if (visible) shown.current = own;
   const step = shown.current;
+  // Only the headline: the notes under it are there to be read.
+  const headline = visible && own.status === 'ready' && own.kind === 'export' ? own.texts[0] : null;
+  useAnnounce(headline && t(headline.key, headline.vars));
 
   function forgetPreview() {
     setPreview(null);
@@ -131,12 +137,14 @@ export function ExportSheet({ visible, onClose }: { visible: boolean; onClose: (
 
   function submit(fetch: boolean) {
     if (password.length === 0) return;
+    setAttempt((n) => n + 1);
     setError(null);
     if (transfer.startExport(password, fetch)) setPassword('');
     else setError(t('mobile.account.sync_busy'));
   }
 
   async function share() {
+    setAttempt((n) => n + 1);
     setError(null);
     const { error: code } = await transfer.share();
     if (code !== null) setError(t(transferErrorKey('export', code)));
@@ -193,7 +201,15 @@ export function ExportSheet({ visible, onClose }: { visible: boolean; onClose: (
               disabled={transfer.sharing}
               onPress={close}
             />
-            {error ? <NoticeBox testID="export-error" tone="danger" text={error} /> : null}
+            {error ? (
+              <NoticeBox
+                testID="export-error"
+                tone="danger"
+                text={error}
+                announce
+                attempt={attempt}
+              />
+            ) : null}
           </CardSection>
         </Card>
         <Text style={styles.text}>{t('mobile.transfer.deleted_note')}</Text>
@@ -209,7 +225,7 @@ export function ExportSheet({ visible, onClose }: { visible: boolean; onClose: (
       name = 'failed';
       body = (
         <>
-          <NoticeBox testID="export-error" tone="danger" text={failure} />
+          <NoticeBox testID="export-error" tone="danger" text={failure} announce />
           <ActionButton testID="export-retry" size="lg" label={t('mobile.retry')} onPress={retry} />
         </>
       );
@@ -238,6 +254,7 @@ export function ExportSheet({ visible, onClose }: { visible: boolean; onClose: (
           error={
             error ?? (wrongPassword ? t(transferErrorKey('export', 'ERR_WRONG_PASSWORD')) : null)
           }
+          attempt={attempt}
           onSubmit={submit}
         />
       );
@@ -264,6 +281,8 @@ export function ExportSheet({ visible, onClose }: { visible: boolean; onClose: (
       }
       onClose={close}
       locked
+      // Close deletes the finished file: not for a gesture.
+      noEscape={name === 'ready'}
       tall
       ownScroll
     >
@@ -289,6 +308,8 @@ function ExportForm(props: {
   password: string;
   onPassword: (password: string) => void;
   error: string | null;
+  /** See `NoticeBox`. */
+  attempt: number;
   onSubmit: (fetchMissing: boolean) => void;
 }) {
   const { preview, error } = props;
@@ -358,7 +379,15 @@ function ExportForm(props: {
             disabled={props.password.length === 0}
             onPress={() => props.onSubmit(fetch)}
           />
-          {error ? <NoticeBox testID="export-error" tone="danger" text={error} /> : null}
+          {error ? (
+            <NoticeBox
+              testID="export-error"
+              tone="danger"
+              text={error}
+              announce
+              attempt={props.attempt}
+            />
+          ) : null}
         </FormCard>
       ) : null}
     </>

@@ -7,7 +7,7 @@ import { ActionButton } from '@/src/components/ActionButton';
 import { errorMessage } from '@/src/components/ErrorText';
 import { FormError, FormScroll } from '@/src/components/FormScreen';
 import { PasswordInput } from '@/src/components/PasswordInput';
-import { coverPhrase, PhraseCard } from '@/src/components/PhraseCard';
+import { PhraseCard } from '@/src/components/PhraseCard';
 import { Card } from '@/src/components/ui/Card';
 import { ClaySwitch } from '@/src/components/ui/ClaySwitch';
 import { FormCard } from '@/src/components/ui/FormCard';
@@ -20,6 +20,7 @@ import { useReduceMotion } from '@/src/hooks/useReduceMotion';
 import { useRotationResume } from '@/src/hooks/useRotationResume';
 import { t } from '@/src/i18n';
 import { success, warning } from '@/src/lib/haptics';
+import { coverPhrase } from '@/src/lib/phraseWords';
 import { FADE_IN } from '@/src/theme/motion';
 
 type Step = 'explain' | 'words' | 'confirm' | 'done';
@@ -373,6 +374,8 @@ export function ResetPhraseSheet({ visible, onClose }: { visible: boolean; onClo
       onClose={cancel}
       onDismissed={dismissed}
       locked
+      // Cancel drops the new words from there on: too much for a gesture.
+      noEscape={step === 'words' || step === 'confirm'}
       tall
       ownScroll
     >

@@ -8,6 +8,8 @@ import { useTheme } from '@/src/hooks/useTheme';
 type Props = {
   testID: string;
   label: string;
+  /** Said instead of `label`, where several buttons show the same one. */
+  accessibilityLabel?: string;
   /** `lg` is a form's main button, `sm` fits a list row or a header. */
   size?: 'sm' | 'md' | 'lg';
   symbol?: SFSymbol;
@@ -39,7 +41,7 @@ export function ActionButton(props: Props) {
       variant={props.onPage ? 'raised' : slab}
       small={small}
       testID={props.testID}
-      accessibilityLabel={props.label}
+      accessibilityLabel={props.accessibilityLabel ?? props.label}
       accessibilityState={{ disabled: props.disabled }}
       disabled={props.disabled}
       // 40 pt when small, 44 pt to touch.

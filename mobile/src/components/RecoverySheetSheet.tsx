@@ -15,6 +15,7 @@ import {
 import { FormCard } from '@/src/components/ui/FormCard';
 import { NoticeBox } from '@/src/components/ui/NoticeBox';
 import { Sheet } from '@/src/components/ui/Sheet';
+import { useAnnounce } from '@/src/hooks/useAnnounce';
 import { useDelayed } from '@/src/hooks/useDelayed';
 import { useRecoverySheet } from '@/src/hooks/useRecoverySheet';
 import { t } from '@/src/i18n';
@@ -57,6 +58,8 @@ export function RecoverySheetSheet(props: {
   const [invalid, setInvalid] = useState<string | null>(null);
   // Why the page could not be shown or shared.
   const [fileError, setFileError] = useState<MemloreErrorCode | null>(null);
+  // Of everything that can be refused: an error that stays the same is spoken again.
+  const [attempt, setAttempt] = useState(0);
   const busy = state.status === 'preparing' || state.status === 'running';
   const spinner = useDelayed(busy);
 
@@ -98,6 +101,7 @@ export function RecoverySheetSheet(props: {
   const ready = shown.status === 'ready';
   const failed = shown.status === 'failed';
   const form = asks && !ready;
+  useAnnounce(visible && ready ? t('mobile.transfer.sheet_ready') : null);
 
   function close() {
     // Not while the share sheet opens: it reads the file that a close deletes.
@@ -113,6 +117,7 @@ export function RecoverySheetSheet(props: {
     if (busy) return;
     // The message is under the button.
     Keyboard.dismiss();
+    setAttempt((n) => n + 1);
     if (password === '') {
       setInvalid(t('mobile.account.current_required'));
       return;
@@ -127,11 +132,13 @@ export function RecoverySheetSheet(props: {
   }
 
   async function showPreview() {
+    setAttempt((n) => n + 1);
     setFileError(null);
     setFileError(await preview());
   }
 
   async function sharePage() {
+    setAttempt((n) => n + 1);
     setFileError(null);
     setFileError((await share()).error);
   }
@@ -141,7 +148,14 @@ export function RecoverySheetSheet(props: {
   // While the file is there: once it is gone, the state says so.
   if (ready && fileError !== null) message = failureText(fileError);
   const error = message ? (
-    <NoticeBox testID="recovery-sheet-error" tone="danger" text={message} />
+    <NoticeBox
+      testID="recovery-sheet-error"
+      tone="danger"
+      text={message}
+      // Leaving forgets what the form missed, which can bring back an older failure: not spoken.
+      announce={visible}
+      attempt={attempt}
+    />
   ) : null;
 
   return (
@@ -218,6 +232,7 @@ export function RecoverySheetSheet(props: {
                   size="lg"
                   label={t('mobile.transfer.sheet_make')}
                   onPress={() => {
+                    setAttempt((n) => n + 1);
                     setFileError(null);
                     make(phrase);
                   }}

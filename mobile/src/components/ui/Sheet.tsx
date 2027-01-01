@@ -38,8 +38,13 @@ type Props = {
    * `locked` (and Android's back). It must close it: the swipe has already moved the card away.
    */
   onClose: () => void;
-  /** A tap on the backdrop, a swipe down and the escape gesture do nothing (a password being typed). */
+  /**
+   * A tap on the backdrop and a swipe down do nothing (a password being typed). The escape gesture
+   * then presses `left` (Cancel, Close) while it is enabled, or VoiceOver could not scrub out.
+   */
   locked?: boolean;
+  /** With `locked`: the escape gesture does nothing, as `left` does more than leave. */
+  noEscape?: boolean;
   /** iOS: the sheet is gone. What shows another modal, or hides an outer one, waits for this. */
   onDismissed?: () => void;
   /**
@@ -157,7 +162,9 @@ function SheetFrame(props: Props & { slides: boolean }) {
           accessibilityViewIsModal
           // Taken when it does nothing too, so that it never reaches the screen behind.
           onAccessibilityEscape={() => {
-            if (visible && !props.locked) onClose();
+            if (!visible) return;
+            if (!props.locked) onClose();
+            else if (!props.noEscape && !props.left?.disabled) props.left?.onPress();
           }}
           style={[styles.card, props.tall && styles.tall]}
         >

@@ -19,7 +19,11 @@ import {
 } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import EntryEditorDom, { type EntryEditorHandle, type FormatState } from '@/editor/EntryEditorDom';
+import EntryEditorDom, {
+  type EditorLabels,
+  type EntryEditorHandle,
+  type FormatState,
+} from '@/editor/EntryEditorDom';
 import type { InsertMediaItem } from '@/editor/editorCommands';
 import { type SetContentPayload, templateBody } from '@/editor/templateBody';
 import type { EntryMedia, MemloreErrorCode, Template } from '@/modules/memlore-core';
@@ -74,6 +78,12 @@ const WRITING_ROOM = 480;
 const EXTERNAL_URL = /^(https?:|mailto:)/i;
 /** The engine's refusal to lock an entry in Trash (desktop `trashedEntryError.ts`). */
 const TRASHED_ENTRY_MESSAGE = 'entry is in Trash; restore it to edit';
+
+// One object: each new one would cross to the WebView.
+const EDITOR_LABELS: EditorLabels = {
+  body: t('mobile.entry.body_label'),
+  readOnly: t('mobile.entry.read_only'),
+};
 
 /** What a successful reveal retries: both reads, or the lock change or media open refused. */
 type RevealFor = 'read' | 'lock' | 'unlock' | 'media';
@@ -1062,6 +1072,7 @@ export default function EntryScreen() {
           >
             <TextInput
               testID="entry-title-input"
+              accessibilityLabel={t('mobile.entry.title_label')}
               style={[
                 styles.title,
                 // A very long title scrolls in what the others leave, and never under one line.
@@ -1115,6 +1126,7 @@ export default function EntryScreen() {
                   onActivity={onEditorActivity}
                   {...editorMedia}
                   mediaSizes={mediaSizes}
+                  labels={EDITOR_LABELS}
                   editorTheme={editorTheme}
                   openMedia={openMedia}
                   readOnly={false}

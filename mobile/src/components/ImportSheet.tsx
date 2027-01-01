@@ -13,6 +13,7 @@ import { Card } from '@/src/components/ui/Card';
 import { ListRow } from '@/src/components/ui/ListRow';
 import { NoticeBox } from '@/src/components/ui/NoticeBox';
 import { Sheet } from '@/src/components/ui/Sheet';
+import { useAnnounce } from '@/src/hooks/useAnnounce';
 import { useLockSession } from '@/src/hooks/useLockSession';
 import { useJournals } from '@/src/hooks/useOrganize';
 import { useTheme } from '@/src/hooks/useTheme';
@@ -20,7 +21,7 @@ import { useTransfer } from '@/src/hooks/useTransfer';
 import { type TKey, t } from '@/src/i18n';
 import { success } from '@/src/lib/haptics';
 import { journalColors } from '@/src/lib/journalColors';
-import { transferErrorKey } from '@/src/lib/transfer';
+import { transferErrorKey, type TransferState } from '@/src/lib/transfer';
 import { FADE_IN } from '@/src/theme/motion';
 
 type Source = {
@@ -76,6 +77,14 @@ const SOURCES: readonly Source[] = [
     folder: true,
   },
 ];
+
+/** The headline of a finished import and, unless it has its count already (stopped), the counts. */
+function resultLines({ result, texts }: Extract<TransferState, { status: 'done' }>): string[] {
+  const headline = t(texts[0].key, texts[0].vars);
+  if (result.cancelled) return [headline];
+  const { imported, skipped } = result;
+  return [headline, t('mobile.transfer.import_counts', { imported, skipped })];
+}
 
 /**
  * An import, in one sheet: where from, into which journal and the system's picker, the progress,
@@ -138,6 +147,9 @@ export function ImportSheet(props: { visible: boolean; onClose: () => void }) {
   const journal =
     readable.find(({ id }) => id === journalId) ?? readable.find((one) => !one.isInvisible);
 
+  // The result as its card shows it, in one announcement: two would cut each other off.
+  useAnnounce(visible && job?.status === 'done' ? resultLines(job).join('\n') : null);
+
   /** Takes the last result or failure off the screen; never a file of an export. */
   function forget() {
     if (job !== null) transfer.discard();
@@ -177,21 +189,13 @@ export function ImportSheet(props: { visible: boolean; onClose: () => void }) {
     );
   } else if (view.job?.status === 'done') {
     step = 'done';
-    const { result, texts } = view.job;
-    const [headline, ...notes] = texts;
+    const [, ...notes] = view.job.texts;
+    const [headline, counts] = resultLines(view.job);
     body = (
       <View testID="import-done" style={styles.stack}>
         <Card style={styles.result}>
-          <Text style={styles.headline}>{t(headline.key, headline.vars)}</Text>
-          {/* A stopped import has its count in the headline. */}
-          {result.cancelled ? null : (
-            <Text style={styles.text}>
-              {t('mobile.transfer.import_counts', {
-                imported: result.imported,
-                skipped: result.skipped,
-              })}
-            </Text>
-          )}
+          <Text style={styles.headline}>{headline}</Text>
+          {counts ? <Text style={styles.text}>{counts}</Text> : null}
         </Card>
         {notes.map((note) => (
           <NoticeBox key={note.key} tone="warning" text={t(note.key, note.vars)} />

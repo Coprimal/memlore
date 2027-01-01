@@ -82,6 +82,8 @@ export function EntryMeta({ meta, actions }: Props) {
           testID="entry-date-pill"
           label={meta ? formatEntryDate(meta.entryDate) : ''}
           accessibilityLabel={t('editor:pills.date_edit_aria')}
+          // The labels say what a chip does; its value is what it shows.
+          accessibilityValue={meta ? { text: formatEntryDate(meta.entryDate) } : undefined}
           accessibilityState={{ disabled: off }}
           selected={false}
           disabled={off}
@@ -94,6 +96,11 @@ export function EntryMeta({ meta, actions }: Props) {
           testID="emotion-pill"
           label={emotion ? t(`editor:emotion.${emotion}`) : t('editor:pills.mood_add')}
           accessibilityLabel={t('editor:pills.mood_aria')}
+          accessibilityValue={
+            meta
+              ? { text: emotion ? t(`editor:emotion.${emotion}`) : t('mobile.entry.mood_not_set') }
+              : undefined
+          }
           accessibilityState={{ disabled: off }}
           selected={false}
           leading={

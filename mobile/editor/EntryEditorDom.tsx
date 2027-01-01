@@ -137,6 +137,14 @@ export type EditorTheme = {
   radius: number
 }
 
+/** Texts of the editor itself, from native: there is no `t()` in the page. */
+export type EditorLabels = {
+  /** What VoiceOver calls the text being written; only an editable one is named. */
+  body?: string
+  /** Above an entry that only opens read-only here; English when absent. */
+  readOnly?: string
+}
+
 interface Props {
   /** The entry's Yjs full state (base64); '' for an entry with no body yet. */
   initialStateB64: string
@@ -180,6 +188,8 @@ interface Props {
   openMedia?: (mediaId: string) => Promise<void>
   /** Read once, when the editor mounts; English when absent. */
   mediaLabels?: MediaLabels
+  /** `body` is read once, when the editor mounts. */
+  labels?: EditorLabels
   /** The stored sizes by media id: each box has its shape before its picture comes. */
   mediaSizes?: Record<string, MediaSize>
   /** Without it, media nodes use shades of the text colour and square corners. */
@@ -208,6 +218,12 @@ const EDITOR_PROPS = {
   scrollMargin: { top: 5, right: 5, bottom: CARET_MARGIN, left: 5 },
 }
 
+/** On the editable element, never in the document. Read-only text stays plain text to VoiceOver. */
+function namedEditorProps(name: string | undefined) {
+  if (!name) return EDITOR_PROPS
+  return { ...EDITOR_PROPS, attributes: { ...EDITOR_PROPS.attributes, 'aria-label': name } }
+}
+
 /**
  * The entry editor in a WebView. The Y.Doc lives here; only the full state
  * crosses to native. Safety contract 4: opening never mutates the document,
@@ -227,6 +243,7 @@ export default function EntryEditorDom({
   loadMedia,
   openMedia,
   mediaLabels,
+  labels,
   mediaSizes,
   mediaTheme,
   editorTheme,
@@ -339,7 +356,7 @@ export default function EntryEditorDom({
     const editor = new Editor({
       element,
       editable: !readOnly,
-      editorProps: EDITOR_PROPS,
+      editorProps: readOnly ? EDITOR_PROPS : namedEditorProps(labels?.body),
       extensions: [
         ...buildMobileExtensions(media),
         Collaboration.configure({ document: doc, field: 'default' }),
@@ -479,7 +496,7 @@ export default function EntryEditorDom({
       </style>
       {mode === 'unsafe' ? (
         <p data-testid="editor-read-only-fallback">
-          This entry opens read-only on mobile.
+          {labels?.readOnly ?? 'This entry opens read-only on mobile.'}
         </p>
       ) : null}
       <div ref={mountRef} data-mode={mode ?? 'loading'} />

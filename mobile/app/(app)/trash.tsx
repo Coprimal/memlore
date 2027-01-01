@@ -231,10 +231,16 @@ function TrashListRow(props: {
   const scale = useMarkScale();
   const { row } = props;
   const daysLeft = t('settings:data_section.trash.days_left', { count: props.daysLeft });
+  // What the row and its buttons are called aloud: a covered row never by its title.
+  const title = props.covered
+    ? t('editor:entry_card.locked_entry')
+    : row.title?.trim() || t('nav:media_gallery.untitled');
+  // The preview has a line per block, which is read as one run of words.
+  const previewSpoken = row.previewText?.split('\n').filter(Boolean).join(', ');
   return (
     <View testID={`trash-row-${props.index}`} style={styles.row}>
       {props.covered ? (
-        <View>
+        <View accessible accessibilityLabel={`${title}, ${daysLeft}`}>
           <View style={[styles.lockedTop, large && styles.lockedTopLarge]}>
             <SymbolView
               accessibilityElementsHidden
@@ -243,15 +249,20 @@ function TrashListRow(props: {
               size={14 * scale}
             />
             <Text style={styles.lockedTitle} numberOfLines={large ? undefined : 1}>
-              {t('editor:entry_card.locked_entry')}
+              {title}
             </Text>
           </View>
           <Text style={styles.daysLeft}>{daysLeft}</Text>
         </View>
       ) : (
-        <View style={styles.rowText}>
+        // One element, with a pause between its lines. The buttons stay their own.
+        <View
+          accessible
+          accessibilityLabel={[daysLeft, title, previewSpoken].filter(Boolean).join(', ')}
+          style={styles.rowText}
+        >
           <EntryRowTop when={daysLeft} />
-          <EntryRowTitle title={row.title?.trim() || t('nav:media_gallery.untitled')} />
+          <EntryRowTitle title={title} />
           {row.previewText ? (
             <Text style={styles.preview} numberOfLines={large ? LARGE_PREVIEW_LINES : 2}>
               {row.previewText}
@@ -263,6 +274,7 @@ function TrashListRow(props: {
         <ActionButton
           testID="restore-button"
           label={t('settings:data_section.trash.restore')}
+          accessibilityLabel={t('mobile.trash.restore_entry', { title })}
           symbol="arrow.uturn.backward"
           variant="secondary"
           size="sm"
@@ -271,6 +283,7 @@ function TrashListRow(props: {
         <ActionButton
           testID="delete-forever-button"
           label={t('settings:data_section.trash.delete_forever')}
+          accessibilityLabel={t('mobile.trash.delete_entry', { title })}
           symbol="trash"
           variant="danger"
           size="sm"

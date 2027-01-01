@@ -6,6 +6,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { Slab } from './Slab';
 
 import { useTheme } from '@/src/hooks/useTheme';
+import { t } from '@/src/i18n';
 
 export type TabSymbols = { rest: SFSymbol; selected: SFSymbol };
 
@@ -41,7 +42,11 @@ export function TabBar(props: BottomTabBarProps & { symbols: Record<string, TabS
               variant={slab}
               small
               shape="chip"
-              accessibilityLabel={`${label}, tab, ${index + 1} of ${state.routes.length}`}
+              accessibilityLabel={t('mobile.tab_position', {
+                label,
+                index: index + 1,
+                total: state.routes.length,
+              })}
               accessibilityState={{ selected }}
               // The label does not grow with the text size: a long press shows it large.
               accessibilityShowsLargeContentViewer

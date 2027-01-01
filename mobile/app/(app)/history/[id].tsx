@@ -225,6 +225,9 @@ type Loaded = { versionId: string; b64: string | null };
 
 const noop = async () => {};
 
+// One object: each new one would cross to the WebView. No `body`: a preview is read as text.
+const PREVIEW_LABELS = { readOnly: t('mobile.entry.read_only') };
+
 /**
  * A page sheet with one version read-only. It opens at once; the document
  * loads after (its preview text stands in until the editor is ready, and a
@@ -259,6 +262,8 @@ function VersionPreview(props: {
     });
     return () => {
       active = false;
+      // A failed read is not kept: opened again, the old error would be spoken before the new answer.
+      setLoaded((last) => (last?.b64 === null ? null : last));
     };
   }, [versionId, content]);
 
@@ -275,7 +280,8 @@ function VersionPreview(props: {
       presentationStyle="pageSheet"
       onRequestClose={props.onClose}
     >
-      <View testID="version-preview" style={styles.sheet}>
+      {/* VoiceOver's escape gesture, as in `ui/Sheet`. */}
+      <View testID="version-preview" onAccessibilityEscape={props.onClose} style={styles.sheet}>
         <SheetHeader
           title={props.label}
           left={{ label: t('editor:versionHistory.close'), onPress: props.onClose }}
@@ -297,6 +303,7 @@ function VersionPreview(props: {
               onLinkPress={noop}
               onRestored={noop}
               {...props.editorMedia}
+              labels={PREVIEW_LABELS}
               editorTheme={editorTheme}
               readOnly
               dom={{ style: { flex: 1, backgroundColor: editorTheme.page } }}
