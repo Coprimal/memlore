@@ -5,7 +5,6 @@ import { BIP39_EN } from '../../lib/bip39-wordlist-en'
 import { cn } from '../../lib/cn'
 import { MIN_PASSWORD_LEN } from '../../lib/passwordStrength'
 import { errMsg } from '../../lib/errMsg'
-import { lockApp } from '../../lib/lock'
 import { rePairErrorKey } from '../../lib/rotationErrorKey'
 import { completeForceRePair } from '../../lib/tauri'
 import { useStaleForceRePairRecheck } from '../../hooks/useStaleForceRePairRecheck'
@@ -96,11 +95,9 @@ export function ForceRePairScreen({ onCompleted }: Props) {
       console.error('completeForceRePair failed:', err)
       setError(t(rePairErrorKey(errMsg(err))))
       setIsBusy(false)
-    } finally {
-      // The user locked Memlore while this ran, and the re-pair loaded the keys
-      // again (also when it failed after that): lock them away again.
-      if (useSettingsStore.getState().isLocked) await lockApp()
     }
+    // Locked while this ran: the backend locks again when the re-pair has ended,
+    // and the lock screen stays in front.
   }
 
   return (

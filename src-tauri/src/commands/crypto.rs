@@ -507,6 +507,7 @@ fn initialize_encryption_inner(
 pub async fn initialize_encryption(app: AppHandle, password: String) -> Result<(), String> {
     let app_clone = app.clone();
     let password = zeroize::Zeroizing::new(password);
+    let _turn = vault_keys_turn().await;
 
     tauri::async_runtime::spawn_blocking(move || {
         use tauri::Manager;
@@ -632,11 +633,41 @@ pub fn lock_encryption(
     lock_vault(&app, &key_state)
 }
 
+/// How often the vault was locked, so that a re-pair sees a lock that came while
+/// it ran.
+static LOCKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Held by a running re-pair and by every unlock. An unlock in the middle of a
+/// re-pair could load the old keys over the new ones. A lock never waits for it.
+pub(crate) async fn vault_keys_turn() -> tokio::sync::MutexGuard<'static, ()> {
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    TURN.lock().await
+}
+
+/// Runs a re-pair. It loads the keys when it is done, also after a lock that
+/// came meanwhile; such a lock takes effect here, whatever the re-pair did.
+async fn re_pair_then_lock_if_asked<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    key_state: &EncryptionKeyState,
+    re_pair: impl std::future::Future<Output = Result<(), String>>,
+) -> Result<(), String> {
+    use std::sync::atomic::Ordering::SeqCst;
+    let _turn = vault_keys_turn().await;
+    let locks = LOCKS.load(SeqCst);
+    let result = re_pair.await;
+    if LOCKS.load(SeqCst) != locks {
+        lock_vault(app, key_state)?;
+    }
+    result
+}
+
 /// The body of `lock_encryption`, also for a lock that no page asks for.
 pub(crate) fn lock_vault<R: tauri::Runtime>(
     app: &AppHandle<R>,
     key_state: &EncryptionKeyState,
 ) -> Result<(), String> {
+    // Before the keys go: see `re_pair_then_lock_if_asked`.
+    LOCKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     key_state.clear_key()?;
     if let Err(e) = app.emit("app:locked", ()) {
         log::warn!("emit app:locked failed (non-fatal): {e}");
@@ -1166,6 +1197,7 @@ pub async fn recover_with_passphrase<R: tauri::Runtime>(
 
     let recovery_mnemonic = Zeroizing::new(recovery_mnemonic);
     let new_password = Zeroizing::new(new_password);
+    let _turn = vault_keys_turn().await;
 
     let data_dir = app
         .path()
@@ -1667,14 +1699,18 @@ pub async fn complete_force_re_pair(
             .ok()
     };
 
-    complete_force_re_pair_inner(
-        &state,
+    re_pair_then_lock_if_asked(
+        &app,
         &key_state,
-        &provider,
-        &recovery_mnemonic,
-        &new_local_password,
-        boot_path.as_deref(),
-        &DesktopVaultHooks,
+        complete_force_re_pair_inner(
+            &state,
+            &key_state,
+            &provider,
+            &recovery_mnemonic,
+            &new_local_password,
+            boot_path.as_deref(),
+            &DesktopVaultHooks,
+        ),
     )
     .await
 }
@@ -2779,6 +2815,40 @@ mod tests {
         assert!(!key_state.is_initialized().unwrap());
         rx.recv_timeout(std::time::Duration::from_secs(2))
             .expect("app:locked");
+    }
+
+    /// A re-pair loads the keys again when it is done. The unlock that waited
+    /// for it comes after the lock.
+    #[tokio::test]
+    async fn a_lock_during_a_re_pair_holds_when_the_re_pair_ends() {
+        use tauri::Manager;
+        let app = crate::test_support::mock_app::mock_app();
+        let key_state = app.state::<EncryptionKeyState>();
+        for result in [Ok(()), Err("the cloud failed at the end".to_string())] {
+            key_state.set_key(Zeroizing::new([1u8; 32])).unwrap();
+            let re_pair = async {
+                lock_vault(app.handle(), &key_state).unwrap();
+                tokio::task::yield_now().await;
+                key_state.set_key(Zeroizing::new([2u8; 32])).unwrap();
+                result.clone()
+            };
+            let unlock = async {
+                let _turn = vault_keys_turn().await;
+                let locked = !key_state.is_initialized().unwrap();
+                key_state.set_key(Zeroizing::new([3u8; 32])).unwrap();
+                locked
+            };
+
+            let (ended, locked_before_unlock) = tokio::join!(
+                biased;
+                re_pair_then_lock_if_asked(app.handle(), &key_state, re_pair),
+                unlock
+            );
+
+            assert_eq!(ended, result);
+            assert!(locked_before_unlock);
+            assert!(key_state.is_initialized().unwrap());
+        }
     }
 
     #[test]
