@@ -1077,7 +1077,7 @@
         "needs_cloud": "Thao tác này cần kết nối đám mây. Hãy kết nối một nhà cung cấp đám mây trong Cài đặt, mục Đồng bộ, rồi thử lại. Chưa có gì thay đổi.",
         "generic": "Đã xảy ra lỗi. Vui lòng thử lại.",
         "sync_in_progress": "Đang có một phiên đồng bộ chạy. Đợi nó hoàn tất rồi thử lại.",
-        "rotation_active": "Một lần đổi khóa trước đó trên thiết bị này chưa hoàn tất, nên chưa có việc mới nào được bắt đầu. Khi bạn đóng cửa sổ này, Memlore sẽ hỏi mật khẩu và 24 từ khôi phục của bạn rồi hoàn tất lần đổi khóa đó trước."
+        "rotation_active": "Một lần đổi khóa trước đó trên thiết bị này chưa hoàn tất, nên chưa có việc mới nào được bắt đầu. Khi bạn đóng cửa sổ này, Memlore sẽ hỏi mật khẩu và, với một số thay đổi, cả 24 từ khôi phục của bạn, rồi hoàn tất lần đổi khóa đó trước."
       },
       "diagrams": {
         "two_devices": "Hai thiết bị kết nối với cùng một nhật ký đã mã hóa qua đám mây",
@@ -1142,7 +1142,7 @@
       "revoke": {
         "confirm_body": "Xác nhận bằng cụm từ khôi phục hiện tại và mật khẩu thiết bị để thu hồi {{device}}. Thao tác này xoay master key cho các mục mới.",
         "running": "Đang thu hồi thiết bị và xoay master key…",
-        "unfinished": "Memlore không thể xác nhận thiết bị đã được thu hồi, và việc đổi khóa có thể mới xong một nửa. Đừng làm lại lúc này. Khi bạn đóng cửa sổ này, Memlore sẽ hỏi lại mật khẩu và 24 từ khôi phục của bạn, kiểm tra xem còn việc nào dở dang không và hoàn tất việc đó. Nếu sau đó thiết bị vẫn còn trong danh sách, bạn có thể làm lại từ đầu.",
+        "unfinished": "Memlore không thể xác nhận thiết bị đã được thu hồi, và việc đổi khóa có thể mới xong một nửa. Đừng làm lại lúc này. Khi bạn đóng cửa sổ này, Memlore sẽ hỏi lại mật khẩu và, nếu cần, 24 từ khôi phục của bạn, kiểm tra xem còn việc nào dở dang không và hoàn tất việc đó. Nếu sau đó thiết bị vẫn còn trong danh sách, bạn có thể làm lại từ đầu.",
         "done_title": "Đã thu hồi thiết bị",
         "done_fact_new_entries": "Thiết bị đó không còn đọc được các mục mới.",
         "done_fact_old_data": "Thiết bị vẫn đọc được mọi mục đã viết trước thời điểm này — cả dữ liệu đã lưu trên đó lẫn dữ liệu nó tải về từ đám mây, vì phần dữ liệu đó vẫn giữ khóa cũ.",
@@ -1421,17 +1421,20 @@
       "modal_title": "Tiếp tục xoay khóa bị gián đoạn",
       "warning": "Quá trình xoay khóa đã bị gián đoạn (ví dụ do ứng dụng bị tắt đột ngột) và cần hoàn tất trước khi kho lưu trữ được bảo mật đầy đủ. Nhập mật khẩu và cụm từ khôi phục để hoàn tất.",
       "warning_rotate": "Quá trình xoay khóa đã bị gián đoạn (ví dụ do ứng dụng bị tắt đột ngột) và cần hoàn tất trước khi kho lưu trữ được bảo mật đầy đủ. Nhập mật khẩu để hoàn tất.",
+      "warning_unknown": "Một lần đổi khóa trên thiết bị này có thể chưa hoàn tất. Nhập mật khẩu để Memlore hoàn tất nó. Chỉ cần 24 từ khôi phục nếu đó là lần thu hồi một thiết bị.",
       "nothing_left": "Nếu không còn gì cần hoàn tất, cửa sổ này sẽ đóng lại và không có gì thay đổi.",
       "password_label": "Mật khẩu hiện tại của bạn",
       "password_placeholder": "Mật khẩu hiện tại",
       "passphrase_label": "Cụm từ khôi phục",
+      "passphrase_label_optional": "Cụm từ khôi phục (chỉ khi thu hồi thiết bị)",
       "passphrase_placeholder": "Nhập hoặc dán 24 từ, phân cách bằng khoảng trắng…",
       "passphrase_word_count": "{{count}} / 24 từ",
       "passphrase_unknown_words": "Từ không hợp lệ: {{words}}",
       "resume": "Hoàn tất xoay khóa",
       "resuming": "Đang hoàn tất…",
       "error_fallback": "Không thể tiếp tục xoay khóa. Vui lòng kiểm tra mật khẩu và cụm từ khôi phục.",
-      "error_other_words": "24 từ này không mở được nhật ký này. Có thể chúng thuộc về một nhật ký khác. Hãy nhập các từ của nhật ký trên thiết bị này. Chưa có gì thay đổi."
+      "error_other_words": "24 từ này không mở được nhật ký này. Có thể chúng thuộc về một nhật ký khác. Hãy nhập các từ của nhật ký trên thiết bị này. Chưa có gì thay đổi.",
+      "error_words_required": "Việc còn dở dang là thu hồi một thiết bị, nên cần cả 24 từ khôi phục của bạn. Hãy nhập chúng ở trên rồi thử lại. Chưa có gì thay đổi."
     },
     "second_lock": {
       "auto_lock_failed": "Không cập nhật được tự khóa.",

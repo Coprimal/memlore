@@ -30,6 +30,14 @@ describe('rotationErrorKey', () => {
       'settings:security.rotation_resume.error_other_words',
     ],
     ['Invalid password', 'settings:gdrive.errors.invalid_password'],
+    [
+      '24-word recovery phrase required to publish revocation keyring',
+      'settings:security.rotation_resume.error_words_required',
+    ],
+    [
+      'Invalid recovery phrase: the mnemonic has an invalid checksum',
+      'auth:onboard.passphrase_wrong',
+    ],
     // Not the fault of the words or the password: shown as the backend wrote it.
     [
       'resume_rotation: no recovery slot in the cloud or on this device to check the recovery phrase against',

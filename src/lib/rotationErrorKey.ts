@@ -52,6 +52,9 @@ const REVOKE_NOTHING_CHANGED: readonly (readonly [string, string])[] = [
   ['Cloud vault _meta.json is missing', GENERIC_KEY],
 ]
 
+/** The unfinished job is a revoke, which needs the words to finish. */
+export const RESUME_WORDS_REQUIRED_KEY = 'settings:security.rotation_resume.error_words_required'
+
 /**
  * The resume dialog's message for a failed `resume_rotation`, or `null` for an
  * error it has no own text for.
@@ -63,6 +66,12 @@ export function resumeErrorKey(error: string): string | null {
   // of a damaged boot file.
   if (error === 'Recovery phrase does not match this vault') {
     return 'settings:security.rotation_resume.error_other_words'
+  }
+  // 24 known words with a wrong checksum (`memlore-core/src/recovery.rs`).
+  if (error.startsWith('Invalid recovery phrase: ')) return 'auth:onboard.passphrase_wrong'
+  // `REVOKE_PHRASE_REQUIRED_ERROR` in the engine's `sync/rotation/publish.rs`.
+  if (error === '24-word recovery phrase required to publish revocation keyring') {
+    return RESUME_WORDS_REQUIRED_KEY
   }
   return null
 }
