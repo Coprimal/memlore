@@ -32,10 +32,12 @@ pub(crate) mod pending_drive_session;
 pub mod quit;
 pub mod recovery_sheet;
 pub mod reminders;
+pub(crate) mod save_dialog;
 pub mod search;
 pub mod second_lock;
 #[cfg(debug_assertions)]
 pub mod seed_demo;
+pub mod set_aside;
 pub mod settings;
 pub mod speech;
 pub mod stats;

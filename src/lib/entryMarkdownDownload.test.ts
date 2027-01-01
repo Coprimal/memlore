@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { JSONContent } from '@tiptap/core'
 
-const saveMock = vi.hoisted(() => vi.fn())
 const tauriMocks = vi.hoisted(() => ({
   getEntry: vi.fn(),
   getEntryContent: vi.fn(),
@@ -12,7 +11,6 @@ const tauriMocks = vi.hoisted(() => ({
 }))
 const snapshotMock = vi.hoisted(() => vi.fn())
 
-vi.mock('@tauri-apps/plugin-dialog', () => ({ save: saveMock }))
 vi.mock('./tauri', () => tauriMocks)
 vi.mock('./yjs', () => ({ snapshotToPmJson: snapshotMock }))
 
@@ -170,33 +168,28 @@ describe('downloadEntryMarkdown (desktop)', () => {
     tauriMocks.getEntryContent.mockResolvedValue([1, 2, 3])
     tauriMocks.getTagsForEntry.mockResolvedValue([{ id: 't1', name: 'work', color: null }])
     tauriMocks.listMediaForEntry.mockResolvedValue([])
-    tauriMocks.exportStatsFile.mockResolvedValue(undefined)
     snapshotMock.mockReturnValue(doc(p('Hello')))
   })
 
-  it('writes the Markdown to the path picked in the save dialog', async () => {
-    saveMock.mockResolvedValue('/tmp/out.md')
+  it('saves the Markdown under the suggested name', async () => {
+    tauriMocks.exportStatsFile.mockResolvedValue('/tmp/out.md')
     await expect(downloadEntryMarkdown('e1')).resolves.toBe('saved')
-    expect(saveMock).toHaveBeenCalledWith(
-      expect.objectContaining({ defaultPath: '2024-01-15-my-day.md' }),
-    )
-    const [path, bytes] = tauriMocks.exportStatsFile.mock.calls[0] as [string, Uint8Array]
-    expect(path).toBe('/tmp/out.md')
+    const [fileName, bytes] = tauriMocks.exportStatsFile.mock.calls[0] as [string, Uint8Array]
+    expect(fileName).toBe('2024-01-15-my-day.md')
     const text = new TextDecoder().decode(bytes)
     expect(text).toContain('tags: ["work"]')
     expect(text).toContain('Hello')
   })
 
-  it('reports cancelled and writes nothing when the dialog is dismissed', async () => {
-    saveMock.mockResolvedValue(null)
+  it('reports cancelled when the dialog is dismissed', async () => {
+    tauriMocks.exportStatsFile.mockResolvedValue(null)
     await expect(downloadEntryMarkdown('e1')).resolves.toBe('cancelled')
-    expect(tauriMocks.exportStatsFile).not.toHaveBeenCalled()
   })
 
   it('reports error when the entry cannot be loaded', async () => {
     tauriMocks.getEntry.mockResolvedValue(null)
     vi.spyOn(console, 'error').mockImplementation(() => {})
     await expect(downloadEntryMarkdown('e1')).resolves.toBe('error')
-    expect(saveMock).not.toHaveBeenCalled()
+    expect(tauriMocks.exportStatsFile).not.toHaveBeenCalled()
   })
 })

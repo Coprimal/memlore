@@ -12,6 +12,7 @@ use tauri::{Emitter, Manager, State};
 pub const MEDIA_CACHE_STATS_EVENT: &str = "media-cache:stats-changed";
 
 // Re-export the provider factory from the sync command module.
+use crate::commands::save_dialog::{ask_save_path, suggested_name};
 use crate::commands::sync::make_configured_provider;
 use crate::db::queries::LockedView;
 use crate::db::Media;
@@ -1622,10 +1623,10 @@ fn validate_export_dest_path(dest_path: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// For the commands that write what the page gives them to a path it names:
-/// they must not create a program, a script or another app's settings. Network
-/// shares pass, as before (docs/LATER.md, "Export to a path the page names"),
-/// except the private folders a share can lead back to.
+/// For the commands that write what the page gives them: a second layer behind
+/// the save dialog, so that they create no program, script or other app's
+/// settings. Network shares pass, except the private folders a share can lead
+/// back to.
 #[cfg(windows)]
 pub(super) fn check_windows_page_export(dest: &str, extensions: &[&str]) -> Result<(), String> {
     check_windows_page_file_name(dest, extensions)?;
@@ -1778,8 +1779,8 @@ fn windows_names(path: &str) -> Vec<String> {
 /// Windows: a stored file is saved under its own extension (`report.pdf` as
 /// `*.pdf`), so that an export never turns stored bytes into a program, a
 /// script or a shortcut. Pure text, so its test also runs on macOS and Linux.
-// TODO(later): Rust-owned save dialogs replace this stopgap, see docs/LATER.md
-// ("Windows plan — Phase 4 notes").
+// TODO(later): a second layer since Rust owns the save dialog; keep or delete,
+// see docs/LATER.md ("The Windows path checks of the exports").
 #[cfg(any(windows, test))]
 fn check_windows_dest_extension(dest_path: &str, file_name: &str) -> Result<(), String> {
     fn ext(name: &str) -> &str {
@@ -1935,22 +1936,56 @@ fn export_media_to_path_inner(
     Ok(())
 }
 
-/// Copy the decrypted on-disk bytes of a media row to a user-chosen
-/// destination path. Used by the attachment download UX — the frontend
-/// drives the native Save As… dialog, then calls this with the chosen
-/// path. The OS Save As… dialog is the intended driver, but the backend
-/// still validates the destination before copying — webview-supplied paths
-/// are not a trust boundary.
+/// Ask the user where to save an attachment and copy its decrypted on-disk
+/// bytes there. Returns `false` on a cancel.
+///
+/// Takes no path on purpose: the page must not choose where a file is written.
+/// The checks of the chosen path stay as a second layer.
 #[tauri::command]
-pub fn export_media_to_path(
+pub async fn export_media_to_path(
+    window: tauri::Window,
     state: State<'_, AppState>,
     key_state: State<'_, crate::EncryptionKeyState>,
     media_id: String,
-    dest_path: String,
+) -> Result<bool, String> {
+    let file_name = {
+        let conn = state.lock()?;
+        require_media_unlocked(&conn, &key_state)?;
+        crate::db::get_media(&conn, &media_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Media not found: {media_id}"))?
+            .file_name
+    };
+    // Windows adds the filter's extension when the user types a name without
+    // one; `check_windows_dest_extension` refuses another.
+    let suggested = suggested_name(&file_name);
+    let extension = suggested
+        .rsplit_once('.')
+        .map(|(_, extension)| (extension.to_uppercase(), extension))
+        .filter(|(_, extension)| cfg!(windows) && !extension.is_empty());
+    let filter = extension
+        .as_ref()
+        .map(|(label, extension)| (label.as_str(), *extension));
+    match ask_save_path(window, Some("Save attachment"), &file_name, filter).await? {
+        Some(dest_path) => {
+            export_media_to_chosen_path(&state, &key_state, &media_id, &dest_path)?;
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
+/// The part after the dialog. Checks the lock again: the app can lock while the
+/// dialog is open.
+fn export_media_to_chosen_path(
+    state: &AppState,
+    key_state: &crate::EncryptionKeyState,
+    media_id: &str,
+    dest_path: &str,
 ) -> Result<(), String> {
-    let conn = state.lock().map_err(|e| e.to_string())?;
-    require_media_unlocked(&conn, &key_state)?;
-    export_media_to_path_inner(&conn, &media_id, &dest_path)
+    let conn = state.lock()?;
+    require_media_unlocked(&conn, key_state)?;
+    export_media_to_path_inner(&conn, media_id, dest_path)
 }
 
 /// Cache size snapshot returned by `get_media_cache_stats`.
@@ -4165,6 +4200,27 @@ mod tests {
         assert!(dest.exists(), "destination file should exist");
         let bytes = std::fs::read(&dest).unwrap();
         assert_eq!(bytes, b"hello export");
+    }
+
+    #[test]
+    fn export_media_writes_nothing_when_the_app_locked_behind_the_dialog() {
+        let conn = setup_db();
+        let src_dir = home_tempdir();
+        let dest_dir = home_tempdir();
+        let (media_id, _src) = make_media_with_file(&conn, src_dir.path());
+        crate::db::set_encryption_mode(&conn, crate::db::EncryptionMode::Password).unwrap();
+        let state = AppState::new(conn);
+        let dest = dest_dir.path().join("output.txt");
+        let save = |key_state: &crate::EncryptionKeyState| {
+            export_media_to_chosen_path(&state, key_state, &media_id, &dest.to_string_lossy())
+        };
+
+        let err = save(&key_state_empty()).unwrap_err();
+        assert!(err.contains("locked"), "got: {err}");
+        assert!(!dest.exists());
+
+        save(&key_state_with_key()).unwrap();
+        assert!(dest.exists());
     }
 
     #[test]

@@ -83,12 +83,7 @@
     "report_privacy": "This report does not include journal text, filenames, coordinates, or media.",
     "report_not_fully_converted": "Preserved-only is not fully converted.",
     "report_source_untouched": "Source folder was not modified.",
-    "save_report": "Save report…",
-    "save_report_title": "Save import report",
-    "save_report_body": "Choose a file location outside the source folder. The original export folder is left untouched.",
-    "save_report_path": "Report location",
     "save_report_confirm": "Save report",
-    "save_report_cancel": "Cancel",
     "save_report_saved": "Report saved",
     "save_report_inside_source": "Choose a location outside the source folder. The export is not modified."
   },
