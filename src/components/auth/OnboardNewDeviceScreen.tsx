@@ -378,6 +378,7 @@ export function OnboardNewDeviceScreen({
             setFinishError('')
           }}
           disabled={isFinishing}
+          autoComplete="new-password"
           autoFocus
         />
         {/* Strength bar */}
@@ -406,6 +407,7 @@ export function OnboardNewDeviceScreen({
           value={confirm}
           onChange={(value) => setConfirm(value)}
           disabled={isFinishing}
+          autoComplete="new-password"
         />
         {mismatched && <p className="text-danger-text text-xs">{t('set_password.mismatch')}</p>}
       </div>

@@ -90,6 +90,9 @@ export function ApiKeyField({
           onChange={onChange}
           placeholder={placeholder}
           autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
+          spellCheck={false}
           className="pr-10 font-mono"
         />
         <button

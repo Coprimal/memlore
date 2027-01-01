@@ -104,6 +104,9 @@ function SecretKeyField({
         placeholder={placeholder}
         disabled={disabled}
         autoComplete="off"
+        autoCorrect="off"
+        autoCapitalize="off"
+        spellCheck={false}
         className="pr-10"
       />
       <button
