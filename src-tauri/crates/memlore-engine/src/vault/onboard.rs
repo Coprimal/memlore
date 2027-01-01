@@ -21,6 +21,16 @@ use super::{encode_hex, validate_password_length, VaultPlatformHooks};
 pub const WRONG_RECOVERY_PHRASE_ERROR: &str =
     "Wrong recovery phrase. Check each word and try again.";
 
+/// A re-pair while the journal is locked. Nothing was changed.
+pub const RE_PAIR_LOCKED_ERROR: &str =
+    "This journal is locked. Unlock it, then re-pair this device.";
+
+/// A re-pair of a journal whose database is still on its master key (see
+/// [`db_key_of_open_file`]). Nothing was changed.
+pub const RE_PAIR_UNLOCK_AGAIN_ERROR: &str =
+    "This journal has to be unlocked with its password once more before it can be re-paired. \
+     Quit Memlore, unlock with your password, then re-pair this device.";
+
 /// Validate the mnemonic against the cloud vault.
 ///
 /// 1. Validate mnemonic syntax (24 words, valid BIP39 checksum).
@@ -795,16 +805,22 @@ pub async fn onboard_complete_inner<P: crate::sync::keyring_v2::KeyringV2Io>(
 
 /// The db_key that opens the database file of `conn`, proven by opening the
 /// file with it a second time: the caller is about to make the boot file its
-/// only holder. Normally the key state's db_key. After a phrase recovery in
-/// the middle of the one-time T3 migration the file is still on the master's
-/// key (`vault/recover.rs`), which then is the key to keep.
+/// only holder.
+///
+/// Refuses a file on a key derived from the MASTER. That is the one-time T3
+/// migration not done yet: after a phrase recovery in the same session the file
+/// is still on the master's key (`vault/recover.rs`), and the key state holds
+/// the master itself or a db_key the file does not have yet. Keeping the master
+/// as the db_key would store it under another vault's master. The next unlock
+/// with the password finishes the migration.
 fn db_key_of_open_file(
     conn: &rusqlite::Connection,
     key_state: &crate::EncryptionKeyState,
 ) -> Result<Zeroizing<[u8; 32]>, String> {
-    let path = conn.path().filter(|p| !p.is_empty()).ok_or_else(|| {
-        "onboard_complete: this device's journal is locked; unlock it first".to_string()
-    })?;
+    let path = conn
+        .path()
+        .filter(|p| !p.is_empty())
+        .ok_or(RE_PAIR_LOCKED_ERROR)?;
     let opens = |key: &[u8; 32]| -> rusqlite::Result<()> {
         let probe = rusqlite::Connection::open_with_flags(
             path,
@@ -814,13 +830,20 @@ fn db_key_of_open_file(
         probe.pragma_update(None, "key", format!("x'{}'", *hex))?;
         probe.query_row("SELECT count(*) FROM settings", [], |_| Ok(()))
     };
-    let db_key = key_state.with_db_key(|k| Ok(Zeroizing::new(*k)))?;
+    let db_key = key_state
+        .with_db_key(|k| Ok(Zeroizing::new(*k)))
+        .map_err(|_| RE_PAIR_LOCKED_ERROR)?;
+    let master = key_state
+        .with_master(|k| Ok(Zeroizing::new(*k)))
+        .map_err(|_| RE_PAIR_LOCKED_ERROR)?;
+    if *db_key == *master {
+        return Err(RE_PAIR_UNLOCK_AGAIN_ERROR.to_string());
+    }
     let Err(error) = opens(&db_key) else {
         return Ok(db_key);
     };
-    let master = key_state.with_master(|k| Ok(Zeroizing::new(*k)))?;
     if opens(&master).is_ok() {
-        return Ok(master);
+        return Err(RE_PAIR_UNLOCK_AGAIN_ERROR.to_string());
     }
     Err(format!(
         "onboard_complete: could not confirm this device's database key ({error}); \
@@ -2321,27 +2344,58 @@ mod tests {
 
     /// After a phrase recovery in the middle of the one-time key migration the
     /// file is still on the master's key, while the key state holds the key it
-    /// is about to get. The boot file must get the key that opens the file.
+    /// is about to get (or, for an older boot file, the master itself). The
+    /// master must not become the database key of another vault.
     #[tokio::test]
-    async fn a_re_pair_writes_the_key_that_really_opens_the_file() {
+    async fn a_re_pair_waits_until_the_file_is_off_the_master_key() {
+        let (provider, mnemonic) = other_cloud_vault().await;
+
+        for master_in_key_state in [false, true] {
+            let vault = OldVault::new();
+            let master = vault
+                .key_state
+                .with_master(|k| Ok(Zeroizing::new(*k)))
+                .unwrap();
+            {
+                let conn = vault.state.lock().unwrap();
+                conn.pragma_update(None, "journal_mode", "DELETE").unwrap();
+                let key = hex::encode(&*derive_sqlcipher_key(&*master));
+                conn.pragma_update(None, "rekey", format!("x'{key}'"))
+                    .unwrap();
+            }
+            let mut boot = crate::utils::boot_file::load(&vault.boot_path()).unwrap();
+            boot.migration_in_progress = Some(true);
+            crate::utils::boot_file::save(&boot, &vault.boot_path()).unwrap();
+            if master_in_key_state {
+                vault.key_state.set_key(master).unwrap();
+            }
+            let before = vault.snapshot();
+
+            let result = vault.re_pair(&provider, &mnemonic).await;
+
+            assert_eq!(result, Err(RE_PAIR_UNLOCK_AGAIN_ERROR.to_string()));
+            assert!(vault.snapshot() == before);
+            // What the message asks for finishes the migration.
+            vault.assert_opens_with(OLD_PASSWORD);
+            vault.re_pair(&provider, &mnemonic).await.unwrap();
+            vault.assert_opens_with(NEW_PASSWORD);
+        }
+    }
+
+    /// A lock clears the keys but leaves the desktop's connection open.
+    #[tokio::test]
+    async fn a_re_pair_of_a_locked_journal_changes_nothing() {
         let (provider, mnemonic) = other_cloud_vault().await;
         let vault = OldVault::new();
-        let master_key = vault
-            .key_state
-            .with_master(|k| Ok(hex::encode(&*derive_sqlcipher_key(k))))
-            .unwrap();
-        {
-            let conn = vault.state.lock().unwrap();
-            conn.pragma_update(None, "journal_mode", "DELETE").unwrap();
-            conn.pragma_update(None, "rekey", format!("x'{master_key}'"))
-                .unwrap();
-        }
-        let mut boot = crate::utils::boot_file::load(&vault.boot_path()).unwrap();
-        boot.migration_in_progress = Some(true);
-        crate::utils::boot_file::save(&boot, &vault.boot_path()).unwrap();
+        vault.key_state.clear_key().unwrap();
+        let rows = settings_and_devices(&vault.state.lock().unwrap());
+        let boot = std::fs::read(vault.boot_path()).unwrap();
 
-        vault.re_pair(&provider, &mnemonic).await.unwrap();
+        let result = vault.re_pair(&provider, &mnemonic).await;
 
-        vault.assert_opens_with(NEW_PASSWORD);
+        assert_eq!(result, Err(RE_PAIR_LOCKED_ERROR.to_string()));
+        assert!(settings_and_devices(&vault.state.lock().unwrap()) == rows);
+        assert!(std::fs::read(vault.boot_path()).unwrap() == boot);
+        vault.assert_opens_with(OLD_PASSWORD);
     }
 }
