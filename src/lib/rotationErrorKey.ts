@@ -1,3 +1,6 @@
+/** Another rotation on this device is unfinished; the engine started nothing. */
+const ROTATION_ACTIVE_KEY = 'settings:security.secure_wizard.errors.rotation_active'
+
 /**
  * The wizard's message for a failed key rotation or phrase reset. Matches the
  * errors of `src-tauri/src/commands/crypto.rs` that the user can act on;
@@ -8,19 +11,27 @@ export function rotationErrorKey(error: string | undefined, fallback: string): s
   if (error?.startsWith('No cloud provider is connected')) {
     return 'settings:security.secure_wizard.errors.needs_cloud'
   }
+  // `ROTATION_ALREADY_ACTIVE_ERROR` in the engine's `sync/rotation/mod.rs`.
+  if (error?.startsWith('A key rotation is already in progress on this device')) {
+    return ROTATION_ACTIVE_KEY
+  }
   return fallback
 }
 
 /**
  * A revoke that failed and may have left a half-done rotation behind. Never
- * answer it with "try again": a second rotation on top of an unfinished one
- * blocks syncing for good.
- * The wizard leaves this state only through the resume dialog, which finishes
- * an open rotation job (`closeUnfinishedRevoke`).
- * TODO(later): that guards the page, not the command. The real guard is a
- * preflight in the engine. See docs/LATER.md, "Fixer round 7b".
+ * answer it with "try again": the engine refuses a second rotation on top of an
+ * unfinished one (`rotation_preflight`).
  */
-export const REVOKE_UNFINISHED_KEY = 'settings:security.secure_wizard.revoke.unfinished'
+const REVOKE_UNFINISHED_KEY = 'settings:security.secure_wizard.revoke.unfinished'
+
+/**
+ * Whether the wizard may leave this error only through the resume dialog, which
+ * finishes an open rotation job (`closeUnfinishedRevoke`).
+ */
+export function needsResumeDialog(errorKey: string | null): boolean {
+  return errorKey === REVOKE_UNFINISHED_KEY || errorKey === ROTATION_ACTIVE_KEY
+}
 
 const GENERIC_KEY = 'settings:security.secure_wizard.errors.generic'
 export const INVALID_PASSWORD_KEY = 'settings:gdrive.errors.invalid_password'
@@ -40,6 +51,21 @@ const REVOKE_NOTHING_CHANGED: readonly (readonly [string, string])[] = [
   ['Cloud vault is missing the recovery slot', GENERIC_KEY],
   ['Cloud vault _meta.json is missing', GENERIC_KEY],
 ]
+
+/**
+ * The resume dialog's message for a failed `resume_rotation`, or `null` for an
+ * error it has no own text for.
+ */
+export function resumeErrorKey(error: string): string | null {
+  if (error === 'sync_in_progress') return 'settings:security.secure_wizard.errors.sync_in_progress'
+  if (error === 'Invalid password') return INVALID_PASSWORD_KEY
+  // Valid words of another vault. Whole text: with an addition it is the error
+  // of a damaged boot file.
+  if (error === 'Recovery phrase does not match this vault') {
+    return 'settings:security.rotation_resume.error_other_words'
+  }
+  return null
+}
 
 /** The wizard's message for a failed `revoke_device`. */
 export function revokeErrorKey(error: string): string {

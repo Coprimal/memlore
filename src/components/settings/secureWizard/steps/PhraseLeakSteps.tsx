@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '../../../../hooks/useAuth'
-import { rotationErrorKey } from '../../../../lib/rotationErrorKey'
+import { needsResumeDialog, rotationErrorKey } from '../../../../lib/rotationErrorKey'
 import { useSecureWizardStore } from '../../../../stores/secureWizardStore'
 import { useUiStore } from '../../../../stores/uiStore'
 import { Callout } from '../../../common/Callout'
 import { PasswordInput } from '../../../common/PasswordInput'
 import { InlineOrb } from '../../../common/ThinkingOrb'
+import { closeUnfinishedRevoke } from '../closeUnfinishedRevoke'
 import { WizardDiagram } from '../WizardDiagram'
 import type { SecureWizardStepProps } from '../types'
 
@@ -141,7 +142,9 @@ export function PhraseLeakSteps({ render }: SecureWizardStepProps) {
               </div>
             </div>
           ),
-        primaryAction: null,
+        primaryAction: needsResumeDialog(errorKey)
+          ? { label: t('settings:security.secure_wizard.close'), onClick: closeUnfinishedRevoke }
+          : null,
       })
 
     case 'reset_done':

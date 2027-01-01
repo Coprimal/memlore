@@ -6,7 +6,7 @@ import { useForceRePairStore } from '../../../../hooks/useForceRePair'
 import { useWizardRevoke, type WizardRevokeArgs } from '../../../../hooks/useWizardRevoke'
 import { cloudGuidanceVariant } from '../../../../lib/cloudGuidanceVariant'
 import { asCloudProviderKind, providerLabel } from '../../../../lib/providerLabel'
-import { INVALID_PASSWORD_KEY, REVOKE_UNFINISHED_KEY } from '../../../../lib/rotationErrorKey'
+import { INVALID_PASSWORD_KEY, needsResumeDialog } from '../../../../lib/rotationErrorKey'
 import { gdriveDisconnect, gdriveGetStatus, verifyPassword } from '../../../../lib/tauri'
 import {
   useGdriveConnectStore,
@@ -81,13 +81,13 @@ function CutoffRevokeStep({ deviceId, run, render }: CutoffRevokeStepProps) {
       setStepStatus('idle')
       return
     }
-    if (failure === REVOKE_UNFINISHED_KEY) setCredentials(EMPTY_REVOKE_CREDENTIALS)
+    if (needsResumeDialog(failure)) setCredentials(EMPTY_REVOKE_CREDENTIALS)
     // Mounted again, so that the password field can take the focus.
     setFieldsKey((key) => key + 1)
     setStepStatus('error', failure)
   }
 
-  if (errorKey === REVOKE_UNFINISHED_KEY) {
+  if (errorKey && needsResumeDialog(errorKey)) {
     return render({
       content: <Callout tone="danger">{t(errorKey)}</Callout>,
       primaryAction: {

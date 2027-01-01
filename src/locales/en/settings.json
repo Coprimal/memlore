@@ -1079,7 +1079,8 @@
       "errors": {
         "needs_cloud": "This needs a cloud connection. Connect a cloud provider in Settings, under Sync, then try again. Nothing was changed.",
         "generic": "Something went wrong. Please try again.",
-        "sync_in_progress": "A sync is currently running. Wait for it to finish, then try again."
+        "sync_in_progress": "A sync is currently running. Wait for it to finish, then try again.",
+        "rotation_active": "An earlier key change on this device is not finished, so nothing new was started. When you close this, Memlore asks for your password and your 24 recovery words and finishes that one first."
       },
       "diagrams": {
         "two_devices": "Two devices connected to the same encrypted journal through the cloud",
@@ -1432,7 +1433,8 @@
       "passphrase_unknown_words": "Unknown words: {{words}}",
       "resume": "Complete rotation",
       "resuming": "Completing…",
-      "error_fallback": "Failed to resume rotation. Please check your password and recovery phrase."
+      "error_fallback": "Failed to resume rotation. Please check your password and recovery phrase.",
+      "error_other_words": "These 24 words do not open this journal. They may belong to another one. Enter the words of the journal on this device. Nothing was changed."
     },
     "second_lock": {
       "description": "Hide selected entries and journals from views and search until you enter this password — an extra in-app gate behind the master password, not separate encryption.",

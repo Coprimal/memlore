@@ -1076,7 +1076,8 @@
       "errors": {
         "needs_cloud": "Thao tác này cần kết nối đám mây. Hãy kết nối một nhà cung cấp đám mây trong Cài đặt, mục Đồng bộ, rồi thử lại. Chưa có gì thay đổi.",
         "generic": "Đã xảy ra lỗi. Vui lòng thử lại.",
-        "sync_in_progress": "Đang có một phiên đồng bộ chạy. Đợi nó hoàn tất rồi thử lại."
+        "sync_in_progress": "Đang có một phiên đồng bộ chạy. Đợi nó hoàn tất rồi thử lại.",
+        "rotation_active": "Một lần đổi khóa trước đó trên thiết bị này chưa hoàn tất, nên chưa có việc mới nào được bắt đầu. Khi bạn đóng cửa sổ này, Memlore sẽ hỏi mật khẩu và 24 từ khôi phục của bạn rồi hoàn tất lần đổi khóa đó trước."
       },
       "diagrams": {
         "two_devices": "Hai thiết bị kết nối với cùng một nhật ký đã mã hóa qua đám mây",
@@ -1429,7 +1430,8 @@
       "passphrase_unknown_words": "Từ không hợp lệ: {{words}}",
       "resume": "Hoàn tất xoay khóa",
       "resuming": "Đang hoàn tất…",
-      "error_fallback": "Không thể tiếp tục xoay khóa. Vui lòng kiểm tra mật khẩu và cụm từ khôi phục."
+      "error_fallback": "Không thể tiếp tục xoay khóa. Vui lòng kiểm tra mật khẩu và cụm từ khôi phục.",
+      "error_other_words": "24 từ này không mở được nhật ký này. Có thể chúng thuộc về một nhật ký khác. Hãy nhập các từ của nhật ký trên thiết bị này. Chưa có gì thay đổi."
     },
     "second_lock": {
       "auto_lock_failed": "Không cập nhật được tự khóa.",

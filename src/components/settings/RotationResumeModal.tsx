@@ -8,9 +8,8 @@ import { TextInput } from '../common/TextInput'
 import { refreshBiometricEnabled } from '../../hooks/useAuth'
 import { BIP39_EN } from '../../lib/bip39-wordlist-en'
 import { errMsg } from '../../lib/errMsg'
+import { resumeErrorKey } from '../../lib/rotationErrorKey'
 import { resumeRotation } from '../../lib/tauri'
-
-const SYNC_IN_PROGRESS_ERR = 'sync_in_progress'
 
 interface Props {
   open: boolean
@@ -66,13 +65,10 @@ export function RotationResumeModal({ open, isRevoke, onCompleted }: Props) {
     } catch (err) {
       // Tauri v2 rejects `Result<_, String>` commands with a plain string, not
       // an Error — so `err instanceof Error` is false for every backend failure.
-      // Map the machine token; otherwise surface the backend message.
+      // Map the known ones; otherwise surface the backend message.
       const raw = errMsg(err)
-      const msg =
-        raw === SYNC_IN_PROGRESS_ERR
-          ? t('security.secure_wizard.errors.sync_in_progress')
-          : raw || t('security.rotation_resume.error_fallback')
-      setError(msg)
+      const key = resumeErrorKey(raw)
+      setError(key ? t(key) : raw || t('security.rotation_resume.error_fallback'))
       setIsBusy(false)
     } finally {
       await refreshBiometricEnabled()
