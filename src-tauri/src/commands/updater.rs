@@ -373,7 +373,7 @@ pub fn restart_app<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     crate::commands::linux_desktop::kill_web_process_for_quit(&app);
     // `restart` skips `RunEvent::Exit`, where the plugin does this: the new
     // process would find this one still there, hand over to it and exit.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     tauri_plugin_single_instance::destroy(&app);
     #[cfg(target_os = "linux")]
     crate::child_env::restart_appimage(&app);
