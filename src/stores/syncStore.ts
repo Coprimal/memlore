@@ -133,6 +133,8 @@ interface SyncStoreState {
   init: () => Promise<void>
   refresh: () => Promise<void>
   refreshSettings: () => Promise<void>
+  /** Read the device id again: before the unlock there is no real one to read. */
+  refreshDeviceId: () => Promise<void>
   refreshRecovery: () => Promise<void>
   setEnabled: (enabled: boolean) => Promise<void>
   syncNow: () => Promise<SyncSummary>
@@ -612,6 +614,15 @@ export const useSyncStore = create<SyncStoreState>()((set, get) => ({
       set({ settings: next })
     } catch (err) {
       console.warn('syncStore: refreshSettings failed', err)
+    }
+  },
+
+  refreshDeviceId: async () => {
+    try {
+      const next = await getDeviceId()
+      set({ deviceId: next })
+    } catch (err) {
+      console.warn('syncStore: refreshDeviceId failed', err)
     }
   },
 
