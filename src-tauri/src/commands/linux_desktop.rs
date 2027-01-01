@@ -1,7 +1,8 @@
 //! Linux replacements for two calls of Tauri plugins that do not work there:
 //! `sendNotification` and the autostart plugin's `enable`. The other OSes use
-//! the plugins. Also ends WebKit's web process when the app quits, and reads
-//! the pictures on the clipboard, which WebKitGTK keeps from the page.
+//! the plugins. Also ends WebKit's web process when the app quits, loads the
+//! page again when that process crashes, and reads the pictures on the
+//! clipboard, which WebKitGTK keeps from the page.
 //!
 //! TODO(later): remove the two replacements once the app is on Tauri 2.12 or newer,
 //! with `tauri-plugin-notification` and `tauri-plugin-autostart` 2.7 or newer,
@@ -134,6 +135,81 @@ pub(crate) fn kill_web_process_for_quit<R: Runtime>(app: &AppHandle<R>) {
     }
     #[cfg(not(target_os = "linux"))]
     let _ = app;
+}
+
+/// Loads the page again when WebKit's web process crashed: WebKitGTK leaves the
+/// window blank, and its close button dead, because Tauri waits for the page to
+/// answer a close request. Quits when it crashes again soon after. Call it once
+/// at setup, when the windows exist. Does nothing off Linux.
+///
+/// Locks the vault first: the key is in this process, a page locks when it goes
+/// away, and a crashed one cannot. The new page would find the vault open.
+pub(crate) fn reload_after_web_process_crash<R: Runtime>(app: &AppHandle<R>) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::cell::Cell;
+        use std::time::Instant;
+
+        use gtk::prelude::WidgetExt;
+        use tauri::Manager;
+        use webkit2gtk::{WebProcessTerminationReason, WebViewExt};
+
+        for window in app.webview_windows().values() {
+            let app = app.clone();
+            let hooked = window.with_webview(move |webview| {
+                let last_reload = Cell::new(None::<Instant>);
+                webview
+                    .inner()
+                    .connect_web_process_terminated(move |view, reason| {
+                        // Our own `terminate_web_process` at quit.
+                        if reason == WebProcessTerminationReason::TerminatedByApi {
+                            return;
+                        }
+                        let key_state = app.state::<crate::EncryptionKeyState>();
+                        if let Err(e) = crate::commands::crypto::lock_vault(&app, &key_state) {
+                            log::error!("no lock after a crash of the web process, quitting: {e}");
+                            app.exit(0);
+                            return;
+                        }
+                        // Its session id is lost: nothing else could end it, and
+                        // the microphone would stay taken.
+                        app.state::<crate::commands::audio::Recorder>().discard();
+                        let now = Instant::now();
+                        let last = last_reload.replace(Some(now));
+                        let since_last = last.map(|at| now.duration_since(at));
+                        if crate::commands::quit::is_crash_loop(since_last) {
+                            log::error!("the web process ended again ({reason:?}), quitting");
+                            app.exit(0);
+                            return;
+                        }
+                        log::error!("the web process ended ({reason:?}), loading the page again");
+                        // Once WebKit is done with the end of the old process.
+                        let view = view.clone();
+                        gtk::glib::idle_add_local_once(move || {
+                            // Out of its window: a quit has destroyed it meanwhile,
+                            // and a load would start a new web process.
+                            if view.parent().is_some() && !view.in_destruction() {
+                                view.reload();
+                            }
+                        });
+                    });
+            });
+            if let Err(e) = hooked {
+                log::warn!("no hook for a crash of the web process: {e}");
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = app;
+}
+
+/// Whether the address of the session bus can be read. The single-instance
+/// plugin panics at start when it cannot (`DBUS_SESSION_BUS_ADDRESS` is set to
+/// nothing or to no address), and Memlore must start without the guard then.
+/// With an address but no bus behind it the plugin does nothing, by itself.
+#[cfg(target_os = "linux")]
+pub(crate) fn has_session_bus_address() -> bool {
+    zbus::connection::Builder::session().is_ok()
 }
 
 #[cfg(target_os = "linux")]

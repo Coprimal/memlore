@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { useDeviceList } from '../../../../hooks/useDeviceList'
 import { useWizardRemove } from '../../../../hooks/useWizardRemove'
 import { useWizardRevoke, type WizardRevokeArgs } from '../../../../hooks/useWizardRevoke'
+import { INVALID_PASSWORD_KEY, needsResumeDialog } from '../../../../lib/rotationErrorKey'
 import { useSecureWizardStore } from '../../../../stores/secureWizardStore'
 import { useSyncStore } from '../../../../stores/syncStore'
 import { useUiStore } from '../../../../stores/uiStore'
@@ -10,6 +11,7 @@ import { Button } from '../../../common/Button'
 import { Callout } from '../../../common/Callout'
 import { InlineOrb } from '../../../common/ThinkingOrb'
 import { CloudAccessGuidance } from '../CloudAccessGuidance'
+import { closeUnfinishedRevoke } from '../closeUnfinishedRevoke'
 import {
   RevokeCredentialFields,
   type RevokeCredentialValues,
@@ -34,6 +36,30 @@ const REMOVE_FACT_KEYS = [
   'settings:security.secure_wizard.remove.done_fact_unchanged',
   'settings:security.secure_wizard.remove.done_fact_reappear',
 ] as const
+
+function RevokeRunning() {
+  const { t } = useTranslation()
+  // The spinner waits a moment, so a password refused at once does not flash it.
+  const [slow, setSlow] = useState(false)
+
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), 150)
+    return () => clearTimeout(timer)
+  }, [])
+
+  return (
+    <div className="flex flex-col items-center gap-3 py-5 text-center">
+      <div className="flex items-center justify-center gap-2" aria-live="polite">
+        <span className={slow ? 'inline-flex' : 'invisible inline-flex'}>
+          <InlineOrb state="searching" aria-hidden />
+        </span>
+        <p className="text-fg-muted text-sm leading-relaxed">
+          {t('settings:security.secure_wizard.revoke.running')}
+        </p>
+      </div>
+    </div>
+  )
+}
 
 export function DeviceBranchSteps({ render }: SecureWizardStepProps) {
   const { t } = useTranslation()
@@ -68,17 +94,6 @@ export function DeviceBranchSteps({ render }: SecureWizardStepProps) {
   const driveEnabled = syncStatus?.enabled === true && syncStatus.provider != null
 
   useEffect(() => {
-    if (state.step !== 'revoke_running') return
-
-    if (revoke.status === 'done') {
-      setStepStatus('done')
-      choose('next')
-    } else if (revoke.status === 'error') {
-      setStepStatus('error', revoke.errorKey ?? 'settings:security.secure_wizard.errors.generic')
-    }
-  }, [choose, revoke.errorKey, revoke.status, setStepStatus, state.step])
-
-  useEffect(() => {
     if (state.step !== 'remove_running') return
 
     if (remove.status === 'done') {
@@ -92,8 +107,9 @@ export function DeviceBranchSteps({ render }: SecureWizardStepProps) {
   useEffect(() => {
     // Recovery phrase + password are only valid at revoke_confirm. Clear on
     // any other step so they never survive navigation away from that screen
-    // (plan decision #8: password never cached across steps).
-    if (state.step !== 'revoke_confirm') {
+    // (plan decision #8: password never cached across steps). During the run
+    // the phrase stays, without the password: a refused try comes back to it.
+    if (state.step !== 'revoke_confirm' && state.step !== 'revoke_running') {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- security guard: clear sensitive credentials when leaving the entry step
       setCredentials(EMPTY_CREDENTIALS)
     }
@@ -112,19 +128,42 @@ export function DeviceBranchSteps({ render }: SecureWizardStepProps) {
     choose('routine_rotation')
   }
 
-  const handleRevoke = () => {
+  const handleRevoke = async () => {
     if (!state.targetDevice || !credentials.isValid) return
+    if (useUiStore.getState().rotationBusy) return
 
     const args: WizardRevokeArgs = {
       deviceId: state.targetDevice.id,
       password: credentials.password,
       phrase: credentials.phrase,
     }
-    setCredentials(EMPTY_CREDENTIALS)
-    // Kick off first so rotationBusy is set before the dialog unmounts, then
-    // close immediately — the run continues after this component is gone.
-    void revoke.run(args)
-    close()
+    setCredentials({ ...credentials, password: '', isValid: false })
+    const run = revoke.run(args)
+    choose('next')
+    setStepStatus('running')
+
+    // Read from the run, not from the hook's state: an app lock can unmount
+    // this component, and the step must not stay "running" then.
+    const failure = await run
+    if (failure === null) {
+      setStepStatus('done')
+      choose('next')
+      return
+    }
+    if (failure === undefined) {
+      // Another run owns the rotation, so this one never started.
+      setStepStatus('idle')
+      back()
+      return
+    }
+    setStepStatus('error', failure)
+    if (needsResumeDialog(failure)) {
+      setCredentials(EMPTY_CREDENTIALS)
+      return
+    }
+    // Nothing was changed: back to the form, with the reason under it.
+    back()
+    setStepStatus('error', failure)
   }
 
   const handleRemove = () => {
@@ -284,10 +323,23 @@ export function DeviceBranchSteps({ render }: SecureWizardStepProps) {
         description: t('settings:security.secure_wizard.revoke.confirm_body', {
           device: state.targetDevice?.name ?? '',
         }),
-        content: <RevokeCredentialFields onChange={setCredentials} />,
+        content: (
+          <div className="flex flex-col gap-4">
+            <RevokeCredentialFields
+              onChange={setCredentials}
+              initial={credentials}
+              focusPassword={errorKey === INVALID_PASSWORD_KEY}
+            />
+            {errorKey && (
+              <p role="alert" className="text-danger-text text-sm leading-relaxed">
+                {t(errorKey)}
+              </p>
+            )}
+          </div>
+        ),
         primaryAction: {
           label: t('settings:security.devices.revoke'),
-          onClick: handleRevoke,
+          onClick: () => void handleRevoke(),
           variant: 'destructive',
           disabled: !state.targetDevice || !credentials.isValid,
         },
@@ -296,19 +348,11 @@ export function DeviceBranchSteps({ render }: SecureWizardStepProps) {
     case 'revoke_running':
       return render({
         content:
-          errorKey !== null ? (
-            <Callout tone="danger">{t(errorKey)}</Callout>
-          ) : (
-            <div className="flex flex-col items-center gap-3 py-5 text-center">
-              <div className="flex items-center justify-center gap-2" aria-live="polite">
-                <InlineOrb state="searching" aria-hidden />
-                <p className="text-fg-muted text-sm leading-relaxed">
-                  {t('settings:security.secure_wizard.revoke.running')}
-                </p>
-              </div>
-            </div>
-          ),
-        primaryAction: null,
+          errorKey !== null ? <Callout tone="danger">{t(errorKey)}</Callout> : <RevokeRunning />,
+        primaryAction:
+          errorKey !== null
+            ? { label: t('settings:security.secure_wizard.close'), onClick: closeUnfinishedRevoke }
+            : null,
       })
 
     case 'revoke_done':
@@ -322,6 +366,18 @@ export function DeviceBranchSteps({ render }: SecureWizardStepProps) {
               ))}
             </ul>
             <CloudAccessGuidance />
+            <Button
+              variant="secondary"
+              size="sm"
+              className="self-start"
+              onClick={state.needsPhraseReset ? close : () => choose('cutoff_google')}
+            >
+              {t(
+                state.needsPhraseReset
+                  ? 'settings:security.secure_wizard.close'
+                  : 'settings:security.secure_wizard.revoke.cutoff_google',
+              )}
+            </Button>
           </div>
         ),
         primaryAction: state.needsPhraseReset
@@ -330,8 +386,8 @@ export function DeviceBranchSteps({ render }: SecureWizardStepProps) {
               onClick: () => choose('next'),
             }
           : {
-              label: t('settings:security.secure_wizard.revoke.cutoff_google'),
-              onClick: () => choose('cutoff_google'),
+              label: t('settings:security.secure_wizard.done'),
+              onClick: close,
             },
       })
 

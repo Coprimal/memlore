@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react'
 import { save } from '@tauri-apps/plugin-dialog'
+import { saveDialogPath } from '../lib/saveDialogPath'
 import { exportStatsFile, renderRecoverySheet } from '../lib/tauri'
 
 /** Suggested file name in the save dialog. Not localised — it is a file name. */
@@ -48,7 +49,7 @@ export function useRecoverySheet(): UseRecoverySheet {
       const bytes = await renderRecoverySheet(mnemonic.join(' '))
 
       const path = await save({
-        defaultPath: RECOVERY_SHEET_FILE_NAME,
+        defaultPath: await saveDialogPath(RECOVERY_SHEET_FILE_NAME),
         filters: [{ name: 'PDF', extensions: ['pdf'] }],
       })
       // The dialog resolves to `null` (and, defensively, `undefined`) when the

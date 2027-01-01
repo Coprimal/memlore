@@ -228,16 +228,20 @@ windows-sys = { version = "0.61", features = [
 ] }
 # Windows Hello (`windows::hello`) is WinRT, and Media Foundation
 # (`video_backend::windows`) is COM: windows-sys has neither. Same version tauri
-# already pulls in.
+# already pulls in. Also the clipboard (`windows::clipboard`).
 windows = { version = "0.61", features = [
   "Security_Credentials",
   "Security_Cryptography",
   "Storage_Streams",
   "Win32_Foundation",
+  "Win32_Globalization",
   "Win32_Media_MediaFoundation",
   "Win32_System_Com",
   "Win32_System_Com_StructuredStorage",
+  "Win32_System_DataExchange",
   "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
+  "Win32_System_Ole",
   "Win32_System_SystemInformation",
   "Win32_System_Variant",
   "Win32_System_WinRT",
@@ -246,7 +250,9 @@ windows = { version = "0.61", features = [
 # The webview's own settings (`windows::webview`): tauri 2.10 passes on neither
 # form autofill nor the browser keys. Same version tauri already pulls in.
 webview2-com = "0.38"
+
 # One process per vault: a second launch focuses the running app (`lib.rs`).
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = "~2.4"
 
 [dev-dependencies]

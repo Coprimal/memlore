@@ -2,6 +2,7 @@ import { Extension, type Editor } from '@tiptap/core'
 import { NodeSelection, Plugin, TextSelection } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 import { focusInPlace } from '../../../lib/overlayFocus'
+import { isMediaSelected } from '../../../lib/selectedMedia'
 
 /** The key that ProseMirror binds for an edit, or nothing for text, pastes and input methods. */
 function keyOf(inputType: string): string | null {
@@ -98,6 +99,38 @@ function undoKeyOutside(view: EditorView, event: KeyboardEvent): void {
   event.preventDefault() // also with nothing left to undo, as ProseMirror does
 }
 
+/**
+ * One character of text, also from Option or AltGr (Windows sends that as Ctrl+Alt). Not
+ * Space, which a focused button needs.
+ */
+function isLetterKey(event: KeyboardEvent): boolean {
+  const { key, code, keyCode } = event
+  const isAltGraph = event.altKey && event.getModifierState('AltGraph')
+  if (event.metaKey || (event.ctrlKey && !isAltGraph) || event.isComposing) return false
+  // 229: an input method has the key, as Telex has every letter, and may hide its name.
+  // Arrows, Enter and the like keep theirs, or show in the code.
+  if (keyCode === 229 && /^(Process|Unidentified)$/.test(key)) return /^(Key|Digit)/.test(code)
+  return key.length === 1 && key.trim() !== ''
+}
+
+/**
+ * With a photo selected and the focus outside, WebKit on macOS sends a letter nowhere:
+ * the page gets the key, and no `beforeinput` follows. The keypress goes to what has the
+ * focus after the keydown, so the entry takes the focus and ProseMirror then gets the
+ * letter (see `NodeSelectionClick`). An input method writes its text there as well.
+ * The page has one selection, so at most one entry acts.
+ */
+function letterKeyOutside(view: EditorView, event: KeyboardEvent): void {
+  if (event.defaultPrevented || view.hasFocus() || !isAtEntry(view)) return
+  if (!isLetterKey(event) || view.composing || !isMediaSelected(view.state)) return
+  if (document.activeElement?.matches('select, [contenteditable]:not([contenteditable=false])')) {
+    return
+  }
+  // Behind a dialog, or not on the screen.
+  if (view.dom.closest('[inert]') || view.dom.checkVisibility?.() === false) return
+  focusInPlace(view)
+}
+
 export const UnfocusedEditGuard = Extension.create({
   name: 'unfocusedEditGuard',
 
@@ -107,7 +140,10 @@ export const UnfocusedEditGuard = Extension.create({
       new Plugin({
         view: (view) => {
           const { ownerDocument } = view.dom
-          const onKey = (event: KeyboardEvent) => undoKeyOutside(view, event)
+          const onKey = (event: KeyboardEvent) => {
+            undoKeyOutside(view, event)
+            letterKeyOutside(view, event)
+          }
           ownerDocument.addEventListener('keydown', onKey)
           return { destroy: () => ownerDocument.removeEventListener('keydown', onKey) }
         },

@@ -536,6 +536,7 @@
   "about_section": {
     "heading_title": "Memlore",
     "version": "Phiên bản {{version}}",
+    "webview_problems": "Memlore chưa tắt hoặc dọn được hết những gì Microsoft WebView2 tự làm ({{problems}}). Hãy khởi động lại Memlore; nếu dòng này vẫn còn, vui lòng báo lỗi.",
     "web": {
       "title": "Về phiên bản web",
       "intro": "Memlore Web là bản đồng hành của ứng dụng desktop. Nó mở nhật ký đã mã hóa mà bạn đồng bộ lên Google Drive, ngay trong trình duyệt — nhưng có ít chức năng hơn bản desktop.",
@@ -843,6 +844,7 @@
     },
     "errors": {
       "already_connected": "Hãy ngắt kết nối dịch vụ đám mây hiện tại trước khi kết nối dịch vụ khác.",
+      "other_vault": "Một nhật ký khác đã đồng bộ ở đó. Không có gì bị thay đổi. Hãy chọn thư mục, tài khoản hoặc dịch vụ khác. Để mở nhật ký kia, hãy dùng 24 từ khôi phục của nó tại màn hình chào mừng của một Memlore chưa có nhật ký.",
       "permission_denied": "Cấp quyền cho Memlore truy cập iCloud Drive trong Cài đặt hệ thống › Quyền riêng tư và Bảo mật › Tệp và thư mục, rồi thử lại.",
       "permission_denied_windows": "Windows không cho Memlore ghi vào thư mục iCloud Drive của bạn. Kiểm tra quyền của thư mục và mục Controlled folder access trong Windows Security › Virus & threat protection › Manage ransomware protection, rồi thử lại.",
       "folder_required": "Hãy chọn một thư mục trước khi kết nối."
@@ -1074,7 +1076,8 @@
       "errors": {
         "needs_cloud": "Thao tác này cần kết nối đám mây. Hãy kết nối một nhà cung cấp đám mây trong Cài đặt, mục Đồng bộ, rồi thử lại. Chưa có gì thay đổi.",
         "generic": "Đã xảy ra lỗi. Vui lòng thử lại.",
-        "sync_in_progress": "Đang có một phiên đồng bộ chạy. Đợi nó hoàn tất rồi thử lại."
+        "sync_in_progress": "Đang có một phiên đồng bộ chạy. Đợi nó hoàn tất rồi thử lại.",
+        "rotation_active": "Một lần đổi khóa trước đó trên thiết bị này chưa hoàn tất, nên chưa có việc mới nào được bắt đầu. Khi bạn đóng cửa sổ này, Memlore sẽ hỏi mật khẩu và 24 từ khôi phục của bạn rồi hoàn tất lần đổi khóa đó trước."
       },
       "diagrams": {
         "two_devices": "Hai thiết bị kết nối với cùng một nhật ký đã mã hóa qua đám mây",
@@ -1118,9 +1121,9 @@
         "words_no": "Không, các từ khôi phục vẫn an toàn",
         "scope_title": "Bạn cần cắt quyền thiết bị này triệt để đến mức nào?",
         "scope_revoke_title": "Ngăn thiết bị đọc các mục mới",
-        "scope_revoke_hint": "Xoay master key. Thiết bị vẫn giữ dữ liệu local cũ và quyền truy cập Google.",
-        "scope_cutoff_title": "Cắt hoàn toàn quyền truy cập Google",
-        "scope_cutoff_hint": "Thu hồi thiết bị, ngắt kết nối Memlore, gỡ quyền Google rồi kết nối lại thiết bị này.",
+        "scope_revoke_hint": "Xoay master key. Thiết bị vẫn giữ dữ liệu local cũ và quyền truy cập các tệp đám mây của bạn.",
+        "scope_cutoff_title": "Cắt hoàn toàn quyền truy cập đám mây",
+        "scope_cutoff_hint": "Thu hồi thiết bị, ngắt kết nối Memlore, chấm dứt quyền truy cập đám mây của nó rồi kết nối lại thiết bị này.",
         "words_remove_title": "Không có gì xảy ra — chỉ cần xóa khỏi danh sách",
         "words_remove_hint": "Không đổi khóa, không cần mật khẩu. Dùng khi thiết bị đã ngừng sử dụng hoặc đã xóa dữ liệu và vẫn nằm trong tay bạn."
       },
@@ -1139,30 +1142,31 @@
       "revoke": {
         "confirm_body": "Xác nhận bằng cụm từ khôi phục hiện tại và mật khẩu thiết bị để thu hồi {{device}}. Thao tác này xoay master key cho các mục mới.",
         "running": "Đang thu hồi thiết bị và xoay master key…",
+        "unfinished": "Memlore không thể xác nhận thiết bị đã được thu hồi, và việc đổi khóa có thể mới xong một nửa. Đừng làm lại lúc này. Khi bạn đóng cửa sổ này, Memlore sẽ hỏi lại mật khẩu và 24 từ khôi phục của bạn, kiểm tra xem còn việc nào dở dang không và hoàn tất việc đó. Nếu sau đó thiết bị vẫn còn trong danh sách, bạn có thể làm lại từ đầu.",
         "done_title": "Đã thu hồi thiết bị",
         "done_fact_new_entries": "Thiết bị đó không còn đọc được các mục mới.",
         "done_fact_old_data": "Thiết bị vẫn đọc được mọi mục đã viết trước thời điểm này — cả dữ liệu đã lưu trên đó lẫn dữ liệu nó tải về từ đám mây, vì phần dữ liệu đó vẫn giữ khóa cũ.",
-        "done_fact_cloud_access": "Quyền truy cập Google của thiết bị vẫn hoạt động, nên nó vẫn có thể xóa hoặc ghi đè các tệp đám mây trực tiếp qua Google Drive.",
-        "cutoff_google": "Cắt cả quyền truy cập Google"
+        "done_fact_cloud_access": "Quyền truy cập đám mây của thiết bị vẫn hoạt động, nên nó vẫn có thể xóa hoặc ghi đè các tệp của bạn trên đám mây.",
+        "cutoff_google": "Cắt cả quyền truy cập đám mây"
       },
       "cutoff": {
         "step1_body": "Trước tiên, xoay master key để thiết bị bị ảnh hưởng không thể đọc các mục mới.",
-        "step2_body": "Ngắt kết nối Google Drive trong Memlore, sau đó gỡ quyền truy cập của Memlore khỏi Tài khoản Google.",
-        "step2_not_sufficient": "Ngắt kết nối trong Memlore có thể không hủy login token được lưu trên thiết bị kia. Bắt buộc phải thực hiện cả ngắt kết nối trong ứng dụng và gỡ quyền truy cập tại Google.",
-        "step2_no_delete_reassurance": "Không có gì bị xóa khỏi thiết bị này hoặc Google Drive. Bước 3 kết nối lại thiết bị này và sẽ không yêu cầu 24 từ khôi phục.",
+        "step2_body": "Ngắt kết nối đám mây trong Memlore, sau đó chấm dứt quyền truy cập của thiết bị kia theo hướng dẫn bên dưới.",
+        "step2_not_sufficient": "Ngắt kết nối trong Memlore không chấm dứt quyền truy cập đã lưu trên thiết bị kia. Bạn cần làm cả hai: ngắt kết nối tại đây và chấm dứt quyền truy cập của thiết bị đó theo các bước bên dưới.",
+        "step2_no_delete_reassurance": "Không có gì bị xóa khỏi thiết bị này hoặc khỏi đám mây của bạn. Bước 3 kết nối lại thiết bị này và sẽ không yêu cầu 24 từ khôi phục.",
         "disconnect_button": "Ngắt kết nối trong Memlore",
         "disconnect_done": "Đã ngắt kết nối trong Memlore",
         "open_google_button": "Mở quyền truy cập Tài khoản Google",
-        "step2_confirm_gate": "Tôi đã gỡ quyền truy cập tại Google",
-        "step3_title": "Kết nối lại Google Drive",
-        "step3_body": "Kết nối lại thiết bị này bằng mật khẩu hiện tại. Dữ liệu nhật ký vẫn còn trong Google Drive, nên dự kiến không cần tải lên lại toàn bộ hoặc nhập cụm từ khôi phục.",
+        "step2_confirm_gate": "Tôi đã chấm dứt quyền truy cập đám mây của thiết bị kia",
+        "step3_title": "Kết nối lại thiết bị này",
+        "step3_body": "Kết nối lại thiết bị này bằng mật khẩu hiện tại. Dữ liệu nhật ký vẫn còn trên đám mây của bạn, nên dự kiến không cần tải lên lại toàn bộ hoặc nhập cụm từ khôi phục.",
         "password_label": "Mật khẩu hiện tại của bạn",
         "password_placeholder": "Mật khẩu hiện tại",
         "connect": "Kết nối",
         "connecting": "Đang kết nối…",
         "skip": "Bỏ qua lúc này",
         "step3_open_sync_settings": "Mở cài đặt Đồng bộ",
-        "done_body": "Thiết bị không thể đọc mục mới và quyền truy cập Google đã lưu của nó đã bị gỡ. Dữ liệu đã lưu local trên thiết bị đó vẫn có thể đọc được."
+        "done_body": "Thiết bị không thể đọc mục mới và bạn đã chấm dứt quyền truy cập đám mây của nó. Dữ liệu đã lưu local trên thiết bị đó vẫn có thể đọc được."
       },
       "routine": {
         "intro_body": "Không có sự cố. Thao tác này tạo master key mới, chỉ mã hóa những mục bạn viết từ giờ trở đi — các mục đã có vẫn giữ khóa cũ và không bị mã hóa lại. 24 từ khôi phục không thay đổi, và các thiết bị khác phải ghép nối lại bằng các từ đó.",
@@ -1417,6 +1421,7 @@
       "modal_title": "Tiếp tục xoay khóa bị gián đoạn",
       "warning": "Quá trình xoay khóa đã bị gián đoạn (ví dụ do ứng dụng bị tắt đột ngột) và cần hoàn tất trước khi kho lưu trữ được bảo mật đầy đủ. Nhập mật khẩu và cụm từ khôi phục để hoàn tất.",
       "warning_rotate": "Quá trình xoay khóa đã bị gián đoạn (ví dụ do ứng dụng bị tắt đột ngột) và cần hoàn tất trước khi kho lưu trữ được bảo mật đầy đủ. Nhập mật khẩu để hoàn tất.",
+      "nothing_left": "Nếu không còn gì cần hoàn tất, cửa sổ này sẽ đóng lại và không có gì thay đổi.",
       "password_label": "Mật khẩu hiện tại của bạn",
       "password_placeholder": "Mật khẩu hiện tại",
       "passphrase_label": "Cụm từ khôi phục",
@@ -1425,7 +1430,8 @@
       "passphrase_unknown_words": "Từ không hợp lệ: {{words}}",
       "resume": "Hoàn tất xoay khóa",
       "resuming": "Đang hoàn tất…",
-      "error_fallback": "Không thể tiếp tục xoay khóa. Vui lòng kiểm tra mật khẩu và cụm từ khôi phục."
+      "error_fallback": "Không thể tiếp tục xoay khóa. Vui lòng kiểm tra mật khẩu và cụm từ khôi phục.",
+      "error_other_words": "24 từ này không mở được nhật ký này. Có thể chúng thuộc về một nhật ký khác. Hãy nhập các từ của nhật ký trên thiết bị này. Chưa có gì thay đổi."
     },
     "second_lock": {
       "auto_lock_failed": "Không cập nhật được tự khóa.",

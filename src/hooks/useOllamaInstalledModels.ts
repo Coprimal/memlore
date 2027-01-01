@@ -53,10 +53,11 @@ interface OllamaTagsResponse {
  * dropdown — and it's a one-shot read, not part of the inference path.
  *
  * `enabled` lets the caller skip the request when the active provider
- * isn't Ollama. The endpoint is fixed to `127.0.0.1:11434` since this
+ * isn't Ollama. The endpoint is fixed to `localhost:11434` since this
  * hook is only used by the Ollama preset (the user's `endpoint` value
  * may include the `/v1` suffix, which we'd have to strip — easier to
- * pin to the well-known port).
+ * pin to the well-known port). Not `127.0.0.1`: the app's CSP
+ * (`connect-src` in `tauri.conf.json`) allows only the name.
  */
 export function useOllamaInstalledModels(enabled: boolean): {
   models: OllamaInstalledModel[]
@@ -79,7 +80,7 @@ export function useOllamaInstalledModels(enabled: boolean): {
     const ctrl = new AbortController()
     setLoading(true)
     setUnreachable(false)
-    fetch('http://127.0.0.1:11434/api/tags', { signal: ctrl.signal })
+    fetch('http://localhost:11434/api/tags', { signal: ctrl.signal })
       .then(async (resp) => {
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
         const json: OllamaTagsResponse = await resp.json()

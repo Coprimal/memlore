@@ -12,7 +12,7 @@
 //!
 //! | Command | Sync/Async | Description |
 //! |---------|-----------|-------------|
-//! | `start_recording` | sync | Opens mic, spawns recording thread, returns session ID |
+//! | `start_recording` | async | Waits for the permission, opens mic, spawns recording thread, returns session ID |
 //! | `stop_recording`  | sync | Signals thread to stop, joins it, writes WAV to temp file |
 //! | `save_audio_memo` | async | Reads WAV bytes, calls `save_media_to_media_dir`, inserts DB row |
 
@@ -37,6 +37,9 @@ const MAX_SAMPLES: usize = 48_000 * 60 * 30;
 
 /// How long a device may take to open.
 const START_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The recorder dialog has a message of its own for it.
+const NOT_ALLOWED: &str = "Microphone not allowed";
 
 pub(super) type Samples = Arc<Mutex<Vec<i16>>>;
 
@@ -80,8 +83,27 @@ pub struct Capture {
 }
 
 impl Capture {
+    /// At the first use this waits until the user has answered the system's
+    /// question, so never call it on the main thread.
     pub fn start(slot: MicrophoneGuard) -> Result<Self, String> {
+        Self::start_if_allowed(slot, is_microphone_allowed, open_default_input)
+    }
+
+    /// For a caller that has asked [`is_microphone_allowed`] itself.
+    pub fn open(slot: MicrophoneGuard) -> Result<Self, String> {
         Self::start_with(slot, open_default_input)
+    }
+
+    /// `is_allowed` takes as long as the user does: only the device has a deadline.
+    fn start_if_allowed<S>(
+        slot: MicrophoneGuard,
+        is_allowed: impl FnOnce() -> bool,
+        open: impl FnOnce(Samples) -> Result<(S, u32), String> + Send + 'static,
+    ) -> Result<Self, String> {
+        if !is_allowed() {
+            return Err(NOT_ALLOWED.to_string());
+        }
+        Self::start_with(slot, open)
     }
 
     /// `open` runs on the capture thread. It returns the sample rate and the
@@ -156,6 +178,16 @@ impl Drop for Capture {
     }
 }
 
+/// macOS opens no device before its question is answered, and delivers only silence
+/// after a refusal. The other systems ask nothing. Never call it on the main thread: it
+/// waits for the user's answer.
+pub fn is_microphone_allowed() -> bool {
+    #[cfg(target_os = "macos")]
+    return crate::macos::microphone::is_allowed();
+    #[cfg(not(target_os = "macos"))]
+    true
+}
+
 fn open_default_input(samples: Samples) -> Result<(cpal::Stream, u32), String> {
     let device = cpal::default_host()
         .default_input_device()
@@ -177,13 +209,50 @@ fn open_default_input(samples: Samples) -> Result<(cpal::Stream, u32), String> {
     Ok((stream, config.sample_rate.0))
 }
 
-/// Tauri-managed state: the voice memo being recorded, with its session id.
+/// Tauri-managed state: the voice memo being recorded.
 #[derive(Default)]
-pub struct Recorder(Mutex<Option<(String, Capture)>>);
+pub struct Recorder(Mutex<Recording>);
+
+#[derive(Default)]
+struct Recording {
+    /// With its session id.
+    memo: Option<(String, Capture)>,
+    /// How many pages are gone, see `discard`.
+    lost_pages: u64,
+}
 
 impl Recorder {
-    fn lock(&self) -> MutexGuard<'_, Option<(String, Capture)>> {
+    fn lock(&self) -> MutexGuard<'_, Recording> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn lost_pages(&self) -> u64 {
+        self.lock().lost_pages
+    }
+
+    /// Keeps the started memo and returns its session id. `lost_pages` is from
+    /// before the start: when the page went away meanwhile, nobody could end the
+    /// memo, so it is thrown away.
+    fn keep(&self, capture: Capture, lost_pages: u64) -> Result<String, String> {
+        let mut recording = self.lock();
+        if recording.lost_pages != lost_pages {
+            return Err("The page that started the recording is gone".to_string());
+        }
+        let session_id = uuid::Uuid::new_v4().to_string();
+        recording.memo = Some((session_id.clone(), capture));
+        Ok(session_id)
+    }
+
+    /// Ends the memo being recorded or started, if any, and throws it away: for a
+    /// page that is gone, and the session id with it. The microphone is free after
+    /// that, or once the device of a memo being started has opened.
+    pub(crate) fn discard(&self) {
+        let memo = {
+            let mut recording = self.lock();
+            recording.lost_pages += 1;
+            recording.memo.take()
+        };
+        drop(memo);
     }
 }
 
@@ -206,20 +275,21 @@ pub struct StopRecordingResult {
 ///
 /// Returns the session UUID that must be passed to `stop_recording`.
 #[tauri::command]
-pub fn start_recording(
+pub async fn start_recording(
     microphone: State<'_, MicrophoneSlot>,
     recorder: State<'_, Recorder>,
 ) -> Result<String, String> {
+    let lost_pages = recorder.lost_pages();
     let slot = microphone
         .reserve()
         .ok_or_else(|| "Recording already in progress".to_string())?;
     // Now, not after the user has spoken.
     memo_dir()?;
 
-    let capture = Capture::start(slot)?;
-    let session_id = uuid::Uuid::new_v4().to_string();
-    *recorder.lock() = Some((session_id.clone(), capture));
-    Ok(session_id)
+    let capture = tauri::async_runtime::spawn_blocking(move || Capture::start(slot))
+        .await
+        .map_err(|e| e.to_string())??;
+    recorder.keep(capture, lost_pages)
 }
 
 fn build_input_stream_i16(
@@ -324,11 +394,11 @@ pub fn stop_recording(
 ) -> Result<StopRecordingResult, String> {
     let capture = {
         let mut recording = recorder.lock();
-        match recording.take() {
+        match recording.memo.take() {
             None => return Err("No recording in progress".to_string()),
             Some((id, capture)) if id == session_id => capture,
             other => {
-                *recording = other;
+                recording.memo = other;
                 return Err("Session ID mismatch".to_string());
             }
         }
@@ -527,7 +597,7 @@ pub fn get_recording_levels(
     // hold the samples lock for long.
     const WINDOW_SAMPLES: usize = 4_800;
     let recording = recorder.lock();
-    let Some((_, capture)) = recording.as_ref() else {
+    let Some((_, capture)) = &recording.memo else {
         return Ok(Vec::new());
     };
     let samples = capture.samples();
@@ -710,6 +780,63 @@ mod tests {
             Err::<((), u32), _>("no device".to_string())
         });
         assert_eq!(start.err().as_deref(), Some("no device"));
+        assert!(slot.reserve().is_some());
+    }
+
+    #[test]
+    fn discarded_memo_frees_the_microphone() {
+        let slot = MicrophoneSlot::default();
+        let recorder = Recorder::default();
+        recorder.discard();
+        let capture = Capture::start_with(slot.reserve().unwrap(), |_| Ok(((), 48_000))).unwrap();
+        recorder.keep(capture, recorder.lost_pages()).unwrap();
+        assert!(slot.reserve().is_none());
+
+        recorder.discard();
+        assert!(recorder.lock().memo.is_none());
+        assert!(slot.reserve().is_some());
+    }
+
+    #[test]
+    fn memo_whose_page_is_lost_during_the_start_frees_the_microphone() {
+        let slot = MicrophoneSlot::default();
+        let recorder = Recorder::default();
+        let start = |meanwhile: &dyn Fn()| {
+            let lost_pages = recorder.lost_pages();
+            let capture =
+                Capture::start_with(slot.reserve().unwrap(), |_| Ok(((), 48_000))).unwrap();
+            meanwhile();
+            recorder.keep(capture, lost_pages)
+        };
+
+        assert!(start(&|| recorder.discard()).is_err());
+        assert!(recorder.lock().memo.is_none());
+        assert!(slot.reserve().is_some());
+
+        // The next page records as usual.
+        assert!(start(&|| {}).is_ok());
+        assert!(slot.reserve().is_none());
+    }
+
+    /// The first voice memo failed when the user took a while to answer.
+    #[test]
+    fn answer_to_the_permission_question_may_take_longer_than_the_device() {
+        let slot = MicrophoneSlot::default();
+        let answer = || {
+            std::thread::sleep(START_TIMEOUT + Duration::from_millis(200));
+            true
+        };
+        let start =
+            Capture::start_if_allowed(slot.reserve().unwrap(), answer, |_| Ok(((), 48_000)));
+        assert_eq!(start.map(|capture| capture.sample_rate()), Ok(48_000));
+    }
+
+    #[test]
+    fn refused_permission_opens_nothing_and_frees_the_microphone() {
+        let slot = MicrophoneSlot::default();
+        let open = |_| -> Result<((), u32), String> { panic!("opened") };
+        let start = Capture::start_if_allowed(slot.reserve().unwrap(), || false, open);
+        assert_eq!(start.err().as_deref(), Some(NOT_ALLOWED));
         assert!(slot.reserve().is_some());
     }
 

@@ -1,13 +1,11 @@
 import { useCallback, useRef, useState } from 'react'
 import { errMsg } from '../lib/errMsg'
+import { revokeErrorKey } from '../lib/rotationErrorKey'
 import * as tauri from '../lib/tauri'
 import { useSyncStore } from '../stores/syncStore'
 import { useUiStore } from '../stores/uiStore'
 import { refreshBiometricEnabled } from './useAuth'
 
-const GENERIC_ERROR_KEY = 'settings:security.secure_wizard.errors.generic'
-const SYNC_IN_PROGRESS_ERROR_KEY = 'settings:security.secure_wizard.errors.sync_in_progress'
-const SYNC_IN_PROGRESS_ERR = 'sync_in_progress'
 let activeRunOwner: symbol | null = null
 
 export type WizardRevokeStatus = 'idle' | 'running' | 'done' | 'error'
@@ -21,7 +19,12 @@ export interface WizardRevokeArgs {
 interface UseWizardRevokeReturn {
   status: WizardRevokeStatus
   errorKey: string | null
-  run: (args: WizardRevokeArgs) => Promise<void>
+  /**
+   * Resolves with the error's i18n key, or `null` after a revoke. A caller that
+   * unmounts during the run (app lock) still gets it. `undefined`: nothing was
+   * started, another run is going on.
+   */
+  run: (args: WizardRevokeArgs) => Promise<string | null | undefined>
 }
 
 export function useWizardRevoke(): UseWizardRevokeReturn {
@@ -44,11 +47,10 @@ export function useWizardRevoke(): UseWizardRevokeReturn {
       try {
         await tauri.revokeDevice(deviceId, password, phrase)
       } catch (error) {
+        const key = revokeErrorKey(errMsg(error))
         setStatus('error')
-        setErrorKey(
-          errMsg(error) === SYNC_IN_PROGRESS_ERR ? SYNC_IN_PROGRESS_ERROR_KEY : GENERIC_ERROR_KEY,
-        )
-        return
+        setErrorKey(key)
+        return key
       }
 
       try {
@@ -63,6 +65,7 @@ export function useWizardRevoke(): UseWizardRevokeReturn {
       }
       window.dispatchEvent(new CustomEvent('memlore:devices-changed'))
       setStatus('done')
+      return null
     } finally {
       await refreshBiometricEnabled()
       runningRef.current = false

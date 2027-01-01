@@ -101,12 +101,13 @@ pub fn run() {
     // hands over to the running app and exits, so one process has the database
     // and the schedulers. `--mcp-stdio` returned above and is not affected.
     #[cfg(windows)]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.unminimize();
-            let _ = window.set_focus();
-        }
-    }));
+    let builder = builder.plugin(tauri_plugin_single_instance::init(focus_main_window));
+    #[cfg(target_os = "linux")]
+    let builder = if commands::linux_desktop::has_session_bus_address() {
+        builder.plugin(tauri_plugin_single_instance::init(focus_main_window))
+    } else {
+        builder
+    };
 
     let builder = builder
         .plugin(tauri_plugin_opener::init())
@@ -244,7 +245,7 @@ pub fn run() {
                 }
             }
             #[cfg(windows)]
-            windows::webview::disable_browser_features(app.handle());
+            windows::webview::open_window(app.handle())?;
             // Resolve the platform-specific app data directory at runtime.
             let data_dir = app.path().app_data_dir().map_err(|e| {
                 Box::new(std::io::Error::new(
@@ -594,6 +595,9 @@ pub fn run() {
                 let _ = main.set_title(&app_name);
             }
             commands::linux_desktop::kill_web_process_on_destroy(app.handle());
+            commands::linux_desktop::reload_after_web_process_crash(app.handle());
+            #[cfg(target_os = "macos")]
+            macos::page_process::install(app.handle());
 
             // Phase 6 v2: idle-eviction tasks for the on-device embedder
             // and summary LLM are gone. Remote providers don't keep
@@ -1126,6 +1130,10 @@ pub fn run() {
             commands::updater::install_update,
             commands::updater::restart_app,
             commands::updater::app_version,
+            #[cfg(windows)]
+            windows::webview::webview_problems,
+            #[cfg(windows)]
+            windows::clipboard::copy_without_history,
             commands::quit::quit_app,
         ])
         .build(tauri::generate_context!())
@@ -1159,6 +1167,15 @@ pub fn run() {
                 commands::linux_desktop::kill_web_process_for_quit(app);
             }
         });
+}
+
+/// Another process of this app was started and is about to exit.
+#[cfg(any(windows, target_os = "linux"))]
+fn focus_main_window(app: &tauri::AppHandle, _args: Vec<String>, _cwd: String) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
 }
 
 /// The main window was asked to close: stop the background workers and start a

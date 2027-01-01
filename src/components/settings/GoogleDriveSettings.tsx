@@ -15,6 +15,7 @@ import {
   gdriveDisconnect,
   gdriveGetStatus,
   gdriveRefreshStorageQuota,
+  verifyPassword,
 } from '../../lib/tauri'
 import { cn } from '../../lib/cn'
 import { displayCloudRootPath } from '../../lib/displayCloudRootPath'
@@ -33,7 +34,10 @@ import {
   type RecoveryDirection,
 } from '../../lib/recoveryBlockerMessage'
 import { resumeRecoveryUntilSettled } from '../../lib/resumeRecoveryUntilSettled'
-import { useGdriveConnectStore } from '../../stores/gdriveConnectStore'
+import {
+  CLOUD_HOLDS_OTHER_VAULT_MARKER,
+  useGdriveConnectStore,
+} from '../../stores/gdriveConnectStore'
 import { useSyncRecoveryWizardStore } from '../../stores/syncRecoveryWizardStore'
 import { useSyncStore } from '../../stores/syncStore'
 import { useTabStore } from '../../stores/tabStore'
@@ -275,6 +279,12 @@ export function GoogleDriveSettings() {
     // "Sync off" during this Settings-initiated connect. Cleared in `finally`.
     useGdriveConnectStore.getState().setManualConnecting(true)
     try {
+      // Google's sign-in opens in the browser before the connect itself checks
+      // the password. Not on web: its popup must open inside the click gesture.
+      if (!isWeb && !(await verifyPassword(password))) {
+        setError(t('gdrive.errors.invalid_password'))
+        return
+      }
       const begin = await gdriveBeginConnect()
       pendingSessionIdRef.current = begin.sessionId
       setIsAwaitingCallback(true)
@@ -318,6 +328,8 @@ export function GoogleDriveSettings() {
       const msg = err instanceof Error ? err.message : String(err)
       if (msg.includes(OAUTH_CANCELLED_MARKER)) {
         clearCancelHooks()
+      } else if (msg.includes(CLOUD_HOLDS_OTHER_VAULT_MARKER)) {
+        setError(t('cloud.errors.other_vault'))
       } else if (msg.includes('timed out')) {
         setError(t('gdrive.errors.timed_out'))
       } else if (
@@ -385,7 +397,11 @@ export function GoogleDriveSettings() {
 
   const handlePickFolder = async () => {
     const path = await pickFolder()
-    if (path) setLocalPath(path)
+    if (path) {
+      userTouchedProvider.current = true
+      setSelected('local')
+      setLocalPath(path)
+    }
   }
 
   const handleReconnect = async () => {
@@ -869,56 +885,63 @@ export function GoogleDriveSettings() {
         <p className="text-success-text mt-2 text-xs">{t('gdrive.success', i18nProvider)}</p>
       )}
 
-      {!isConnected && (
-        <div className="mt-3 space-y-3">
-          <CloudProviderPicker
-            value={selected}
-            onChange={(kind) => {
-              userTouchedProvider.current = true
-              setSelected(kind)
-            }}
-            localPath={localPath}
-            onPickFolder={() => {
-              void handlePickFolder()
-            }}
-            icloudAvailable={pickerIcloud}
-            icloudPath={icloudPath}
-            onIcloudRootChange={refreshIcloud}
-            disabled={isBusy}
-          />
-          <PasswordInput
-            value={password}
-            onChange={setPassword}
-            placeholder={t('gdrive.password_placeholder')}
-            autoComplete="current-password"
-            disabled={isBusy}
-          />
-        </div>
-      )}
-
-      {/* Disconnected: Connect only. Connected: Sync now / Disconnect / Help. */}
-      <div className="my-3 flex flex-wrap gap-2">
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          handleConnectClick()
+        }}
+      >
         {!isConnected && (
-          <Button size="sm" disabled={connectDisabled} onClick={handleConnectClick}>
-            {isBusy
-              ? t('gdrive.connecting')
-              : isInitialLoading
-                ? t('gdrive.loading')
-                : t('cloud.connect_with', i18nProvider)}
-          </Button>
+          <div className="mt-3 space-y-3">
+            <CloudProviderPicker
+              value={selected}
+              onChange={(kind) => {
+                userTouchedProvider.current = true
+                setSelected(kind)
+              }}
+              localPath={localPath}
+              onPickFolder={() => {
+                void handlePickFolder()
+              }}
+              icloudAvailable={pickerIcloud}
+              icloudPath={icloudPath}
+              onIcloudRootChange={refreshIcloud}
+              disabled={isBusy}
+            />
+            <PasswordInput
+              value={password}
+              onChange={setPassword}
+              placeholder={t('gdrive.password_placeholder')}
+              autoComplete="current-password"
+              disabled={isBusy}
+            />
+          </div>
         )}
 
-        {!isConnected && selected === 'gdrive' && isAwaitingCallback && (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={handleCancelConnect}
-            data-testid="gdrive-cancel-connect"
-          >
-            {t('gdrive.cancel_connect')}
-          </Button>
-        )}
-      </div>
+        {/* Disconnected: Connect only. Connected: Sync now / Disconnect / Help. */}
+        <div className="my-3 flex flex-wrap gap-2">
+          {!isConnected && (
+            <Button type="submit" size="sm" disabled={connectDisabled}>
+              {isBusy
+                ? t('gdrive.connecting')
+                : isInitialLoading
+                  ? t('gdrive.loading')
+                  : t('cloud.connect_with', i18nProvider)}
+            </Button>
+          )}
+
+          {!isConnected && selected === 'gdrive' && isAwaitingCallback && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={handleCancelConnect}
+              data-testid="gdrive-cancel-connect"
+            >
+              {t('gdrive.cancel_connect')}
+            </Button>
+          )}
+        </div>
+      </form>
 
       {isConnected && (
         <SyncStatus

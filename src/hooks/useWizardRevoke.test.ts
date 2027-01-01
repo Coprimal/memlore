@@ -60,7 +60,7 @@ describe('useWizardRevoke', () => {
     )
     const { result } = renderHook(() => useWizardRevoke())
 
-    let runPromise!: Promise<void>
+    let runPromise!: Promise<unknown>
     act(() => {
       runPromise = result.current.run(args)
     })
@@ -94,11 +94,76 @@ describe('useWizardRevoke', () => {
     })
 
     expect(result.current.status).toBe('error')
-    expect(result.current.errorKey).toBe('settings:security.secure_wizard.errors.generic')
+    expect(result.current.errorKey).toBe('settings:security.secure_wizard.revoke.unfinished')
     expect(useUiStore.getState().rotationBusy).toBe(false)
     expect(refreshSync).not.toHaveBeenCalled()
     expect(tauri.refreshDevicesFromCloud).not.toHaveBeenCalled()
     expect(dispatchEvent).not.toHaveBeenCalled()
+  })
+
+  // The texts as the Rust code writes them. Only an error that always comes
+  // before the first write may invite another try.
+  it.each([
+    ['Invalid password', 'settings:gdrive.errors.invalid_password'],
+    ['Password must be at least 8 characters', 'settings:gdrive.errors.invalid_password'],
+    ['Wrong recovery phrase. Check each word and try again.', 'auth:onboard.passphrase_wrong'],
+    [
+      'Invalid recovery mnemonic: Invalid recovery phrase: expected 24 words, got 12',
+      'auth:onboard.passphrase_wrong',
+    ],
+    [
+      'Cannot revoke the current device — use Sign Out instead.',
+      'settings:security.secure_wizard.errors.generic',
+    ],
+    [
+      'Cloud vault is missing the recovery slot — vault may be corrupted',
+      'settings:security.secure_wizard.errors.generic',
+    ],
+    ['Cloud vault _meta.json is missing', 'settings:security.secure_wizard.errors.generic'],
+    [
+      'Cloud vault _meta.json is missing — cannot start rotation',
+      'settings:security.secure_wizard.errors.generic',
+    ],
+    [
+      'No cloud provider is connected on this device — connect one first, then retry.',
+      'settings:security.secure_wizard.errors.needs_cloud',
+    ],
+    // May follow a half-done rotation: never "try again".
+    [
+      'Could not verify the cloud vault — the recovery phrase may not match this vault.',
+      'settings:security.secure_wizard.revoke.unfinished',
+    ],
+    [
+      'Cloud vault fingerprint has changed since last sync — another device may have rotated the vault. Please sync first, then retry the operation.',
+      'settings:security.secure_wizard.revoke.unfinished',
+    ],
+    [
+      'Invalid password or corrupted wrapped key',
+      'settings:security.secure_wizard.revoke.unfinished',
+    ],
+    [
+      'publish_keyring: cloud recovery control is missing',
+      'settings:security.secure_wizard.revoke.unfinished',
+    ],
+    ['network: connection reset', 'settings:security.secure_wizard.revoke.unfinished'],
+    [
+      'publish_keyring: recovery authority mismatch (control=1, local=0)',
+      'settings:security.secure_wizard.revoke.unfinished',
+    ],
+    [
+      'A key rotation is already in progress on this device. Finish it before you start another one.',
+      'settings:security.secure_wizard.errors.rotation_active',
+    ],
+  ])('maps the failure "%s" to its own message', async (error, key) => {
+    vi.mocked(tauri.revokeDevice).mockRejectedValue(error)
+    const { result } = renderHook(() => useWizardRevoke())
+
+    await act(async () => {
+      expect(await result.current.run(args)).toBe(key)
+    })
+
+    expect(result.current.errorKey).toBe(key)
+    expect(useUiStore.getState().rotationBusy).toBe(false)
   })
 
   it('maps the exact sync_in_progress rejection to the dedicated error key', async () => {
@@ -159,7 +224,7 @@ describe('useWizardRevoke', () => {
     )
     const { result } = renderHook(() => useWizardRevoke())
 
-    let firstRun!: Promise<void>
+    let firstRun!: Promise<unknown>
     await act(async () => {
       firstRun = result.current.run(args)
       await result.current.run({ ...args, deviceId: 'second-device' })
@@ -186,8 +251,8 @@ describe('useWizardRevoke', () => {
     const first = renderHook(() => useWizardRevoke())
     const second = renderHook(() => useWizardRevoke())
 
-    let firstRun!: Promise<void>
-    let secondRun!: Promise<void>
+    let firstRun!: Promise<unknown>
+    let secondRun!: Promise<unknown>
     act(() => {
       firstRun = first.result.current.run(args)
       secondRun = second.result.current.run({ ...args, deviceId: 'second-device' })

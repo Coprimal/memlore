@@ -2933,6 +2933,11 @@ body {
   outline: none;
 }
 
+/* WebView2 draws its own eye in password fields, beside the app's. */
+::-ms-reveal {
+  display: none;
+}
+
 ::selection {
   background: var(--color-accent-soft);
   color: var(--color-fg);

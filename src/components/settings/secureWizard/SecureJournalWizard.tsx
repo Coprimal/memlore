@@ -1,10 +1,13 @@
 import { useTranslation } from 'react-i18next'
+import { useRotationResumeStore } from '../../../hooks/useRotationResume'
+import { needsResumeDialog } from '../../../lib/rotationErrorKey'
 import { prevStep, stepCounter, type SecureWizardStep } from '../../../lib/secureWizardGraph'
 import { useSecureWizardStore } from '../../../stores/secureWizardStore'
 import { useUiStore } from '../../../stores/uiStore'
 import { Button } from '../../common/Button'
 import { Modal } from '../../common/Modal'
 import { Tooltip } from '../../common/Tooltip'
+import { closeUnfinishedRevoke } from './closeUnfinishedRevoke'
 import { CutoffSteps } from './steps/CutoffSteps'
 import { DeviceBranchSteps } from './steps/DeviceBranchSteps'
 import { PasswordLeakSteps } from './steps/PasswordLeakSteps'
@@ -67,17 +70,25 @@ export function SecureJournalWizard() {
   const open = useSecureWizardStore((store) => store.open)
   const state = useSecureWizardStore((store) => store.state)
   const stepStatus = useSecureWizardStore((store) => store.stepStatus)
+  const errorKey = useSecureWizardStore((store) => store.errorKey)
   const close = useSecureWizardStore((store) => store.close)
   const back = useSecureWizardStore((store) => store.back)
   const rotationBusy = useUiStore((store) => store.rotationBusy)
   const pendingRotationPhrase = useUiStore((store) => store.pendingRotationPhrase)
+  const resumeRequired = useRotationResumeStore((store) => store.resumeRequired)
 
   const running = stepStatus === 'running'
   const interactionLocked = rotationBusy || running
   const counter = stepCounter(state)
-  const canGoBack = state.step !== 'triage' && prevStep(state).step !== state.step
+  // With a rotation that is or may be half done, Back would lead to a second rotation.
+  const canGoBack =
+    state.step !== 'triage' && prevStep(state).step !== state.step && !needsResumeDialog(errorKey)
   const handleClose = () => {
     if (interactionLocked) return
+    if (needsResumeDialog(errorKey)) {
+      closeUnfinishedRevoke()
+      return
+    }
     close()
   }
 
@@ -87,6 +98,8 @@ export function SecureJournalWizard() {
   // closing so the only surviving mnemonic is never obscured, while the
   // wizard session stays intact and resumes at the same step after reveal.
   if (pendingRotationPhrase !== null) return null
+  // The resume dialog is such a portal too.
+  if (resumeRequired) return null
 
   const renderStep = ({ description, content, primaryAction }: SecureWizardStepView) => {
     const primaryDisabled =
@@ -94,6 +107,7 @@ export function SecureJournalWizard() {
       (interactionLocked || primaryAction.loading === true || primaryAction.disabled === true)
     const primaryButton = primaryAction && (
       <Button
+        type="submit"
         variant={primaryAction.variant ?? 'primary'}
         size="sm"
         onClick={primaryAction.onClick}
@@ -108,7 +122,8 @@ export function SecureJournalWizard() {
     )
 
     return (
-      <>
+      // Enter in a field clicks the submit button, unless that is disabled.
+      <form onSubmit={(event) => event.preventDefault()} className="flex min-h-0 flex-1 flex-col">
         <Modal.Header description={description}>
           <div className="flex items-center justify-between gap-4">
             <span className="font-title text-fg text-xl font-semibold">
@@ -147,7 +162,7 @@ export function SecureJournalWizard() {
             )}
           </Modal.Footer>
         )}
-      </>
+      </form>
     )
   }
 

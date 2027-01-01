@@ -339,6 +339,13 @@ pub async fn cloud_folder_connect<R: Runtime>(
         db::get_sync_recovery_generation(&conn).map_err(|e| e.to_string())?
     };
 
+    crate::commands::gdrive::refuse_other_vault(
+        &CloudProvider::Folder(LocalSyncProvider::new(root.clone())),
+        &state,
+        &key_state,
+    )
+    .await?;
+
     let pending = crate::commands::pending_drive_session::PendingCloudSession::Folder {
         kind,
         root_path: root.to_string_lossy().into_owned(),
@@ -366,11 +373,18 @@ pub async fn cloud_folder_connect<R: Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::keychain::DesktopVaultHooks;
     use crate::commands::pending_drive_session::{self, PendingCloudSession};
     use crate::commands::sync::SYNC_GUARD_TEST_LOCK;
     use crate::db::schema::migrate;
+    use crate::sync::rotation::{publish_keyring, rotate::rotate_keys, RecoverySource};
     use crate::test_support::mock_app::{guard_app_data_dir, mock_app, mock_app_with_state};
+    use crate::utils::encryption::KdfParams;
     use crate::{AppState, EncryptionKeyState, StartupMode};
+    use memlore_engine::vault::onboard::onboard_complete_inner;
+    use memlore_engine::vault::setup::{
+        begin_first_time_setup_inner, confirm_first_time_setup_inner,
+    };
     use rusqlite::Connection;
     use serial_test::serial;
     use tauri::Manager;
@@ -477,6 +491,256 @@ mod tests {
         assert!(
             matches!(outcome, GdriveConnectOutcome::Ready),
             "expected Ready, got {outcome:?}"
+        );
+    }
+
+    /// An app with a real vault of its own; also the vault's recovery phrase.
+    fn vault_app() -> (tauri::App<tauri::test::MockRuntime>, String) {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        let handle =
+            begin_first_time_setup_inner(&conn, "12345678", "Desktop", KdfParams::FAST).unwrap();
+        let answers: Vec<String> = handle
+            .challenge_indices
+            .iter()
+            .map(|&i| handle.mnemonic[i].clone())
+            .collect();
+        let key_state = EncryptionKeyState::new();
+        let (conn, _) = confirm_first_time_setup_inner(
+            conn,
+            &key_state,
+            &handle.setup_id,
+            &answers,
+            "12345678",
+            Path::new("unused.db"),
+            None,
+            None,
+            None,
+            &DesktopVaultHooks,
+        )
+        .unwrap();
+        let app = mock_app_with_state(AppState::new(conn), key_state, StartupMode::PasswordLocked);
+        (app, handle.mnemonic.join(" "))
+    }
+
+    /// Every settings row, to compare a vault's local state.
+    fn settings_of(app: &tauri::App<tauri::test::MockRuntime>) -> Vec<(String, String)> {
+        let state = app.state::<AppState>();
+        let conn = state.lock().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT key, value FROM settings ORDER BY key")
+            .unwrap();
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap();
+        rows.map(Result::unwrap).collect()
+    }
+
+    /// Every folder (no bytes) and file below `root`, sorted.
+    fn tree_of(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+        let mut out = Vec::new();
+        let mut dirs = vec![root.to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    out.push((path.clone(), None));
+                    dirs.push(path);
+                } else {
+                    let bytes = std::fs::read(&path).unwrap();
+                    out.push((path, Some(bytes)));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    fn disconnect(app: &tauri::App<tauri::test::MockRuntime>) {
+        let state = app.state::<AppState>();
+        let conn = state.lock().unwrap();
+        crate::commands::gdrive::clear_gdrive_settings(&conn).unwrap();
+    }
+
+    fn device_id_of(app: &tauri::App<tauri::test::MockRuntime>) -> String {
+        let state = app.state::<AppState>();
+        let conn = state.lock().unwrap();
+        db::get_or_create_device_id(&conn).unwrap()
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn connect_to_another_vault_is_refused_and_changes_nothing() {
+        let _lock = SYNC_GUARD_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        pending_drive_session::reset();
+        let dir = TempDir::new().unwrap();
+        let (other, _) = vault_app();
+        let _other_guard = guard_app_data_dir(&other);
+        connect_local(&other, "sess-other", dir.path(), "12345678")
+            .await
+            .expect("the other vault claims the empty folder");
+
+        let (app, _) = vault_app();
+        let _guard = guard_app_data_dir(&app);
+        let settings = settings_of(&app);
+        let tree = tree_of(dir.path());
+
+        let result = connect_local(&app, "sess-refused", dir.path(), "12345678").await;
+
+        assert_eq!(tree_of(dir.path()), tree, "the other vault's folder");
+        assert_eq!(settings_of(&app), settings, "the own vault's settings");
+        assert_eq!(
+            result.expect_err("another vault must be refused"),
+            crate::commands::gdrive::CLOUD_HOLDS_OTHER_VAULT
+        );
+
+        // The own journal still connects somewhere else.
+        let empty = TempDir::new().unwrap();
+        let outcome = connect_local(&app, "sess-empty", empty.path(), "12345678")
+            .await
+            .expect("an empty folder must connect");
+        assert!(
+            matches!(outcome, GdriveConnectOutcome::Ready),
+            "{outcome:?}"
+        );
+    }
+
+    /// Only a cloud that surely holds another vault is refused. In doubt the
+    /// connect goes on, as it did before the check.
+    #[tokio::test]
+    #[serial]
+    async fn a_doubtful_other_vault_is_not_refused() {
+        let _lock = SYNC_GUARD_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        type Doubt = fn(&Path, &str);
+        let doubts: [(&str, Doubt); 4] = [
+            ("no content list", |root, _| {
+                std::fs::remove_file(root.join(".meta/keyring/_content.json")).unwrap()
+            }),
+            ("a content list that cannot be parsed", |root, _| {
+                std::fs::write(root.join(".meta/keyring/_content.json"), b"{not json").unwrap()
+            }),
+            ("an empty content list", |root, _| {
+                let path = root.join(".meta/keyring/_content.json");
+                let mut list: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                list["entries"] = serde_json::json!([]);
+                list["latest_epoch"] = serde_json::json!(0);
+                std::fs::write(&path, serde_json::to_vec(&list).unwrap()).unwrap()
+            }),
+            ("a folder of this device", |root, device_id| {
+                std::fs::create_dir_all(root.join("generations/g-0").join(device_id)).unwrap()
+            }),
+        ];
+        for (name, doubt) in doubts {
+            pending_drive_session::reset();
+            let dir = TempDir::new().unwrap();
+            let (other, _) = vault_app();
+            let _other_guard = guard_app_data_dir(&other);
+            connect_local(&other, "sess-other", dir.path(), "12345678")
+                .await
+                .expect("the other vault claims the empty folder");
+            let (app, _) = vault_app();
+            let _guard = guard_app_data_dir(&app);
+            doubt(dir.path(), &device_id_of(&app));
+
+            let outcome = connect_local(&app, "sess-doubt", dir.path(), "12345678")
+                .await
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+
+            assert!(
+                matches!(
+                    &outcome,
+                    GdriveConnectOutcome::NeedsForceRePair { reason, .. } if reason == "vault_rotated"
+                ),
+                "{name}: {outcome:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn own_vault_reconnects_and_reports_a_peer_rotation() {
+        let _lock = SYNC_GUARD_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        pending_drive_session::reset();
+        let dir = TempDir::new().unwrap();
+        let (app, phrase) = vault_app();
+        let _guard = guard_app_data_dir(&app);
+        connect_local(&app, "sess-first", dir.path(), "12345678")
+            .await
+            .expect("first connect");
+
+        disconnect(&app);
+        let outcome = connect_local(&app, "sess-again", dir.path(), "12345678")
+            .await
+            .expect("reconnect to the own vault");
+        assert!(
+            matches!(outcome, GdriveConnectOutcome::Ready),
+            "{outcome:?}"
+        );
+        disconnect(&app);
+
+        // A peer joins with the words and rotates the keys.
+        let provider = LocalSyncProvider::new(dir.path().to_path_buf());
+        let peer_keys = EncryptionKeyState::new();
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        let conn = onboard_complete_inner(
+            conn,
+            &peer_keys,
+            &provider,
+            &phrase,
+            "peer-password",
+            "Peer",
+            None,
+            None,
+            None,
+            &DesktopVaultHooks,
+        )
+        .await
+        .map_err(|(_, e)| e)
+        .expect("the peer joins");
+        let peer = AppState::new(conn);
+        let (job, ctx, epoch) = rotate_keys(
+            &provider,
+            &peer,
+            &peer_keys,
+            "peer-password",
+            None,
+            Some(&phrase),
+            None,
+        )
+        .await
+        .expect("the peer rotates");
+        publish_keyring(
+            &provider,
+            &peer,
+            job,
+            &ctx,
+            RecoverySource::Stashed,
+            None,
+            epoch,
+        )
+        .await
+        .expect("the peer publishes");
+
+        // The keys alone must prove the vault is this device's own.
+        let devices = dir.path().join("generations/g-0");
+        std::fs::remove_dir_all(devices.join(device_id_of(&app))).unwrap();
+        let outcome = connect_local(&app, "sess-rotated", dir.path(), "12345678")
+            .await
+            .expect("a rotated vault is an outcome, not an error");
+        assert!(
+            matches!(
+                &outcome,
+                GdriveConnectOutcome::NeedsForceRePair { reason, .. } if reason == "vault_rotated"
+            ),
+            "{outcome:?}"
         );
     }
 

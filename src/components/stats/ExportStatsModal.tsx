@@ -8,6 +8,7 @@ import { Modal } from '../common/Modal'
 import { useAiAuditLog } from '../../hooks/useAiAuditLog'
 import { useAiUsage } from '../../hooks/useAiUsage'
 import { useStatsExportData } from '../../hooks/useStatsExportData'
+import { saveDialogPath } from '../../lib/saveDialogPath'
 import { exportStatsFile } from '../../lib/tauri'
 import {
   buildExport,
@@ -111,7 +112,7 @@ export function ExportStatsModal({ onClose }: ExportStatsModalProps) {
         return
       }
       const ext = pickExtension(result, format)
-      const defaultPath = `${result.suggestedBaseName}.${ext}`
+      const defaultPath = await saveDialogPath(`${result.suggestedBaseName}.${ext}`)
       const selected = await saveDialog({
         defaultPath,
         filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
