@@ -5,6 +5,8 @@ import { Modal } from '../common/Modal'
 import { Button } from '../common/Button'
 import { Callout } from '../common/Callout'
 import { cn } from '../../lib/cn'
+import { copySecret } from '../../lib/copySecret'
+import { isWindows } from '../../lib/platform'
 import { useAuth } from '../../hooks/useAuth'
 import { useRecoverySheet } from '../../hooks/useRecoverySheet'
 import { toast } from '../../lib/toast'
@@ -61,11 +63,15 @@ export function RotationRecoveryRevealModal({ open, phrase, isReset = false, onC
 
   const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(phrase)
+      await copySecret(phrase)
       setCopied(true)
       setTimeout(() => setCopied(false), 2000)
     } catch {
       // Clipboard API unavailable
+      // On Windows the words cannot be selected either, so say it.
+      if (isWindows()) {
+        toast(t('auth:recovery.copy_failed'), { position: 'bottom-right', duration: 6000 })
+      }
     }
   }
 
@@ -95,9 +101,10 @@ export function RotationRecoveryRevealModal({ open, phrase, isReset = false, onC
       </Modal.Header>
       <Modal.Body>
         <div className="flex flex-col gap-4">
-          {/* 24-word grid — 4 columns × 6 rows (mirrors RecoveryPassphraseRevealScreen) */}
+          {/* 24-word grid — 4 columns × 6 rows, not selectable on Windows (mirrors
+              RecoveryPassphraseRevealScreen) */}
           <div
-            className="grid grid-cols-4 gap-2"
+            className={cn('grid grid-cols-4 gap-2', isWindows() && 'select-none')}
             aria-label={t('auth:recovery.words_aria')}
             role="list"
           >

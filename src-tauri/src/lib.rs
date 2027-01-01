@@ -1130,6 +1130,8 @@ pub fn run() {
             commands::updater::app_version,
             #[cfg(windows)]
             windows::webview::webview_problems,
+            #[cfg(windows)]
+            windows::clipboard::copy_without_history,
             commands::quit::quit_app,
         ])
         .build(tauri::generate_context!())

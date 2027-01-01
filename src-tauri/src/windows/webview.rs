@@ -1,12 +1,13 @@
 //! WebView2 starts with a browser's defaults: it stores what is typed into
-//! fields, reloads on F5, offers "Refresh" on right-click and sends its crash
-//! dumps to Microsoft.
+//! fields, reloads on F5, offers "Refresh" on right-click, sends its crash dumps to
+//! Microsoft and shows its own error page after a crash.
 
 use std::{
     fmt::Display,
     fs, io,
     path::Path,
     sync::{mpsc, Mutex},
+    time::{Duration, Instant},
 };
 
 use ::windows::{
@@ -31,19 +32,29 @@ use webview2_com::{
         ICoreWebView2Settings4, ICoreWebView2_11, ICoreWebView2_13,
         COREWEBVIEW2_BROWSING_DATA_KINDS_GENERAL_AUTOFILL,
         COREWEBVIEW2_BROWSING_DATA_KINDS_PASSWORD_AUTOSAVE, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND,
-        COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU,
+        COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR,
+        COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU, COREWEBVIEW2_PROCESS_FAILED_KIND,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
     },
+    ProcessFailedEventHandler,
 };
 
-/// Menu items that leave, reload, print or share the page, open Edge, send a
-/// picture to Microsoft, or copy an address that works only inside the app.
-/// WebView2 names an item by its English label in lower camel case; "Refresh"
-/// is listed under both of its possible names.
+use crate::{
+    commands::{audio::Recorder, crypto::lock_vault},
+    EncryptionKeyState,
+};
+
+/// Menu items that leave, reload, print or share the page, open Edge or a window
+/// of its own, save a web page, send a picture to Microsoft, or copy an address
+/// that works only inside the app. WebView2 names an item by its English label in
+/// lower camel case, with exceptions ("Copy image link" is `copyImageLocation`);
+/// "Refresh" is listed under both of its possible names.
 ///
 /// TODO(later): "Save image as" and "Save video as" stay, because the app has no
 /// save action of its own for them (docs/LATER.md, "Windows: save a photo or
 /// video").
-const BROWSER_MENU_ITEMS: [&str; 12] = [
+const BROWSER_MENU_ITEMS: [&str; 14] = [
     "back",
     "forward",
     "reload",
@@ -53,10 +64,19 @@ const BROWSER_MENU_ITEMS: [&str; 12] = [
     "share",
     "moreTools",
     "importPasswords",
-    "copyImageLink",
+    "copyImageLocation",
     "copyLinkToHighlight",
     "getImageDescriptionsFromMicrosoft",
+    "openLinkInNewWindow",
+    "saveLinkAs",
 ];
+
+/// What WebView2 calls an item it has no name for: a separator, a submenu, but
+/// also a useful command ("Save video frame as").
+const UNNAMED_MENU_ITEM: &str = "other";
+
+/// A page that crashes again this soon after its last crash would crash every time.
+const CRASH_LOOP: Duration = Duration::from_secs(15);
 
 /// The arguments wry passes when it makes the environment itself.
 const BROWSER_ARGUMENTS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
@@ -167,10 +187,11 @@ fn create_environment(profile: &Path) -> webview2_com::Result<ICoreWebView2Envir
 /// event, which cannot arrive until setup gives the thread back.
 fn disable_browser_features<R: Runtime>(app: &AppHandle<R>) {
     for window in app.webview_windows().values() {
-        let reached = window.with_webview(|platform| {
+        let app = app.clone();
+        let reached = window.with_webview(move |platform| {
             // SAFETY: a live controller, used on the thread that made it.
             match unsafe { platform.controller().CoreWebView2() } {
-                Ok(webview) => harden(&webview),
+                Ok(webview) => harden(&app, &webview),
                 Err(e) => note("webview", Err(e)),
             }
         });
@@ -179,7 +200,7 @@ fn disable_browser_features<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// Each step on its own: one that fails must not skip the others.
-fn harden(webview: &ICoreWebView2) {
+fn harden<R: Runtime>(app: &AppHandle<R>, webview: &ICoreWebView2) {
     // SAFETY: plain COM calls on a live webview, on its own thread.
     unsafe {
         note(
@@ -200,6 +221,86 @@ fn harden(webview: &ICoreWebView2) {
     }
     note("stored-form-data", clear_stored_form_data(webview));
     note("context-menu", trim_context_menu(webview));
+    note("page-crash", lock_after_page_crash(app, webview));
+}
+
+/// Locks the vault and loads the page again when the page's process is gone, as
+/// `reload_after_web_process_crash` does on Linux. Left alone, WebView2 shows its
+/// error page in a window without our title bar, and "Refresh" there finds the
+/// vault open: the key is in this process.
+///
+/// Quits when it happens again soon, and when WebView2's main process is gone,
+/// which closes the webview for good. WebView2 replaces its other processes (GPU,
+/// utility) by itself.
+fn lock_after_page_crash<R: Runtime>(app: &AppHandle<R>, webview: &ICoreWebView2) -> Result<()> {
+    let app = app.clone();
+    let mut last_crash = None::<Instant>;
+    let handler = ProcessFailedEventHandler::create(Box::new(move |webview, args| {
+        let kind = args.and_then(|args| {
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+            // SAFETY: WebView2 calls this on the webview's thread with live objects.
+            unsafe { args.ProcessFailedKind(&mut kind) }.ok()?;
+            Some(kind)
+        });
+        let now = Instant::now();
+        let then = after_failure(kind, last_crash.map(|at| now.duration_since(at)));
+        if then == AfterFailure::Ignore {
+            log::warn!("webview: a process failed ({kind:?}), left to WebView2");
+            return Ok(());
+        }
+        last_crash = Some(now);
+        if let Err(e) = lock_vault(&app, &app.state::<EncryptionKeyState>()) {
+            log::error!("webview: no lock after a crash ({kind:?}), quitting: {e}");
+            app.exit(0);
+            return Ok(());
+        }
+        // Its session id is lost with the page: nothing else could end it.
+        app.state::<Recorder>().discard();
+        if then == AfterFailure::LockAndQuit {
+            log::error!("webview: crashed ({kind:?}), quitting");
+            app.exit(0);
+            return Ok(());
+        }
+        log::error!("webview: crashed ({kind:?}), loading the page again");
+        // SAFETY: as above. With the window gone this only returns an error.
+        let reloaded = webview
+            .ok_or_else(|| Error::from(E_POINTER))
+            .and_then(|webview| unsafe { webview.Reload() });
+        if let Err(e) = reloaded {
+            log::error!("webview: no reload after a crash, quitting: {e}");
+            app.exit(0);
+        }
+        Ok(())
+    }));
+    let mut token = 0;
+    // SAFETY: as in `harden`.
+    unsafe { webview.add_ProcessFailed(&handler, &mut token) }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AfterFailure {
+    Ignore,
+    LockAndQuit,
+    LockAndReload,
+}
+
+/// `kind` is `None` when WebView2 did not say which process failed: taken for the
+/// page's, so that the vault gets locked.
+fn after_failure(
+    kind: Option<COREWEBVIEW2_PROCESS_FAILED_KIND>,
+    since_last_crash: Option<Duration>,
+) -> AfterFailure {
+    match kind {
+        Some(COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED) => AfterFailure::LockAndQuit,
+        None | Some(COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED) => {
+            if since_last_crash.is_some_and(|time| time < CRASH_LOOP) {
+                AfterFailure::LockAndQuit
+            } else {
+                AfterFailure::LockAndReload
+            }
+        }
+        Some(_) => AfterFailure::Ignore,
+    }
 }
 
 unsafe fn settings<T: Interface>(webview: &ICoreWebView2) -> Result<T> {
@@ -259,13 +360,20 @@ unsafe fn remove_browser_items(items: &ICoreWebView2ContextMenuItemCollection) -
     items.Count(&mut count)?;
     let mut index = 0;
     let mut after_item = false;
+    // The name of the last item kept, separators left out.
+    let mut above = String::new();
     while index < count {
         let item = items.GetValueAtIndex(index)?;
         let separator = kind_of(&item)? == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR;
-        if (separator && !after_item) || is_browser_item(&item).unwrap_or(false) {
+        if (separator && !after_item) || is_browser_item(&item, &above).unwrap_or(false) {
+            log::info!("webview: menu item removed: {}", describe(&item));
             items.RemoveValueAtIndex(index)?;
             count -= 1;
         } else {
+            log::info!("webview: menu item kept: {}", describe(&item));
+            if !separator {
+                above = name_of(&item).unwrap_or_default();
+            }
             after_item = !separator;
             index += 1;
         }
@@ -279,12 +387,23 @@ unsafe fn remove_browser_items(items: &ICoreWebView2ContextMenuItemCollection) -
 
 /// A submenu goes as a whole when one of its items is the browser's. An item
 /// whose name is not in the list stays; the log of a dev build names it.
-unsafe fn is_browser_item(item: &ICoreWebView2ContextMenuItem) -> Result<bool> {
+///
+/// "Import passwords" (it opens Edge) has no name of its own. Going by kind alone
+/// would also take "Save video frame as", so its place is the mark: a command
+/// without a name right below "Emoji". If it moves, it stays in the menu.
+unsafe fn is_browser_item(item: &ICoreWebView2ContextMenuItem, above: &str) -> Result<bool> {
     let name = name_of(item)?;
     if BROWSER_MENU_ITEMS.contains(&name.as_str()) {
         return Ok(true);
     }
-    if kind_of(item)? == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU {
+    let kind = kind_of(item)?;
+    if name == UNNAMED_MENU_ITEM
+        && kind == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND
+        && above == "emoji"
+    {
+        return Ok(true);
+    }
+    if kind == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU {
         let children = item.Children()?;
         let mut count = 0;
         children.Count(&mut count)?;
@@ -295,8 +414,22 @@ unsafe fn is_browser_item(item: &ICoreWebView2ContextMenuItem) -> Result<bool> {
             }
         }
     }
-    log::info!("webview: menu item kept: {name}");
     Ok(false)
+}
+
+/// For the log of a dev build. The label only where the name says nothing: the
+/// label of a spelling suggestion is a word of the entry.
+unsafe fn describe(item: &ICoreWebView2ContextMenuItem) -> String {
+    let name = name_of(item).unwrap_or_default();
+    let kind = kind_of(item).unwrap_or_default().0;
+    let mut id = 0;
+    let _ = item.CommandId(&mut id);
+    if name != UNNAMED_MENU_ITEM {
+        return format!("{name} (kind {kind}, id {id})");
+    }
+    let mut label = PWSTR::null();
+    let _ = item.Label(&mut label);
+    format!("{name} (kind {kind}, id {id}, {:?})", take_pwstr(label))
 }
 
 unsafe fn kind_of(
@@ -311,4 +444,47 @@ unsafe fn name_of(item: &ICoreWebView2ContextMenuItem) -> Result<String> {
     let mut name = PWSTR::null();
     item.Name(&mut name)?;
     Ok(take_pwstr(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED as FRAME,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED as GPU,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE as HANGS,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_UTILITY_PROCESS_EXITED as UTILITY,
+    };
+
+    #[test]
+    fn a_crash_of_the_page_or_an_unknown_one_always_locks() {
+        use AfterFailure::*;
+        const MAIN: COREWEBVIEW2_PROCESS_FAILED_KIND =
+            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+        const PAGE: COREWEBVIEW2_PROCESS_FAILED_KIND =
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED;
+        let soon = Some(CRASH_LOOP - Duration::from_millis(1));
+        let later = Some(CRASH_LOOP);
+
+        for (kind, since_last_crash, expected) in [
+            (Some(PAGE), None, LockAndReload),
+            (Some(PAGE), soon, LockAndQuit),
+            (Some(PAGE), later, LockAndReload),
+            (None, None, LockAndReload),
+            (None, soon, LockAndQuit),
+            (None, later, LockAndReload),
+            (Some(MAIN), None, LockAndQuit),
+            (Some(MAIN), later, LockAndQuit),
+            (Some(GPU), soon, Ignore),
+            (Some(UTILITY), None, Ignore),
+            (Some(FRAME), None, Ignore),
+            (Some(HANGS), None, Ignore),
+        ] {
+            assert_eq!(
+                after_failure(kind, since_last_crash),
+                expected,
+                "{kind:?}, {since_last_crash:?}"
+            );
+        }
+    }
 }
