@@ -31,6 +31,11 @@ pub const RE_PAIR_UNLOCK_AGAIN_ERROR: &str =
     "This journal has to be unlocked with its password once more before it can be re-paired. \
      Quit Memlore, unlock with your password, then re-pair this device.";
 
+/// A join of a journal that has keys but no boot file. Nothing was changed.
+pub const RE_PAIR_NO_BOOT_FILE_ERROR: &str =
+    "The key file of this journal is missing, so this device cannot be re-paired. \
+     Nothing was changed.";
+
 /// Validate the mnemonic against the cloud vault.
 ///
 /// 1. Validate mnemonic syntax (24 words, valid BIP39 checksum).
@@ -340,6 +345,20 @@ pub async fn onboard_complete_inner<P: crate::sync::keyring_v2::KeyringV2Io>(
         Err(e) => return Err((conn, format!("onboard_complete: {e}"))),
     };
     let is_re_pair = old_vault_boot.is_some();
+    // No boot file means a fresh install, whose database is on the bootstrap key
+    // and has no entry (entries need a loaded key). A journal with keys must not
+    // take that path: it re-keys, and gives the key up when a step fails.
+    if boot_path.is_some() && !is_re_pair {
+        let has_keys = key_state.is_initialized().and_then(|loaded| {
+            let mode = db::get_encryption_mode(&conn).map_err(|e| e.to_string())?;
+            Ok(loaded || mode == db::EncryptionMode::Password)
+        });
+        match has_keys {
+            Ok(false) => {}
+            Ok(true) => return Err((conn, RE_PAIR_NO_BOOT_FILE_ERROR.to_string())),
+            Err(e) => return Err((conn, e)),
+        }
+    }
     let joiner_db_key = if is_re_pair {
         match db_key_of_open_file(&conn, key_state) {
             Ok(key) => key,
@@ -2397,5 +2416,29 @@ mod tests {
         assert!(settings_and_devices(&vault.state.lock().unwrap()) == rows);
         assert!(std::fs::read(vault.boot_path()).unwrap() == boot);
         vault.assert_opens_with(OLD_PASSWORD);
+    }
+
+    /// Without its boot file an unlocked journal looks like a fresh install.
+    /// The path for one would re-key it and give the key up on a failure.
+    #[tokio::test]
+    async fn a_re_pair_without_a_boot_file_changes_nothing() {
+        let (provider, mnemonic) = other_cloud_vault().await;
+        for locked in [false, true] {
+            let vault = OldVault::new();
+            let boot = std::fs::read(vault.boot_path()).unwrap();
+            std::fs::remove_file(vault.boot_path()).unwrap();
+            if locked {
+                vault.key_state.clear_key().unwrap();
+            }
+            let rows = settings_and_devices(&vault.state.lock().unwrap());
+
+            let result = vault.re_pair(&provider, &mnemonic).await;
+
+            assert_eq!(result, Err(RE_PAIR_NO_BOOT_FILE_ERROR.to_string()));
+            assert!(settings_and_devices(&vault.state.lock().unwrap()) == rows);
+            assert!(!vault.boot_path().exists());
+            std::fs::write(vault.boot_path(), boot).unwrap();
+            vault.assert_opens_with(OLD_PASSWORD);
+        }
     }
 }
