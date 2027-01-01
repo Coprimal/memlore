@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { Editor } from '@tiptap/core'
+import Collaboration from '@tiptap/extension-collaboration'
+import * as Y from 'yjs'
 import { buildSharedExtensions } from '../sharedExtensions'
 import { NodeSelectionClick } from './NodeSelectionClick'
 import { UnfocusedEditGuard } from './UnfocusedEditGuard'
@@ -100,5 +102,73 @@ describe('UnfocusedEditGuard', () => {
     editor.view.dom.dispatchEvent(paste)
     expect(editor.getText()).toContain('Woxyrld')
     expect(document.activeElement).toBe(editor.view.dom)
+  })
+})
+
+// WebKit's own undo left a deleted video away and took the text typed before instead.
+describe('undo with the focus outside the entry', () => {
+  let editor: Editor
+  afterEach(() => {
+    editor.destroy()
+    document.body.innerHTML = ''
+  })
+
+  /** <p>Hello</p>, then a video inserted and the focus taken away. */
+  const setUp = () => {
+    editor = new Editor({
+      element: document.body,
+      extensions: [
+        ...buildSharedExtensions(),
+        Collaboration.configure({ document: new Y.Doc() }),
+        UnfocusedEditGuard,
+      ],
+      editorProps: { handleScrollToSelection: () => true }, // jsdom has no layout
+    })
+    const { dom } = editor.view
+    dom.tabIndex = 0 // jsdom focuses no contenteditable
+    editor.commands.insertContent('<video src="x"></video>')
+    document.getSelection()!.collapse(dom, 0)
+    return dom
+  }
+  const hasVideo = () => editor.getHTML().includes('<video')
+  const menu = (inputType: string) =>
+    new InputEvent('beforeinput', { inputType, bubbles: true, cancelable: true })
+  const key = (init: KeyboardEventInit) =>
+    new KeyboardEvent('keydown', { ctrlKey: true, bubbles: true, cancelable: true, ...init })
+
+  it.each([
+    { by: 'the page', at: 'entry', undo: menu('historyUndo'), redo: menu('historyRedo') },
+    {
+      by: 'the keys',
+      at: 'page',
+      undo: key({ key: 'z' }),
+      redo: key({ key: 'Z', keyCode: 90, shiftKey: true }),
+    },
+  ])('runs the undo of the entry for $by', ({ at, undo, redo }) => {
+    const dom = setUp()
+    const target = at === 'entry' ? dom : document.body
+    target.dispatchEvent(undo)
+    expect(undo.defaultPrevented).toBe(true)
+    expect(hasVideo()).toBe(false)
+    expect(document.activeElement).toBe(dom)
+    ;(at === 'entry' ? dom : document.activeElement!).dispatchEvent(redo)
+    expect(redo.defaultPrevented).toBe(true)
+    expect(hasVideo()).toBe(true)
+  })
+
+  // WebKit goes on from the text of the title to that of the entry.
+  it('leaves the entry and the focus alone for the undo of a field', () => {
+    const dom = setUp()
+    const title = document.body.appendChild(document.createElement('input'))
+    title.focus()
+    document.getSelection()!.collapse(dom, 0) // a focused field can leave the caret there
+    const inTitle = key({ key: 'z' })
+    title.dispatchEvent(inTitle)
+    expect(inTitle.defaultPrevented).toBe(false)
+    const inEntry = menu('historyUndo')
+    dom.dispatchEvent(inEntry)
+    expect(inEntry.defaultPrevented).toBe(true)
+    expect(hasVideo()).toBe(true)
+    expect(document.activeElement).toBe(title)
   })
 })
