@@ -23,10 +23,11 @@ use crate::commands::import::{
     import_data, preview_apple_journal_import, AppleJournalImportOptions, ImportFormat, ImportMode,
     ImportSummary,
 };
-use crate::commands::recovery_sheet::{decode_recovery_qr_file, render_recovery_sheet};
+use crate::commands::recovery_sheet::render_recovery_sheet;
 use crate::commands::sync::DesktopCredentialStore;
 use crate::db::{self, AppleImportedMediaParams, SyncEntryRow};
 use crate::ops::export::{export_selection_after_catchup_guard, ExportJob, ExportSelection};
+use crate::ops::recovery_sheet::decode_recovery_qr_file;
 use crate::ops::transfer::TransferControl;
 use crate::{AppState, EncryptionKeyState};
 
