@@ -37,6 +37,7 @@ import { downloadAttachment } from '../../lib/attachmentDownload'
 import { toast } from '../../lib/toast'
 import { isLinux, isMacOS, isWeb } from '../../lib/platform'
 import { dropsPicture, pictureSource } from '../../lib/pastedPicture'
+import { leaveSelectedMedia } from '../../lib/selectedMedia'
 import {
   createInlineMediaDeletionTracker,
   mediaRemovalOf,
@@ -1444,6 +1445,7 @@ export function Editor({
                         htmlBody = null
                       }
                     }
+                    leaveSelectedMedia(editor.view)
                     const chain = editor.chain().focus()
                     if (htmlBody) {
                       if (editor.isEmpty) {

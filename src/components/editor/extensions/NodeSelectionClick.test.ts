@@ -4,6 +4,7 @@ import Collaboration from '@tiptap/extension-collaboration'
 import { yUndoPluginKey } from '@tiptap/y-tiptap'
 import * as Y from 'yjs'
 import { insertMediaNodes } from '../../../lib/insertMediaNodes'
+import { leaveSelectedMedia } from '../../../lib/selectedMedia'
 import { buildSharedExtensions } from '../sharedExtensions'
 import { dropNodeSelectionOnClick, NodeSelectionClick } from './NodeSelectionClick'
 import { UnfocusedEditGuard } from './UnfocusedEditGuard'
@@ -180,14 +181,22 @@ describe('a photo, video or audio clip and typed text', () => {
 })
 
 // Click a photo, click the star, paste: the pasted text took the place of the photo.
-describe('a paste with a photo, video or audio clip selected', () => {
+// So did a picture, table or template from the toolbar, and the photo was then deleted.
+describe('a paste or an insert with a photo, video or audio clip selected', () => {
   let editor: Editor
   afterEach(() => {
     editor.destroy()
     document.body.innerHTML = ''
   })
 
-  const pastes = [
+  interface Case {
+    what: string
+    data?: Record<string, string>
+    /** An insert instead of a paste. */
+    insert?: (editor: Editor) => void
+    after: string | RegExp
+  }
+  const ways: Case[] = [
     { what: 'text', data: { 'text/plain': 'new ' }, after: '<p>new World</p>' },
     {
       what: 'an address',
@@ -206,15 +215,40 @@ describe('a paste with a photo, video or audio clip selected', () => {
       after: /^<img[^>]*"new"[^>]*><p>W/,
     },
     // The entry saves the bytes first, then puts the picture where the caret was.
-    { what: 'picture bytes', data: {}, after: /^<img[^>]*"new"[^>]*><p>W/ },
+    { what: 'picture bytes', after: /^<img[^>]*"new"[^>]*><p>W/ },
+    {
+      what: 'an inserted picture and video',
+      insert: (e) =>
+        insertMediaNodes(e, [
+          { type: 'image', src: 'new', mediaId: 'm1' },
+          { type: 'video', src: 'new', mediaId: 'm2' },
+        ]),
+      after: /^<img[^>]*"m1"[^>]*><video[^>]*"m2"[^>]*><\/video><p>W/,
+    },
+    {
+      what: 'a template',
+      insert: (e) => {
+        leaveSelectedMedia(e.view)
+        e.chain().focus().insertContent('<h2>Day</h2><p>Good</p>').run()
+      },
+      after: '<h2>Day</h2><p>Good</p><p>World</p>',
+    },
+    {
+      what: 'a table',
+      insert: (e) => {
+        leaveSelectedMedia(e.view)
+        e.chain().focus().insertTable({ rows: 1, cols: 1 }).run()
+      },
+      after: /^<table.*<\/table><p>World/,
+    },
   ]
   const cases = ['img', 'video', 'audio'].flatMap((clip) =>
-    ['entry', 'page'].flatMap((focus) => pastes.map((paste) => ({ clip, focus, ...paste }))),
+    ['entry', 'page'].flatMap((focus) => ways.map((way) => ({ clip, focus, ...way }))),
   )
 
   it.each(cases)(
     '$what keeps the $clip, focus on the $focus',
-    ({ clip, focus, what, data, after }) => {
+    ({ clip, focus, what, data, insert, after }) => {
       editor = new Editor({
         element: document.body,
         extensions: [
@@ -242,11 +276,10 @@ describe('a paste with a photo, video or audio clip selected', () => {
       const html = editor.getHTML()
       const kept = html.slice(0, html.indexOf('<p>World'))
 
-      const clipboardData = {
-        getData: (type: string) => (data as Record<string, string>)[type] ?? '',
-      }
+      const clipboardData = { getData: (type: string) => data?.[type] ?? '' }
       const paste = new Event('paste', { bubbles: true, cancelable: true })
-      dom.dispatchEvent(Object.assign(paste, { clipboardData }))
+      if (insert) insert(editor)
+      else dom.dispatchEvent(Object.assign(paste, { clipboardData }))
 
       expect(editor.getHTML().startsWith(kept)).toBe(true)
       expect(editor.getHTML().slice(kept.length)).toMatch(after)

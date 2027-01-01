@@ -59,6 +59,7 @@ import { InsertVideoPopover } from './InsertVideoPopover'
 import { useFilePicker } from '../../hooks/useFilePicker'
 import { useCapabilities } from '../../hooks/useCapabilities'
 import { isWeb } from '../../lib/platform'
+import { leaveSelectedMedia } from '../../lib/selectedMedia'
 import { useTemplates } from '../../hooks/useTemplates'
 import { TemplatePicker } from '../templates/TemplatePicker'
 import { Star } from '../common/primitives'
@@ -855,13 +856,14 @@ export function EditorFooter({
                   icon={TableIcon}
                   label={t('more.table')}
                   onClick={() =>
-                    run(() =>
+                    run(() => {
+                      leaveSelectedMedia(editor.view)
                       editor
                         .chain()
                         .focus()
                         .insertTable({ rows: 3, cols: 3, withHeaderRow: true })
-                        .run(),
-                    )
+                        .run()
+                    })
                   }
                   onMouseEnter={closeSubmenu}
                 />
