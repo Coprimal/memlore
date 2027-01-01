@@ -33,6 +33,9 @@ export function noteActivity(): void {
   lastActivity = Date.now();
 }
 
+/** When that was: an open counts from the touch that started it (timing build, `openTiming.ts`). */
+export const lastActivityAt = (): number => lastActivity;
+
 /**
  * The second-lock session and its settings, read from Rust (which holds the
  * session and gates every call). Mount it inside the unlocked guard: a vault

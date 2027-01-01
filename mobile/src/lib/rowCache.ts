@@ -31,6 +31,15 @@ export function removeCachedRow(id: string): void {
 }
 
 /**
+ * A sync changed entries: every row may be stale. The pictures stay for the rows
+ * that the lists keep on screen; the lists' next read forgets those of rows that
+ * left or are covered now.
+ */
+export function dropCachedTexts(): void {
+  rows.clear();
+}
+
+/**
  * A second-lock reveal or an invisible vault ended: drop every row and
  * thumbnail (which can be a locked or invisible entry's), but keep taking plain
  * rows while the vault stays unlocked. Never reopens the cache, so it is safe

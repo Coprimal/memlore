@@ -6,7 +6,7 @@ import {
   useRouter,
 } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Keyboard,
@@ -41,18 +41,18 @@ import {
   getCachedRow,
   useEntryActions,
   useEntryDetail,
-  useEntryListsDirty,
 } from '@/src/hooks/useEntries';
 import { useEntryDoc } from '@/src/hooks/useEntryDoc';
 import { type AddMediaResult, useEntryMedia } from '@/src/hooks/useEntryMedia';
 import { useLargeText } from '@/src/hooks/useLargeText';
-import { noteActivity, useLockSession } from '@/src/hooks/useLockSession';
+import { lastActivityAt, noteActivity, useLockSession } from '@/src/hooks/useLockSession';
 import { useTemplateLookup } from '@/src/hooks/useTemplates';
 import { useTheme } from '@/src/hooks/useTheme';
 import { errorCode, useVault } from '@/src/hooks/useVault';
 import { type PendingRestore, takePendingRestore } from '@/src/hooks/useVersions';
 import { t } from '@/src/i18n';
 import { registerFlusher } from '@/src/lib/flushRegistry';
+import { OPEN_TIMING, type OpenMarks, startOpenTiming } from '@/src/lib/openTiming';
 import { clearPendingRestore } from '@/src/lib/pendingRestore';
 import { useEditorTheme } from '@/src/theme/editorTheme';
 import { typeCap } from '@/src/theme/unistyles';
@@ -174,6 +174,15 @@ export default function EntryScreen() {
   const id = params.id;
   // A repeated param arrives as an array: only a single id names a template.
   const templateId = typeof params.template === 'string' ? params.template : undefined;
+  // Timing build only (openTiming.ts), and only the first read: not again after a reveal.
+  const [timing] = useState(() => {
+    if (!OPEN_TIMING) return null;
+    const open = startOpenTiming('render');
+    // The finger on the row: the root view notes every touch.
+    open.add({ touch: lastActivityAt() });
+    return open;
+  });
+  const [timingTable, setTimingTable] = useState('pending');
   const router = useRouter();
   const vault = useVault();
   const { theme } = useTheme();
@@ -276,6 +285,21 @@ export default function EntryScreen() {
   const attachedIds = useRef<string[]>([]);
   // The save right after an attach; never rejects.
   const attachFlush = useRef<Promise<boolean>>(Promise.resolve(true));
+
+  // In effects, as the compiler may keep what a render worked out.
+  useLayoutEffect(() => {
+    if (entry.detail) timing?.mark('entryRead');
+  }, [timing, entry.detail]);
+  // The document was read right before: its render mounts the editor.
+  useLayoutEffect(() => {
+    if (doc.status === 'ready') timing?.mark('editorMounted');
+  }, [timing, doc.status]);
+  // Again for an `onReady` that comes after the fallback.
+  useLayoutEffect(() => {
+    if (!timing || overlay) return;
+    timing.mark('placeholderHidden');
+    setTimingTable(timing.table());
+  }, [timing, overlay, editable]);
 
   useEffect(() => {
     if (!notFound) return;
@@ -547,7 +571,11 @@ export default function EntryScreen() {
   );
 
   const onReady = useCallback(
-    async (canEdit: boolean) => {
+    async (canEdit: boolean, marks?: OpenMarks) => {
+      if (timing) {
+        timing.mark('readyReceived');
+        timing.add(marks);
+      }
       editableRef.current = canEdit;
       setEditable(canEdit);
       if (overlayTimer.current) clearTimeout(overlayTimer.current);
@@ -562,7 +590,7 @@ export default function EntryScreen() {
       pendingFocus.current = false;
       editorRef.current?.exec?.('focusEnd');
     },
-    [runRestore],
+    [runRestore, timing],
   );
 
   const onRestored = useCallback(async (ok: boolean) => {
@@ -591,15 +619,6 @@ export default function EntryScreen() {
       },
     ]);
   }, []);
-
-  // A sync that changed entries (or a lock change) bumps the lists: this one too.
-  const listsDirty = useEntryListsDirty();
-  const seenListsDirty = useRef(listsDirty);
-  useEffect(() => {
-    if (seenListsDirty.current === listsDirty) return;
-    seenListsDirty.current = listsDirty;
-    void reloadMedia.current();
-  }, [listsDirty]);
 
   /**
    * Opens a media item tapped in the strip or the editor; true once its viewer
@@ -1181,6 +1200,16 @@ export default function EntryScreen() {
       {/* No ScrollView above them here, so their first tap is never taken. */}
       {revealSheet}
       {vaultPasswordSheet}
+      {timing ? (
+        <View
+          testID="open-timing"
+          accessible
+          accessibilityLabel={timingTable}
+          collapsable={false}
+          pointerEvents="none"
+          style={styles.timing}
+        />
+      ) : null}
     </View>
   );
 }
@@ -1219,5 +1248,13 @@ const styles = StyleSheet.create((theme) => ({
     right: 0,
     height: theme.space(3),
     experimental_backgroundImage: `linear-gradient(180deg, ${theme.colors.paper} 0%, ${theme.colors.paper}00 100%)`,
+  },
+  // Empty, not transparent: iOS leaves a view with no opacity out of the accessibility tree.
+  timing: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    width: 1,
+    height: 1,
   },
 }));

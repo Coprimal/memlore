@@ -1,10 +1,22 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
-import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Children,
+  cloneElement,
+  isValidElement,
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
+  type LayoutChangeEvent,
   Platform,
   Pressable,
   RefreshControl,
+  ScrollView,
+  type ScrollViewProps,
   SectionList,
   Text,
   useWindowDimensions,
@@ -52,6 +64,17 @@ import { typeCap } from '@/src/theme/unistyles';
 
 /** The lines a row's preview may take. */
 const PREVIEW_LINES = 2;
+
+/**
+ * The list counts cells, and a day's label and its end are one each: a day with one entry is
+ * three. 20 are about 7 such rows, more than a screen, or 18 rows of one day. Ten would be
+ * only three rows.
+ */
+const CELLS_PER_BATCH = 20;
+/** In screens: three above and three below the one seen. */
+const WINDOW_SCREENS = 7;
+/** In screens, before the end: the next rows are asked for while there is still room to scroll. */
+const LOAD_AHEAD = 2;
 
 const timeFormat = new Intl.DateTimeFormat(activeLocale, { hour: 'numeric', minute: '2-digit' });
 const dayFormat = new Intl.DateTimeFormat(activeLocale, {
@@ -126,26 +149,28 @@ export default function EntriesScreen() {
   );
   useEntryThumbs(readable, list.view);
 
-  const now = new Date();
+  // The start of the day: "Today" moves on at midnight.
+  const today = new Date().setHours(0, 0, 0, 0);
   // A locked row while not revealed is redacted by the engine (Covered). Under
   // Hidden (show existence off) the next read omits it; until then it is left out.
   // So is an invisible row once its vault closed.
-  const listed = list.rows.filter((row) => !row.isInvisible || vaultShown);
-  const shown = session.showExistence
-    ? listed
-    : listed.filter((row) => !row.isLocked || session.revealed);
-  let index = 0;
-  const sections = groupByDay(shown, now).map((group) => ({
-    key: group.key,
-    ...dayTitle(group.key, now),
-    // The flat index across sections, for `entry-row-<index>`.
-    data: group.items.map((row, i) => ({
-      row,
-      index: index++,
-      first: i === 0,
-      last: i === group.items.length - 1,
-    })),
-  }));
+  const sections = useMemo(() => {
+    const listed = list.rows.filter((row) => !row.isInvisible || vaultShown);
+    const shown = session.showExistence
+      ? listed
+      : listed.filter((row) => !row.isLocked || session.revealed);
+    let index = 0;
+    return groupByDay(shown, new Date(today)).map((group) => ({
+      key: group.key,
+      // The flat index across sections, for `entry-row-<index>`.
+      data: group.items.map((row, i) => ({
+        row,
+        index: index++,
+        first: i === 0,
+        last: i === group.items.length - 1,
+      })),
+    }));
+  }, [list.rows, vaultShown, session.showExistence, session.revealed, today]);
 
   // The journal the list last started loading, so an older failure never counts.
   const loadingFor = useRef<string | null | undefined>(undefined);
@@ -168,24 +193,26 @@ export default function EntriesScreen() {
   // The filtered journal's name; "All journals" too until the list knows it.
   // A locked journal left out under Hidden, or an invisible one once its vault
   // closed, never lends its name.
-  const unhidden = journals.filter((journal) => !journal.isInvisible || vaultShown);
-  const listedJournals = session.showExistence
-    ? unhidden
-    : unhidden.filter((journal) => !journal.isLocked || session.revealed);
+  const listedJournals = useMemo(() => {
+    const unhidden = journals.filter((journal) => !journal.isInvisible || vaultShown);
+    return session.showExistence
+      ? unhidden
+      : unhidden.filter((journal) => !journal.isLocked || session.revealed);
+  }, [journals, vaultShown, session.showExistence, session.revealed]);
   const filterLabel =
     listedJournals.find((journal) => journal.id === journalId)?.name ??
     t('nav:entry_list.filter.journal.all');
   // Rows name their journal only where the list mixes several.
-  const colors = journalColors(listedJournals, theme.colors);
-  const rowJournals =
-    journalId === null && listedJournals.length > 1
-      ? new Map(
-          listedJournals.map(({ id, name }) => [
-            id,
-            { name, color: colors.get(id) ?? theme.colors.viz1 },
-          ]),
-        )
-      : null;
+  const rowJournals = useMemo(() => {
+    if (journalId !== null || listedJournals.length < 2) return null;
+    const colors = journalColors(listedJournals, theme.colors);
+    return new Map(
+      listedJournals.map(({ id, name }) => [
+        id,
+        { name, color: colors.get(id) ?? theme.colors.viz1 },
+      ]),
+    );
+  }, [journalId, listedJournals, theme.colors]);
 
   function selectJournal(id: string | null) {
     setPickerOpen(false);
@@ -224,6 +251,27 @@ export default function EntriesScreen() {
     openAfterReveal.current = null;
     if (id !== null) open(id);
   }
+
+  // What a row calls: one object for the life of the list, as a new one would draw every row
+  // again. What a row may show is never read here: it comes with its props.
+  const latest = useRef<RowActions>(null);
+  latest.current = {
+    open,
+    reveal: askReveal,
+    favorite: (id) => void list.toggleFavorite(id),
+    trash: (id) => {
+      closeGap(reduceMotion);
+      void list.trash(id);
+    },
+    swiped: closeSwipe,
+  };
+  const [actions] = useState<RowActions>(() => ({
+    open: (id) => latest.current?.open(id),
+    reveal: (id) => latest.current?.reveal(id),
+    favorite: (id) => latest.current?.favorite(id),
+    trash: (id) => latest.current?.trash(id),
+    swiped: (close) => latest.current?.swiped(close),
+  }));
 
   /** Never rejects; the list refetches on the session's new generation. */
   async function closeVault() {
@@ -290,7 +338,10 @@ export default function EntriesScreen() {
         }
         caption={
           <Text testID="entry-count" style={styles.count}>
-            {list.total === null ? '…' : t('nav:entry_list.entry_count', { count: list.total })}
+            {/* A closing vault's entries are off the list, and still in the total. */}
+            {list.total === null || closingVault
+              ? '…'
+              : t('nav:entry_list.entry_count', { count: list.total })}
           </Text>
         }
         right={
@@ -330,66 +381,35 @@ export default function EntriesScreen() {
       <SectionList
         sections={sections}
         keyExtractor={(item) => item.row.id}
-        renderItem={({ item }) => {
-          const { row } = item;
+        renderItem={({ item: { row, index, first, last } }) => {
           const covered = row.isLocked && !session.revealed;
-          const place = [styles.card, item.first && styles.cardFirst, item.last && styles.cardLast];
-          if (covered) {
-            return (
-              <Card style={place}>
-                {/* The tap shows the reveal sheet at once (no data needed). */}
-                <CoveredRow row={row} onPress={() => askReveal(row.id)} />
-              </Card>
-            );
-          }
-          const onFavorite = () => void list.toggleFavorite(row.id);
-          const onTrash = () => {
-            closeGap(reduceMotion);
-            void list.trash(row.id);
-          };
+          const journal = covered ? undefined : rowJournals?.get(row.journalId);
           return (
-            <EntrySwipe
-              favorite={row.isFavorite}
-              onFavorite={onFavorite}
-              onTrash={onTrash}
-              onOpen={closeSwipe}
-              style={place}
-            >
-              <Card>
-                <EntryListRow
-                  row={row}
-                  readable={!covered && (!row.isInvisible || vaultShown)}
-                  index={item.index}
-                  journal={rowJournals?.get(row.journalId)}
-                  reduceMotion={reduceMotion}
-                  onPress={() => open(row.id)}
-                  onFavorite={onFavorite}
-                  onTrash={onTrash}
-                />
-              </Card>
-            </EntrySwipe>
+            <EntryItem
+              row={row}
+              index={index}
+              first={first}
+              last={last}
+              covered={covered}
+              readable={!covered && (!row.isInvisible || vaultShown)}
+              journalName={journal?.name}
+              journalColor={journal?.color}
+              reduceMotion={reduceMotion}
+              actions={actions}
+            />
           );
         }}
-        renderSectionHeader={({ section }) => (
-          <View
-            accessible
-            accessibilityRole="header"
-            style={[styles.sectionHeader, large && styles.sectionHeaderLarge]}
-          >
-            <View pointerEvents="none" style={styles.fadeAbove} />
-            <View pointerEvents="none" style={styles.fadeBelow} />
-            <Title type="section" header={false} style={section.key === 'today' && styles.today}>
-              {section.title}
-            </Title>
-            <Text style={styles.dayCaption}>{section.caption}</Text>
-          </View>
-        )}
+        renderSectionHeader={({ section }) => <DayLabel day={section.key} today={today} />}
+        renderScrollComponent={renderListScroll}
+        initialNumToRender={CELLS_PER_BATCH}
+        maxToRenderPerBatch={CELLS_PER_BATCH}
+        windowSize={WINDOW_SCREENS}
         // With large text a day's label is a quarter of the screen: it scrolls away with its rows.
         stickySectionHeadersEnabled={!large}
         onScrollBeginDrag={() => closeSwipe()}
         contentContainerStyle={styles.listContent}
         onEndReached={() => void list.loadMore()}
-        onEndReachedThreshold={0.5}
+        onEndReachedThreshold={LOAD_AHEAD}
         refreshControl={
           <RefreshControl
             refreshing={pull.refreshing}
@@ -462,6 +482,133 @@ export default function EntriesScreen() {
     </View>
   );
 }
+
+/** What the list gives a cell (React Native 0.88, `VirtualizedListCellRenderer`). */
+interface CellProps {
+  cellKey: string;
+  index: number;
+  onCellLayout?: (event: LayoutChangeEvent, cellKey: string, index: number) => void;
+  onLayout?: (event: LayoutChangeEvent) => void;
+}
+
+/**
+ * The list's scroll view, which tells the list where its sticky day labels are. React Native
+ * puts a sticky cell in a wrapper, and the cell then reports its place in that wrapper: 0. The
+ * list looks rows up by these places and sizes what it does not draw with them, so with many
+ * days it drew rows far from the ones on screen and its content shrank under the finger. The
+ * wrapper does call a cell's `onLayout` with the real place: the report goes through that. It
+ * changes nothing where a later version names these props otherwise; check it at an upgrade.
+ */
+function ListScroll({ children, ...props }: ScrollViewProps) {
+  const sticky = props.stickyHeaderIndices;
+  return (
+    <ScrollView {...props}>
+      {sticky?.length
+        ? Children.toArray(children).map((cell, i) => {
+            if (!sticky.includes(i) || !isValidElement<CellProps>(cell)) return cell;
+            const { onCellLayout, cellKey, index } = cell.props;
+            if (typeof onCellLayout !== 'function') return cell;
+            return cloneElement(cell, {
+              onCellLayout: undefined,
+              onLayout: (event) => onCellLayout(event, cellKey, index),
+            });
+          })
+        : children}
+    </ScrollView>
+  );
+}
+
+/** Not inline: the list adds its ref and its cells to this element. */
+const renderListScroll = (props: ScrollViewProps) => <ListScroll {...props} />;
+
+/** `today`: the start of the current day, in ms. */
+const DayLabel = memo(function DayLabel({ day, today }: { day: DayKey; today: number }) {
+  const large = useLargeText();
+  const { title, caption } = dayTitle(day, new Date(today));
+  return (
+    <View
+      accessible
+      accessibilityRole="header"
+      style={[styles.sectionHeader, large && styles.sectionHeaderLarge]}
+    >
+      <View pointerEvents="none" style={styles.fadeAbove} />
+      <View pointerEvents="none" style={styles.fadeBelow} />
+      <Title type="section" header={false} style={day === 'today' && styles.today}>
+        {title}
+      </Title>
+      <Text style={styles.dayCaption}>{caption}</Text>
+    </View>
+  );
+});
+
+interface RowActions {
+  open: (id: string) => void;
+  /** Of a covered row. */
+  reveal: (id: string) => void;
+  favorite: (id: string) => void;
+  trash: (id: string) => void;
+  /** It was swiped open; `close` shuts it. */
+  swiped: (close: () => void) => void;
+}
+
+/**
+ * One entry's card. Drawn again only when something it shows changed, so a page that arrives
+ * draws its own rows: every prop is a plain value, the engine's row or the list's one `actions`.
+ */
+const EntryItem = memo(function EntryItem(props: {
+  row: EntryRow;
+  index: number;
+  /** Of its day. */
+  first: boolean;
+  last: boolean;
+  /** Locked and not revealed: a lock and its time. */
+  covered: boolean;
+  /** Its picture may show. */
+  readable: boolean;
+  journalName?: string;
+  journalColor?: string;
+  reduceMotion: boolean;
+  actions: RowActions;
+}) {
+  const { row, actions, journalName, journalColor } = props;
+  const place = [styles.card, props.first && styles.cardFirst, props.last && styles.cardLast];
+  if (props.covered) {
+    return (
+      <Card style={place}>
+        {/* The tap shows the reveal sheet at once (no data needed). */}
+        <CoveredRow row={row} onPress={() => actions.reveal(row.id)} />
+      </Card>
+    );
+  }
+  const onFavorite = () => actions.favorite(row.id);
+  const onTrash = () => actions.trash(row.id);
+  return (
+    <EntrySwipe
+      favorite={row.isFavorite}
+      onFavorite={onFavorite}
+      onTrash={onTrash}
+      onOpen={actions.swiped}
+      style={place}
+    >
+      <Card>
+        <EntryListRow
+          row={row}
+          readable={props.readable}
+          index={props.index}
+          journal={
+            journalName !== undefined && journalColor !== undefined
+              ? { name: journalName, color: journalColor }
+              : undefined
+          }
+          reduceMotion={props.reduceMotion}
+          onPress={() => actions.open(row.id)}
+          onFavorite={onFavorite}
+          onTrash={onTrash}
+        />
+      </Card>
+    </EntrySwipe>
+  );
+});
 
 function FilterChevron() {
   const { theme } = useTheme();

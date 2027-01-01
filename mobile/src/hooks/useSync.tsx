@@ -8,9 +8,10 @@ import MemloreCore, {
   type SyncProgressEvent,
   type SyncStatus,
 } from '@/modules/memlore-core';
-import { markEntryListsDirty } from '@/src/hooks/useEntries';
+import { markEntryListsStale } from '@/src/hooks/useEntries';
 import { errorCode, useVault } from '@/src/hooks/useVault';
-import { dropCachedRows } from '@/src/lib/rowCache';
+import { storedUnannounced } from '@/src/lib/entryListMerge';
+import { dropCachedTexts } from '@/src/lib/rowCache';
 
 /**
  * A nil field of a native Record may arrive missing rather than null: every
@@ -74,6 +75,15 @@ export function isDriveNotConfigured(e: unknown): boolean {
 /** A sync has run to its end (synced or failed); `idle` is a vault that never synced. */
 function syncEnded(status: SyncStatus): boolean {
   return !status.running && status.phase !== 'idle';
+}
+
+/**
+ * Whether changes of another device may be stored from this step of a sync on: all
+ * but the pushes and the read of who has what, where a sync without a network
+ * ends. A step not known here counts.
+ */
+function mayStoreChanges(step: string): boolean {
+  return step !== 'pulling-manifests' && !step.startsWith('pushing-');
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -155,9 +165,9 @@ export function useSync(): Sync {
  * The provider's state. `status` follows `onSyncStatus` and is read with
  * `syncStatus()` whenever the vault is unlocked and the app becomes active;
  * null while locked or not read yet. `progress` is the running sync's last
- * step, null once it ended. A sync that pulls or changes entries drops the
- * row cache and bumps the entry lists (`markEntryListsDirty`), so they read
- * again.
+ * step, null once it ended. A sync or an import that changes entries, or a sync
+ * that failed or was cancelled when it may have, drops the cached rows and has the
+ * entry lists read again (`markEntryListsStale`).
  *
  * Actions reject with the module's error (`errorCode(e)`: ERR_WRONG_PHRASE,
  * ERR_VAULT_NOT_EMPTY, ERR_WRONG_PASSWORD, ERR_IO…); ERR_LOCKED while the app
@@ -176,6 +186,10 @@ function useSyncState() {
   const unlockedRef = useRef(unlocked);
   unlockedRef.current = unlocked;
   const connecting = useRef(false);
+  // The running sync got to a step that may store changes. One that failed or was
+  // cancelled (`idle`) says nothing of what it stored: that counts as soon as it ends,
+  // and at once when a stall retries it (the retry does not pull that again).
+  const mayHaveStored = useRef(false);
   // Onboarding joined a vault whose entries the first sync has not pulled
   // yet: the lists show their placeholder, not "no entries", until it ends,
   // the vault locks or `FIRST_SYNC_WAIT_MS` passed.
@@ -188,6 +202,12 @@ function useSyncState() {
   }, [awaitingFirstSync]);
 
   useEffect(() => {
+    // No event names an entry, so every cached row may be stale (a pulled edit's
+    // title or preview): all are dropped; the lists' reads put them back.
+    const entriesChanged = () => {
+      dropCachedTexts();
+      markEntryListsStale();
+    };
     const appState = AppState.addEventListener('change', (state) => {
       setAppActive(state === 'active');
     });
@@ -198,18 +218,23 @@ function useSyncState() {
       if (!unlockedRef.current) return;
       const next = coerceStatus(body);
       setStatus(next);
-      if (!next.running) setProgress(null);
+      if (storedUnannounced(next, mayHaveStored.current)) entriesChanged();
+      // Kept over a retry: it may store more, then fail or be cancelled.
+      if (!next.running) {
+        setProgress(null);
+        mayHaveStored.current = false;
+      }
       if (syncEnded(next)) setAwaitingFirstSync(false);
     });
     const progressSub = MemloreCore.addListener('onSyncProgress', (event) => {
+      if (!unlockedRef.current) return;
+      if (mayStoreChanges(event.step)) mayHaveStored.current = true;
       setProgress({ step: event.step, done: event.done, total: event.total });
     });
-    // The only subscription: one bump, however many lists are mounted. The
-    // event names no entry, so every cached row may be stale (a pulled edit's
-    // title or preview): all are dropped; the lists' reads put them back.
+    // The only subscription: one bump, however many lists are mounted.
+    // Locked, there is nothing to drop, and the unlock reads everything anew.
     const entriesSub = MemloreCore.addListener('onEntriesChanged', () => {
-      dropCachedRows();
-      markEntryListsDirty();
+      if (unlockedRef.current) entriesChanged();
     });
     return () => {
       appState.remove();
@@ -243,6 +268,7 @@ function useSyncState() {
   useEffect(() => {
     if (!unlocked) {
       latest.current += 1;
+      mayHaveStored.current = false;
       setStatus(null);
       setProgress(null);
       setAwaitingFirstSync(false);

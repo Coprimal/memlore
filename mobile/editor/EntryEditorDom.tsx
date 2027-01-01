@@ -8,6 +8,12 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import * as Y from 'yjs'
 
 import type { MediaPreview } from '../modules/memlore-core'
+import {
+  OPEN_TIMING,
+  type OpenMarks,
+  type OpenTiming,
+  startOpenTiming,
+} from '../src/lib/openTiming'
 import desktopSchema from './__fixtures__/desktop-schema.json'
 import { installContentPolicy, safeExternalUrl, setLinkHandler } from './contentPolicy'
 import {
@@ -37,6 +43,9 @@ const PREVIEW_LENGTH = 150
 const FORMAT_STATE_THROTTLE_MS = 100
 /** At most one `onActivity` per this interval while the document changes. */
 const ACTIVITY_THROTTLE_MS = 10_000
+
+/** Timing build only (openTiming.ts). The imports above are evaluated by now. */
+const timing = OPEN_TIMING ? startOpenTiming('web.editorModule') : null
 
 // Before the editor mounts and renders any media node (see contentPolicy.ts).
 installContentPolicy()
@@ -159,9 +168,10 @@ interface Props {
   /**
    * Once, when the document is in the DOM and its font loaded: native can drop its placeholder.
    * `editable` is false when the entry opened read-only (asked for, or the
-   * unsafe fallback), so native can lock its own fields too.
+   * unsafe fallback), so native can lock its own fields too. `marks` only in a
+   * timing build (openTiming.ts).
    */
-  onReady: (editable: boolean) => Promise<void>
+  onReady: (editable: boolean, marks?: OpenMarks) => Promise<void>
   /** Throttled, and only when it changed; editable mode only. */
   onFormatState: (state: FormatState) => Promise<void>
   /** A tap on a link, only for an absolute http(s) or mailto URL; nothing navigates here. */
@@ -311,6 +321,7 @@ export default function EntryEditorDom({
   useEffect(() => {
     const element = mountRef.current
     if (!element) return
+    timing?.mark('web.mounted')
     // Starts now, so it runs while the editor is built.
     const fonts = editorTheme.fontEmbedded
       ? fontsLoaded(editorTheme.fontFamily)
@@ -319,8 +330,15 @@ export default function EntryEditorDom({
     // renders the document synchronously while the view is built: so this runs
     // once, with the text in the DOM (never if the editor is destroyed first).
     // Not `requestAnimationFrame`: WebKit stalls it ~10 s in an empty entry.
-    const onCreate = (editable: boolean) => () =>
-      void fonts.then(() => onReadyRef.current(editable))
+    const onCreate = (editable: boolean) => () => {
+      timing?.mark('web.editorCreated')
+      void fonts.then(() =>
+        timing
+          ? onReadyRef.current(editable, pageMarks(timing))
+          : onReadyRef.current(editable),
+      )
+    }
+    if (timing) void fonts.then(() => timing.mark('web.fontsLoaded'))
     // No refs: a native action is a proxy that finds the current prop by name.
     const media: MediaHost = {
       loadMedia,
@@ -330,11 +348,13 @@ export default function EntryEditorDom({
     }
     const doc = new Y.Doc()
     let safe = schemaDifferences(desktopSchemaSnapshot(), mobileSchemaSnapshot()).length === 0
+    timing?.mark('web.schemaChecked')
     try {
       if (initialStateB64) Y.applyUpdate(doc, fromBase64(initialStateB64))
     } catch {
       safe = false
     }
+    timing?.mark('web.docDecoded')
 
     if (!safe) {
       setMode('unsafe')
@@ -363,6 +383,12 @@ export default function EntryEditorDom({
       ],
       onCreate: onCreate(!readOnly),
     })
+    if (timing) {
+      // The document is in the DOM now. Nothing waits for the frame (WebKit can stall it, see
+      // `onCreate`): when it comes after `onReady` was sent, it is not in the table.
+      timing.mark('web.docInDom')
+      requestAnimationFrame(() => timing.mark('web.frame'))
+    }
     if (readOnly) {
       return () => {
         editor.destroy()
@@ -599,6 +625,31 @@ const COMMANDS: Record<EditorCommand, (editor: Editor, arg: string) => void> = {
 /** Native may send anything across the bridge; unknown commands do nothing. */
 function isEditorCommand(cmd: unknown): cmd is EditorCommand {
   return typeof cmd === 'string' && Object.hasOwn(COMMANDS, cmd)
+}
+
+/**
+ * The page's marks for native, sent with `onReady`. What came before this file ran is the
+ * page's own record: when it started to load, when the HTML was read (the script loads and runs
+ * from there), and when the script had run.
+ */
+function pageMarks(timing: OpenTiming): OpenMarks {
+  timing.mark('web.readySent')
+  const marks: OpenMarks = { ...timing.marks, 'web.pageStart': performance.timeOrigin }
+  const page = performance.getEntriesByType('navigation')[0] as
+    | PerformanceNavigationTiming
+    | undefined
+  const script = performance
+    .getEntriesByType('resource')
+    .find((entry) => entry.name.endsWith('.js')) as PerformanceResourceTiming | undefined
+  const since: [string, number | undefined][] = [
+    ['web.htmlRead', page?.domInteractive],
+    // WebKit may not list a script it read from a file.
+    ['web.scriptLoaded', script?.responseEnd],
+    ['web.scriptRan', page?.domContentLoadedEventStart],
+  ]
+  // 0 or absent: not recorded.
+  for (const [name, at] of since) if (at) marks[name] = performance.timeOrigin + at
+  return marks
 }
 
 let desktopSnapshotCache: unknown

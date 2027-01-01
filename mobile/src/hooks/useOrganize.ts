@@ -14,7 +14,11 @@ import MemloreCore, {
   type Tag,
   type TrashRow,
 } from '@/modules/memlore-core';
-import { markEntryListsDirty, useEntryListsDirty } from '@/src/hooks/useEntries';
+import {
+  markEntriesTouched,
+  markEntryListsDirty,
+  useEntryListsDirty,
+} from '@/src/hooks/useEntries';
 import { useLockSession } from '@/src/hooks/useLockSession';
 import { errorCode, useVault } from '@/src/hooks/useVault';
 import { dropCachedRows, removeCachedRow } from '@/src/lib/rowCache';
@@ -172,6 +176,7 @@ export function useTrash() {
       without(setRows, [id]);
       try {
         await MemloreCore.restoreEntry(id);
+        markEntriesTouched([id]);
         return true;
       } catch (e) {
         onFail(e, true);
@@ -187,6 +192,7 @@ export function useTrash() {
       without(setRows, [id]);
       try {
         await MemloreCore.purgeEntry(id);
+        markEntriesTouched([id]);
         removeCachedRow(id);
         return true;
       } catch (e) {
@@ -208,6 +214,7 @@ export function useTrash() {
       without(setRows, ids);
       try {
         const purged = await MemloreCore.emptyTrash([...ids]);
+        markEntriesTouched(ids);
         for (const id of ids) removeCachedRow(id);
         // Some were skipped: the engine's list puts back what is still there.
         if (purged !== ids.length) void refresh();

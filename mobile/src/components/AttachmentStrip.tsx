@@ -236,14 +236,14 @@ function usePicture(item: EntryMedia, enabled: boolean, loadPreview: LoadPreview
  * What a screen gives `EntryEditorDom` to draw the entry's media:
  * `useEntryMedia`'s pictures, the labels and the theme's colours. A node with
  * no picture gets its shape from the entry's list (native sends no size then),
- * waiting for the list when it is not read yet. A reveal or re-lock drops the
- * pictures and asks for them again (`mediaEpoch`): an entry can show an item of
- * another entry, which may be hidden now.
+ * waiting for the list when it is not read yet. A reveal, a lock or a refusal
+ * after a sync drops the pictures and asks for them again (`mediaEpoch`): an
+ * entry can show an item of another entry, which may be hidden now.
  */
 export function useEditorMedia(
   entryMedia: Pick<
     ReturnType<typeof useEntryMedia>,
-    'media' | 'error' | 'loadPreview' | 'lockGeneration'
+    'media' | 'error' | 'loadPreview' | 'pictureEpoch'
   >,
 ): {
   loadMedia: LoadPreview;
@@ -297,7 +297,7 @@ export function useEditorMedia(
       badgeIcon: theme.colors.fg,
       radius: theme.radii.sm,
     },
-    mediaEpoch: entryMedia.lockGeneration,
+    mediaEpoch: entryMedia.pictureEpoch,
   };
 }
 

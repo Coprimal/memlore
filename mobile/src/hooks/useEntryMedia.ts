@@ -5,6 +5,7 @@ import MemloreCore, {
   type MediaPreview,
   type MemloreErrorCode,
 } from '@/modules/memlore-core';
+import { useEntryListsDirty, useEntryListsLocked } from '@/src/hooks/useEntries';
 import { useLockSession } from '@/src/hooks/useLockSession';
 import { errorCode, useVault } from '@/src/hooks/useVault';
 
@@ -20,16 +21,20 @@ export type AddMediaResult =
   | { error: MemloreErrorCode; limitMb: number | null };
 
 /**
- * An entry's media, inline and attached, in the desktop's order: read on mount
- * and by `reload`; an older answer is dropped. `error` is a failed read, which
- * keeps the last list; ERR_LOCKED shows the lock screen instead, and
- * ERR_NOT_FOUND or ERR_SECOND_LOCK_REQUIRED (the entry is gone or locked)
- * empties the list. A reveal or re-lock (the lock session's `generation`)
- * reads again, and the list read before it is never returned (fail closed).
- * Components use this, never the native module.
+ * An entry's media, inline and attached, in the desktop's order: read on mount,
+ * by `reload`, and when a sync or a lock change may have changed what it shows;
+ * an older answer is dropped. `error` is a failed read, which keeps the list
+ * only when it was read since that change; ERR_LOCKED shows the lock screen
+ * instead, and ERR_NOT_FOUND or ERR_SECOND_LOCK_REQUIRED (the entry is gone or
+ * locked) empties the list. A reveal, a re-lock or a lock change made on this
+ * phone also hides the list read before it at once (fail closed); after a sync
+ * it stays until the new read answers. Components use this, never the native
+ * module.
  *
- * A picture shown before `lockGeneration` changed must go: `loadPreview` may
- * refuse it now.
+ * A picture shown before `pictureEpoch` changed must go: `loadPreview` may
+ * refuse it now. It changes at once with a lock on this phone; after a sync, only
+ * when the engine refuses the entry or one of the pictures, which are asked about
+ * while they stay on screen.
  *
  * `loadPreview` rejects with the module's error; `open`, `pick`, `capture` and
  * `removeUnreferenced` never reject. The last three also work after the screen
@@ -38,9 +43,21 @@ export type AddMediaResult =
 export function useEntryMedia(entryId: string) {
   const vault = useVault();
   const { generation: lockGeneration } = useLockSession();
+  // Both only grow, so their sum changes with each.
+  const lockEpoch = lockGeneration + useEntryListsLocked();
+  const changes = useEntryListsDirty();
   // The entry and lock state a list belongs to.
-  const key = `${lockGeneration}:${entryId}`;
-  const [read, setRead] = useState<{ key: string; media: EntryMedia[] }>({ key, media: NO_MEDIA });
+  const key = `${lockEpoch}:${entryId}`;
+  const [read, setRead] = useState<{ key: string; changes: number; media: EntryMedia[] }>({
+    key,
+    changes,
+    media: NO_MEDIA,
+  });
+  // The items whose picture may be on screen: the entry can show one of another entry.
+  // True once one came: a second load that fails does not take the first one's away.
+  const pictures = useRef(new Map<string, boolean>());
+  // Counts the reads that refused the entry or one of these.
+  const [refusals, setRefusals] = useState(0);
   const [error, setError] = useState(false);
   const [openingId, setOpeningId] = useState<string | null>(null);
   // The same, for a second tap before React re-renders.
@@ -73,18 +90,36 @@ export function useEntryMedia(entryId: string) {
     try {
       const media = await MemloreCore.listEntryMedia(entryId);
       if (gen !== generation.current) return;
-      setRead({ key, media });
+      setRead({ key, changes, media });
       setError(false);
+      // The entry's own may show, as it does. Another entry's may be hidden now.
+      const own = new Set(media.map((item) => item.id));
+      const others = [...pictures.current.keys()].filter((id) => !own.has(id));
+      const refused = (await Promise.all(others.map(isRefused))).some(Boolean);
+      if (refused && gen === generation.current) dropPictures();
     } catch (e) {
       if (gen !== generation.current) return;
       const code = errorCode(e);
-      if (code === 'ERR_LOCKED') vault.markLocked();
-      else if (code === 'ERR_SECOND_LOCK_REQUIRED' || code === 'ERR_NOT_FOUND') {
-        setRead({ key, media: NO_MEDIA });
-        setError(false);
-      } else setError(true);
+      if (code === 'ERR_LOCKED') {
+        vault.markLocked();
+        return;
+      }
+      const gone = code === 'ERR_SECOND_LOCK_REQUIRED' || code === 'ERR_NOT_FOUND';
+      setRead((last) =>
+        !gone && last.key === key && last.changes === changes
+          ? last
+          : { key, changes, media: NO_MEDIA },
+      );
+      setError(!gone);
+      dropPictures();
     }
-  }, [entryId, key]);
+  }, [entryId, key, changes]);
+
+  /** They go at once, and those on screen are asked for again. */
+  function dropPictures() {
+    pictures.current.clear();
+    setRefusals((count) => count + 1);
+  }
 
   useEffect(() => {
     void reload();
@@ -96,9 +131,18 @@ export function useEntryMedia(entryId: string) {
    * shows the lock screen.
    */
   const loadPreview = useCallback(async (mediaId: string): Promise<MediaPreview> => {
+    // From here on: an answer from before a lock can still come after it.
+    if (!pictures.current.has(mediaId)) pictures.current.set(mediaId, false);
+    const none = () => {
+      if (!pictures.current.get(mediaId)) pictures.current.delete(mediaId);
+    };
     try {
-      return await MemloreCore.mediaPreview(mediaId);
+      const preview = await MemloreCore.mediaPreview(mediaId);
+      if (preview.dataUrl) pictures.current.set(mediaId, true);
+      else none();
+      return preview;
     } catch (e) {
+      none();
       if (errorCode(e) === 'ERR_LOCKED') vault.markLocked();
       throw e;
     }
@@ -195,11 +239,21 @@ export function useEntryMedia(entryId: string) {
     cameraAvailable,
     adding,
     removeUnreferenced,
-    lockGeneration,
+    pictureEpoch: lockEpoch + refusals,
   };
 }
 
 const NO_MEDIA: EntryMedia[] = [];
+
+/** Whether the engine no longer shows this item. Local files only: nothing is downloaded. */
+async function isRefused(mediaId: string): Promise<boolean> {
+  try {
+    await MemloreCore.localThumbnail(mediaId);
+    return false;
+  } catch {
+    return true;
+  }
+}
 
 /** Native names the limit only in the error's text ("… the limit of N bytes"). */
 function limitMbOf(e: unknown): number | null {
