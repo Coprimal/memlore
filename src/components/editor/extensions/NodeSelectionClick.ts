@@ -2,6 +2,7 @@ import { Extension } from '@tiptap/core'
 import { NodeSelection, Plugin, Selection, TextSelection } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 import { focusInPlace } from '../../../lib/overlayFocus'
+import { isLinux } from '../../../lib/platform'
 import { isMediaSelected, leaveSelectedMedia, textAfterSelection } from '../../../lib/selectedMedia'
 
 /**
@@ -129,8 +130,10 @@ export const NodeSelectionClick = Extension.create({
             },
             // Before anything reads the clipboard: every kind of paste then finds the
             // caret there, also a picture that is saved first.
-            paste: (view) => {
-              if (view.editable) leaveSelectedMedia(view)
+            paste: (view, event) => {
+              // Nothing to paste. On Linux a copied picture looks the same.
+              const isEmpty = !event.clipboardData?.types.length && !isLinux()
+              if (view.editable && !isEmpty) leaveSelectedMedia(view)
               return false
             },
           },

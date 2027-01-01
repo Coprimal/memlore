@@ -37,7 +37,7 @@ import { downloadAttachment } from '../../lib/attachmentDownload'
 import { toast } from '../../lib/toast'
 import { isLinux, isMacOS, isWeb } from '../../lib/platform'
 import { dropsPicture, pictureSource } from '../../lib/pastedPicture'
-import { leaveSelectedMedia } from '../../lib/selectedMedia'
+import { insertTemplate } from '../../lib/selectedMedia'
 import {
   createInlineMediaDeletionTracker,
   mediaRemovalOf,
@@ -1445,14 +1445,8 @@ export function Editor({
                         htmlBody = null
                       }
                     }
-                    leaveSelectedMedia(editor.view)
-                    const chain = editor.chain().focus()
                     if (htmlBody) {
-                      if (editor.isEmpty) {
-                        chain.setContent(htmlBody).run()
-                      } else {
-                        chain.insertContent(htmlBody).run()
-                      }
+                      insertTemplate(editor, htmlBody)
                     } else {
                       const nodes: Array<Record<string, unknown>> = [
                         {
@@ -1467,11 +1461,7 @@ export function Editor({
                           content: [{ type: 'text', text: template.description }],
                         })
                       }
-                      if (editor.isEmpty) {
-                        chain.setContent({ type: 'doc', content: nodes }).run()
-                      } else {
-                        chain.insertContent(nodes).run()
-                      }
+                      insertTemplate(editor, nodes)
                     }
                     onApplyTemplate(template)
                   }

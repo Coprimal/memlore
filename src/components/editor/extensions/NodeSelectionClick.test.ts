@@ -4,7 +4,7 @@ import Collaboration from '@tiptap/extension-collaboration'
 import { yUndoPluginKey } from '@tiptap/y-tiptap'
 import * as Y from 'yjs'
 import { insertMediaNodes } from '../../../lib/insertMediaNodes'
-import { leaveSelectedMedia } from '../../../lib/selectedMedia'
+import { insertTable, insertTemplate } from '../../../lib/selectedMedia'
 import { buildSharedExtensions } from '../sharedExtensions'
 import { dropNodeSelectionOnClick, NodeSelectionClick } from './NodeSelectionClick'
 import { UnfocusedEditGuard } from './UnfocusedEditGuard'
@@ -181,7 +181,7 @@ describe('a photo, video or audio clip and typed text', () => {
 })
 
 // Click a photo, click the star, paste: the pasted text took the place of the photo.
-// So did a picture, table or template from the toolbar, and the photo was then deleted.
+// So did a picture, table or template from the toolbar. Nobody asked for that.
 describe('a paste or an insert with a photo, video or audio clip selected', () => {
   let editor: Editor
   afterEach(() => {
@@ -189,102 +189,155 @@ describe('a paste or an insert with a photo, video or audio clip selected', () =
     document.body.innerHTML = ''
   })
 
-  interface Case {
+  interface Way {
     what: string
     data?: Record<string, string>
     /** An insert instead of a paste. */
     insert?: (editor: Editor) => void
-    after: string | RegExp
   }
-  const ways: Case[] = [
-    { what: 'text', data: { 'text/plain': 'new ' }, after: '<p>new World</p>' },
-    {
-      what: 'an address',
-      data: { 'text/plain': 'https://a.example' },
-      after: 'https://a.example</a>World</p>',
-    },
-    {
-      what: 'paragraphs',
-      data: { 'text/html': '<p>one</p><p>two</p>' },
-      after: '<p>one</p><p>twoWorld</p>',
-    },
-    // Copied in the entry, or from a page.
-    {
-      what: 'a picture',
-      data: { 'text/html': '<img src="new">' },
-      after: /^<img[^>]*"new"[^>]*><p>W/,
-    },
-    // The entry saves the bytes first, then puts the picture where the caret was.
-    { what: 'picture bytes', after: /^<img[^>]*"new"[^>]*><p>W/ },
-    {
-      what: 'an inserted picture and video',
-      insert: (e) =>
-        insertMediaNodes(e, [
-          { type: 'image', src: 'new', mediaId: 'm1' },
-          { type: 'video', src: 'new', mediaId: 'm2' },
-        ]),
-      after: /^<img[^>]*"m1"[^>]*><video[^>]*"m2"[^>]*><\/video><p>W/,
-    },
-    {
-      what: 'a template',
-      insert: (e) => {
-        leaveSelectedMedia(e.view)
-        e.chain().focus().insertContent('<h2>Day</h2><p>Good</p>').run()
-      },
-      after: '<h2>Day</h2><p>Good</p><p>World</p>',
-    },
-    {
-      what: 'a table',
-      insert: (e) => {
-        leaveSelectedMedia(e.view)
-        e.chain().focus().insertTable({ rows: 1, cols: 1 }).run()
-      },
-      after: /^<table.*<\/table><p>World/,
-    },
-  ]
-  const cases = ['img', 'video', 'audio'].flatMap((clip) =>
-    ['entry', 'page'].flatMap((focus) => ways.map((way) => ({ clip, focus, ...way }))),
-  )
+  const text: Way = { what: 'text', data: { 'text/plain': 'new ' } }
+  const rich: Way = { what: 'rich text', data: { 'text/html': '<p><strong>new</strong></p>' } }
+  const cells: Way = {
+    what: 'cells',
+    data: { 'text/html': '<table><tr><td>A</td><td>B</td></tr></table>' },
+  }
+  // The entry saves the bytes first, then puts the picture where the caret was.
+  const bytes: Way = { what: 'picture bytes', data: { Files: '' } }
+  const pictures: Way = {
+    what: 'an inserted picture and video',
+    insert: (e) =>
+      insertMediaNodes(e, [
+        { type: 'image', src: 'new', mediaId: 'm1' },
+        { type: 'video', src: 'new', mediaId: 'm2' },
+      ]),
+  }
+  const template: Way = {
+    what: 'a template',
+    insert: (e) => insertTemplate(e, '<h2>Day</h2><p>Good</p>'),
+  }
+  const table: Way = { what: 'a table', insert: insertTable }
 
-  it.each(cases)(
-    '$what keeps the $clip, focus on the $focus',
-    ({ clip, focus, what, data, insert, after }) => {
-      editor = new Editor({
-        element: document.body,
-        extensions: [
-          ...buildSharedExtensions(),
-          NodeSelectionClick,
-          UnfocusedEditGuard,
-          Collaboration.configure({ document: new Y.Doc() }),
-        ],
-        editorProps: {
-          handleScrollToSelection: () => true, // jsdom has no layout
-          handlePaste: (view) => {
-            if (what !== 'picture bytes') return false
-            editor.commands.setTextSelection(view.state.selection.anchor)
-            insertMediaNodes(editor, [{ type: 'image', src: 'new', mediaId: 'm' }])
-            return true
-          },
+  /** The tags and the text only. */
+  const plain = (html: string) =>
+    html.replace(/<colgroup>.*?<\/colgroup>/g, '').replace(/<(\w+)[^>]*>/g, '<$1>')
+  const row = (cell: string, ...texts: string[]) =>
+    `<tr>${texts.map((t) => `<${cell}><p>${t}</p></${cell}>`).join('')}</tr>`
+  const empty = row('td', '', '', '')
+  const TABLE = `<table><tbody>${row('th', '', '', '')}${empty}${empty}</tbody></table>`
+  const PASTED = `<table><tbody>${row('td', 'A', 'B')}</tbody></table>`
+
+  /** Dispatches it in the entry `content`, whose picture or clip with the src `x` is selected. */
+  const act = (content: string, { what, data, insert }: Way, focus = 'entry') => {
+    editor = new Editor({
+      element: document.body,
+      extensions: [
+        ...buildSharedExtensions(),
+        NodeSelectionClick,
+        UnfocusedEditGuard,
+        Collaboration.configure({ document: new Y.Doc() }),
+      ],
+      editorProps: {
+        handleScrollToSelection: () => true, // jsdom has no layout
+        handlePaste: (view) => {
+          if (what !== bytes.what) return false
+          editor.commands.setTextSelection(view.state.selection.anchor)
+          insertMediaNodes(editor, [{ type: 'image', src: 'new', mediaId: 'm' }])
+          return true
         },
-      })
-      const { dom } = editor.view
-      dom.tabIndex = 0 // jsdom focuses no contenteditable
-      editor.commands.setContent(`<p>Hello</p><${clip} src="x"></${clip}><p>World</p>`)
-      yUndoPluginKey.getState(editor.state)!.undoManager.clear()
-      editor.commands.setNodeSelection(7)
-      if (focus === 'entry') dom.focus()
-      const html = editor.getHTML()
-      const kept = html.slice(0, html.indexOf('<p>World'))
+      },
+    })
+    const { dom } = editor.view
+    dom.tabIndex = 0 // jsdom focuses no contenteditable
+    editor.commands.setContent(content)
+    yUndoPluginKey.getState(editor.state)!.undoManager.clear()
+    editor.state.doc.descendants((node, pos) => {
+      if (node.attrs.src === 'x') editor.commands.setNodeSelection(pos)
+    })
+    if (focus === 'entry') dom.focus()
 
-      const clipboardData = { getData: (type: string) => data?.[type] ?? '' }
-      const paste = new Event('paste', { bubbles: true, cancelable: true })
-      if (insert) insert(editor)
-      else dom.dispatchEvent(Object.assign(paste, { clipboardData }))
+    const clipboardData = {
+      types: Object.keys(data ?? {}),
+      getData: (type: string) => data?.[type] ?? '',
+    }
+    const paste = new Event('paste', { bubbles: true, cancelable: true })
+    if (insert) insert(editor)
+    else dom.dispatchEvent(Object.assign(paste, { clipboardData }))
+  }
 
-      expect(editor.getHTML().startsWith(kept)).toBe(true)
-      expect(editor.getHTML().slice(kept.length)).toMatch(after)
-      editor.commands.undo()
-      expect(editor.getHTML()).toBe(html)
-    },
+  const cases = ['img', 'video', 'audio'].flatMap((clip) =>
+    ['entry', 'page'].flatMap((focus) =>
+      [
+        { way: text, after: '<p>new World</p>' },
+        {
+          way: { what: 'an address', data: { 'text/plain': 'https://a.example' } },
+          after: '<p><a>https://a.example</a>World</p>',
+        },
+        {
+          way: { what: 'paragraphs', data: { 'text/html': '<p>one</p><p>two</p>' } },
+          after: '<p>one</p><p>twoWorld</p>',
+        },
+        // Copied in the entry, or from a page.
+        {
+          way: { what: 'a picture', data: { 'text/html': '<img src="new">' } },
+          after: '<img><p>World</p>',
+        },
+        { way: bytes, after: '<img><p>World</p>' },
+        { way: pictures, after: '<img><video></video><p>World</p>' },
+        { way: template, after: '<h2>Day</h2><p>Good</p><p>World</p>' },
+        { way: table, after: `${TABLE}<p>World</p>` },
+      ].map((c) => ({ clip, focus, what: c.way.what, ...c })),
+    ),
   )
+  it.each(cases)('$what keeps the $clip, focus on the $focus', ({ clip, focus, way, after }) => {
+    const end = clip === 'img' ? '' : `</${clip}>`
+    act(`<p>Hello</p><${clip} src="x">${end}<p>World</p>`, way, focus)
+    expect(plain(editor.getHTML())).toBe(`<p>Hello</p><${clip}>${end}${after}`)
+    editor.commands.undo()
+    expect(plain(editor.getHTML())).toBe(`<p>Hello</p><${clip}>${end}<p>World</p>`)
+  })
+
+  // The next text can belong to something else: cells pasted over a photo before a table
+  // overwrote the first cells of the table.
+  const grid = `<table><tbody>${row('td', 'c1', 'c2')}${row('td', 'c3', 'c4')}</tbody></table>`
+  const beforeTable = (added: string) => `<img>${added}${grid}<p></p>`
+  const inItem = (added: string) =>
+    `<ul><li><p>a</p><img>${added}</li><li><p>b</p></li></ul><p></p>`
+  const inCell = (added: string) =>
+    `<table><tbody><tr><td><img>${added}</td><td><p>c2</p></td></tr></tbody></table><p></p>`
+  const beforeCode = (added: string) => `<img>${added}<pre><code>x</code></pre><p></p>`
+  const places = [
+    { where: 'before a table', at: beforeTable, way: text, added: '<p>new </p>' },
+    { where: 'before a table', at: beforeTable, way: cells, added: PASTED },
+    { where: 'before a table', at: beforeTable, way: bytes, added: '<img>' },
+    { where: 'before a table', at: beforeTable, way: table, added: TABLE },
+    { where: 'before a table', at: beforeTable, way: { what: 'nothing', data: {} }, added: '' },
+    { where: 'at the end of a list item', at: inItem, way: text, added: '<p>new </p>' },
+    {
+      where: 'at the end of a list item',
+      at: inItem,
+      way: pictures,
+      added: '<img><video></video>',
+    },
+    {
+      where: 'at the end of a list item',
+      at: inItem,
+      way: template,
+      added: '<h2>Day</h2><p>Good</p>',
+    },
+    { where: 'alone in a cell', at: inCell, way: text, added: '<p>new </p>' },
+    {
+      where: 'before code',
+      at: beforeCode,
+      way: rich,
+      added: '<p><strong>new</strong></p>',
+    },
+  ].map((c) => ({ what: c.way.what, ...c }))
+  it.each(places)('$what goes right after a photo $where', async ({ at, way, added }) => {
+    act(at('').replace('<img>', '<img src="x">'), way)
+    // Without data ProseMirror waits for what the browser itself pastes.
+    if (!added) await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(plain(editor.getHTML())).toBe(at(added))
+    if (added) editor.commands.undo()
+    expect(plain(editor.getHTML())).toBe(at(''))
+  })
 })
