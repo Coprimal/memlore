@@ -99,14 +99,18 @@ function undoKeyOutside(view: EditorView, event: KeyboardEvent): void {
   event.preventDefault() // also with nothing left to undo, as ProseMirror does
 }
 
-/** One character of text from a plain key. Not Space, which a focused button needs. */
+/**
+ * One character of text, also from Option or AltGr (Windows sends that as Ctrl+Alt). Not
+ * Space, which a focused button needs.
+ */
 function isLetterKey(event: KeyboardEvent): boolean {
   const { key, code, keyCode } = event
-  if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return false
+  const isAltGraph = event.altKey && event.getModifierState('AltGraph')
+  if (event.metaKey || (event.ctrlKey && !isAltGraph) || event.isComposing) return false
   // 229: an input method has the key, as Telex has every letter, and may hide its name.
   // Arrows, Enter and the like keep theirs, or show in the code.
   if (keyCode === 229 && /^(Process|Unidentified)$/.test(key)) return /^(Key|Digit)/.test(code)
-  return key.length === 1 && key !== ' '
+  return key.length === 1 && key.trim() !== ''
 }
 
 /**

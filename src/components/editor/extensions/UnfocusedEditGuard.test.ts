@@ -196,6 +196,12 @@ describe('a letter with a photo, video or audio clip selected and the focus outs
     { name: 'a video', clip: 'video', acts: true },
     { name: 'a voice memo', clip: 'audio', acts: true },
     { name: 'a capital letter', key: { key: 'Q', shiftKey: true }, acts: true },
+    { name: 'a letter with Option', key: { key: 'ą', altKey: true }, acts: true },
+    {
+      name: 'a character with AltGr',
+      key: { key: '@', ctrlKey: true, altKey: true, modifierAltGraph: true },
+      acts: true,
+    },
     { name: 'a focused button', focus: '<button></button>', acts: true },
     // Not a letter for the entry.
     { name: 'Space', key: { key: ' ' }, acts: false },
@@ -203,7 +209,9 @@ describe('a letter with a photo, video or audio clip selected and the focus outs
     { name: 'a named key', key: { key: 'ArrowDown' }, acts: false },
     { name: 'Cmd', key: { key: 'q', metaKey: true }, acts: false },
     { name: 'Ctrl', key: { key: 'q', ctrlKey: true }, acts: false },
-    { name: 'Alt', key: { key: 'q', altKey: true }, acts: false },
+    { name: 'Ctrl+Alt', key: { key: 'q', ctrlKey: true, altKey: true }, acts: false },
+    { name: 'a space with Option', key: { key: '\u00a0', altKey: true }, acts: false },
+    { name: 'a dead key', key: { key: 'Dead', altKey: true }, acts: false },
     { name: 'a composition', key: { key: 'q', isComposing: true }, acts: false },
     // 229: an input method has the key, as Telex has every letter.
     { name: 'a letter for Telex', key: { key: 'v', keyCode: 229 }, acts: true },
