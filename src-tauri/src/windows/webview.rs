@@ -10,24 +10,23 @@ use std::{
 };
 
 use ::windows::{
-    core::{w, Error, Interface, Result, HSTRING, PCWSTR, PWSTR},
+    core::{Error, Interface, Result, HSTRING, PCWSTR, PWSTR},
     Win32::{
-        Foundation::{E_POINTER, E_UNEXPECTED, HWND},
+        Foundation::{E_POINTER, E_UNEXPECTED},
         Globalization::{
             GetUserDefaultUILanguage, LCIDToLocaleName, LOCALE_ALLOW_NEUTRAL_NAMES, MAX_LOCALE_NAME,
         },
         System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED},
-        UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_POPUP},
     },
 };
 use tauri::{AppHandle, Manager, Runtime, WebviewWindowBuilder};
 use webview2_com::{
     take_pwstr, wait_with_pump, ClearBrowsingDataCompletedHandler,
     ContextMenuRequestedEventHandler, CoreWebView2EnvironmentOptions,
-    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler,
     Microsoft::Web::WebView2::Win32::{
         CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2ContextMenuItem,
-        ICoreWebView2ContextMenuItemCollection, ICoreWebView2Controller, ICoreWebView2Environment,
+        ICoreWebView2ContextMenuItemCollection, ICoreWebView2Environment,
         ICoreWebView2EnvironmentOptions, ICoreWebView2Profile2, ICoreWebView2Settings3,
         ICoreWebView2Settings4, ICoreWebView2_11, ICoreWebView2_13,
         COREWEBVIEW2_BROWSING_DATA_KINDS_GENERAL_AUTOFILL,
@@ -92,18 +91,16 @@ pub fn open_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let profile = app.path().app_local_data_dir()?;
     fs::create_dir_all(&profile)?;
     note("old-crash-dumps", clear_crash_reports(&profile));
-    let own = create_environment(&profile)
-        .and_then(|environment| Ok((FirstWebview::open(&environment)?, environment)));
     for config in app.config().app.windows.iter().filter(|w| !w.create) {
         let mut window = WebviewWindowBuilder::from_config(app, config)?;
-        // Without one Tauri makes its own: the app opens, and dumps may be sent.
-        if let Ok((_, environment)) = &own {
-            window = window.with_environment(environment.clone());
+        match create_environment(&profile) {
+            Ok(environment) => window = window.with_environment(environment),
+            // Tauri then makes its own: the app opens, and dumps may be sent.
+            Err(e) => note("crash-upload", Err(e)),
         }
         window.build()?;
     }
     disable_browser_features(app);
-    note("crash-upload", own.map(drop));
     Ok(())
 }
 
@@ -161,70 +158,6 @@ fn create_environment(profile: &Path) -> webview2_com::Result<ICoreWebView2Envir
         )?;
     }
     Ok(wait_with_pump(rx)??)
-}
-
-/// A hidden, empty webview, open until the window has its own.
-///
-/// While a WebView2 of an earlier run still holds the profile with other
-/// options, no webview can be made with ours. Tauri only logs that error:
-/// `build` returns `Ok`, no window shows and its label stays taken. So it has to
-/// fail here first. Left open, this one keeps the profile on our options.
-struct FirstWebview {
-    controller: ICoreWebView2Controller,
-    parent: HWND,
-}
-
-impl FirstWebview {
-    fn open(environment: &ICoreWebView2Environment) -> webview2_com::Result<Self> {
-        let (tx, rx) = mpsc::channel();
-        // SAFETY: plain calls with live arguments; the callback comes on this thread.
-        unsafe {
-            let parent = CreateWindowExW(
-                WINDOW_EX_STYLE::default(),
-                w!("STATIC"),
-                PCWSTR::null(),
-                WS_POPUP,
-                0,
-                0,
-                0,
-                0,
-                None,
-                None,
-                None,
-                None,
-            )?;
-            let controller = environment
-                .CreateCoreWebView2Controller(
-                    parent,
-                    &CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
-                        move |created, controller| {
-                            let controller = created
-                                .and_then(|()| controller.ok_or_else(|| Error::from(E_POINTER)));
-                            tx.send(controller).map_err(|_| Error::from(E_UNEXPECTED))
-                        },
-                    )),
-                )
-                .map_err(webview2_com::Error::from)
-                .and_then(|()| Ok(wait_with_pump(rx)??));
-            match controller {
-                Ok(controller) => Ok(Self { controller, parent }),
-                Err(e) => {
-                    let _ = DestroyWindow(parent);
-                    Err(e)
-                }
-            }
-        }
-    }
-}
-
-impl Drop for FirstWebview {
-    fn drop(&mut self) {
-        // SAFETY: both are live and belong to this thread.
-        unsafe {
-            let _ = self.controller.Close();
-            let _ = DestroyWindow(self.parent);
-        }
-    }
 }
 
 /// Turns the browser features off that store or lose what the user writes.
