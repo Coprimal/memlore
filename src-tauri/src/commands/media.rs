@@ -1623,10 +1623,10 @@ fn validate_export_dest_path(dest_path: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// For the commands that write what the page gives them to a path it names:
-/// they must not create a program, a script or another app's settings. Network
-/// shares pass, as before (docs/LATER.md, "Export to a path the page names"),
-/// except the private folders a share can lead back to.
+/// For the commands that write what the page gives them: a second layer behind
+/// the save dialog, so that they create no program, script or other app's
+/// settings. Network shares pass, except the private folders a share can lead
+/// back to.
 #[cfg(windows)]
 pub(super) fn check_windows_page_export(dest: &str, extensions: &[&str]) -> Result<(), String> {
     check_windows_page_file_name(dest, extensions)?;

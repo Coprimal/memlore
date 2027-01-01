@@ -9,6 +9,7 @@ use std::sync::Arc;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
+use super::save_dialog::ask_save_path;
 use crate::commands::compression::{CompressionJob, CompressionQueue};
 use crate::commands::import_media_rescue::old_import_dir;
 use crate::ops::export::TransferProgress;
@@ -179,27 +180,45 @@ pub async fn preview_apple_journal_import<R: Runtime>(
     .map_err(|e| e.to_string())?
 }
 
-/// Write a user-chosen Apple Journal import report; see
-/// [`crate::ops::import::write_apple_journal_import_report_inner`].
-/// Refuses while the app is locked, before anything touches the paths.
+/// Ask the user where to save an Apple Journal import report and write it there;
+/// see [`crate::ops::import::write_apple_journal_import_report_inner`]. Returns
+/// `false` on a cancel.
+/// Refuses while the app is locked, before the dialog opens and again after it.
 #[tauri::command]
-pub fn write_apple_journal_import_report(
+pub async fn write_apple_journal_import_report(
+    window: tauri::Window,
     app: AppHandle,
     key_state: tauri::State<'_, EncryptionKeyState>,
     source: String,
-    dest: String,
     text: String,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     key_state.with_key(|_key| Ok(()))?;
+    let Some(dest) = ask_save_path(
+        window,
+        None,
+        "memlore-apple-journal-import-report.txt",
+        Some(("Text", "txt")),
+    )
+    .await?
+    else {
+        return Ok(false);
+    };
+    key_state.with_key(|_key| Ok(()))?;
+    // The writer trims the path. Without the space it could be another file,
+    // which the OS never asked about.
+    if dest != dest.trim() {
+        return Err("The file name must not end with a space".to_string());
+    }
     #[cfg(windows)]
-    super::media::check_windows_page_export(dest.trim(), &["txt"])?;
+    super::media::check_windows_page_export(&dest, &["txt"])?;
     let media_root = app_media_root(&app)?;
     crate::ops::import::write_apple_journal_import_report_inner(
         &source,
         &dest,
         text.as_bytes(),
         Some(&media_root),
-    )
+    )?;
+    Ok(true)
 }
 
 #[cfg(test)]

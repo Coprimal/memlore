@@ -2101,15 +2101,10 @@ export const previewAppleJournalImport = (
   options?: AppleJournalImportOptions,
 ): Promise<AppleJournalImportPreview> => invoke('preview_apple_journal_import', { src, options })
 
-/** Suggested file name in the save dialog. Not localised — it is a file name. */
-export const APPLE_JOURNAL_IMPORT_REPORT_FILENAME = 'memlore-apple-journal-import-report.txt'
-
-/** Write a user-chosen Apple Journal import report. Rust refuses dest-inside-source. */
-export const writeAppleJournalImportReport = (
-  dest: string,
-  text: string,
-  source: string,
-): Promise<void> => invoke('write_apple_journal_import_report', { dest, text, source })
+/** Save an Apple Journal import report. Rust opens the save dialog and refuses a
+ *  path inside `source`. Resolves to `false` when the user cancels. */
+export const writeAppleJournalImportReport = (text: string, source: string): Promise<boolean> =>
+  invoke('write_apple_journal_import_report', { text, source })
 
 // Dev-only demo seeder lives in `./seedDemoData` (imported only by
 // SeedDemoCard under `import.meta.env.DEV`) so production never ships it.

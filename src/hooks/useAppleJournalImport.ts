@@ -50,9 +50,12 @@ export type ClassifiedWarning = { kind: string; count: number }
 export type ReportSaveStatus =
   | { kind: 'idle' }
   | { kind: 'saving' }
-  | { kind: 'saved'; path: string }
+  | { kind: 'saved' }
   | { kind: 'cancelled' }
   | { kind: 'error'; message: string }
+
+/** What `write_apple_journal_import_report` answers for a path in the export folder. */
+const REPORT_INSIDE_SOURCE_ERROR = 'Report destination is inside the source folder'
 
 const SOURCE_TIME_KINDS = new Set([
   'sources_unreadable',
@@ -123,13 +126,6 @@ export function buildAppleFidelityTotals(
       failed: countKind(warnings, 'sources_unreadable'),
     },
   }
-}
-
-export function isReportPathInsideSource(dest: string, source: string): boolean {
-  const destNorm = dest.replace(/\\/g, '/').replace(/\/+$/, '')
-  const srcNorm = source.replace(/\\/g, '/').replace(/\/+$/, '')
-  if (!srcNorm) return false
-  return destNorm === srcNorm || destNorm.startsWith(`${srcNorm}/`)
 }
 
 export type AppleImportReportLabels = {
@@ -370,32 +366,23 @@ export function useAppleJournalImport() {
   )
 
   const saveReport = useCallback(
-    async (destPath: string, text: string): Promise<ReportSaveStatus> => {
-      const dest = destPath.trim()
-      if (!dest) {
-        const cancelled: ReportSaveStatus = { kind: 'cancelled' }
-        setReportSaveStatus(cancelled)
-        return cancelled
-      }
-      if (isReportPathInsideSource(dest, source)) {
-        const failed: ReportSaveStatus = {
-          kind: 'error',
-          message: 'report_inside_source',
-        }
-        setReportSaveStatus(failed)
-        return failed
-      }
+    async (text: string): Promise<ReportSaveStatus> => {
+      const generation = generationRef.current
       setReportSaveStatus({ kind: 'saving' })
+      let status: ReportSaveStatus
       try {
-        await writeAppleJournalImportReport(dest, text, source)
-        const saved: ReportSaveStatus = { kind: 'saved', path: dest }
-        setReportSaveStatus(saved)
-        return saved
+        const saved = await writeAppleJournalImportReport(text, source)
+        status = { kind: saved ? 'saved' : 'cancelled' }
       } catch (err) {
-        const failed: ReportSaveStatus = { kind: 'error', message: errorMessage(err) }
-        setReportSaveStatus(failed)
-        return failed
+        const message = errorMessage(err)
+        status = {
+          kind: 'error',
+          message: message === REPORT_INSIDE_SOURCE_ERROR ? 'report_inside_source' : message,
+        }
       }
+      // The result window may be closed while the dialog is open.
+      if (generation === generationRef.current) setReportSaveStatus(status)
+      return status
     },
     [source],
   )
