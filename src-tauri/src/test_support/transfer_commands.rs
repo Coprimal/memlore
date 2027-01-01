@@ -19,7 +19,8 @@ use zeroize::Zeroizing;
 
 use super::mock_app::{guard_app_data_dir, mock_app, AppDataDirGuard};
 use crate::commands::export::{
-    export_data, export_data_to, write_markdown_zip_to, ExportFolder, ExportScope, ExportSummary,
+    export_data, export_data_to, write_markdown_zip, write_markdown_zip_to, ExportFolder,
+    ExportScope, ExportSummary,
 };
 use crate::commands::import::{
     import_data, preview_apple_journal_import, AppleJournalImportOptions, ImportFormat, ImportMode,
@@ -887,6 +888,42 @@ fn export_command_writes_one_archive_into_the_chosen_folder() {
         files[0].starts_with("memlore-export-2") && files[0].ends_with(".memlore.zip"),
         "{files:?}"
     );
+}
+
+#[test]
+fn second_markdown_export_of_a_day_leaves_the_first_one_as_it_is() {
+    let vault = Vault::empty();
+    let out = tempfile::tempdir().unwrap();
+    let app = &vault.app;
+    *app.state::<ExportFolder>().0.lock().unwrap() = Some(out.path().to_path_buf());
+    let export = |text: &str| {
+        write_markdown_zip(
+            app.handle().clone(),
+            app.state(),
+            app.state(),
+            app.state(),
+            vec![("a.md".to_string(), text.to_string())],
+        )
+        .unwrap()
+    };
+    let files = || -> Vec<PathBuf> {
+        let files = std::fs::read_dir(out.path()).unwrap();
+        files.map(|file| file.unwrap().path()).collect()
+    };
+
+    let one = wait_to_export();
+    export("# First");
+    let first = files().remove(0);
+    let bytes = std::fs::read(&first).unwrap();
+    export("# Second");
+    drop(one);
+
+    let second = path_text(&first).replace(".zip", "-2.zip");
+    assert_eq!(
+        files().into_iter().collect::<BTreeSet<_>>(),
+        BTreeSet::from([first.clone(), PathBuf::from(second)])
+    );
+    assert_eq!(std::fs::read(&first).unwrap(), bytes);
 }
 
 #[test]
