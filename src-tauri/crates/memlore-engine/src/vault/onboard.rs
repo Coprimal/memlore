@@ -657,12 +657,17 @@ pub async fn onboard_complete_inner<P: crate::sync::keyring_v2::KeyringV2Io>(
 
     // 6. Load key into state.
     // Phase 3 T1: use set_content_state with the full content-key list.
-    if let Err(e) = key_state.set_content_state(
-        joiner_content_keys,
-        joiner_latest_epoch,
-        joiner_db_key,
-        Zeroizing::new(*master_key),
-    ) {
+    // Not after a lock that came during a re-pair: nothing below needs the keys.
+    let master = Zeroizing::new(*master_key);
+    let (keys, latest) = (joiner_content_keys, joiner_latest_epoch);
+    let loaded = if is_re_pair {
+        key_state
+            .replace_content_state(keys, latest, joiner_db_key, master)
+            .map(|_| ())
+    } else {
+        key_state.set_content_state(keys, latest, joiner_db_key, master)
+    };
+    if let Err(e) = loaded {
         return Err((conn, e));
     }
 
@@ -2695,6 +2700,93 @@ mod tests {
         vault.re_pair(&provider, &mnemonic).await.unwrap();
 
         assert!(finished.load(std::sync::atomic::Ordering::SeqCst));
+        vault.assert_opens_with(NEW_PASSWORD);
+    }
+
+    /// Locks the app between the moment the re-pair has read this device's
+    /// database key and the moment it would load the new keys.
+    struct LockingHooks<'a> {
+        inner: &'a FakeKeystoreHooks,
+        vault: &'a OldVault,
+        /// Whether keys were loaded when the old OS key was removed, and whether
+        /// the real database was back.
+        at_the_wipe: std::sync::Mutex<Option<(bool, bool)>>,
+    }
+
+    impl VaultPlatformHooks for LockingHooks<'_> {
+        fn wipe_biometric_keychain(&self) -> Result<(), String> {
+            let real = self
+                .vault
+                .state
+                .lock()?
+                .path()
+                .is_some_and(|p| !p.is_empty());
+            let loaded = self.vault.key_state.is_initialized()?;
+            *self.at_the_wipe.lock().unwrap() = Some((loaded, real));
+            self.inner.wipe_biometric_keychain()
+        }
+        fn post_unlock(&self, state: &crate::AppState) {
+            self.inner.post_unlock(state)
+        }
+        fn is_os_kek_available(&self) -> bool {
+            self.inner.is_os_kek_available()
+        }
+        fn generate_os_kek(&self) -> Result<Zeroizing<[u8; 32]>, String> {
+            self.inner.generate_os_kek()
+        }
+        fn get_os_kek(&self) -> Result<Zeroizing<[u8; 32]>, crate::vault::OsKekError> {
+            self.inner.get_os_kek()
+        }
+        fn remove_os_kek(&self) -> Result<(), String> {
+            self.inner.remove_os_kek()
+        }
+        fn sync_biometric_setting_for_unlock_method(
+            &self,
+            conn: &Connection,
+            method: crate::utils::boot_file::UnlockMethod,
+        ) -> Result<(), String> {
+            self.vault.key_state.clear_key()?;
+            self.inner
+                .sync_biometric_setting_for_unlock_method(conn, method)
+        }
+        fn consume_pending_cloud_session(
+            &self,
+            conn: &Connection,
+            session_id: &str,
+        ) -> Option<Result<(), String>> {
+            self.inner.consume_pending_cloud_session(conn, session_id)
+        }
+    }
+
+    /// Removing the old OS key can wait for a keyring prompt, with the real
+    /// database back in place. A journal locked before must be locked by then.
+    #[tokio::test]
+    async fn a_lock_during_a_re_pair_keeps_the_new_keys_away() {
+        let (provider, mnemonic) = other_cloud_vault().await;
+        let vault = OldVault::new();
+        let hooks = LockingHooks {
+            inner: &vault.hooks,
+            vault: &vault,
+            at_the_wipe: Default::default(),
+        };
+
+        crate::sync::force_re_pair::complete_force_re_pair_inner(
+            &vault.state,
+            &vault.key_state,
+            &provider,
+            &mnemonic,
+            NEW_PASSWORD,
+            Some(&vault.boot_path()),
+            &hooks,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(*hooks.at_the_wipe.lock().unwrap(), Some((false, true)));
+        assert!(!vault.key_state.is_initialized().unwrap());
+        assert!(!crate::sync::force_re_pair::force_re_pair_required(
+            &vault.state.lock().unwrap()
+        ));
         vault.assert_opens_with(NEW_PASSWORD);
     }
 

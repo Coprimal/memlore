@@ -267,8 +267,9 @@ pub async fn resume_rotation_inner<P: KeyringV2Io>(
                 })
                 .map_err(|e| format!("resume_rotation: read db_key: {e}"))?;
             key_state
-                .set_content_state(keys_map, latest_epoch, db_key, ctx.master_key_new.clone())
-                .map_err(|e| format!("resume_rotation: set_content_state: {e}"))
+                .replace_content_state(keys_map, latest_epoch, db_key, ctx.master_key_new.clone())
+                .map(|_| ())
+                .map_err(|e| format!("resume_rotation: replace_content_state: {e}"))
         })();
         if let Err(e) = refresh_result {
             log::warn!("resume_rotation: post-resume key_state refresh failed (non-fatal): {e}");
