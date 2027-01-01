@@ -9,6 +9,7 @@
 use std::fs;
 
 use tauri::State;
+use zeroize::Zeroizing;
 
 use super::save_dialog::ask_save_path;
 use crate::{AppState, EncryptionKeyState};
@@ -46,6 +47,10 @@ pub async fn export_stats_file(
     file_name: String,
     bytes: Vec<u8>,
 ) -> Result<Option<String>, String> {
+    // The recovery sheet holds the 24 words: wiped when this command ends, also
+    // on a cancel or an error. Only partly: the page and the IPC layer that
+    // decoded the call have copies of their own.
+    let bytes = Zeroizing::new(bytes);
     super::media::require_media_unlocked(&*state.lock()?, &key_state)?;
     let extension = export_extension(&file_name)?;
     let label = match extension {
