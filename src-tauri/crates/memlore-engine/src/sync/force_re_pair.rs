@@ -656,14 +656,9 @@ pub async fn complete_force_re_pair_inner<P: crate::sync::keyring_v2::KeyringV2I
     // Pattern mirrors onboard_complete: swap in a fully-migrated placeholder,
     // work on real conn, swap back.
     let real_conn = {
-        let placeholder = rusqlite::Connection::open_in_memory()
-            .map_err(|e| format!("placeholder conn failed: {e}"))?;
-        db::schema::migrate(&placeholder)
-            .map_err(|e| format!("Failed to migrate placeholder: {e}"))?;
         // This device has a journal, also while its database is away: `Unset`
         // would send a page that asks now to the set-up of a new one.
-        db::set_encryption_mode(&placeholder, db::EncryptionMode::Password)
-            .map_err(|e| format!("Failed to seed placeholder mode: {e}"))?;
+        let placeholder = crate::vault::busy_placeholder(db::EncryptionMode::Password)?;
         let mut guard = state.lock()?;
         std::mem::replace(&mut *guard, placeholder)
     };

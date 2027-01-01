@@ -1135,12 +1135,7 @@ pub async fn onboard_complete(
 
     // Connection-swap: take ownership of the real connection while rekeying.
     let real_conn = {
-        let placeholder = rusqlite::Connection::open_in_memory()
-            .map_err(|e| format!("Failed to create placeholder connection: {e}"))?;
-        db::schema::migrate(&placeholder)
-            .map_err(|e| format!("Failed to migrate placeholder: {e}"))?;
-        db::set_encryption_mode(&placeholder, db::EncryptionMode::Unset)
-            .map_err(|e| format!("Failed to seed placeholder mode: {e}"))?;
+        let placeholder = memlore_engine::vault::busy_placeholder(db::EncryptionMode::Unset)?;
         let mut guard = state.lock()?;
         std::mem::replace(&mut *guard, placeholder)
     };

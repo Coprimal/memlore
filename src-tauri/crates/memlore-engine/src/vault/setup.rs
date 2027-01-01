@@ -242,8 +242,8 @@ pub struct V2KeyringPublishContext {
 /// Tauri-free part of the desktop `confirm_first_time_setup` command: swap
 /// the live connection for an `Unset` placeholder, run
 /// `confirm_first_time_setup_inner`, then install the rekeyed connection, or
-/// on failure restore a bootstrap connection (an emergency in-memory one if
-/// that also fails). Returns the context for the keyring publish, which the
+/// on failure restore a bootstrap connection (the placeholder stays if that
+/// also fails). Returns the context for the keyring publish, which the
 /// caller runs after this (the desktop: only when Drive is connected).
 #[allow(clippy::too_many_arguments)]
 pub fn confirm_first_time_setup(
@@ -270,12 +270,7 @@ pub fn confirm_first_time_setup(
     // ── Extract the real connection, replace with placeholder ────────────────
     // Mirrors the swap pattern from `setup_first_time` (lines 98–110).
     let real_conn = {
-        let placeholder = rusqlite::Connection::open_in_memory()
-            .map_err(|e| format!("Failed to create placeholder connection: {e}"))?;
-        db::schema::migrate(&placeholder)
-            .map_err(|e| format!("Failed to migrate placeholder: {e}"))?;
-        db::set_encryption_mode(&placeholder, db::EncryptionMode::Unset)
-            .map_err(|e| format!("Failed to seed placeholder mode: {e}"))?;
+        let placeholder = super::busy_placeholder(db::EncryptionMode::Unset)?;
         let mut guard = state.lock()?;
         std::mem::replace(&mut *guard, placeholder)
     };
@@ -313,12 +308,8 @@ pub fn confirm_first_time_setup(
                 Err(open_err) => {
                     log::error!(
                         "confirm_first_time_setup: bootstrap re-open also failed ({open_err}); \
-                         using emergency placeholder"
+                         the placeholder stays and refuses every write"
                     );
-                    if let Ok(emergency) = rusqlite::Connection::open_in_memory() {
-                        let _ = db::schema::migrate(&emergency);
-                        let _ = state.set_connection(emergency);
-                    }
                 }
             }
             Err(e)

@@ -2503,21 +2503,44 @@ mod tests {
         vault.assert_opens_with(NEW_PASSWORD);
     }
 
-    /// Asks for the encryption mode whenever the re-pair talks to the cloud.
+    /// What somebody who does not know about the re-pair may save meanwhile: an
+    /// entry, a setting, and a change of a row that only the real database has.
+    fn save_something(conn: &Connection) -> [Result<(), String>; 3] {
+        let journal_id = db::list_journals(conn, None).unwrap()[0].id.clone();
+        [
+            crate::ops::entries::create_entry_impl(
+                conn,
+                &journal_id,
+                Some("Written meanwhile"),
+                None,
+                None,
+                1_700_000_001,
+            )
+            .map(|_| ()),
+            db::set_setting(conn, "written_meanwhile", "1").map_err(|e| e.to_string()),
+            db::mark_reminder_fired(conn, "a reminder").map_err(|e| e.to_string()),
+        ]
+    }
+
+    /// Asks for the encryption mode whenever the re-pair talks to the cloud, and
+    /// tries to save something while the real database is away.
     struct AskingProvider {
         inner: crate::sync::keyring_v2::io::test_support::InMemoryKeyringProvider,
         db: std::sync::Arc<std::sync::Mutex<Connection>>,
         /// The answer, and whether the real database was away.
         answers: std::sync::Mutex<Vec<(db::EncryptionMode, bool)>>,
+        saves: std::sync::Mutex<Vec<Result<(), String>>>,
     }
 
     impl AskingProvider {
         fn ask(&self) {
             let conn = self.db.try_lock().expect("the database is held");
-            self.answers.lock().unwrap().push((
-                db::get_encryption_mode(&conn).unwrap(),
-                conn.path().is_none_or(str::is_empty),
-            ));
+            let away = conn.path().is_none_or(str::is_empty);
+            let mode = db::get_encryption_mode(&conn).unwrap();
+            self.answers.lock().unwrap().push((mode, away));
+            if away {
+                self.saves.lock().unwrap().extend(save_something(&conn));
+            }
         }
     }
 
@@ -2570,6 +2593,7 @@ mod tests {
                 inner: inner.clone(),
                 db: vault.state.db_handle(),
                 answers: Default::default(),
+                saves: Default::default(),
             };
 
             let result = vault.re_pair(&provider, &mnemonic).await;
@@ -2584,6 +2608,30 @@ mod tests {
                 "{answers:?}"
             );
         }
+    }
+
+    /// What is saved while the real database is away would be gone when it comes
+    /// back, so it is refused; the same is saved afterwards.
+    #[tokio::test]
+    async fn a_save_during_a_re_pair_is_refused_and_works_afterwards() {
+        let (inner, mnemonic) = other_cloud_vault().await;
+        let vault = OldVault::new();
+        let provider = AskingProvider {
+            inner,
+            db: vault.state.db_handle(),
+            answers: Default::default(),
+            saves: Default::default(),
+        };
+
+        vault.re_pair(&provider, &mnemonic).await.unwrap();
+
+        let saves = provider.saves.into_inner().unwrap();
+        assert!(!saves.is_empty());
+        assert!(saves.iter().all(Result::is_err), "{saves:?}");
+        let conn = vault.state.lock().unwrap();
+        assert_eq!(save_something(&conn), [Ok(()), Ok(()), Ok(())]);
+        assert_eq!(db::count_all_entries(&conn).unwrap(), 2);
+        assert!(!crate::vault::is_busy_placeholder(&conn));
     }
 
     /// A refused set-up keeps the journal's connection, settings and keys.
