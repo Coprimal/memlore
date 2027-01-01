@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Editor } from '@tiptap/core'
+import Collaboration from '@tiptap/extension-collaboration'
+import { yUndoPluginKey } from '@tiptap/y-tiptap'
+import * as Y from 'yjs'
+import { insertMediaNodes } from '../../../lib/insertMediaNodes'
 import { buildSharedExtensions } from '../sharedExtensions'
 import { dropNodeSelectionOnClick, NodeSelectionClick } from './NodeSelectionClick'
+import { UnfocusedEditGuard } from './UnfocusedEditGuard'
 
 // WebKit: Play on a video, a click on the empty line after it, a letter: the
 // video was replaced, because the click did not take the selection off it.
@@ -172,4 +177,81 @@ describe('a photo, video or audio clip and typed text', () => {
     expect(editor.getHTML()).toContain(`<${clip}`)
     expect(editor.state.doc.lastChild!.textContent).toBe(text)
   })
+})
+
+// Click a photo, click the star, paste: the pasted text took the place of the photo.
+describe('a paste with a photo, video or audio clip selected', () => {
+  let editor: Editor
+  afterEach(() => {
+    editor.destroy()
+    document.body.innerHTML = ''
+  })
+
+  const pastes = [
+    { what: 'text', data: { 'text/plain': 'new ' }, after: '<p>new World</p>' },
+    {
+      what: 'an address',
+      data: { 'text/plain': 'https://a.example' },
+      after: 'https://a.example</a>World</p>',
+    },
+    {
+      what: 'paragraphs',
+      data: { 'text/html': '<p>one</p><p>two</p>' },
+      after: '<p>one</p><p>twoWorld</p>',
+    },
+    // Copied in the entry, or from a page.
+    {
+      what: 'a picture',
+      data: { 'text/html': '<img src="new">' },
+      after: /^<img[^>]*"new"[^>]*><p>W/,
+    },
+    // The entry saves the bytes first, then puts the picture where the caret was.
+    { what: 'picture bytes', data: {}, after: /^<img[^>]*"new"[^>]*><p>W/ },
+  ]
+  const cases = ['img', 'video', 'audio'].flatMap((clip) =>
+    ['entry', 'page'].flatMap((focus) => pastes.map((paste) => ({ clip, focus, ...paste }))),
+  )
+
+  it.each(cases)(
+    '$what keeps the $clip, focus on the $focus',
+    ({ clip, focus, what, data, after }) => {
+      editor = new Editor({
+        element: document.body,
+        extensions: [
+          ...buildSharedExtensions(),
+          NodeSelectionClick,
+          UnfocusedEditGuard,
+          Collaboration.configure({ document: new Y.Doc() }),
+        ],
+        editorProps: {
+          handleScrollToSelection: () => true, // jsdom has no layout
+          handlePaste: (view) => {
+            if (what !== 'picture bytes') return false
+            editor.commands.setTextSelection(view.state.selection.anchor)
+            insertMediaNodes(editor, [{ type: 'image', src: 'new', mediaId: 'm' }])
+            return true
+          },
+        },
+      })
+      const { dom } = editor.view
+      dom.tabIndex = 0 // jsdom focuses no contenteditable
+      editor.commands.setContent(`<p>Hello</p><${clip} src="x"></${clip}><p>World</p>`)
+      yUndoPluginKey.getState(editor.state)!.undoManager.clear()
+      editor.commands.setNodeSelection(7)
+      if (focus === 'entry') dom.focus()
+      const html = editor.getHTML()
+      const kept = html.slice(0, html.indexOf('<p>World'))
+
+      const clipboardData = {
+        getData: (type: string) => (data as Record<string, string>)[type] ?? '',
+      }
+      const paste = new Event('paste', { bubbles: true, cancelable: true })
+      dom.dispatchEvent(Object.assign(paste, { clipboardData }))
+
+      expect(editor.getHTML().startsWith(kept)).toBe(true)
+      expect(editor.getHTML().slice(kept.length)).toMatch(after)
+      editor.commands.undo()
+      expect(editor.getHTML()).toBe(html)
+    },
+  )
 })

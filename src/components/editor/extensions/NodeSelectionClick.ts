@@ -51,17 +51,32 @@ export function isMediaSelected({ selection }: EditorState): boolean {
   return ['image', 'video', 'audio'].includes(selection.node.type.name)
 }
 
+/** Where text and pastes go with a photo, video or audio clip selected: the next text. */
+function textAfterSelection({ doc, selection }: EditorState): Selection | null {
+  const $end = doc.resolve(selection.to)
+  return Selection.findFrom($end, 1, true) ?? Selection.findFrom($end, -1, true)
+}
+
 /**
  * A letter typed with a photo, video or audio clip selected goes to the start of the next
  * text, and a space goes nowhere: neither replaces the clip.
  */
 function typeAfterSelectedMedia(view: EditorView, text: string): boolean {
   if (!isMediaSelected(view.state)) return false
-  const { selection, tr, doc } = view.state
-  const $end = doc.resolve(selection.to)
-  const next = Selection.findFrom($end, 1, true) ?? Selection.findFrom($end, -1, true)
+  const next = textAfterSelection(view.state)
+  const { tr } = view.state
   if (next && text.trim()) view.dispatch(tr.setSelection(next).insertText(text).scrollIntoView())
   return true
+}
+
+/**
+ * A paste does not replace the clip either. The caret moves before anything reads the
+ * clipboard, so every kind of paste finds it there, also a picture that is saved first.
+ */
+function pasteAfterSelectedMedia(view: EditorView): void {
+  if (!view.editable || !isMediaSelected(view.state)) return
+  const next = textAfterSelection(view.state)
+  if (next) view.dispatch(view.state.tr.setSelection(next))
 }
 
 /**
@@ -131,6 +146,10 @@ export const NodeSelectionClick = Extension.create({
             },
             click: (view, event) => {
               selectVideoOnClick(view, event, press)
+              return false
+            },
+            paste: (view) => {
+              pasteAfterSelectedMedia(view)
               return false
             },
           },
