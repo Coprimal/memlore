@@ -433,7 +433,9 @@ fn load_impl(path: &Path, require_unlock_method: bool) -> Result<BootFile, Strin
 }
 
 /// Persist the boot file atomically (write to temp file, flush it to the disk,
-/// then rename), so that a power loss leaves the old file or the new one.
+/// then rename), so that a power loss leaves the old file or the new one. The
+/// flush is best effort: a volume can refuse it (macOS `F_FULLFSYNC`), and a
+/// caller may have committed its settings already.
 ///
 /// Always writes `mode=<value>`. When `mode != Password`, `kek_salt` and
 /// `wrapped_key` (and every other key-material field) are omitted. The legacy
@@ -498,7 +500,10 @@ pub fn save(boot: &BootFile, path: &Path) -> Result<(), String> {
     std::fs::File::create(&tmp)
         .and_then(|mut file| {
             file.write_all(content.as_bytes())?;
-            file.sync_all()
+            if let Err(e) = file.sync_all() {
+                log::warn!("boot file: not flushed to the disk: {e}");
+            }
+            Ok(())
         })
         .map_err(|e| format!("Failed to write boot file: {e}"))?;
     std::fs::rename(&tmp, path)
