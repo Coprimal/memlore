@@ -91,100 +91,114 @@ export function RotationResumeModal({ open, isRevoke, onCompleted }: Props) {
 
   return (
     <Modal disableEsc={isBusy} disableBackdrop={isBusy} onClose={() => {}}>
-      <Modal.Header>
-        <span className="font-title text-xl font-semibold">
-          {t('security.rotation_resume.modal_title')}
-        </span>
-      </Modal.Header>
-      <Modal.Body>
-        <div className="flex flex-col gap-4">
-          {/* Warning banner — copy differs by job kind */}
-          <Callout tone="warning">
-            {isRevoke === null
-              ? t('security.rotation_resume.warning_unknown')
-              : isRevoke
-                ? t('security.rotation_resume.warning')
-                : t('security.rotation_resume.warning_rotate')}
-          </Callout>
-          {isRevoke === null && (
-            <p className="text-fg-muted text-sm leading-relaxed">
-              {t('security.rotation_resume.nothing_left')}
-            </p>
-          )}
+      {/* Enter in the password field clicks the submit button, unless that is
+          disabled. */}
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          void handleResume()
+        }}
+        className="flex min-h-0 flex-1 flex-col"
+      >
+        <Modal.Header>
+          <span className="font-title text-xl font-semibold">
+            {t('security.rotation_resume.modal_title')}
+          </span>
+        </Modal.Header>
+        <Modal.Body>
+          <div className="flex flex-col gap-4">
+            {/* Warning banner — copy differs by job kind */}
+            <Callout tone="warning">
+              {isRevoke === null
+                ? t('security.rotation_resume.warning_unknown')
+                : isRevoke
+                  ? t('security.rotation_resume.warning')
+                  : t('security.rotation_resume.warning_rotate')}
+            </Callout>
+            {isRevoke === null && (
+              <p className="text-fg-muted text-sm leading-relaxed">
+                {t('security.rotation_resume.nothing_left')}
+              </p>
+            )}
 
-          {/* Busy state is surfaced by the footer button's loading spinner. */}
-          {!isBusy && (
-            <>
-              {/* Current password */}
-              <div className="flex flex-col gap-1">
-                <label className="text-fg-muted text-xs font-medium">
-                  {t('security.rotation_resume.password_label')}
-                </label>
-                <PasswordInput
-                  value={password}
-                  onChange={setPassword}
-                  placeholder={t('security.rotation_resume.password_placeholder')}
-                  disabled={isBusy}
-                />
-              </div>
-
-              {/* Recovery phrase — only required for REVOKE jobs */}
-              {isRevoke !== false && (
+            {/* Busy state is surfaced by the footer button's loading spinner. */}
+            {!isBusy && (
+              <>
+                {/* Current password */}
                 <div className="flex flex-col gap-1">
                   <label className="text-fg-muted text-xs font-medium">
-                    {isRevoke === null && !phraseRequired
-                      ? t('security.rotation_resume.passphrase_label_optional')
-                      : t('security.rotation_resume.passphrase_label')}
+                    {t('security.rotation_resume.password_label')}
                   </label>
-                  <TextInput
-                    multiline
-                    value={phrase}
-                    onChange={(next) => {
-                      setPhrase(next)
-                      setError('')
-                    }}
-                    placeholder={t('security.rotation_resume.passphrase_placeholder')}
-                    rows={3}
+                  <PasswordInput
+                    value={password}
+                    onChange={setPassword}
+                    placeholder={t('security.rotation_resume.password_placeholder')}
                     disabled={isBusy}
-                    autoComplete="off"
-                    autoCorrect="off"
-                    autoCapitalize="off"
-                    spellCheck={false}
-                    className="resize-none"
                   />
-                  <p className={passphraseReady ? 'text-success text-xs' : 'text-fg-muted text-xs'}>
-                    {t('security.rotation_resume.passphrase_word_count', { count: wordCount })}
-                  </p>
-                  {unknownWords.length > 0 && (
-                    <p className="text-warning text-xs">
-                      {t('security.rotation_resume.passphrase_unknown_words', {
-                        words: unknownWords.join(', '),
-                      })}
-                    </p>
-                  )}
                 </div>
-              )}
-            </>
-          )}
 
-          {error && (
-            <p role="alert" className="text-danger-text text-xs">
-              {error}
-            </p>
-          )}
-        </div>
-      </Modal.Body>
-      <Modal.Footer>
-        <Button
-          variant="primary"
-          size="sm"
-          loading={isBusy}
-          onClick={() => void handleResume()}
-          disabled={!canResume}
-        >
-          {isBusy ? t('security.rotation_resume.resuming') : t('security.rotation_resume.resume')}
-        </Button>
-      </Modal.Footer>
+                {/* Recovery phrase — only required for REVOKE jobs */}
+                {isRevoke !== false && (
+                  <div className="flex flex-col gap-1">
+                    <label className="text-fg-muted text-xs font-medium">
+                      {isRevoke === null && !phraseRequired
+                        ? t('security.rotation_resume.passphrase_label_optional')
+                        : t('security.rotation_resume.passphrase_label')}
+                    </label>
+                    <TextInput
+                      multiline
+                      value={phrase}
+                      onChange={(next) => {
+                        setPhrase(next)
+                        setError('')
+                      }}
+                      placeholder={t('security.rotation_resume.passphrase_placeholder')}
+                      onKeyDown={(event) => {
+                        // No words have a line break, so Enter submits here too.
+                        // 229: an input method takes the key.
+                        if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+                        if (event.keyCode === 229 || !canResume) return
+                        event.preventDefault()
+                        void handleResume()
+                      }}
+                      rows={3}
+                      disabled={isBusy}
+                      autoComplete="off"
+                      autoCorrect="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
+                      className="resize-none"
+                    />
+                    <p
+                      className={passphraseReady ? 'text-success text-xs' : 'text-fg-muted text-xs'}
+                    >
+                      {t('security.rotation_resume.passphrase_word_count', { count: wordCount })}
+                    </p>
+                    {unknownWords.length > 0 && (
+                      <p className="text-warning text-xs">
+                        {t('security.rotation_resume.passphrase_unknown_words', {
+                          words: unknownWords.join(', '),
+                        })}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+
+            {error && (
+              <p role="alert" className="text-danger-text text-xs">
+                {error}
+              </p>
+            )}
+          </div>
+        </Modal.Body>
+        <Modal.Footer>
+          <Button type="submit" variant="primary" size="sm" loading={isBusy} disabled={!canResume}>
+            {isBusy ? t('security.rotation_resume.resuming') : t('security.rotation_resume.resume')}
+          </Button>
+        </Modal.Footer>
+      </form>
     </Modal>
   )
 }
