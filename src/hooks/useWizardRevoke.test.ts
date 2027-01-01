@@ -101,20 +101,51 @@ describe('useWizardRevoke', () => {
     expect(dispatchEvent).not.toHaveBeenCalled()
   })
 
-  // The exact texts of the Rust command. Only a failure from before its first
-  // write may invite another try; a bare network error can come from after it.
+  // The texts as the Rust code writes them. Only an error that always comes
+  // before the first write may invite another try.
   it.each([
     ['Invalid password', 'settings:gdrive.errors.invalid_password'],
-    ['Wrong recovery phrase. Check the 24 words.', 'auth:onboard.passphrase_wrong'],
+    ['Password must be at least 8 characters', 'settings:gdrive.errors.invalid_password'],
+    ['Wrong recovery phrase. Check each word and try again.', 'auth:onboard.passphrase_wrong'],
+    [
+      'Invalid recovery mnemonic: Invalid recovery phrase: expected 24 words, got 12',
+      'auth:onboard.passphrase_wrong',
+    ],
+    [
+      'Cannot revoke the current device — use Sign Out instead.',
+      'settings:security.secure_wizard.errors.generic',
+    ],
+    [
+      'Cloud vault is missing the recovery slot — vault may be corrupted',
+      'settings:security.secure_wizard.errors.generic',
+    ],
+    ['Cloud vault _meta.json is missing', 'settings:security.secure_wizard.errors.generic'],
+    [
+      'Cloud vault _meta.json is missing — cannot start rotation',
+      'settings:security.secure_wizard.errors.generic',
+    ],
     [
       'No cloud provider is connected on this device — connect one first, then retry.',
       'settings:security.secure_wizard.errors.needs_cloud',
     ],
-    ['network: connection reset', 'settings:security.secure_wizard.revoke.unfinished'],
+    // May follow a half-done rotation: never "try again".
     [
-      'Local rotation commit failed: disk full',
+      'Could not verify the cloud vault — the recovery phrase may not match this vault.',
       'settings:security.secure_wizard.revoke.unfinished',
     ],
+    [
+      'Cloud vault fingerprint has changed since last sync — another device may have rotated the vault. Please sync first, then retry the operation.',
+      'settings:security.secure_wizard.revoke.unfinished',
+    ],
+    [
+      'Invalid password or corrupted wrapped key',
+      'settings:security.secure_wizard.revoke.unfinished',
+    ],
+    [
+      'publish_keyring: cloud recovery control is missing',
+      'settings:security.secure_wizard.revoke.unfinished',
+    ],
+    ['network: connection reset', 'settings:security.secure_wizard.revoke.unfinished'],
   ])('maps the failure "%s" to its own message', async (error, key) => {
     vi.mocked(tauri.revokeDevice).mockRejectedValue(error)
     const { result } = renderHook(() => useWizardRevoke())
