@@ -4,9 +4,12 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useForceRePairStore } from '../../../../hooks/useForceRePair'
 import { useWizardRevoke, type WizardRevokeArgs } from '../../../../hooks/useWizardRevoke'
-import { providerLabel } from '../../../../lib/providerLabel'
-import { gdriveDisconnect } from '../../../../lib/tauri'
-import { useGdriveConnectStore } from '../../../../stores/gdriveConnectStore'
+import { asCloudProviderKind, providerLabel } from '../../../../lib/providerLabel'
+import { gdriveDisconnect, gdriveGetStatus, verifyPassword } from '../../../../lib/tauri'
+import {
+  useGdriveConnectStore,
+  type GdriveConnectTarget,
+} from '../../../../stores/gdriveConnectStore'
 import { useSecureWizardStore } from '../../../../stores/secureWizardStore'
 import { useSyncStore } from '../../../../stores/syncStore'
 import { useTabStore } from '../../../../stores/tabStore'
@@ -25,6 +28,7 @@ import { WizardDiagram } from '../WizardDiagram'
 const GOOGLE_PERMISSIONS_URL = 'https://myaccount.google.com/permissions'
 const GENERIC_ERROR_KEY = 'settings:security.secure_wizard.errors.generic'
 const GENERIC_CONNECT_ERROR_KEY = 'auth:onboarding.drive.error_generic'
+const INVALID_PASSWORD_KEY = 'settings:gdrive.errors.invalid_password'
 
 type DisconnectStatus = 'idle' | 'running' | 'done' | 'error'
 
@@ -83,7 +87,12 @@ function CutoffRevokeStep({ deviceId, errorKey, running, run, render }: CutoffRe
   })
 }
 
-function CutoffReconnectStep({ render }: SecureWizardStepProps) {
+interface CutoffReconnectStepProps extends SecureWizardStepProps {
+  /** Where the vault synced before step 2; null when that is not known. */
+  target: GdriveConnectTarget | null
+}
+
+function CutoffReconnectStep({ target, render }: CutoffReconnectStepProps) {
   const { t } = useTranslation()
   const { t: tSettings } = useTranslation('settings')
   const choose = useSecureWizardStore((store) => store.choose)
@@ -91,19 +100,44 @@ function CutoffReconnectStep({ render }: SecureWizardStepProps) {
   const setStepStatus = useSecureWizardStore((store) => store.setStepStatus)
   const connectStatus = useGdriveConnectStore((store) => store.status)
   const connectPhase = useGdriveConnectStore((store) => store.phase)
-  const connectErrorKey = useGdriveConnectStore((store) => store.errorKey)
-  const connectTarget = useGdriveConnectStore((store) => store.target)
-  const i18nProvider = { provider: providerLabel(connectTarget?.provider ?? 'gdrive', tSettings) }
+  const storeErrorKey = useGdriveConnectStore((store) => store.errorKey)
+  const i18nProvider = { provider: providerLabel(target?.provider ?? 'gdrive', tSettings) }
   const [password, setPassword] = useState('')
+  const [checking, setChecking] = useState(false)
+  const [checkErrorKey, setCheckErrorKey] = useState<string | null>(null)
+  const connectErrorKey = checkErrorKey ?? storeErrorKey
   const passwordId = useId()
+  const connecting = checking || connectStatus === 'connecting'
+
+  // Google's sign-in opens in the browser before the connect itself checks the
+  // password, so a wrong one is caught here. A folder connect checks it first.
+  const findProblem = async (candidate: string): Promise<string | null> => {
+    if (target?.provider !== 'gdrive') return null
+    setChecking(true)
+    try {
+      return (await verifyPassword(candidate)) ? null : INVALID_PASSWORD_KEY
+    } catch {
+      return GENERIC_ERROR_KEY
+    } finally {
+      setChecking(false)
+    }
+  }
 
   const handleConnect = async () => {
-    if (password.length < 1 || connectStatus === 'connecting') return
+    if (password.length < 1 || connecting) return
 
     const currentPassword = password
     setPassword('')
+    setCheckErrorKey(null)
     setStepStatus('running')
-    await useGdriveConnectStore.getState().connect(currentPassword)
+    const problem = await findProblem(currentPassword)
+    if (!target || problem) {
+      const key = problem ?? GENERIC_CONNECT_ERROR_KEY
+      setCheckErrorKey(key)
+      setStepStatus('error', key)
+      return
+    }
+    await useGdriveConnectStore.getState().connect(currentPassword, target)
 
     const result = useGdriveConnectStore.getState()
     if (result.status === 'success') {
@@ -138,7 +172,6 @@ function CutoffReconnectStep({ render }: SecureWizardStepProps) {
     close()
   }
 
-  const connecting = connectStatus === 'connecting'
   const phaseKey = connectPhase ? (`auth:onboarding.drive.progress.${connectPhase}` as const) : null
 
   return render({
@@ -213,6 +246,7 @@ export function CutoffSteps({ render }: SecureWizardStepProps) {
   const [googleRemoved, setGoogleRemoved] = useState(false)
   const [googleOpenFailed, setGoogleOpenFailed] = useState(false)
   const [guidanceProvider] = useState(() => useSyncStore.getState().status?.provider ?? null)
+  const [reconnectTarget, setReconnectTarget] = useState<GdriveConnectTarget | null>(null)
 
   useEffect(() => {
     if (state.step !== 'cutoff_1' || revokeStatus !== 'done' || revokeAdvancedRef.current) {
@@ -228,6 +262,15 @@ export function CutoffSteps({ render }: SecureWizardStepProps) {
     setDisconnectStatus('running')
     setStepStatus('running')
     try {
+      // The disconnect forgets the provider and the folder; step 3 needs both.
+      const { connected, provider, rootPath } = await gdriveGetStatus()
+      if (connected) {
+        const kind = asCloudProviderKind(provider) ?? 'gdrive'
+        setReconnectTarget({
+          provider: kind,
+          rootPath: kind === 'local' ? rootPath : undefined,
+        })
+      }
       await gdriveDisconnect()
       await useSyncStore.getState().refresh()
       setDisconnectStatus('done')
@@ -353,7 +396,7 @@ export function CutoffSteps({ render }: SecureWizardStepProps) {
       })
 
     case 'cutoff_3':
-      return <CutoffReconnectStep render={render} />
+      return <CutoffReconnectStep target={reconnectTarget} render={render} />
 
     case 'cutoff_done':
       return render({
