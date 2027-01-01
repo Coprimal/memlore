@@ -37,6 +37,37 @@ use printpdf::{
     RawImageData, RawImageFormat, TextItem, XObjectTransform,
 };
 use qrcode::QrCode;
+use zeroize::Zeroizing;
+
+/// The cloud a recovery sheet warns about: whoever has its files and the 24
+/// words has the journal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SheetCloud {
+    GoogleDrive,
+    ICloudDrive,
+    /// No cloud yet, or one without a name of its own.
+    Other,
+}
+
+impl SheetCloud {
+    /// The first line of the warning.
+    fn warning(self) -> &'static str {
+        match self {
+            Self::GoogleDrive => {
+                "Anyone who has these 24 words -- and access to your Google Drive --"
+            }
+            Self::ICloudDrive => {
+                "Anyone who has these 24 words -- and access to your iCloud Drive --"
+            }
+            Self::Other => "Anyone who has these 24 words -- and a copy of your synced vault --",
+        }
+    }
+}
+
+/// [`render_recovery_sheet_for`] a vault in Google Drive: the desktop's sheet.
+pub fn render_recovery_sheet(mnemonic: String) -> Result<Vec<u8>, String> {
+    render_recovery_sheet_for(&Zeroizing::new(mnemonic), SheetCloud::GoogleDrive)
+}
 
 /// Render a self-contained, printable recovery sheet for `mnemonic`.
 ///
@@ -46,13 +77,16 @@ use qrcode::QrCode;
 /// only built-in PDF fonts are used, so the file opens and prints
 /// standalone). The caller is responsible for writing the bytes wherever the
 /// user chooses via a save dialog; this function never touches disk.
-pub fn render_recovery_sheet(mnemonic: String) -> Result<Vec<u8>, String> {
+///
+/// The sheet is a frozen format: `cloud` changes one line of text, never the
+/// layout or the QR.
+pub fn render_recovery_sheet_for(mnemonic: &str, cloud: SheetCloud) -> Result<Vec<u8>, String> {
     // Canonicalize through the same parser used everywhere else in the
     // codebase, so the printed words and the QR payload are guaranteed
     // byte-identical regardless of how the caller formatted the input.
-    let parsed = crate::utils::recovery::validate_recovery_mnemonic(&mnemonic)
+    let parsed = crate::utils::recovery::validate_recovery_mnemonic(mnemonic)
         .map_err(|e| format!("render_recovery_sheet: invalid mnemonic: {e}"))?;
-    let canonical = parsed.words().collect::<Vec<_>>().join(" ");
+    let canonical = Zeroizing::new(parsed.words().collect::<Vec<_>>().join(" "));
     let words: Vec<&str> = parsed.words().collect();
 
     let mut doc = PdfDocument::new("Memlore recovery sheet");
@@ -90,7 +124,7 @@ pub fn render_recovery_sheet(mnemonic: String) -> Result<Vec<u8>, String> {
 
     // ── Plaintext-ownership warning (keep the phrase "owns your journal") ──
     let warning = [
-        "Anyone who has these 24 words -- and access to your Google Drive --",
+        cloud.warning(),
         "owns your journal. Store this sheet like cash: keep it offline, tell",
         "no one, and never let a photo or scan of it land in a synced photo",
         "library or cloud drive. This file is a copy of the one secret you",
@@ -151,8 +185,11 @@ pub fn render_recovery_sheet(mnemonic: String) -> Result<Vec<u8>, String> {
     // Split across 3 lines of 8 words: even the longest BIP39 words (8 chars)
     // keep each line well inside the ~170 mm text column at 10 pt Helvetica,
     // so the string never runs off the page edge.
-    let phrase_lines: Vec<String> = words.chunks(8).map(|chunk| chunk.join(" ")).collect();
-    let phrase_refs: Vec<&str> = phrase_lines.iter().map(String::as_str).collect();
+    let phrase_lines: Vec<Zeroizing<String>> = words
+        .chunks(8)
+        .map(|chunk| Zeroizing::new(chunk.join(" ")))
+        .collect();
+    let phrase_refs: Vec<&str> = phrase_lines.iter().map(|line| line.as_str()).collect();
     push_text_block(
         &mut ops,
         &phrase_refs,
@@ -293,7 +330,8 @@ pub fn decode_recovery_qr_file(path: String) -> Result<String, String> {
     // reported size lies (character devices, pipes, files being appended to).
     use std::io::Read;
     let file = std::fs::File::open(trimmed).map_err(|e| format!("Could not open image: {e}"))?;
-    let mut bytes = Vec::new();
+    // It can be a sheet. With room for all: a vector that grows leaves copies.
+    let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_QR_IMAGE_BYTES + 1));
     file.take(MAX_QR_IMAGE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| format!("Could not open image: {e}"))?;
@@ -320,8 +358,11 @@ pub fn decode_recovery_qr_file(path: String) -> Result<String, String> {
 /// Never panics: a malformed PDF, a missing/oddly-encoded image, or a
 /// size-mismatched sample buffer all fall through to a clean error.
 fn decode_mnemonic_from_pdf(pdf_bytes: &[u8]) -> Result<String, String> {
-    let doc =
-        lopdf::Document::load_mem(pdf_bytes).map_err(|e| format!("Could not read PDF: {e}"))?;
+    // With a cap: a plain `load_mem` inflates object and xref streams as far
+    // as they go, and the file comes from outside.
+    let options = lopdf::LoadOptions::with_max_decompressed_size(MAX_PDF_STREAM_BYTES);
+    let doc = lopdf::Document::load_mem_with_options(pdf_bytes, options)
+        .map_err(|e| format!("Could not read PDF: {e}"))?;
 
     let mut last_err = "No QR code found in the recovery-sheet PDF".to_string();
     for (_id, object) in doc.objects.iter() {
@@ -421,6 +462,10 @@ fn decode_image_stream_bounded(stream: &lopdf::Stream, expected: usize) -> Optio
 /// cheap defence in depth on the paths that accept arbitrary user input.
 const MAX_QR_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 
+/// The most one object or xref stream of a sheet may inflate to while the PDF
+/// is loaded. A sheet Memlore writes is far below it.
+const MAX_PDF_STREAM_BYTES: usize = 64 * 1024 * 1024;
+
 /// Upper bound on the pixel count of an image XObject we will decompress out of
 /// an imported PDF. A recovery-sheet QR is ~0.2 MP; 16 MP is a generous ceiling
 /// that still refuses to inflate a crafted zip-bomb image stream. Checked from
@@ -455,6 +500,7 @@ fn decode_mnemonic_from_luma(img: image::GrayImage) -> Result<String, String> {
     let (_meta, content) = grid
         .decode()
         .map_err(|e| format!("Could not decode QR code: {e}"))?;
+    let content = Zeroizing::new(content);
 
     let parsed = crate::utils::recovery::validate_recovery_mnemonic(&content)
         .map_err(|e| format!("QR code does not contain a valid recovery phrase: {e}"))?;
@@ -530,6 +576,68 @@ mod tests {
     fn render_rejects_invalid_mnemonic() {
         let result = render_recovery_sheet("not a valid bip39 phrase at all".to_string());
         assert!(result.is_err(), "invalid mnemonic must be rejected");
+    }
+
+    /// What a sheet shows: its lines, and its QR image with the matrix that
+    /// places it. Ids and dates are new in every file and left out.
+    fn shown(pdf: &[u8]) -> (Vec<String>, String) {
+        let doc = lopdf::Document::load_mem(pdf).unwrap();
+        let image = doc
+            .objects
+            .values()
+            .filter_map(|object| object.as_stream().ok())
+            .find(|stream| {
+                let subtype = stream.dict.get(b"Subtype").and_then(|o| o.as_name());
+                subtype.is_ok_and(|name| name == b"Image")
+            })
+            .expect("no image");
+        let number = |key: &[u8]| image.dict.get(key).unwrap().as_i64().unwrap();
+        let (width, height) = (number(b"Width"), number(b"Height"));
+        let pixels = decode_image_stream_bounded(image, (width * height) as usize).unwrap();
+
+        let page = doc.get_pages()[&1];
+        let operations = doc.get_and_decode_page_content(page).unwrap().operations;
+        let mut lines = Vec::new();
+        let mut layout = format!("{width} x {height} {pixels:?}");
+        for operation in &operations {
+            let shows_text = matches!(operation.operator.as_str(), "Tj" | "TJ");
+            if shows_text {
+                lines.push(format!("{:?}", operation.operands));
+            } else if operation.operator != "Do" {
+                layout.push_str(&format!("\n{operation:?}"));
+            }
+        }
+        (lines, layout)
+    }
+
+    /// The sheet is a frozen format: the cloud changes the first line of the
+    /// warning and nothing else, and each sheet reads back.
+    #[test]
+    fn a_sheet_of_each_cloud_is_the_golden_one_but_for_one_line() {
+        let golden = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/transfer/recovery-sheet-v1.pdf"
+        );
+        let (golden_lines, golden_layout) = shown(&std::fs::read(golden).unwrap());
+        let phrase = decode_recovery_qr_file(golden.to_string()).unwrap();
+
+        for (cloud, warning) in [
+            (SheetCloud::GoogleDrive, "access to your Google Drive --"),
+            (SheetCloud::ICloudDrive, "access to your iCloud Drive --"),
+            (SheetCloud::Other, "a copy of your synced vault --"),
+        ] {
+            let pdf = render_recovery_sheet_for(&phrase, cloud).unwrap();
+            let (lines, layout) = shown(&pdf);
+
+            assert!(layout == golden_layout, "{cloud:?} changes the layout");
+            let expected: Vec<String> = golden_lines
+                .iter()
+                .map(|line| line.replace("access to your Google Drive --", warning))
+                .collect();
+            assert_eq!(lines, expected, "{cloud:?}");
+            assert!(lines[1].contains(warning), "{cloud:?}: {}", lines[1]);
+            assert_eq!(decode_mnemonic_from_pdf(&pdf).unwrap(), phrase, "{cloud:?}");
+        }
     }
 
     // ── A3: tampered QR fails the BIP39 checksum ─────────────────────────────

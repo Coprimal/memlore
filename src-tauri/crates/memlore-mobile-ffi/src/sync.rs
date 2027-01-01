@@ -209,7 +209,8 @@ pub struct SyncStatusFfi {
 
 /// Sync events for the app, implemented in Swift. Called from the sync
 /// task's thread (or a runtime thread after a cancel), never from the
-/// caller's queue; an implementation must not call back into the engine
+/// caller's queue, but for what an import changed: that comes on the import's
+/// thread. An implementation must not call back into the engine
 /// synchronously. Every sync ends with an `on_status` whose `running` is
 /// `false`; an account action that did not end in a lock sends one too, on a
 /// runtime thread.
@@ -219,7 +220,8 @@ pub trait SyncObserver: Send + Sync {
     /// `pulling-entries`, ..., `catch-up`, `importing-web-edits`).
     fn on_progress(&self, step: String, done: u64, total: u64);
     fn on_status(&self, status: SyncStatusFfi);
-    /// Entries changed under the app (a pull or a web edit): reload lists.
+    /// Entries changed under the app (a pull, a web edit or an import): reload
+    /// lists.
     fn on_entries_changed(&self);
 }
 
@@ -818,14 +820,11 @@ mod tests {
     };
     use super::*;
     use crate::drive::ConnectOutcomeFfi;
+    use crate::ImportSourceFfi;
     use base64::Engine as _;
     use memlore_core::keyring_types::{DeviceSlotV2, KeyringMetaV2};
     use memlore_core::sync_control::SyncControlV1;
     use memlore_engine::db;
-    use memlore_engine::ops::export::{
-        export_data_inner, write_markdown_zip, ExportFormat, ExportScope, TransferProgress,
-    };
-    use memlore_engine::ops::import::{import_data_inner, ImportEnv, ImportFormat, ImportMode};
     use memlore_engine::sync::entry_sync::yjs_lineages_disjoint;
     use memlore_engine::sync::force_re_pair::get_force_re_pair_status_inner;
     use memlore_engine::yjs_doc::{build_entry_yjs, extract_entry_text, extract_structure_dump};
@@ -1487,45 +1486,22 @@ mod tests {
         }
 
         /// Merges an archive into the phone's vault: (imported, skipped).
-        fn import(&self, archive: &Path, format: ImportFormat) -> (u64, u64) {
-            // As the desktop's import command does.
-            let media_root = self.phone.media_dir();
-            std::fs::create_dir_all(&media_root).unwrap();
-            let env = ImportEnv {
-                media_root: &media_root,
-                control: Default::default(),
-                lost_import_dir: None,
-                transcode_videos: false,
-            };
-            let (summary, _) = import_data_inner(
-                env,
-                &self.phone.state,
-                &self.phone.key_state,
-                archive.to_string_lossy().into_owned(),
-                format,
-                ImportMode::MergeNewer,
-                None,
-            )
-            .unwrap();
-            assert!(summary.errors.is_empty(), "{:?}", summary.errors);
-            (summary.imported, summary.skipped_duplicates)
+        fn import(&self, archive: &Path, source: ImportSourceFfi) -> (u64, u64) {
+            let path = archive.to_string_lossy().into_owned();
+            let watch = Arc::new(crate::transfer::tests::Unwatched);
+            let result = self.phone.import_archive(path, source, None, watch);
+            let result = result.unwrap();
+            assert_eq!((result.problems, result.cancelled), (0, false));
+            (result.imported, result.skipped)
         }
 
         /// A zip of text files.
         fn archive(&self, files: &[(&str, serde_json::Value)]) -> PathBuf {
-            struct Quiet;
-            impl TransferProgress for Quiet {
-                fn report(&self, _percent: u8, _phase: &'static str) {}
-            }
-            let path = self.dir.path().join("archive.zip");
             let files: Vec<_> = files
                 .iter()
-                .map(|(name, content)| (name.to_string(), content.to_string()))
+                .map(|(name, content)| (*name, content.to_string()))
                 .collect();
-            let count = files.len() as u64;
-            let dest = path.to_string_lossy().into_owned();
-            assert_eq!(write_markdown_zip(&Quiet, dest, files).unwrap(), count);
-            path
+            crate::transfer::tests::zip_of(self.dir.path(), &files)
         }
 
         /// A Memlore archive with a copy of the entry `id` that is one second
@@ -1583,7 +1559,20 @@ mod tests {
         let pair = Pair::new();
         let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../memlore-engine/tests/fixtures/transfer/golden-v2.memlore.zip");
-        assert_eq!(pair.import(&archive, ImportFormat::MemloreZip), (5, 0));
+        let lists = Arc::new(Recorder::default());
+        pair.phone.set_sync_observer(lists.clone());
+        let next_tick = || {
+            let backoff = pair.phone.scheduler().retry.backoff_until_ms;
+            let (state, edits) = (&pair.phone.state, &pair.phone.last_edit);
+            evaluate_with_error_cursor(state, edits, &mut true, Duration::ZERO, backoff).unwrap()
+        };
+        pair.phone.scheduler().retry.hold_until(i64::MAX);
+        assert!(next_tick().is_none());
+        assert_eq!(pair.import(&archive, ImportSourceFfi::MemloreZip), (5, 0));
+        assert_eq!(lists.entries_changed.load(Ordering::SeqCst), 1);
+        // The rule counts in whole seconds.
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(next_tick().is_some(), "nothing uploads the entries");
         pair.sync();
 
         let expected = [
@@ -1637,7 +1626,7 @@ mod tests {
             };
             assert_eq!(yjs_lineages_disjoint(&old, &newer).unwrap(), !same_history);
             let archive = pair.newer_copy(&id, "New title", &newer);
-            assert_eq!(pair.import(&archive, ImportFormat::MemloreZip), (1, 0));
+            assert_eq!(pair.import(&archive, ImportSourceFfi::MemloreZip), (1, 0));
             pair.sync();
 
             assert_eq!(pair.desktop_ids(), [id.as_str()]);
@@ -1682,17 +1671,13 @@ mod tests {
             pair.sync();
             let (before, body) = pair.on_both(&id);
             let original = pair.media_bytes(&photo);
-            let archive = pair.dir.path().join("backup.memlore.zip");
-            export_data_inner(
-                None,
-                &pair.phone.state,
-                &pair.phone.key_state,
-                archive.to_string_lossy().into_owned(),
-                ExportFormat::MemloreJson,
-                ExportScope::All,
-                "0.0.0-test",
-            )
-            .unwrap();
+            let export = crate::transfer::tests::export_to(
+                &pair.phone,
+                pair.dir.path(),
+                false,
+                Arc::new(crate::transfer::tests::Unwatched),
+            );
+            let archive = pair.dir.path().join(export.unwrap().file_name);
 
             {
                 let conn = pair.desktop.state.lock().unwrap();
@@ -1710,7 +1695,7 @@ mod tests {
                 assert_eq!(photo.is_none(), purged, "the photo goes with a purge only");
             }
 
-            assert_eq!(pair.import(&archive, ImportFormat::MemloreZip), (1, 0));
+            assert_eq!(pair.import(&archive, ImportSourceFfi::MemloreZip), (1, 0));
             pair.sync();
             assert_eq!(pair.desktop_ids(), [id.as_str()], "purged: {purged}");
             let (mut after, body_after) = pair.on_both(&id);
@@ -1740,7 +1725,7 @@ mod tests {
             pair.archive(&[("Journal.json", serde_json::json!({ "entries": [entry] }))])
         };
         let first = day_one("# Lake\n\nFirst words", "2024-01-15T10:30:00Z");
-        assert_eq!(pair.import(&first, ImportFormat::DayOneZip), (1, 0));
+        assert_eq!(pair.import(&first, ImportSourceFfi::DayOneZip), (1, 0));
         pair.sync();
         pair.desktop.edit_entry(ID, "Peer note");
         assert!(pair.desktop.sync().errors.is_empty());
@@ -1760,7 +1745,7 @@ mod tests {
             .unwrap()
         };
         let changed = day_one("# Lake\n\nRewritten", &modified);
-        assert_eq!(pair.import(&changed, ImportFormat::DayOneZip), (1, 0));
+        assert_eq!(pair.import(&changed, ImportSourceFfi::DayOneZip), (1, 0));
         pair.sync();
 
         assert_eq!(pair.desktop_ids(), [ID], "the peer kept a copy");
@@ -1790,7 +1775,7 @@ mod tests {
 
         let (newer, ..) = build_entry_yjs(&["From the archive"], &[]);
         let archive = pair.newer_copy(&id, "Replaced", &newer);
-        assert_eq!(pair.import(&archive, ImportFormat::MemloreZip), (0, 1));
+        assert_eq!(pair.import(&archive, ImportSourceFfi::MemloreZip), (0, 1));
         pair.sync();
         assert_eq!(pair.desktop_ids(), [id.as_str()]);
         assert_eq!(pair.on_both(&id), before);
@@ -1808,6 +1793,7 @@ pub(crate) mod test_support {
 
     use memlore_engine::db;
     use memlore_engine::ops::entries::{create_entry_impl, save_entry_content_impl};
+    use memlore_engine::ops::import::{import_data_inner, ImportEnv, ImportFormat, ImportMode};
     use memlore_engine::ops::media::{save_media_to_media_dir, validate_cloud_path};
     use memlore_engine::sync::cloud_config::configured_cloud_provider;
     use memlore_engine::sync::connect::{complete_cloud_connect, GdriveConnectOutcome};
@@ -2123,6 +2109,29 @@ pub(crate) mod test_support {
             }
             db::mark_entry_media_attached(&conn, id).unwrap();
             db::get_media(&conn, &media).unwrap().unwrap()
+        }
+
+        /// Merge the Memlore archive at `path`, as the desktop's import does.
+        pub(crate) fn import(&self, path: &Path) {
+            let media_root = self.db_path.with_file_name("media");
+            std::fs::create_dir_all(&media_root).unwrap();
+            let env = ImportEnv {
+                media_root: &media_root,
+                control: Default::default(),
+                lost_import_dir: None,
+                transcode_videos: false,
+            };
+            let (summary, _) = import_data_inner(
+                env,
+                &self.state,
+                &self.key_state,
+                path.to_string_lossy().into_owned(),
+                ImportFormat::MemloreZip,
+                ImportMode::MergeNewer,
+                None,
+            )
+            .unwrap();
+            assert!(summary.errors.is_empty(), "{:?}", summary.errors);
         }
 
         /// One sync cycle, holding the single-sync guard.

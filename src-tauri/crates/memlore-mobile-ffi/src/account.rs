@@ -53,6 +53,7 @@ use tokio::runtime::Runtime;
 use tokio::task::AbortHandle;
 use zeroize::Zeroizing;
 
+use crate::transfer::Transfer;
 use crate::{format_err, io, runtime, MemloreEngine, MemloreError};
 
 /// How long `lock()` waits for an aborted account task to end before it
@@ -102,12 +103,15 @@ const CLOUD_AUTHORITY_ERRORS: [&str; 3] = [
     "publish_keyring: keyring generation mismatch",
 ];
 
-/// Who rewrites the keys, the boot file or the cloud connection now.
+/// Who rewrites the keys, the boot file or the cloud connection now, or needs
+/// them to stay as they are.
 #[derive(Default)]
 pub(crate) struct AccountSlot {
     /// The last account task. Never cleared: one that outlives its abort
     /// keeps the slot taken until it really ends.
     task: Option<AbortHandle>,
+    /// The last import or export (`transfer.rs`). Never cleared, like `task`.
+    pub(crate) transfer: Option<Arc<Transfer>>,
     /// The running calls of [`MemloreEngine::begin_account_call`].
     calls: usize,
 }
@@ -117,12 +121,17 @@ impl AccountSlot {
         self.task.as_ref().is_some_and(|task| !task.is_finished())
     }
 
+    pub(crate) fn transfer_running(&self) -> bool {
+        self.transfer.as_ref().is_some_and(|t| t.running())
+    }
+
     fn taken(&self) -> bool {
-        self.task_running() || self.calls > 0
+        self.task_running() || self.transfer_running() || self.calls > 0
     }
 }
 
-/// Keeps account tasks and the password change out until it is dropped.
+/// Keeps account tasks, transfers and the password change out until it is
+/// dropped.
 pub(crate) struct AccountCall<'a>(&'a MemloreEngine);
 
 impl Drop for AccountCall<'_> {
@@ -239,7 +248,7 @@ pub(crate) fn account_err(e: String) -> MemloreError {
 }
 
 /// `Format` unless `phrase` is 24 valid words.
-fn require_phrase_words(phrase: &str) -> Result<(), MemloreError> {
+pub(crate) fn require_phrase_words(phrase: &str) -> Result<(), MemloreError> {
     validate_recovery_mnemonic(phrase)
         .map(drop)
         .map_err(|_| format_err("These are not the 24 words of a recovery phrase"))
@@ -688,7 +697,7 @@ impl MemloreEngine {
 }
 
 impl MemloreEngine {
-    fn account_slot(&self) -> MutexGuard<'_, AccountSlot> {
+    pub(crate) fn account_slot(&self) -> MutexGuard<'_, AccountSlot> {
         self.account_task.lock().unwrap_or_else(|p| p.into_inner())
     }
 
@@ -788,12 +797,12 @@ impl MemloreEngine {
     }
 
     /// Start a call that rewrites the boot file, the keys or the cloud
-    /// connection on its caller's thread: `SyncBusy` while an account task
-    /// runs, and none starts until the returned claim is dropped. Such calls
-    /// do not exclude each other, and `lock()` does not wait for them.
+    /// connection on its caller's thread: `SyncBusy` while an account task or a
+    /// transfer runs, and none starts until the returned claim is dropped. Such
+    /// calls do not exclude each other, and `lock()` does not wait for them.
     pub(crate) fn begin_account_call(&self) -> Result<AccountCall<'_>, MemloreError> {
         let mut slot = self.account_slot();
-        if slot.task_running() {
+        if slot.task_running() || slot.transfer_running() {
             return Err(MemloreError::SyncBusy);
         }
         slot.calls += 1;
@@ -817,7 +826,10 @@ impl MemloreEngine {
     /// Under the held account `slot`: refuse when it is taken (`SyncBusy`) or
     /// the vault is locked, end the phone's own sync, and take the
     /// single-sync guard, with one retry for another holder.
-    fn begin_exclusive(&self, slot: &AccountSlot) -> Result<SyncInProgressGuard, MemloreError> {
+    pub(crate) fn begin_exclusive(
+        &self,
+        slot: &AccountSlot,
+    ) -> Result<SyncInProgressGuard, MemloreError> {
         if slot.taken() {
             return Err(MemloreError::SyncBusy);
         }

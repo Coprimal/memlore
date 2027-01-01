@@ -179,11 +179,14 @@ pub struct AppleJournalImportPreview {
 #[derive(Clone, Copy)]
 pub struct ImportEnv<'a> {
     /// The folder the imported attachments are stored in for good:
-    /// `<app data>/media` in the app, a temp folder in tests.
+    /// `<app data>/media` in the app, a temp folder in tests. The app's native
+    /// code makes it, never an argument of a command or a setting: whoever
+    /// chooses it chooses where an archive writes.
     pub media_root: &'a Path,
     pub control: TransferControl<'a>,
     /// Where an earlier version of the app stored imported attachments, in a
-    /// temp folder the OS empties. `None` when no version did.
+    /// temp folder the OS empties. `None` when no version did. From the app's
+    /// native code only, like [`Self::media_root`].
     pub lost_import_dir: Option<&'a Path>,
     /// Whether the app can compress videos. Only then does an Apple Journal
     /// import (no other one does it) hold its videos out of the upload and

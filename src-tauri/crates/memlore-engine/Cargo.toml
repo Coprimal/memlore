@@ -17,7 +17,7 @@ fastembed = ["dep:fastembed"]
 # On-device speech-to-text (`ai::speech`). On by default, off in the mobile FFI.
 speech = ["dep:tinyasr"]
 # The printable recovery sheet and its QR reader (`ops::recovery_sheet`). Not in
-# `default`: the desktop turns it on, the mobile FFI does not yet.
+# `default`: the desktop and the mobile FFI turn it on.
 recovery-sheet = ["dep:printpdf", "dep:lopdf", "dep:qrcode", "dep:rqrr", "dep:flate2"]
 # Turns on the test-only items (`cfg(any(test, feature = "test-support"))`) for
 # the desktop glue tests (`src-tauri/Cargo.toml` [dev-dependencies]). Never add

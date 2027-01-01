@@ -17,19 +17,23 @@
 //! entry went), else `MediaUnavailable`. Nothing here logs a path, a media
 //! id or a file name.
 
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use memlore_engine::db;
+use memlore_engine::ops::import::{is_vault_on_disk, reap_stale_apple_import_manifests_on_unlock};
 use memlore_engine::ops::media::{
     delete_media_inner, mime_from_ext, resolve_compression_mode, resolve_upload_limits,
     resolve_video_compression_mode, save_media_to_media_dir, validate_cloud_path,
     validate_insertion_mode,
 };
+use memlore_engine::ops::transfer::TransferControl;
 use memlore_engine::sync::cloud_config::configured_cloud_provider;
 use memlore_engine::sync::engine::reset_session_own_cloud_reconciled;
 use memlore_engine::sync::media_cache::enforce_cache_limit;
@@ -165,6 +169,8 @@ pub(crate) struct MediaFetches {
     running: Mutex<HashMap<FetchKey, Option<AbortHandle>>>,
     /// Signalled when a claim ends.
     freed: Condvar,
+    /// An export runs: see [`ExportMedia`].
+    untrimmed: AtomicBool,
     drive: Mutex<Option<SharedDrive>>,
 }
 
@@ -211,6 +217,60 @@ impl Drop for FetchClaim {
         let fetches = &self.engine.media_fetches;
         fetches.running().remove(&self.key);
         fetches.freed.notify_all();
+    }
+}
+
+/// The attachments that an export finds without a file here, brought from the
+/// cloud one after another.
+///
+/// While it lives no fetch applies the cache limit: that would delete the files
+/// opened longest ago, also one the export has yet to write, which then fails.
+/// Over the limit it deletes its own instead, each once the next one is asked
+/// for: the export has written it by then.
+pub(crate) struct ExportMedia {
+    engine: Arc<MemloreEngine>,
+    last_fetched: Cell<Option<String>>,
+}
+
+impl ExportMedia {
+    /// For the one running transfer.
+    pub(crate) fn new(engine: Arc<MemloreEngine>) -> Self {
+        engine.media_fetches.untrimmed.store(true, Ordering::SeqCst);
+        Self {
+            engine,
+            last_fetched: Cell::default(),
+        }
+    }
+
+    /// The file of a media item as [`MemloreEngine::fetch_media_file`] brings
+    /// it, with a second try. `None` when that fails too, or once `control`
+    /// says to stop: a fetch can take minutes.
+    pub(crate) fn fetch(&self, media_id: &str, control: TransferControl<'_>) -> Option<PathBuf> {
+        if let Some(written) = self.last_fetched.take() {
+            self.engine.uncache_over_limit(&written);
+        }
+        for _ in 0..2 {
+            control.check().ok()?;
+            let engine = Arc::clone(&self.engine);
+            let fetched = engine.fetch_media(media_id.to_string(), FetchKind::File);
+            if let Ok(Some((path, _))) = fetched {
+                self.last_fetched.set(Some(media_id.to_string()));
+                return Some(path.into());
+            }
+        }
+        None
+    }
+}
+
+impl Drop for ExportMedia {
+    fn drop(&mut self) {
+        let untrimmed = &self.engine.media_fetches.untrimmed;
+        untrimmed.store(false, Ordering::SeqCst);
+        // After a lock the next fetch does it.
+        let _ = self.engine.with_unlocked(|conn| {
+            trim_cache(conn);
+            Ok(())
+        });
     }
 }
 
@@ -487,10 +547,12 @@ impl MemloreEngine {
 }
 
 impl MemloreEngine {
-    /// Create the media folder, delete what a killed fetch left in it and
-    /// repair the stored media paths (iOS moves the app container between
-    /// installs). Runs after every unlock and never fails it: an error is
-    /// only logged, without a path.
+    /// Create the media folder, delete what a killed fetch left in it, repair
+    /// the stored media paths (iOS moves the app container between installs),
+    /// then delete the files that the manifest of a killed Apple Journal import
+    /// names. The manifest is written once all its files are copied: those of
+    /// an import killed before that stay. Runs after every unlock and never
+    /// fails it: an error is only logged, without a path.
     pub(crate) fn prepare_media_dir(&self) {
         let media_dir = self.media_dir();
         if let Err(e) = std::fs::create_dir_all(&media_dir) {
@@ -500,13 +562,29 @@ impl MemloreEngine {
         let rebased = self.with_unlocked(|conn| {
             db::rebase_media_paths(conn, &media_dir).map_err(|e| io(e.to_string()))
         });
-        if let Err(e) = rebased {
-            log::warn!("unlock: the stored media paths were not repaired ({e})");
+        match rebased {
+            // Only on repaired paths: it keeps the files that a row names.
+            Ok(_) => reap_stale_apple_import_manifests_on_unlock(
+                &self.state,
+                &media_dir,
+                is_vault_on_disk,
+            ),
+            Err(e) => log::warn!("unlock: the stored media paths were not repaired ({e})"),
         }
     }
 
-    /// Delete every temporary file of a fetch in the media folder. By
-    /// suffix: Swift writes to `<UUID>.<copy name>` before its own rename.
+    /// Where an import unpacks attachments before they are moved into the media
+    /// folder: in there, for the same volume and data protection, and under a
+    /// name that the sweep below deletes when the app was killed.
+    pub(crate) fn import_staging_dir(&self) -> PathBuf {
+        self.media_dir().join(format!("import{PART}"))
+    }
+
+    /// Delete every temporary file of a fetch or an import in the media folder,
+    /// and no attachment `<id>.part` or `<id>.cloudcopy`: the engine keeps the
+    /// extension of an imported one. A copy is `<id>.file.cloudcopy` or
+    /// `<id>.thumb.cloudcopy`, and Swift writes to `<UUID>.<copy name>` before
+    /// its own rename.
     pub(crate) fn sweep_stale_media_files(&self) {
         let Ok(items) = std::fs::read_dir(self.media_dir()) else {
             return;
@@ -514,7 +592,8 @@ impl MemloreEngine {
         for item in items.flatten() {
             let name = item.file_name();
             let name = name.to_string_lossy();
-            if name.ends_with(CLOUD_COPY) || name.ends_with(PART) {
+            let is_staging = item.path() == self.import_staging_dir();
+            if is_fetch_copy(&name) || is_fetch_part(&name) || is_staging {
                 let removed = if item.file_type().is_ok_and(|t| t.is_dir()) {
                     std::fs::remove_dir_all(item.path())
                 } else {
@@ -609,7 +688,8 @@ impl MemloreEngine {
                 if let Err(e) = std::fs::rename(&files.part, &files.dest) {
                     return Ok(Err(e.kind().to_string()));
                 }
-                if let Err(e) = store_fetched(conn, &media.id, kind, &path) {
+                let trim = !self.media_fetches.untrimmed.load(Ordering::SeqCst);
+                if let Err(e) = store_fetched(conn, &media.id, kind, &path, trim) {
                     if let Err(e) = std::fs::remove_file(&files.dest) {
                         log::warn!("media fetch: a file without a row stays ({})", e.kind());
                     }
@@ -666,6 +746,30 @@ impl MemloreEngine {
         }
     }
 
+    /// Delete the local file of an uploaded media item if the cache is over its
+    /// limit; the next read fetches it again. Best effort, like the limit.
+    fn uncache_over_limit(&self, media_id: &str) {
+        let uncached = self.with_unlocked(|conn| {
+            let uncache = || {
+                let max_bytes = db::get_media_cache_max_bytes(conn)?;
+                if db::sum_evictable_cache_bytes(conn)? <= max_bytes {
+                    return Ok(());
+                }
+                let in_cloud =
+                    |m: &db::Media| m.upload_status == "uploaded" && m.cloud_path.is_some();
+                let Some(media) = db::get_media(conn, media_id)?.filter(in_cloud) else {
+                    return Ok(());
+                };
+                let _ = std::fs::remove_file(&media.storage_path);
+                db::update_media_storage_path(conn, media_id, "")
+            };
+            uncache().map_err(|e: rusqlite::Error| io(e.to_string()))
+        });
+        if let Err(e) = uncached {
+            log::warn!("export: a fetched file stays ({e})");
+        }
+    }
+
     /// Where `media` comes from and where it goes. Its ids are a peer's
     /// input: nothing is built from them before both are known to be single
     /// safe path components. `MediaUnavailable` when they are not, when the
@@ -692,8 +796,10 @@ impl MemloreEngine {
         };
         let media_dir = self.media_dir();
         let (copy, dest) = match kind {
+            // Two dots after the id: no stored attachment (`<id>.<extension>`)
+            // has the copy's name, so the sweep never takes one for a copy.
             FetchKind::File => (
-                media.id.clone(),
+                format!("{}.file", media.id),
                 format!("{}.{}", media.id, cache_extension(&media.file_name)),
             ),
             FetchKind::Thumbnail => {
@@ -1018,24 +1124,34 @@ fn delete_unreferenced(
 }
 
 /// Store a fetched file's path. A full file also counts as opened now, and
-/// the cache limit then evicts the files opened longest ago, as on desktop.
+/// with `trim` the cache limit then evicts the files opened longest ago, as on
+/// desktop.
 fn store_fetched(
     conn: &rusqlite::Connection,
     media_id: &str,
     kind: FetchKind,
     path: &str,
+    trim: bool,
 ) -> rusqlite::Result<()> {
     if kind == FetchKind::Thumbnail {
         return db::update_media_thumbnail_path(conn, media_id, Some(path));
     }
     db::update_media_storage_path(conn, media_id, path)?;
-    let trimmed = db::bump_media_accessed(conn, media_id, unix_now_s())
-        .and_then(|()| db::get_media_cache_max_bytes(conn))
-        .and_then(|max_bytes| enforce_cache_limit(conn, max_bytes));
-    if let Err(e) = trimmed {
-        log::warn!("media fetch: the cache limit was not applied ({e})");
+    if let Err(e) = db::bump_media_accessed(conn, media_id, unix_now_s()) {
+        log::warn!("media fetch: the time of a read was not stored ({e})");
+    } else if trim {
+        trim_cache(conn);
     }
     Ok(())
+}
+
+/// Apply the cache limit. Best effort.
+fn trim_cache(conn: &rusqlite::Connection) {
+    let trimmed = db::get_media_cache_max_bytes(conn)
+        .and_then(|max_bytes| enforce_cache_limit(conn, max_bytes));
+    if let Err(e) = trimmed {
+        log::warn!("the media cache limit was not applied ({e})");
+    }
 }
 
 /// The stored root of the connected iCloud folder and the recovery
@@ -1066,6 +1182,25 @@ fn cache_extension(file_name: &str) -> String {
     } else {
         extension
     }
+}
+
+/// Whether `name` is that of a decrypted file before its rename, as
+/// `plan_download` makes it: `<id>.<cache extension>.part` or
+/// `<id>.thumb.jpg.part`.
+fn is_fetch_part(name: &str) -> bool {
+    let Some(dest) = name.strip_suffix(PART) else {
+        return false;
+    };
+    dest.split_once('.').is_some_and(|(id, extension)| {
+        is_safe_device_id(id) && (extension == "thumb.jpg" || extension == cache_extension(dest))
+    })
+}
+
+/// Whether `name` is that of a sealed copy a fetch waits for, with or without
+/// the prefix Swift writes it under (see `plan_download`).
+fn is_fetch_copy(name: &str) -> bool {
+    name.strip_suffix(CLOUD_COPY)
+        .is_some_and(|copy| copy.ends_with(".file") || copy.ends_with(".thumb"))
 }
 
 /// An image or a video the phone can draw a picture of (`MediaBridge.kind`).
@@ -1133,9 +1268,11 @@ pub(crate) mod tests {
     use memlore_engine::yjs_doc::build_entry_yjs;
 
     use crate::icloud::tests::{phone_at, ready, FolderStub};
-    use crate::icloud::FileReadyFfi;
-    use crate::sync::test_support::{cloud_tree, serial};
+    use crate::icloud::{FileReadyFfi, FolderPrepareFfi};
+    use crate::sync::test_support::{cloud_tree, serial, DesktopRole};
     use crate::tests::unlocked_engine;
+    use crate::transfer::tests::{export_to, files_in, Unwatched};
+    use crate::transfer::{TransferKind, TRANSFER_CANCEL_WAIT};
     use crate::{MemloreEngine, MemloreError};
 
     const SECOND_LOCK_PASSWORD: &str = "second-lock-pw";
@@ -1392,7 +1529,7 @@ pub(crate) mod tests {
     }
 
     /// Attach [`png`] to `entry` through the FFI; the media id.
-    fn attach_photo(engine: &MemloreEngine, dir: &Path, entry: &str) -> String {
+    pub(crate) fn attach_photo(engine: &MemloreEngine, dir: &Path, entry: &str) -> String {
         let source = dir.join("source.png");
         std::fs::write(&source, png()).unwrap();
         engine
@@ -1629,6 +1766,61 @@ pub(crate) mod tests {
         assert!(stored_files(&engine, &saved).is_some());
     }
 
+    /// The engine keeps the extension of an imported attachment, whatever it is.
+    #[test]
+    fn a_sweep_deletes_temporary_files_and_no_attachment_named_part() {
+        let (_dir, engine) = unlocked_engine();
+        let entry = engine.create_entry("one".to_string(), None).unwrap();
+        let media_dir = engine.media_dir();
+        std::fs::create_dir_all(&media_dir).unwrap();
+        let id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        let stored = media_dir.join(format!("{id}.part"));
+        std::fs::write(&stored, "clip").unwrap();
+        db::insert_imported_media(
+            &engine.state.lock().unwrap(),
+            id,
+            &entry,
+            "clip.part",
+            "application/octet-stream",
+            &stored.to_string_lossy(),
+            Some(4),
+            "inline",
+        )
+        .unwrap();
+        let leave_temporary_files = || {
+            for name in [
+                format!("{id}.png.part"),
+                format!("{id}.thumb.jpg.part"),
+                format!("{id}.file.cloudcopy"),
+                format!("7C9E6679-7425-40DE-944B-E07FC1F90AE7.{id}.thumb.cloudcopy"),
+            ] {
+                std::fs::write(media_dir.join(name), "temporary").unwrap();
+            }
+            let staging = engine.import_staging_dir();
+            std::fs::create_dir(&staging).unwrap();
+            std::fs::write(staging.join("1.png"), "temporary").unwrap();
+        };
+
+        // An attachment named like the old copy of a fetch stays as well.
+        let other = "1f8fad5b-d9cb-469f-a165-70867728950e.cloudcopy".to_string();
+        std::fs::write(media_dir.join(&other), "clip").unwrap();
+        let files_in = |dir: &Path| {
+            let mut files = files_in(dir);
+            files.sort();
+            files
+        };
+        let kept = [format!("{id}.part"), other];
+
+        leave_temporary_files();
+        engine.lock().unwrap();
+        assert_eq!(files_in(&media_dir), kept, "a lock");
+        leave_temporary_files();
+        engine.unlock("password12".to_string()).unwrap();
+        assert_eq!(files_in(&media_dir), kept, "an unlock");
+        let row = db::get_media(&engine.state.lock().unwrap(), id).unwrap();
+        assert!(Path::new(&row.unwrap().storage_path).is_file());
+    }
+
     /// The device folder the fixtures' media come from.
     const PEER: &str = "peer-device";
 
@@ -1649,6 +1841,8 @@ pub(crate) mod tests {
             let (phone, access) = phone_at(dir.path());
             access.answer(ready(cloud.path()));
             phone.icloud_connect().unwrap();
+            // As its first sync leaves it.
+            db::set_sync_catchup_complete(&phone.state.lock().unwrap(), true).unwrap();
             let entry = phone.create_entry("Media".to_string(), None).unwrap();
             Self {
                 phone,
@@ -1687,12 +1881,7 @@ pub(crate) mod tests {
         /// original and thumbnail are in the folder.
         fn cloud_media(&self, id: &str, file_name: &str, original: &[u8], thumbnail: &[u8]) {
             self.pulled_row(id, file_name, &format!("{PEER}/media/{id}"));
-            let generation =
-                db::get_sync_recovery_generation(&self.phone.state.lock().unwrap()).unwrap();
-            let folder = self
-                .cloud
-                .path()
-                .join(format!("generations/g-{generation}/{PEER}/media"));
+            let folder = self.sealed("");
             std::fs::create_dir_all(&folder).unwrap();
             let keys = self.phone.key_state.snapshot_for_engine().unwrap();
             for (name, bytes) in [
@@ -1702,6 +1891,15 @@ pub(crate) mod tests {
                 let sealed = encrypt_media_bytes(&keys, bytes).unwrap();
                 std::fs::write(folder.join(name), sealed).unwrap();
             }
+        }
+
+        /// The sealed original of [`PEER`]'s media `id`.
+        fn sealed(&self, id: &str) -> std::path::PathBuf {
+            let generation =
+                db::get_sync_recovery_generation(&self.phone.state.lock().unwrap()).unwrap();
+            self.cloud
+                .path()
+                .join(format!("generations/g-{generation}/{PEER}/media/{id}"))
         }
 
         fn fetch_file(&self, id: &str) -> Result<super::MediaFileFfi, MemloreError> {
@@ -1945,6 +2143,206 @@ pub(crate) mod tests {
             .unwrap()
             .unwrap();
         assert_eq!((row.storage_path.as_str(), row.thumbnail_path), ("", None));
+    }
+
+    /// `lock()` aborts the media fetches before it waits for a transfer: an
+    /// export that waits for an attachment ends with that fetch, and not only
+    /// at the end of the wait. So does one that starts the fetch of
+    /// another attachment after that abort. (The same one again would wait for
+    /// iCloud's answer to the first: look at the control before a retry.)
+    #[test]
+    fn a_lock_does_not_wait_for_the_media_fetch_of_a_transfer() {
+        let _serial = serial();
+        let fixture = CloudFixture::new();
+        let phone = &fixture.phone;
+        for id in ["held-media", "next-media"] {
+            fixture.cloud_media(id, "photo.png", b"original", b"thumbnail");
+        }
+        let copies = fixture.access.prepare_files();
+        std::thread::scope(|threads| {
+            // Dropped by a failed assert too, so the test never hangs.
+            let release = fixture.access.hold_next_copy();
+            let transfer = threads.spawn(|| {
+                phone.run_transfer(TransferKind::Export, Arc::new(Unwatched), |_, _| {
+                    let held = fixture.fetch_file("held-media");
+                    assert!(held.is_err(), "the lock did not end the fetch");
+                    let next = fixture.fetch_file("next-media");
+                    next.map(drop).map_err(|e| e.to_string())
+                })
+            });
+            wait_until("the fetch", || {
+                transfer.is_finished() || fixture.access.prepare_files() > copies
+            });
+            let started = Instant::now();
+            phone.lock().unwrap();
+            let waited = started.elapsed();
+            drop(release);
+            let ended = transfer.join().unwrap();
+            assert!(waited < TRANSFER_CANCEL_WAIT / 2, "waited {waited:?}");
+            assert!(!phone.key_state.is_initialized().unwrap());
+            // The second fetch may have been faster than its abort.
+            assert!(
+                matches!(ended, Ok(()) | Err(MemloreError::Locked)),
+                "{ended:?}"
+            );
+        });
+    }
+
+    /// An attachment that only a peer has is in the export when it is fetched,
+    /// also at the second try, and is counted when it is not wanted or the cloud
+    /// folder is gone.
+    #[test]
+    fn an_export_fetches_or_counts_what_is_not_on_the_phone() {
+        let _serial = serial();
+        let fixture = CloudFixture::new();
+        fixture.cloud_media("peer-media", "photo.png", b"original", b"thumbnail");
+        let out = tempfile::TempDir::new().unwrap();
+        let export = |fetch_missing: bool| {
+            let copies = fixture.access.prepare_files();
+            let watch = Arc::new(Unwatched);
+            let result = export_to(&fixture.phone, out.path(), fetch_missing, watch).unwrap();
+            assert_eq!((result.entries, result.attachments), (1, 1));
+            (result, fixture.access.prepare_files() - copies)
+        };
+
+        let preview = fixture.phone.export_preview().unwrap();
+        assert_eq!((preview.missing, preview.can_fetch_missing), (1, true));
+        let (result, copies) = export(false);
+        assert_eq!((result.missing, copies), (1, 0), "not wanted");
+
+        let away = fixture.cloud.path().with_extension("away");
+        std::fs::rename(fixture.cloud.path(), &away).unwrap();
+        fixture.access.answer(FolderPrepareFfi::Gone);
+        let (result, copies) = export(true);
+        std::fs::rename(&away, fixture.cloud.path()).unwrap();
+        fixture.access.answer(ready(fixture.cloud.path()));
+        assert_eq!((result.missing, copies), (1, 2), "no cloud folder");
+
+        // The whole first try.
+        fixture.access.answer_files(&[FileReadyFfi::NotReady; 2]);
+        let (result, copies) = export(true);
+        assert_eq!((result.missing, copies), (0, 3), "fetched");
+
+        let desktop = DesktopRole::first_launch();
+        desktop.create_vault("password34");
+        desktop.import(&out.path().join(result.file_name));
+        let media = db::get_media(&desktop.state.lock().unwrap(), "peer-media");
+        let media = media.unwrap().expect("no attachment in the export");
+        assert_eq!(media.entry_id, fixture.entry);
+        assert_eq!(std::fs::read(media.storage_path).unwrap(), b"original");
+    }
+
+    /// Whatever stops an export while it waits for an attachment: it ends with
+    /// that error, asks for nothing more, and leaves no part of the file.
+    #[test]
+    fn an_export_stopped_in_the_middle_leaves_no_file() {
+        let _serial = serial();
+        let fixture = CloudFixture::new();
+        let phone = &fixture.phone;
+        fixture.cloud_media("held-media", "photo.png", b"original", b"thumbnail");
+        fixture.cloud_media("next-media", "photo.png", b"original", b"thumbnail");
+        phone
+            .set_second_lock_password(SECOND_LOCK_PASSWORD.to_string())
+            .unwrap();
+        let sealed = fixture.sealed("held-media");
+        let away = fixture.dir.path().join("away");
+        let out = tempfile::TempDir::new().unwrap();
+        let lock: fn(&MemloreEngine) = |phone| phone.lock().unwrap();
+        for (stop, what, error) in [
+            (
+                MemloreEngine::cancel_transfer as fn(&MemloreEngine),
+                "a cancel",
+                "TransferCancelled",
+            ),
+            (MemloreEngine::lock_second_lock, "a re-lock", "Locked"),
+            (
+                MemloreEngine::close_invisible_vault,
+                "a closed vault",
+                "Locked",
+            ),
+            (lock, "a lock", "Locked"),
+        ] {
+            let password = SECOND_LOCK_PASSWORD.to_string();
+            assert!(phone.unlock_second_lock(password).unwrap());
+            phone
+                .open_invisible_vault("vault-a-pw".to_string())
+                .unwrap();
+            let copies = fixture.access.prepare_files();
+            let stopped = std::thread::scope(|threads| {
+                let release = fixture.access.hold_next_copy();
+                let export =
+                    threads.spawn(|| export_to(phone, out.path(), true, Arc::new(Unwatched)));
+                wait_until(what, || {
+                    export.is_finished() || fixture.access.prepare_files() > copies
+                });
+                assert_eq!(files_in(out.path()).len(), 1, "{what}: not in the middle");
+                // The fetch fails after the stop.
+                std::fs::rename(&sealed, &away).unwrap();
+                stop(phone);
+                drop(release);
+                export.join().unwrap()
+            });
+            assert_eq!(format!("{stopped:?}"), format!("Err({error})"), "{what}");
+            assert_eq!(files_in(out.path()), Vec::<String>::new(), "{what}");
+            assert_eq!(fixture.access.prepare_files(), copies + 1, "{what}");
+            std::fs::rename(&away, &sealed).unwrap();
+            if !phone.key_state.is_initialized().unwrap() {
+                phone.unlock("password12".to_string()).unwrap();
+            }
+        }
+    }
+
+    /// The fetches of an export go over the cache limit: what makes room must not
+    /// be an attachment whose turn has not come.
+    #[test]
+    fn an_export_over_the_cache_limit_keeps_what_it_has_not_written() {
+        let _serial = serial();
+        let fixture = CloudFixture::new();
+        let conn = || fixture.phone.state.lock().unwrap();
+        // In the order of the export; the last one is here.
+        for id in ["media-1", "media-2", "media-3", "media-4"] {
+            fixture.cloud_media(id, "photo.png", id.as_bytes(), b"thumbnail");
+        }
+        fixture.fetch_file("media-4").unwrap();
+        let limit = db::MIN_MEDIA_CACHE_MAX_BYTES;
+        db::set_media_cache_max_bytes(&conn(), limit).unwrap();
+        let sql = "UPDATE media SET file_size = ?1, sort_order = substr(id, 7), \
+                   last_accessed_at = last_accessed_at - 60";
+        conn().execute(sql, [limit / 2 + 1]).unwrap();
+
+        let out = tempfile::TempDir::new().unwrap();
+        let result = export_to(&fixture.phone, out.path(), true, Arc::new(Unwatched)).unwrap();
+        assert_eq!((result.attachments, result.missing), (4, 0));
+        assert!(db::sum_evictable_cache_bytes(&conn()).unwrap() <= limit);
+        assert_eq!(fixture.media_files().len(), 1, "files over the limit stay");
+    }
+
+    /// Refused before anything is fetched or written.
+    #[test]
+    fn an_export_without_room_is_refused() {
+        let _serial = serial();
+        let fixture = CloudFixture::new();
+        // 16 TB, in attachments that a zip can hold.
+        for n in 0..4000 {
+            let id = format!("media-{n}");
+            fixture.pulled_row(&id, "clip.mp4", &format!("{PEER}/media/{id}"));
+        }
+        let sql = "UPDATE media SET file_size = 4000000000";
+        fixture
+            .phone
+            .state
+            .lock()
+            .unwrap()
+            .execute(sql, [])
+            .unwrap();
+        let out = tempfile::TempDir::new().unwrap();
+        let refused = export_to(&fixture.phone, out.path(), true, Arc::new(Unwatched));
+        assert!(
+            matches!(refused, Err(MemloreError::NotEnoughSpace)),
+            "{refused:?}"
+        );
+        assert_eq!(files_in(out.path()), Vec::<String>::new());
+        assert_eq!(fixture.access.prepare_files(), 0);
     }
 
     /// Wait up to 10 s for `done`.

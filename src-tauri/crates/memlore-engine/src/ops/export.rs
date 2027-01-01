@@ -28,7 +28,7 @@
 //!
 //! `ops::backup::write_complete_memlore_backup` (used only by the automatic
 //! pre-recovery backup in `sync::recovery`, never by
-//! `export_data_inner` below) writes the same archive shape but,
+//! `export_data_after_catchup_guard` below) writes the same archive shape but,
 //! when a db_key is available, encrypts `full_snapshot.json` into
 //! `full_snapshot.json.enc` — see its doc comment for details. The
 //! user-facing manual export below is unaffected and always writes plaintext
@@ -324,9 +324,10 @@ impl VaultAccess for UnlockedVault<'_> {
     }
 }
 
-/// The desktop's export, without the guard. The app stays usable meanwhile: the
-/// entries are read in steps, the snapshot in one, and the last look at the
-/// vault decides which entries stay in the archive.
+/// The desktop's export for tests only (this crate's, or a `test-support`
+/// build), without the sync catch-up guard: every other caller takes [`export_data_after_catchup_guard`] or
+/// [`export_selection_after_catchup_guard`].
+#[cfg(any(test, feature = "test-support"))]
 pub fn export_data_inner(
     app: Option<&dyn TransferProgress>,
     state: &AppState,
@@ -343,6 +344,8 @@ pub fn export_data_inner(
     export_while_unlocked(control, state, key_state, dest, format, scope, app_version)
 }
 
+/// The app stays usable meanwhile: the entries are read in steps, the snapshot in
+/// one, and the last look at the vault decides which entries stay in the archive.
 /// Every step and every write to the archive asks for the key: once the app is
 /// locked, nothing more of the journal gets on the disk.
 fn export_while_unlocked(

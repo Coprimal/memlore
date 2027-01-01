@@ -17,7 +17,7 @@ use super::onboard::unwrap_master_with_recovery_key;
 
 /// Whether `phrase` opens the recovery slot (hex) to the master with this
 /// fingerprint (hex).
-pub(crate) fn slot_opens_to(slot_hex: &str, phrase: &Mnemonic, master_fingerprint: &str) -> bool {
+pub fn slot_opens_to(slot_hex: &str, phrase: &Mnemonic, master_fingerprint: &str) -> bool {
     let recovery_key = crate::utils::recovery::derive_recovery_key(phrase);
     unwrap_master_with_recovery_key(slot_hex, &recovery_key)
         .is_ok_and(|master| hex::encode(key_fingerprint(&master)) == master_fingerprint)

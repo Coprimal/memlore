@@ -52,9 +52,13 @@ pub use media::{
     EntryMediaFfi, EntryThumbFfi, MediaFileFfi, MediaIngestPolicyFfi, MediaPreviewFfi,
 };
 pub use organize::{JournalFfi, TagFfi};
+pub use recovery_sheet::decode_recovery_sheet;
 pub use search::{SearchFiltersFfi, SearchResultFfi};
 pub use sync::{SyncBlockedFfi, SyncObserver, SyncPhaseFfi, SyncStatusFfi};
 pub use templates::TemplateFfi;
+pub use transfer::{
+    ExportPreviewFfi, ExportResultFfi, ImportResultFfi, ImportSourceFfi, TransferObserver,
+};
 pub use versions::VersionFfi;
 
 mod account;
@@ -67,9 +71,11 @@ mod media;
 mod onboard;
 mod organize;
 mod outline;
+mod recovery_sheet;
 mod search;
 mod sync;
 mod templates;
+mod transfer;
 mod versions;
 
 uniffi::setup_scaffolding!();
@@ -172,14 +178,28 @@ pub enum MemloreError {
     /// The boot file cannot be read, so not even the phrase helps.
     #[error("this phone's boot file cannot be repaired")]
     BootFileUnrepairable,
-    /// A sync or another account action is running, here or (for a rotation)
-    /// a recovery on another device this phone has not caught up with: sync,
-    /// then try again.
+    /// A sync, an import or export or another account action is running, here
+    /// or (for a rotation) a recovery on another device this phone has not
+    /// caught up with: sync, then try again.
     #[error("a sync or an account action is running")]
     SyncBusy,
     /// A key rotation of this phone is unfinished: resume it first.
     #[error("a key rotation is not finished")]
     RotationPending,
+    /// The user stopped the import or export.
+    #[error("the import or export was cancelled")]
+    TransferCancelled,
+    /// The import or export needs more room than this phone has.
+    #[error("there is not enough free space")]
+    NotEnoughSpace,
+    /// The connected cloud has not been read to the end once, so an export
+    /// would not hold everything: sync, then try again.
+    #[error("the first sync is not finished")]
+    SyncIncomplete,
+    /// An entry or attachment changed while it was exported; no file is left.
+    /// Export again.
+    #[error("the journal changed during the export")]
+    TransferChanged,
 }
 
 fn io(msg: String) -> MemloreError {
@@ -338,11 +358,14 @@ pub struct MemloreEngine {
     /// The one Google sign-in between `drive_connect_begin` and
     /// `drive_connect_complete` (`drive.rs`).
     oauth: Mutex<Option<PendingOAuth>>,
-    /// The account actions, which `lock()` ends before anything else
-    /// (`account.rs`). Taken before `sync_task`, and apart from it:
-    /// `sync_cancel` runs whenever the app leaves the foreground and must not
-    /// end a key rotation.
+    /// The account actions and the transfer, which `lock()` ends before
+    /// anything else (`account.rs`, `transfer.rs`). Taken before `sync_task`,
+    /// and apart from it: `sync_cancel` runs whenever the app leaves the
+    /// foreground and must not end a key rotation or an import.
     account_task: Mutex<AccountSlot>,
+    /// What the last import that a lock ended had added, until it is told
+    /// (`transfer.rs`). Memory only.
+    interrupted_import: Mutex<Option<u64>>,
     /// The new recovery phrase of a reset the user has not confirmed or not
     /// finished yet (`account.rs`). Memory only. A lock keeps it while it is
     /// no secret of the vault, and forgets it once a rotation job holds it.
@@ -460,6 +483,11 @@ impl MemloreEngine {
     /// password change is waited for (local work). None starts until the
     /// keys are gone.
     ///
+    /// A running import or export is stopped (`transfer.rs`) and waited for,
+    /// at most 10 s; its call returns `Locked`. One that hangs in a file for
+    /// longer writes nothing more, also after the next unlock, but until it
+    /// ends no sync, account action or other transfer starts.
+    ///
     /// A running sync is ended before the keys are cleared (bounded wait,
     /// see `sync.rs`), and no new one can start until they are (the sync
     /// slot stays held). Unless that wait times out, no key copy of a sync
@@ -572,6 +600,7 @@ impl MemloreEngine {
         self.lock_and_close()?
             .map_err(|e| io(format!("The vault could not be closed for deletion: {e}")))?;
         *self.reset_phrase() = None;
+        self.forget_interrupted_import();
         let removed = remove_vault_files(&self.db_path);
         let os_kek = self.hooks.keystore.remove();
         let token = self.credentials.tokens().remove();
@@ -732,6 +761,7 @@ impl MemloreEngine {
             live_session: Mutex::new(None),
             oauth: Mutex::new(None),
             account_task: Mutex::new(AccountSlot::default()),
+            interrupted_import: Mutex::default(),
             reset_phrase: Mutex::new(None),
             sync_task: Mutex::new(None),
             scheduler: Mutex::new(MobileScheduler::default()),
@@ -755,7 +785,12 @@ impl MemloreEngine {
     /// (a created vault only; the keys are gone either way).
     fn lock_and_close(&self) -> Result<Result<(), String>, MemloreError> {
         let account_slot = self.end_account_task();
-        let sync_slot = self.cancel_sync_and_wait();
+        // Stopped before the media fetches are aborted, so that it does not
+        // try one again, and waited for only after: it may be waiting for one.
+        if let Some(transfer) = &account_slot.transfer {
+            transfer.stop_for_lock();
+        }
+        let sync_slot = self.wait_for_transfer(&account_slot, self.cancel_sync_and_wait());
         // While the vault's connection is still open: the job is read there.
         self.forget_reset_phrase_of_a_job();
         self.end_lock_session();
@@ -1597,7 +1632,7 @@ mod tests {
 
     /// The vault password of [`unlocked_engine`].
     const VAULT_PASSWORD: &str = "password12";
-    const SECOND_LOCK_PASSWORD: &str = "second-lock-pw";
+    pub(crate) const SECOND_LOCK_PASSWORD: &str = "second-lock-pw";
     const WRONG_SECOND_LOCK_PASSWORD: &str = "wrong-lock-pw";
     const VAULT_A_PASSWORD: &str = "vault-a-pw";
     const VAULT_B_PASSWORD: &str = "vault-b-pw";
@@ -1638,11 +1673,11 @@ mod tests {
     /// and tag, a locked entry with text, a version and a tag only it
     /// carries, a locked journal holding an entry, and a locked entry in
     /// Trash. The second lock is enabled and the session is not revealed.
-    struct LockedFixture {
+    pub(crate) struct LockedFixture {
         home: String,
-        ordinary: String,
+        pub(crate) ordinary: String,
         on_ordinary: String,
-        locked: String,
+        pub(crate) locked: String,
         version: String,
         locked_only: String,
         locked_journal: String,
@@ -1650,7 +1685,7 @@ mod tests {
         trashed_locked: String,
     }
 
-    fn locked_fixture(engine: &MemloreEngine) -> LockedFixture {
+    pub(crate) fn locked_fixture(engine: &MemloreEngine) -> LockedFixture {
         // Written through the gate while every row is still listed.
         let ordinary = engine.create_entry("Ordinary".to_string(), None).unwrap();
         write_text(engine, &ordinary, "ordinary walk");
