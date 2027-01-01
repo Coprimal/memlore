@@ -24,6 +24,7 @@
 /// `unlock_method` is a UI hint, not the source of truth: unlock code must
 /// key its behavior off which of `wrapped_key` / `os_kek_wrapped_master` is
 /// actually present, never off the label alone.
+use std::io::Write;
 use std::path::Path;
 
 use crate::db::EncryptionMode;
@@ -223,8 +224,8 @@ fn parse_mode(value: &str) -> Result<EncryptionMode, String> {
 /// the file genuinely does not exist — a fresh install.
 ///
 /// Returns `Err(...)` for every other I/O failure, and for content that cannot
-/// be trusted (unrecognized `mode=`/`unlock_method=`, or a `mode=password` file
-/// with zero unlock wraps).
+/// be trusted (no `mode=` line, unrecognized `mode=`/`unlock_method=`, or a
+/// `mode=password` file with zero unlock wraps).
 ///
 /// **Why `NotFound` must be discriminated.** This used to be `Err(_) =>
 /// Ok(default())`, which conflated "absent" with "present but unreadable"
@@ -333,8 +334,14 @@ fn load_impl(path: &Path, require_unlock_method: bool) -> Result<BootFile, Strin
         }
     }
 
-    // Resolve mode: explicit `mode=` line wins; otherwise Unset (fresh install).
-    let mode = mode_line.unwrap_or(EncryptionMode::Unset);
+    // Every release writes `mode=` first, so a file without it was cut off (a
+    // power loss before its bytes reached the disk). Reading it as a fresh
+    // install would set the vault beside it aside.
+    let mode = mode_line.ok_or_else(|| {
+        "boot file exists but has no mode line: it is empty or cut off, refusing to \
+         treat this as a fresh install"
+            .to_string()
+    })?;
 
     // When mode is not Password, all key material is unconditionally discarded
     // even if present in the file on disk. This protects against a corrupted or
@@ -423,7 +430,8 @@ fn load_impl(path: &Path, require_unlock_method: bool) -> Result<BootFile, Strin
     })
 }
 
-/// Persist the boot file atomically (write to temp file, then rename).
+/// Persist the boot file atomically (write to temp file, flush it to the disk,
+/// then rename), so that a power loss leaves the old file or the new one.
 ///
 /// Always writes `mode=<value>`. When `mode != Password`, `kek_salt` and
 /// `wrapped_key` (and every other key-material field) are omitted. The legacy
@@ -485,9 +493,21 @@ pub fn save(boot: &BootFile, path: &Path) -> Result<(), String> {
 
     // Write to a temp file in the same directory so the rename is atomic.
     let tmp = path.with_extension("boot.tmp");
-    std::fs::write(&tmp, &content).map_err(|e| format!("Failed to write boot file: {e}"))?;
+    std::fs::File::create(&tmp)
+        .and_then(|mut file| {
+            file.write_all(content.as_bytes())?;
+            file.sync_all()
+        })
+        .map_err(|e| format!("Failed to write boot file: {e}"))?;
     std::fs::rename(&tmp, path)
         .map_err(|e| format!("Failed to rename boot file into place: {e}"))?;
+    // The rename itself. Never an error: the new file is in place by now.
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        if let Err(e) = std::fs::File::open(dir).and_then(|dir| dir.sync_all()) {
+            log::warn!("boot file: its folder was not flushed: {e}");
+        }
+    }
     Ok(())
 }
 
@@ -879,14 +899,14 @@ mod tests {
     // ── Resilience tests ─────────────────────────────────────────────────────
 
     #[test]
-    fn load_empty_file_returns_unset() {
+    fn a_file_without_a_mode_line_is_never_a_fresh_install() {
         let dir = TempDir::new().unwrap();
         let bp = boot_path(&tmp_path(&dir));
-        std::fs::write(&bp, "").unwrap();
-        let boot = load(&bp).unwrap();
-        assert_eq!(boot.mode, EncryptionMode::Unset);
-        assert!(boot.kek_salt.is_none());
-        assert!(boot.wrapped_key.is_none());
+        for content in ["", "\0\0\0\0", "mod", "kek_salt=aabb\nwrapped_key=ccdd\n"] {
+            std::fs::write(&bp, content).unwrap();
+            assert!(load(&bp).is_err(), "{content:?}");
+            assert!(load_for_recovery(&bp).is_err(), "{content:?}");
+        }
     }
 
     #[test]

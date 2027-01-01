@@ -706,6 +706,40 @@ mod startup_tests {
         );
     }
 
+    /// A power loss can leave the boot file empty. The journal beside it must
+    /// stay where it is, under its name and its key.
+    #[test]
+    fn startup_with_an_empty_boot_file_leaves_the_journal_alone() {
+        let (dir, db_path) = temp_db();
+        let key = [0x5au8; 32];
+        let entry_id = {
+            let conn = db::open_with_key(&db_path.to_string_lossy(), &key).unwrap();
+            let journal_id = db::list_journals(&conn, None).unwrap()[0].id.clone();
+            let params = db::CreateEntryParams {
+                journal_id: &journal_id,
+                title: Some("Kept"),
+                content_text: None,
+                preview_text: None,
+                entry_date: 1_700_000_000,
+            };
+            db::create_entry(&conn, params).unwrap().id
+        };
+        let boot_path = crate::utils::boot_file::boot_path(&db_path);
+        std::fs::write(&boot_path, "").unwrap();
+
+        let (_placeholder, mode) =
+            startup_init(&db_path, &EncryptionKeyState::new(), &NoopHooks).unwrap();
+
+        assert_eq!(mode, StartupMode::BootFileCorrupt);
+        let conn = db::open_with_key(&db_path.to_string_lossy(), &key)
+            .expect("the journal must still be in place, under its own key");
+        assert!(db::get_entry(&conn, &entry_id).unwrap().is_some());
+        for file in fs::read_dir(dir.path()).unwrap() {
+            let name = file.unwrap().file_name().to_string_lossy().into_owned();
+            assert!(!name.contains("quarantined"), "set aside as {name}");
+        }
+    }
+
     // ── Test 8: keyed DB without boot file → set aside, never destroyed ──────
     //
     // A journal whose boot file is lost (partial restore, cleaner tool, a copy
