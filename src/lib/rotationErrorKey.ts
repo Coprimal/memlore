@@ -76,6 +76,29 @@ export function resumeErrorKey(error: string): string | null {
   return null
 }
 
+// The `RE_PAIR_*` constants of the engine's `vault/onboard.rs`.
+const RE_PAIR_ERRORS: readonly (readonly [string, string])[] = [
+  ['This journal is locked.', 'error_locked'],
+  ['This journal has to be unlocked with its password once more', 'error_unlock_again'],
+  ['The key file of this journal is missing', 'error_no_boot_file'],
+  ['The re-pair did not finish, and the old password could not be put back', 'error_new_password'],
+]
+
+/**
+ * The re-pair page's message for a failed `complete_force_re_pair`. Never
+ * the backend's own text.
+ */
+export function rePairErrorKey(error: string): string {
+  if (
+    error.startsWith('Invalid recovery phrase: ') ||
+    error === 'Wrong recovery phrase. Check each word and try again.'
+  ) {
+    return 'auth:onboard.passphrase_wrong'
+  }
+  const known = RE_PAIR_ERRORS.find(([start]) => error.startsWith(start))
+  return `auth:force_re_pair.${known ? known[1] : 'error_fallback'}`
+}
+
 /** The wizard's message for a failed `revoke_device`. */
 export function revokeErrorKey(error: string): string {
   // Whole text: "Invalid password or corrupted wrapped key" is another error.
