@@ -94,6 +94,7 @@ export function SecureJournalWizard() {
       (interactionLocked || primaryAction.loading === true || primaryAction.disabled === true)
     const primaryButton = primaryAction && (
       <Button
+        type="submit"
         variant={primaryAction.variant ?? 'primary'}
         size="sm"
         onClick={primaryAction.onClick}
@@ -108,7 +109,8 @@ export function SecureJournalWizard() {
     )
 
     return (
-      <>
+      // Enter in a field clicks the submit button, unless that is disabled.
+      <form onSubmit={(event) => event.preventDefault()} className="flex min-h-0 flex-1 flex-col">
         <Modal.Header description={description}>
           <div className="flex items-center justify-between gap-4">
             <span className="font-title text-fg text-xl font-semibold">
@@ -147,7 +149,7 @@ export function SecureJournalWizard() {
             )}
           </Modal.Footer>
         )}
-      </>
+      </form>
     )
   }
 
