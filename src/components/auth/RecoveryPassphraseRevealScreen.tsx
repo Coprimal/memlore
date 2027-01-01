@@ -41,6 +41,10 @@ export function RecoveryPassphraseRevealScreen({
       setTimeout(() => setCopied(false), 2000)
     } catch {
       // Clipboard API unavailable (non-HTTPS in dev, sandboxed context, etc.)
+      // On Windows the words cannot be selected either, so say it.
+      if (isWindows()) {
+        toast(t('recovery.copy_failed'), { position: 'bottom-right', duration: 6000 })
+      }
     }
   }
 

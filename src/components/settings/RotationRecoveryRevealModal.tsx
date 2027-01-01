@@ -68,6 +68,10 @@ export function RotationRecoveryRevealModal({ open, phrase, isReset = false, onC
       setTimeout(() => setCopied(false), 2000)
     } catch {
       // Clipboard API unavailable
+      // On Windows the words cannot be selected either, so say it.
+      if (isWindows()) {
+        toast(t('auth:recovery.copy_failed'), { position: 'bottom-right', duration: 6000 })
+      }
     }
   }
 
