@@ -35,6 +35,11 @@ pub struct FirstTimeSetupHandle {
     pub challenge_indices: Vec<usize>,
 }
 
+/// A first-time set-up on a device that has a journal. Nothing was changed.
+/// The frontend matches "encryption is already configured".
+pub const ALREADY_SET_UP_ERROR: &str =
+    "begin_first_time_setup refuses to run: encryption is already configured";
+
 /// Crate-internal implementation of `begin_first_time_setup`.
 ///
 /// Separated so tests can call it without Tauri state.
@@ -57,9 +62,7 @@ pub fn begin_first_time_setup_inner(
         .is_some_and(|s| !s.is_empty());
     let has_hash = db::is_password_hash_set(conn).map_err(|e| e.to_string())?;
     if current_mode != db::EncryptionMode::Unset || has_wrapped || has_hash {
-        return Err(
-            "begin_first_time_setup refuses to run: encryption is already configured".to_string(),
-        );
+        return Err(ALREADY_SET_UP_ERROR.to_string());
     }
 
     // ── Generate master key ──────────────────────────────────────────────────
@@ -255,6 +258,14 @@ pub fn confirm_first_time_setup(
     hooks: &dyn VaultPlatformHooks,
 ) -> Result<V2KeyringPublishContext, String> {
     let boot_path = crate::utils::boot_file::boot_path(db_path);
+
+    // Before the swap: a failure below gives the real connection up and opens
+    // the file with the key of a new install.
+    if db::get_encryption_mode(&*state.lock()?).map_err(|e| e.to_string())?
+        != db::EncryptionMode::Unset
+    {
+        return Err(ALREADY_SET_UP_ERROR.to_string());
+    }
 
     // ── Extract the real connection, replace with placeholder ────────────────
     // Mirrors the swap pattern from `setup_first_time` (lines 98–110).

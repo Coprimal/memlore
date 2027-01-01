@@ -2586,6 +2586,44 @@ mod tests {
         }
     }
 
+    /// A refused set-up keeps the journal's connection, settings and keys.
+    #[tokio::test]
+    async fn a_set_up_on_a_device_with_a_journal_changes_nothing() {
+        let vault = OldVault::new();
+        {
+            let conn = vault.state.lock().unwrap();
+            db::set_setting(&conn, "sync_provider", "local").unwrap();
+            db::set_setting(&conn, "sync_connected", "true").unwrap();
+            db::set_setting(&conn, "sync_config_json", r#"{"root_path":"/f"}"#).unwrap();
+        }
+        let before = vault.snapshot();
+        let refused = Err(crate::vault::setup::ALREADY_SET_UP_ERROR.to_string());
+
+        let begin = begin_first_time_setup_inner(
+            &vault.state.lock().unwrap(),
+            NEW_PASSWORD,
+            "New",
+            KdfParams::FAST,
+        );
+        assert_eq!(begin.map(|_| ()), refused);
+        let confirm = crate::vault::setup::confirm_first_time_setup(
+            &vault.db_path(),
+            &vault.state,
+            &vault.key_state,
+            "a set-up begun elsewhere",
+            &[],
+            NEW_PASSWORD,
+            None,
+            None,
+            &vault.hooks,
+        );
+        assert_eq!(confirm.map(|_| ()), refused);
+
+        assert!(vault.snapshot() == before);
+        vault.assert_entry_readable();
+        vault.assert_opens_with(OLD_PASSWORD);
+    }
+
     /// Removing the old OS key can wait for a prompt, and can fail. By then the
     /// re-pair is finished and the journal usable.
     #[tokio::test]
