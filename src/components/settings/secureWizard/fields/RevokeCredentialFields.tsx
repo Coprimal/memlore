@@ -16,10 +16,17 @@ interface Props {
   onChange: (values: RevokeCredentialValues) => void
   /** Kept after a failed try, so only the password has to be typed again. */
   initial?: Pick<RevokeCredentialValues, 'phrase' | 'confirmText'>
+  /** Start in the password field: the last password was refused. */
+  focusPassword?: boolean
   disabled?: boolean
 }
 
-export function RevokeCredentialFields({ onChange, initial, disabled = false }: Props) {
+export function RevokeCredentialFields({
+  onChange,
+  initial,
+  focusPassword = false,
+  disabled = false,
+}: Props) {
   const { t } = useTranslation('settings')
   const [phrase, setPhrase] = useState(initial?.phrase ?? '')
   const [password, setPassword] = useState('')
@@ -103,6 +110,7 @@ export function RevokeCredentialFields({ onChange, initial, disabled = false }: 
           value={password}
           onChange={setPassword}
           placeholder={t('security.revoke.password_placeholder')}
+          autoFocus={focusPassword}
           disabled={disabled}
         />
       </div>

@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { useDeviceList } from '../../../../hooks/useDeviceList'
 import { useWizardRemove } from '../../../../hooks/useWizardRemove'
 import { useWizardRevoke, type WizardRevokeArgs } from '../../../../hooks/useWizardRevoke'
-import { REVOKE_UNFINISHED_KEY } from '../../../../lib/rotationErrorKey'
+import { INVALID_PASSWORD_KEY, REVOKE_UNFINISHED_KEY } from '../../../../lib/rotationErrorKey'
 import { useSecureWizardStore } from '../../../../stores/secureWizardStore'
 import { useSyncStore } from '../../../../stores/syncStore'
 import { useUiStore } from '../../../../stores/uiStore'
@@ -325,7 +325,11 @@ export function DeviceBranchSteps({ render }: SecureWizardStepProps) {
         }),
         content: (
           <div className="flex flex-col gap-4">
-            <RevokeCredentialFields onChange={setCredentials} initial={credentials} />
+            <RevokeCredentialFields
+              onChange={setCredentials}
+              initial={credentials}
+              focusPassword={errorKey === INVALID_PASSWORD_KEY}
+            />
             {errorKey && (
               <p role="alert" className="text-danger-text text-sm leading-relaxed">
                 {t(errorKey)}

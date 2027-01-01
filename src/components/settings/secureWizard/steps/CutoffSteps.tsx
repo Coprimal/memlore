@@ -1,12 +1,12 @@
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { CheckCircle } from 'lucide-react'
-import { useEffect, useId, useRef, useState } from 'react'
+import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useForceRePairStore } from '../../../../hooks/useForceRePair'
 import { useWizardRevoke, type WizardRevokeArgs } from '../../../../hooks/useWizardRevoke'
 import { cloudGuidanceVariant } from '../../../../lib/cloudGuidanceVariant'
 import { asCloudProviderKind, providerLabel } from '../../../../lib/providerLabel'
-import { REVOKE_UNFINISHED_KEY } from '../../../../lib/rotationErrorKey'
+import { INVALID_PASSWORD_KEY, REVOKE_UNFINISHED_KEY } from '../../../../lib/rotationErrorKey'
 import { gdriveDisconnect, gdriveGetStatus, verifyPassword } from '../../../../lib/tauri'
 import {
   useGdriveConnectStore,
@@ -31,7 +31,6 @@ import { WizardDiagram } from '../WizardDiagram'
 const GOOGLE_PERMISSIONS_URL = 'https://myaccount.google.com/permissions'
 const GENERIC_ERROR_KEY = 'settings:security.secure_wizard.errors.generic'
 const GENERIC_CONNECT_ERROR_KEY = 'auth:onboarding.drive.error_generic'
-const INVALID_PASSWORD_KEY = 'settings:gdrive.errors.invalid_password'
 
 type DisconnectStatus = 'idle' | 'running' | 'done' | 'error'
 
@@ -44,19 +43,20 @@ const EMPTY_REVOKE_CREDENTIALS: RevokeCredentialValues = {
 
 interface CutoffRevokeStepProps extends SecureWizardStepProps {
   deviceId: string
-  running: boolean
   run: (args: WizardRevokeArgs) => Promise<string | null | undefined>
 }
 
-function CutoffRevokeStep({ deviceId, running, run, render }: CutoffRevokeStepProps) {
+function CutoffRevokeStep({ deviceId, run, render }: CutoffRevokeStepProps) {
   const { t } = useTranslation()
   const errorKey = useSecureWizardStore((store) => store.errorKey)
+  const running = useSecureWizardStore((store) => store.stepStatus === 'running')
+  const choose = useSecureWizardStore((store) => store.choose)
   const setStepStatus = useSecureWizardStore((store) => store.setStepStatus)
   const [credentials, setCredentials] = useState<RevokeCredentialValues>(EMPTY_REVOKE_CREDENTIALS)
   const [fieldsKey, setFieldsKey] = useState(0)
 
   const handleRevoke = async () => {
-    if (!credentials.isValid) return
+    if (!credentials.isValid || useUiStore.getState().rotationBusy) return
     const args = {
       deviceId,
       password: credentials.password,
@@ -66,10 +66,25 @@ function CutoffRevokeStep({ deviceId, running, run, render }: CutoffRevokeStepPr
     // password: a wrong one is the only thing to type again.
     setCredentials({ ...credentials, password: '', isValid: false })
     setFieldsKey((key) => key + 1)
-    setStepStatus('idle')
-    const failure = await run(args)
+    const result = run(args)
+    setStepStatus('running')
+
+    // Read from the run: an app lock can unmount this component meanwhile.
+    const failure = await result
+    if (failure === null) {
+      setStepStatus('done')
+      choose('next')
+      return
+    }
+    if (failure === undefined) {
+      // Another run owns the rotation, so this one never started.
+      setStepStatus('idle')
+      return
+    }
     if (failure === REVOKE_UNFINISHED_KEY) setCredentials(EMPTY_REVOKE_CREDENTIALS)
-    if (failure) setStepStatus('error', failure)
+    // Mounted again, so that the password field can take the focus.
+    setFieldsKey((key) => key + 1)
+    setStepStatus('error', failure)
   }
 
   if (errorKey === REVOKE_UNFINISHED_KEY) {
@@ -90,6 +105,7 @@ function CutoffRevokeStep({ deviceId, running, run, render }: CutoffRevokeStepPr
           key={fieldsKey}
           onChange={setCredentials}
           initial={credentials}
+          focusPassword={errorKey === INVALID_PASSWORD_KEY}
           disabled={running}
         />
         {errorKey && (
@@ -264,22 +280,12 @@ export function CutoffSteps({ render }: SecureWizardStepProps) {
   const close = useSecureWizardStore((store) => store.close)
   const setStepStatus = useSecureWizardStore((store) => store.setStepStatus)
   const rotationBusy = useUiStore((store) => store.rotationBusy)
-  const { status: revokeStatus, run: runRevoke } = useWizardRevoke()
-  const revokeAdvancedRef = useRef(false)
+  const { run: runRevoke } = useWizardRevoke()
   const [disconnectStatus, setDisconnectStatus] = useState<DisconnectStatus>('idle')
   const [accessEnded, setAccessEnded] = useState(false)
   const [googleOpenFailed, setGoogleOpenFailed] = useState(false)
   const [guidanceProvider] = useState(() => useSyncStore.getState().status?.provider ?? null)
   const [reconnectTarget, setReconnectTarget] = useState<GdriveConnectTarget | null>(null)
-
-  useEffect(() => {
-    if (state.step !== 'cutoff_1' || revokeStatus !== 'done' || revokeAdvancedRef.current) {
-      return
-    }
-    revokeAdvancedRef.current = true
-    setStepStatus('done')
-    choose('next')
-  }, [choose, revokeStatus, setStepStatus, state.step])
 
   const handleDisconnect = async () => {
     if (disconnectStatus === 'running') return
@@ -314,9 +320,8 @@ export function CutoffSteps({ render }: SecureWizardStepProps) {
     }
   }
 
-  const step1Status = state.cutoffEnteredLate ? 'done' : revokeStatus
-  const canContinueFromStep2 =
-    disconnectStatus === 'done' && accessEnded && step1Status === 'done' && !rotationBusy
+  // Step 2 is only reached after a revoke that succeeded.
+  const canContinueFromStep2 = disconnectStatus === 'done' && accessEnded && !rotationBusy
 
   switch (state.step) {
     case 'cutoff_1':
@@ -330,14 +335,7 @@ export function CutoffSteps({ render }: SecureWizardStepProps) {
           primaryAction: null,
         })
       }
-      return (
-        <CutoffRevokeStep
-          deviceId={state.targetDevice.id}
-          running={revokeStatus === 'running'}
-          run={runRevoke}
-          render={render}
-        />
-      )
+      return <CutoffRevokeStep deviceId={state.targetDevice.id} run={runRevoke} render={render} />
 
     case 'cutoff_2':
       return render({

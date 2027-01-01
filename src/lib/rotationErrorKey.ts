@@ -23,7 +23,7 @@ export function rotationErrorKey(error: string | undefined, fallback: string): s
 export const REVOKE_UNFINISHED_KEY = 'settings:security.secure_wizard.revoke.unfinished'
 
 const GENERIC_KEY = 'settings:security.secure_wizard.errors.generic'
-const INVALID_PASSWORD_KEY = 'settings:gdrive.errors.invalid_password'
+export const INVALID_PASSWORD_KEY = 'settings:gdrive.errors.invalid_password'
 
 // Starts of the errors that only come before the first write of a rotation.
 // Left out on purpose, because an earlier half-done rotation can cause them:
