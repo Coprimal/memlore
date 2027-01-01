@@ -8,7 +8,7 @@ import {
 } from '../lib/tauri'
 import type { PickMediaResult } from '../lib/tauri'
 
-export type RecordingState = 'idle' | 'recording' | 'preview' | 'saving' | 'error'
+export type RecordingState = 'idle' | 'starting' | 'recording' | 'preview' | 'saving' | 'error'
 
 export interface UseAudioRecorderResult {
   state: RecordingState
@@ -19,7 +19,8 @@ export interface UseAudioRecorderResult {
   error: string | null
   /** Blob URL to play the recorded WAV while in `preview` state. */
   previewUrl: string | null
-  /** Begin recording. Transitions idle → recording. */
+  /** Begin recording. Transitions idle → starting → recording. `starting` lasts as long
+   *  as macOS asks for the microphone. */
   start: () => void
   /**
    * Stop recording and enter `preview` state — the temp WAV is read and a
@@ -60,9 +61,9 @@ function abandonRecording(sessionId: string): void {
  * Manages the full audio recording lifecycle:
  *
  * ```
- * idle → recording → preview → saving → idle
- *                          ↘ idle (discard)
- *                  ↘ error ↗
+ * idle → starting → recording → preview → saving → idle
+ *                                     ↘ idle (discard)
+ *                 ↘ error ↗
  * ```
  *
  * The `preview` state lets the user listen to the take and choose Save or
@@ -119,6 +120,7 @@ export function useAudioRecorder(): UseAudioRecorderResult {
     // A second click would fail, and the recording of the first would never end.
     if (startingRef.current) return
     startingRef.current = true
+    setState('starting')
     setElapsed(0)
     setError(null)
 

@@ -9,6 +9,7 @@ import { isWeb } from '../../lib/platform'
 import { RestoredScroll } from '../common/RestoredScroll'
 import { useLogoDirection, logoSrc, ALL_LOGO_DIRECTIONS } from '../../hooks/useLogoDirection'
 import { useAppVersion } from '../../hooks/useAppVersion'
+import { useWebviewProblems } from '../../hooks/useWebviewProblems'
 import { useUiStore } from '../../stores/uiStore'
 import { SettingsSection } from '../settings/SettingsSection'
 import { Button } from '../common/Button'
@@ -64,6 +65,7 @@ export function AboutView() {
   const isClay = useUiStore((s) => s.designSystem) === 'clay'
   // Which build am I on? — the first thing a bug report needs.
   const version = useAppVersion()
+  const webviewProblems = useWebviewProblems()
   const principleKeys = [
     isWeb ? 'local_first_web' : 'local_first',
     'private',
@@ -92,6 +94,11 @@ export function AboutView() {
           {version != null && (
             <p className="text-fg-muted text-2xs mt-1 font-mono">
               {t('about_section.version', { version })}
+            </p>
+          )}
+          {webviewProblems.length > 0 && (
+            <p className="text-danger-text mt-1 text-xs">
+              {t('about_section.webview_problems', { problems: webviewProblems.join(', ') })}
             </p>
           )}
         </div>

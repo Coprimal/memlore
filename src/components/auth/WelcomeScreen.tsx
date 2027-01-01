@@ -711,6 +711,8 @@ export function WelcomeScreen({ onSetupSuccess, initialScreen = 'language' }: Pr
                   void (async () => {
                     const path = await pickFolder()
                     if (path) {
+                      userTouchedProvider.current = true
+                      setSelected('local')
                       setLocalPath(path)
                       setCloudConnectError('')
                     }

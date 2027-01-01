@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Square, Mic } from 'lucide-react'
 import { useAudioRecorder } from '../../hooks/useAudioRecorder'
+import { cn } from '../../lib/cn'
 import type { PickMediaResult } from '../../lib/tauri'
 import { Modal } from '../common/Modal'
 import { Button } from '../common/Button'
@@ -15,6 +16,9 @@ const MICROPHONE_IN_USE = 'Recording already in progress'
 /** What it answers when the user does not let Memlore use the microphone. */
 const MICROPHONE_NOT_ALLOWED = 'Microphone not allowed'
 
+/** A start that is faster than this never shows the spinner. */
+const SPINNER_AFTER_MS = 150
+
 interface VoiceMemoModalProps {
   entryId: string
   onSaved: (result: PickMediaResult) => void
@@ -27,6 +31,25 @@ function formatElapsed(seconds: number): string {
     .padStart(2, '0')
   const ss = (seconds % 60).toString().padStart(2, '0')
   return `${mm}:${ss}`
+}
+
+/** The microphone, and a spinner in its place when the start takes a while. */
+function StartIcon({ starting }: { starting: boolean }) {
+  const [slow, setSlow] = useState(false)
+  useEffect(() => {
+    if (!starting) return
+    const timer = setTimeout(() => setSlow(true), SPINNER_AFTER_MS)
+    return () => clearTimeout(timer)
+  }, [starting])
+  const fade = 'col-start-1 row-start-1 transition-opacity motion-reduce:transition-none'
+  return (
+    <span className="grid place-items-center">
+      <Mic className={cn('size-7', fade, slow && 'opacity-0')} aria-hidden />
+      {starting && (
+        <InlineOrb state="searching" aria-hidden className={cn(fade, !slow && 'opacity-0')} />
+      )}
+    </span>
+  )
 }
 
 export function VoiceMemoModal({ entryId, onSaved, onClose }: VoiceMemoModalProps) {
@@ -95,17 +118,21 @@ export function VoiceMemoModal({ entryId, onSaved, onClose }: VoiceMemoModalProp
             </div>
           )}
 
-          {state === 'idle' && (
+          {(state === 'idle' || state === 'starting') && (
             <div className="flex flex-col items-center gap-4 py-4">
               <button
                 type="button"
                 aria-label={t('voice_memo.start')}
                 onClick={start}
-                className="bg-danger/10 text-danger hover:bg-danger/18 flex size-16 items-center justify-center rounded-full transition-colors"
+                disabled={state === 'starting'}
+                aria-busy={state === 'starting'}
+                className="bg-danger/10 text-danger enabled:hover:bg-danger/18 disabled:bg-danger/18 flex size-16 items-center justify-center rounded-full transition-colors"
               >
-                <Mic className="size-7" />
+                <StartIcon starting={state === 'starting'} />
               </button>
-              <p className="text-fg-muted text-sm">{t('voice_memo.tap_to_start')}</p>
+              <p className="text-fg-muted text-sm" aria-live="polite">
+                {state === 'starting' ? t('dictation.starting') : t('voice_memo.tap_to_start')}
+              </p>
             </div>
           )}
 

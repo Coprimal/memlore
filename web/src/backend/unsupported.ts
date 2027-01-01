@@ -124,6 +124,8 @@ export const QUERY_DEFAULTS: Record<string, DefaultValue> = {
   get_video_transcode_availability: 'unavailable',
   // About decoding on a Windows desktop; its Settings note is never mounted here.
   get_hevc_decode_availability: 'available',
+  // What a Windows desktop could not turn off in WebView2; nothing to report here (useWebviewProblems).
+  webview_problems: [],
   // TODO(later): see docs/LATER.md - font downloads
   get_font_cache_stats: { usedBytes: 0, fontCount: 0 },
   search_google_fonts_catalog: [],

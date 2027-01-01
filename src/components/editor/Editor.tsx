@@ -35,8 +35,9 @@ import { BODY_OVERLAY_HOST_ID } from '../../lib/overlayHost'
 import { FileViewerModal } from '../media/FileViewerModal'
 import { downloadAttachment } from '../../lib/attachmentDownload'
 import { toast } from '../../lib/toast'
-import { isLinux, isWeb } from '../../lib/platform'
+import { isLinux, isMacOS, isWeb } from '../../lib/platform'
 import { dropsPicture, pictureSource } from '../../lib/pastedPicture'
+import { insertTemplate } from '../../lib/selectedMedia'
 import {
   createInlineMediaDeletionTracker,
   mediaRemovalOf,
@@ -675,6 +676,9 @@ export function Editor({
       ],
       editable,
       editorProps: {
+        // While macOS shows its autocorrect bubble, the app cannot quit. The spelling
+        // check stays on. TipTap's own role is lost when `attributes` is given.
+        ...(isMacOS() && { attributes: { role: 'textbox', autocorrect: 'off' } }),
         handlePaste(view, event, slice) {
           const currentEntryId = entryIdRef.current
           if (!currentEntryId) return false
@@ -1441,13 +1445,8 @@ export function Editor({
                         htmlBody = null
                       }
                     }
-                    const chain = editor.chain().focus()
                     if (htmlBody) {
-                      if (editor.isEmpty) {
-                        chain.setContent(htmlBody).run()
-                      } else {
-                        chain.insertContent(htmlBody).run()
-                      }
+                      insertTemplate(editor, htmlBody)
                     } else {
                       const nodes: Array<Record<string, unknown>> = [
                         {
@@ -1462,11 +1461,7 @@ export function Editor({
                           content: [{ type: 'text', text: template.description }],
                         })
                       }
-                      if (editor.isEmpty) {
-                        chain.setContent({ type: 'doc', content: nodes }).run()
-                      } else {
-                        chain.insertContent(nodes).run()
-                      }
+                      insertTemplate(editor, nodes)
                     }
                     onApplyTemplate(template)
                   }

@@ -350,7 +350,7 @@ export function OnboardNewDeviceScreen({
 
   // ── Render Step C ────────────────────────────────────────────────────────
 
-  return wrapStep(
+  const passwordStep = wrapStep(
     <div className="flex flex-col gap-6">
       {/* Header */}
       <div className="flex flex-col items-center gap-3 text-center">
@@ -378,6 +378,7 @@ export function OnboardNewDeviceScreen({
             setFinishError('')
           }}
           disabled={isFinishing}
+          autoComplete="new-password"
           autoFocus
         />
         {/* Strength bar */}
@@ -406,6 +407,7 @@ export function OnboardNewDeviceScreen({
           value={confirm}
           onChange={(value) => setConfirm(value)}
           disabled={isFinishing}
+          autoComplete="new-password"
         />
         {mismatched && <p className="text-danger-text text-xs">{t('set_password.mismatch')}</p>}
       </div>
@@ -432,12 +434,24 @@ export function OnboardNewDeviceScreen({
       </Button>
       <Button
         variant="primary"
+        type="submit"
         loading={isFinishing}
-        onClick={handleFinish}
         disabled={!canFinish || isFinishing}
       >
         {isFinishing ? t('onboard.unlock_in_progress') : t('onboard.finish')}
       </Button>
     </>,
+  )
+
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault()
+        void handleFinish()
+      }}
+      className={chrome === 'modal' ? 'flex min-h-0 flex-1 flex-col' : undefined}
+    >
+      {passwordStep}
+    </form>
   )
 }
