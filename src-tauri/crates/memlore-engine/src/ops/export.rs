@@ -365,6 +365,9 @@ fn export_while_unlocked(
 ) -> Result<ExportSummary, String> {
     let dest = PathBuf::from(dest);
     let ensure_unlocked = || key_state.with_key(|_key| Ok(()));
+    // Before the destination is looked at: asking a folder for its free space
+    // already reaches out to a network path.
+    ensure_unlocked()?;
     let job = ExportJob {
         vault: &UnlockedVault {
             state,
