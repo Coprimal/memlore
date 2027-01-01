@@ -507,6 +507,8 @@ fn initialize_encryption_inner(
 pub async fn initialize_encryption(app: AppHandle, password: String) -> Result<(), String> {
     let app_clone = app.clone();
     let password = zeroize::Zeroizing::new(password);
+    let re_pairs = RE_PAIRS.load(std::sync::atomic::Ordering::SeqCst);
+    let _turn = vault_keys_turn().await;
 
     tauri::async_runtime::spawn_blocking(move || {
         use tauri::Manager;
@@ -527,7 +529,8 @@ pub async fn initialize_encryption(app: AppHandle, password: String) -> Result<(
         )
     })
     .await
-    .map_err(|e| e.to_string())??;
+    .map_err(|e| e.to_string())?
+    .map_err(|e| name_a_re_pair(e, re_pairs))?;
 
     // Best-effort startup keyring reconcile (crash-window recovery).
     // Heals the case where a previous crash left sync_connected=true with a
@@ -632,11 +635,60 @@ pub fn lock_encryption(
     lock_vault(&app, &key_state)
 }
 
+/// How often the vault was locked, so that a key change sees a lock that came
+/// while it ran.
+static LOCKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many re-pairs have ended, well or badly. Each may have changed the password.
+static RE_PAIRS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A refused password, when a re-pair ended while the unlock waited for it.
+/// Matched in `LockScreen.tsx`.
+const INVALID_PASSWORD_AFTER_RE_PAIR: &str = "INVALID_PASSWORD_AFTER_RE_PAIR";
+
+/// Held by a running re-pair or key rotation and by every unlock. An unlock in the
+/// middle could load the old keys over the new ones. A lock never waits for it.
+pub(crate) async fn vault_keys_turn() -> tokio::sync::MutexGuard<'static, ()> {
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    TURN.lock().await
+}
+
+/// Runs a re-pair or a key rotation. The engine leaves the new keys away after a
+/// lock that came meanwhile (`EncryptionKeyState::replace_content_state`). This
+/// makes sure of it at the end, and tells a page that was loaded in between.
+async fn change_keys_then_lock_if_asked<R: tauri::Runtime, T>(
+    app: &AppHandle<R>,
+    key_state: &EncryptionKeyState,
+    change: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    use std::sync::atomic::Ordering::SeqCst;
+    let _turn = vault_keys_turn().await;
+    let locks = LOCKS.load(SeqCst);
+    let result = change.await;
+    if LOCKS.load(SeqCst) != locks {
+        lock_vault(app, key_state)?;
+    }
+    result
+}
+
+/// Tells a password that was refused after a wait for a re-pair from any other.
+/// `before`: [`RE_PAIRS`] when the unlock was asked for.
+fn name_a_re_pair(error: String, before: u64) -> String {
+    let re_paired = RE_PAIRS.load(std::sync::atomic::Ordering::SeqCst) != before;
+    if re_paired && error == INVALID_PASSWORD_ERROR {
+        INVALID_PASSWORD_AFTER_RE_PAIR.to_string()
+    } else {
+        error
+    }
+}
+
 /// The body of `lock_encryption`, also for a lock that no page asks for.
 pub(crate) fn lock_vault<R: tauri::Runtime>(
     app: &AppHandle<R>,
     key_state: &EncryptionKeyState,
 ) -> Result<(), String> {
+    // Before the keys go: see `change_keys_then_lock_if_asked`.
+    LOCKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     key_state.clear_key()?;
     if let Err(e) = app.emit("app:locked", ()) {
         log::warn!("emit app:locked failed (non-fatal): {e}");
@@ -1074,8 +1126,8 @@ pub async fn onboard_validate_passphrase(
 /// frontend behavior — the unlock-method picker UI is a later phase). See
 /// `resolve_unlock_method_with_os_kek` for accepted values.
 #[tauri::command]
-pub async fn onboard_complete(
-    app: tauri::AppHandle,
+pub async fn onboard_complete<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: tauri::State<'_, AppState>,
     key_state: tauri::State<'_, crate::EncryptionKeyState>,
     mnemonic: String,
@@ -1087,6 +1139,12 @@ pub async fn onboard_complete(
     use tauri::Manager;
     let mnemonic = Zeroizing::new(mnemonic);
     let new_local_password = Zeroizing::new(new_local_password);
+
+    // Before the connection is taken out. A device with a journal re-pairs.
+    if db::get_encryption_mode(&*state.lock()?).map_err(|e| e.to_string())? != EncryptionMode::Unset
+    {
+        return Err(memlore_engine::vault::setup::ALREADY_SET_UP_ERROR.to_string());
+    }
 
     let data_dir = app
         .path()
@@ -1104,12 +1162,7 @@ pub async fn onboard_complete(
 
     // Connection-swap: take ownership of the real connection while rekeying.
     let real_conn = {
-        let placeholder = rusqlite::Connection::open_in_memory()
-            .map_err(|e| format!("Failed to create placeholder connection: {e}"))?;
-        db::schema::migrate(&placeholder)
-            .map_err(|e| format!("Failed to migrate placeholder: {e}"))?;
-        db::set_encryption_mode(&placeholder, db::EncryptionMode::Unset)
-            .map_err(|e| format!("Failed to seed placeholder mode: {e}"))?;
+        let placeholder = memlore_engine::vault::busy_placeholder(db::EncryptionMode::Unset)?;
         let mut guard = state.lock()?;
         std::mem::replace(&mut *guard, placeholder)
     };
@@ -1166,6 +1219,7 @@ pub async fn recover_with_passphrase<R: tauri::Runtime>(
 
     let recovery_mnemonic = Zeroizing::new(recovery_mnemonic);
     let new_password = Zeroizing::new(new_password);
+    let _turn = vault_keys_turn().await;
 
     let data_dir = app
         .path()
@@ -1335,24 +1389,27 @@ pub async fn revoke_device<R: tauri::Runtime>(
     // Build provider.
     let provider = acquire_drive_provider(&app, &state)?;
 
-    revoke_device_inner(
-        &provider,
-        &state,
-        &key_state,
-        rotation_boot_path(&app).as_deref(),
-        &target_device_id,
-        &current_password,
-        &recovery_mnemonic,
-    )
-    .await?;
+    change_keys_then_lock_if_asked(&app, &key_state, async {
+        revoke_device_inner(
+            &provider,
+            &state,
+            &key_state,
+            rotation_boot_path(&app).as_deref(),
+            &target_device_id,
+            &current_password,
+            &recovery_mnemonic,
+        )
+        .await?;
 
-    // Rotation changes master_key. If biometric unlock is enabled its Keychain
-    // entry still holds master_old — the next Touch ID would fail.
-    // Re-store master_new (now in key_state after rotate_keys Step 5) or wipe
-    // the setting so the UI falls back to password unlock gracefully.
-    refresh_biometric_keychain_after_rotation(&app, &state, &key_state);
+        // Rotation changes master_key. If biometric unlock is enabled its Keychain
+        // entry still holds master_old — the next Touch ID would fail.
+        // Re-store master_new (now in key_state after rotate_keys Step 5) or wipe
+        // the setting so the UI falls back to password unlock gracefully.
+        refresh_biometric_keychain_after_rotation(&app, &state, &key_state);
 
-    Ok(())
+        Ok(())
+    })
+    .await
 }
 
 /// Remove a peer device from the device list WITHOUT any key rotation.
@@ -1439,21 +1496,24 @@ pub async fn rotate_master_key<R: tauri::Runtime>(
     // Build provider.
     let provider = acquire_drive_provider(&app, &state)?;
 
-    rotate_master_key_inner(
-        &provider,
-        &state,
-        &key_state,
-        rotation_boot_path(&app).as_deref(),
-        &current_password,
-        &recovery_mnemonic,
-    )
-    .await?;
+    change_keys_then_lock_if_asked(&app, &key_state, async {
+        rotate_master_key_inner(
+            &provider,
+            &state,
+            &key_state,
+            rotation_boot_path(&app).as_deref(),
+            &current_password,
+            &recovery_mnemonic,
+        )
+        .await?;
 
-    // Rotation changes master_key. If biometric unlock is enabled its Keychain
-    // entry still holds master_old — the next Touch ID would fail.
-    refresh_biometric_keychain_after_rotation(&app, &state, &key_state);
+        // Rotation changes master_key. If biometric unlock is enabled its Keychain
+        // entry still holds master_old — the next Touch ID would fail.
+        refresh_biometric_keychain_after_rotation(&app, &state, &key_state);
 
-    Ok(())
+        Ok(())
+    })
+    .await
 }
 
 /// Full secret reset ("my 24 words leaked"): mint a NEW random master key **and**
@@ -1492,20 +1552,25 @@ pub async fn reset_recovery_phrase<R: tauri::Runtime>(
 
     let provider = acquire_drive_provider(&app, &state)?;
 
-    reset_recovery_phrase_inner(
-        &provider,
-        &state,
-        &key_state,
-        rotation_boot_path(&app).as_deref(),
-        &current_password,
-        &new_mnemonic,
-        true, // new words: the stash is kept until the user confirms them
-    )
-    .await?;
+    change_keys_then_lock_if_asked(&app, &key_state, async {
+        reset_recovery_phrase_inner(
+            &provider,
+            &state,
+            &key_state,
+            rotation_boot_path(&app).as_deref(),
+            &current_password,
+            &new_mnemonic,
+            true, // new words: the stash is kept until the user confirms them
+        )
+        .await?;
 
-    // Rotation changes master_key. If biometric unlock is enabled its Keychain
-    // entry still holds master_old — the next Touch ID would fail.
-    refresh_biometric_keychain_after_rotation(&app, &state, &key_state);
+        // Rotation changes master_key. If biometric unlock is enabled its Keychain
+        // entry still holds master_old — the next Touch ID would fail.
+        refresh_biometric_keychain_after_rotation(&app, &state, &key_state);
+
+        Ok(())
+    })
+    .await?;
 
     // Return the phrase so the UI can show it at once. It is not the only
     // copy: the job is marked as a phrase reset, so `finalize_publish_local`
@@ -1614,22 +1679,25 @@ pub async fn resume_rotation<R: tauri::Runtime>(
 
     let provider = acquire_drive_provider(&app, &state)?;
 
-    resume_rotation_inner(
-        &provider,
-        &state,
-        &key_state,
-        rotation_boot_path(&app).as_deref(),
-        &current_password,
-        recovery_mnemonic.as_ref(),
-        &job,
-    )
-    .await?;
+    change_keys_then_lock_if_asked(&app, &key_state, async {
+        resume_rotation_inner(
+            &provider,
+            &state,
+            &key_state,
+            rotation_boot_path(&app).as_deref(),
+            &current_password,
+            recovery_mnemonic.as_ref(),
+            &job,
+        )
+        .await?;
 
-    // Rotation changed master_key. If biometric unlock is enabled its Keychain
-    // entry still holds master_old — the next Touch ID would fail.
-    refresh_biometric_keychain_after_rotation(&app, &state, &key_state);
+        // Rotation changed master_key. If biometric unlock is enabled its Keychain
+        // entry still holds master_old — the next Touch ID would fail.
+        refresh_biometric_keychain_after_rotation(&app, &state, &key_state);
 
-    Ok(true)
+        Ok(true)
+    })
+    .await
 }
 
 /// Complete a forced re-pair after the vault was rotated by another device.
@@ -1667,15 +1735,20 @@ pub async fn complete_force_re_pair(
             .ok()
     };
 
-    complete_force_re_pair_inner(
-        &state,
-        &key_state,
-        &provider,
-        &recovery_mnemonic,
-        &new_local_password,
-        boot_path.as_deref(),
-        &DesktopVaultHooks,
-    )
+    change_keys_then_lock_if_asked(&app, &key_state, async {
+        let result = complete_force_re_pair_inner(
+            &state,
+            &key_state,
+            &provider,
+            &recovery_mnemonic,
+            &new_local_password,
+            boot_path.as_deref(),
+            &DesktopVaultHooks,
+        )
+        .await;
+        RE_PAIRS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        result
+    })
     .await
 }
 
@@ -2779,6 +2852,49 @@ mod tests {
         assert!(!key_state.is_initialized().unwrap());
         rx.recv_timeout(std::time::Duration::from_secs(2))
             .expect("app:locked");
+    }
+
+    /// A re-pair loads the keys again when it is done. The unlock that waited
+    /// for it comes after the lock.
+    #[tokio::test]
+    async fn a_lock_during_a_re_pair_holds_when_the_re_pair_ends() {
+        use tauri::Manager;
+        let app = crate::test_support::mock_app::mock_app();
+        let key_state = app.state::<EncryptionKeyState>();
+        for result in [Ok(()), Err("the cloud failed at the end".to_string())] {
+            key_state.set_key(Zeroizing::new([1u8; 32])).unwrap();
+            let re_pair = async {
+                lock_vault(app.handle(), &key_state).unwrap();
+                tokio::task::yield_now().await;
+                key_state.set_key(Zeroizing::new([2u8; 32])).unwrap();
+                result.clone()
+            };
+            let unlock = async {
+                let _turn = vault_keys_turn().await;
+                let locked = !key_state.is_initialized().unwrap();
+                key_state.set_key(Zeroizing::new([3u8; 32])).unwrap();
+                locked
+            };
+
+            let (ended, locked_before_unlock) = tokio::join!(
+                biased;
+                change_keys_then_lock_if_asked(app.handle(), &key_state, re_pair),
+                unlock
+            );
+
+            assert_eq!(ended, result);
+            assert!(locked_before_unlock);
+            assert!(key_state.is_initialized().unwrap());
+        }
+    }
+
+    #[test]
+    fn a_password_refused_after_a_re_pair_is_told_apart() {
+        let before = RE_PAIRS.load(std::sync::atomic::Ordering::SeqCst);
+        RE_PAIRS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let named = |error: &str| name_a_re_pair(error.to_string(), before);
+        assert_eq!(named("Invalid password"), INVALID_PASSWORD_AFTER_RE_PAIR);
+        assert_eq!(named("the disk is full"), "the disk is full");
     }
 
     #[test]

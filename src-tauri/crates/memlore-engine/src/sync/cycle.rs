@@ -919,14 +919,15 @@ pub async fn run_cloud_content_migration(
                                 Ok(out)
                             })?;
                             key_state
-                                .set_content_state(
+                                .replace_content_state(
                                     adopted_keys.clone(),
                                     latest,
                                     db_key,
                                     master_copy,
                                 )
+                                .map(|_| ())
                                 .map_err(|e| {
-                                    format!("cloud-content migration adopt: set_content_state: {e}")
+                                    format!("cloud-content migration adopt: replace keys: {e}")
                                 })
                         })();
                         if let Err(e) = refresh_result {

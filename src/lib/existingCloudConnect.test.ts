@@ -1,10 +1,23 @@
 import { describe, expect, it } from 'vitest'
 import type { GdriveConnectOutcome } from './tauri'
 import {
+  isJournalExistsError,
   planExistingCloudConnect,
   routeUnsetConnectOutcome,
   shouldShowExistingCloudCancel,
 } from './existingCloudConnect'
+
+describe('isJournalExistsError', () => {
+  it('knows both refusals as the backend writes them', () => {
+    expect(
+      isJournalExistsError(
+        'begin_first_time_setup refuses to run: encryption is already configured',
+      ),
+    ).toBe(true)
+    expect(isJournalExistsError('Disconnect the current provider first')).toBe(true)
+    expect(isJournalExistsError('Invalid password')).toBe(false)
+  })
+})
 
 describe('planExistingCloudConnect', () => {
   it('routes Google Drive to the existing OAuth path', () => {

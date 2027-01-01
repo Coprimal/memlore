@@ -11,6 +11,7 @@ import { useBiometricAvailability } from '../../hooks/useBiometricAvailability'
 import { useRecoveryQrImport } from '../../hooks/useRecoveryQrImport'
 import { MIN_PASSWORD_LEN, passwordStrength, type Strength } from '../../lib/passwordStrength'
 import { BIP39_EN } from '../../lib/bip39-wordlist-en'
+import { isJournalExistsError } from '../../lib/existingCloudConnect'
 import { asCloudProviderKind, providerLabel } from '../../lib/providerLabel'
 import * as tauri from '../../lib/tauri'
 import type { CloudProviderKind } from '../../lib/tauri'
@@ -194,7 +195,13 @@ export function OnboardNewDeviceScreen({
           : err instanceof Error
             ? err.message
             : t('onboard.error_fallback')
-      setFinishError(msg === WEB_DEVICE_CONFLICT ? t('onboard.device_conflict') : msg)
+      setFinishError(
+        msg === WEB_DEVICE_CONFLICT
+          ? t('onboard.device_conflict')
+          : isJournalExistsError(msg)
+            ? t('welcome_first_run.journal_exists')
+            : msg,
+      )
     } finally {
       setIsFinishing(false)
     }

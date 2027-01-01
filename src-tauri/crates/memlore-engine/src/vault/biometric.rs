@@ -277,6 +277,10 @@ pub fn restore_biometric_after_rotation(
         Ok(boot)
     };
     let result: Result<(), String> = (|| {
+        // No prompt on a lock screen for a wrap that cannot be made.
+        if !key_state.is_initialized()? {
+            return Err("the app was locked during the rotation".to_string());
+        }
         if !hooks.is_os_kek_available() {
             return Err("the OS keystore is not reachable".to_string());
         }
