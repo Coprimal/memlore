@@ -32,8 +32,9 @@ use webview2_com::{
         ICoreWebView2Settings4, ICoreWebView2_11, ICoreWebView2_13,
         COREWEBVIEW2_BROWSING_DATA_KINDS_GENERAL_AUTOFILL,
         COREWEBVIEW2_BROWSING_DATA_KINDS_PASSWORD_AUTOSAVE, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND,
-        COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU,
-        COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+        COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR,
+        COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU, COREWEBVIEW2_PROCESS_FAILED_KIND,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
         COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
     },
     ProcessFailedEventHandler,
@@ -44,15 +45,16 @@ use crate::{
     EncryptionKeyState,
 };
 
-/// Menu items that leave, reload, print or share the page, open Edge, send a
-/// picture to Microsoft, or copy an address that works only inside the app.
-/// WebView2 names an item by its English label in lower camel case; "Refresh"
-/// is listed under both of its possible names.
+/// Menu items that leave, reload, print or share the page, open Edge or a window
+/// of its own, save a web page, send a picture to Microsoft, or copy an address
+/// that works only inside the app. WebView2 names an item by its English label in
+/// lower camel case, with exceptions ("Copy image link" is `copyImageLocation`);
+/// "Refresh" is listed under both of its possible names.
 ///
 /// TODO(later): "Save image as" and "Save video as" stay, because the app has no
 /// save action of its own for them (docs/LATER.md, "Windows: save a photo or
 /// video").
-const BROWSER_MENU_ITEMS: [&str; 12] = [
+const BROWSER_MENU_ITEMS: [&str; 14] = [
     "back",
     "forward",
     "reload",
@@ -62,10 +64,16 @@ const BROWSER_MENU_ITEMS: [&str; 12] = [
     "share",
     "moreTools",
     "importPasswords",
-    "copyImageLink",
+    "copyImageLocation",
     "copyLinkToHighlight",
     "getImageDescriptionsFromMicrosoft",
+    "openLinkInNewWindow",
+    "saveLinkAs",
 ];
+
+/// What WebView2 calls an item it has no name for: a separator, a submenu, but
+/// also a useful command ("Save video frame as").
+const UNNAMED_MENU_ITEM: &str = "other";
 
 /// A page that crashes again this soon after a reload would crash every time.
 const CRASH_LOOP: Duration = Duration::from_secs(15);
@@ -328,13 +336,20 @@ unsafe fn remove_browser_items(items: &ICoreWebView2ContextMenuItemCollection) -
     items.Count(&mut count)?;
     let mut index = 0;
     let mut after_item = false;
+    // The name of the last item kept, separators left out.
+    let mut above = String::new();
     while index < count {
         let item = items.GetValueAtIndex(index)?;
         let separator = kind_of(&item)? == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR;
-        if (separator && !after_item) || is_browser_item(&item).unwrap_or(false) {
+        if (separator && !after_item) || is_browser_item(&item, &above).unwrap_or(false) {
+            log::info!("webview: menu item removed: {}", describe(&item));
             items.RemoveValueAtIndex(index)?;
             count -= 1;
         } else {
+            log::info!("webview: menu item kept: {}", describe(&item));
+            if !separator {
+                above = name_of(&item).unwrap_or_default();
+            }
             after_item = !separator;
             index += 1;
         }
@@ -348,12 +363,23 @@ unsafe fn remove_browser_items(items: &ICoreWebView2ContextMenuItemCollection) -
 
 /// A submenu goes as a whole when one of its items is the browser's. An item
 /// whose name is not in the list stays; the log of a dev build names it.
-unsafe fn is_browser_item(item: &ICoreWebView2ContextMenuItem) -> Result<bool> {
+///
+/// "Import passwords" (it opens Edge) has no name of its own. Going by kind alone
+/// would also take "Save video frame as", so its place is the mark: a command
+/// without a name right below "Emoji". If it moves, it stays in the menu.
+unsafe fn is_browser_item(item: &ICoreWebView2ContextMenuItem, above: &str) -> Result<bool> {
     let name = name_of(item)?;
     if BROWSER_MENU_ITEMS.contains(&name.as_str()) {
         return Ok(true);
     }
-    if kind_of(item)? == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU {
+    let kind = kind_of(item)?;
+    if name == UNNAMED_MENU_ITEM
+        && kind == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND
+        && above == "emoji"
+    {
+        return Ok(true);
+    }
+    if kind == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU {
         let children = item.Children()?;
         let mut count = 0;
         children.Count(&mut count)?;
@@ -364,8 +390,22 @@ unsafe fn is_browser_item(item: &ICoreWebView2ContextMenuItem) -> Result<bool> {
             }
         }
     }
-    log::info!("webview: menu item kept: {name}");
     Ok(false)
+}
+
+/// For the log of a dev build. The label only where the name says nothing: the
+/// label of a spelling suggestion is a word of the entry.
+unsafe fn describe(item: &ICoreWebView2ContextMenuItem) -> String {
+    let name = name_of(item).unwrap_or_default();
+    let kind = kind_of(item).unwrap_or_default().0;
+    let mut id = 0;
+    let _ = item.CommandId(&mut id);
+    if name != UNNAMED_MENU_ITEM {
+        return format!("{name} (kind {kind}, id {id})");
+    }
+    let mut label = PWSTR::null();
+    let _ = item.Label(&mut label);
+    format!("{name} (kind {kind}, id {id}, {:?})", take_pwstr(label))
 }
 
 unsafe fn kind_of(
