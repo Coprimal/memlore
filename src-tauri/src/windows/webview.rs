@@ -366,11 +366,11 @@ unsafe fn remove_browser_items(items: &ICoreWebView2ContextMenuItemCollection) -
         let item = items.GetValueAtIndex(index)?;
         let separator = kind_of(&item)? == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR;
         if (separator && !after_item) || is_browser_item(&item, &above).unwrap_or(false) {
-            log::info!("webview: menu item removed: {}", describe(&item));
+            log::debug!("webview: menu item removed: {}", describe(&item));
             items.RemoveValueAtIndex(index)?;
             count -= 1;
         } else {
-            log::info!("webview: menu item kept: {}", describe(&item));
+            log::debug!("webview: menu item kept: {}", describe(&item));
             if !separator {
                 above = name_of(&item).unwrap_or_default();
             }
