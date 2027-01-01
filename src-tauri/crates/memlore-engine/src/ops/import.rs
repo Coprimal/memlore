@@ -573,6 +573,15 @@ fn is_safe_component(s: &str) -> bool {
         && !s.contains("..")
 }
 
+/// The extension of a file name from an archive, the same on every OS. `Path`
+/// takes a `\` for a folder separator on Windows, so it finds none in `x.a\b`
+/// there, and [`is_safe_component`] would not get to see it.
+fn archived_extension(file_name: &str) -> Option<&str> {
+    let name = file_name.rsplit('/').find(|part| !part.is_empty())?;
+    let (stem, ext) = name.rsplit_once('.')?;
+    (!stem.is_empty() && name != "..").then_some(ext)
+}
+
 /// The ids of the rows that have text, by date and text. Several rows can share
 /// a key. Rows change while an import runs, so whoever matches one reads it
 /// again.
@@ -2949,10 +2958,7 @@ fn wav_duration_seconds(path: &Path) -> Option<f64> {
 /// `<id>.<ext>`: the name of an attachment in the archive's `media/` folder, and
 /// the one it gets in the media folder.
 fn archived_media_name(m: &ImportedMedia) -> Result<String, String> {
-    let ext = Path::new(&m.file_name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("bin");
+    let ext = archived_extension(&m.file_name).unwrap_or("bin");
     if !is_safe_component(&m.id) || !is_safe_component(ext) {
         return Err("unsafe media id or extension".to_string());
     }
@@ -3038,10 +3044,7 @@ fn is_lost_import(row: &db::Media, lost_import_dir: Option<&Path>) -> bool {
 /// `<id>.<ext>`: the name of a restored attachment in the archive's `media/`
 /// folder, and the one it gets in the media folder.
 fn restored_media_name(m: &db::BackupMediaFile) -> String {
-    let ext = Path::new(&m.file_name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("bin");
+    let ext = archived_extension(&m.file_name).unwrap_or("bin");
     format!("{}.{ext}", m.id)
 }
 
@@ -3860,9 +3863,7 @@ impl EntrySource for JourneyEntries<'_> {
         let planned_photos: Vec<JourneyPlannedPhoto> = photos
             .iter()
             .map(|photo_filename| {
-                let ext = Path::new(photo_filename)
-                    .extension()
-                    .and_then(|e| e.to_str())
+                let ext = archived_extension(photo_filename)
                     .unwrap_or("jpg")
                     .to_string();
                 JourneyPlannedPhoto {
