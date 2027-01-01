@@ -6,13 +6,19 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import type { TrashRow } from '@/modules/memlore-core';
 import { ActionButton } from '@/src/components/ActionButton';
-import { EntryRowTop } from '@/src/components/EntryRowTop';
+import {
+  EntryRowTitle,
+  EntryRowTop,
+  LARGE_PREVIEW_LINES,
+  useMarkScale,
+} from '@/src/components/EntryRowTop';
 import { ErrorText } from '@/src/components/ErrorText';
 import { PasswordSheet } from '@/src/components/PasswordSheet';
 import { Card } from '@/src/components/ui/Card';
 import { EmptyState } from '@/src/components/ui/EmptyState';
 import { FadeIn } from '@/src/components/ui/FadeIn';
 import { useDelayed } from '@/src/hooks/useDelayed';
+import { useLargeText } from '@/src/hooks/useLargeText';
 import { useLockSession } from '@/src/hooks/useLockSession';
 import { trashDaysLeft, useTrash } from '@/src/hooks/useOrganize';
 import { useReduceMotion } from '@/src/hooks/useReduceMotion';
@@ -221,15 +227,17 @@ function TrashListRow(props: {
   onPurge: () => void;
 }) {
   const { theme } = useTheme();
+  const large = useLargeText();
+  const scale = useMarkScale();
   const { row } = props;
   const daysLeft = t('settings:data_section.trash.days_left', { count: props.daysLeft });
   return (
     <View testID={`trash-row-${props.index}`} style={styles.row}>
       {props.covered ? (
         <View>
-          <View style={styles.lockedTop}>
-            <SymbolView name="lock.fill" tintColor={theme.colors.fgMuted} size={14} />
-            <Text style={styles.lockedTitle} numberOfLines={1}>
+          <View style={[styles.lockedTop, large && styles.lockedTopLarge]}>
+            <SymbolView name="lock.fill" tintColor={theme.colors.fgMuted} size={14 * scale} />
+            <Text style={styles.lockedTitle} numberOfLines={large ? undefined : 1}>
               {t('editor:entry_card.locked_entry')}
             </Text>
           </View>
@@ -238,11 +246,9 @@ function TrashListRow(props: {
       ) : (
         <View style={styles.rowText}>
           <EntryRowTop when={daysLeft} />
-          <Text style={styles.title} numberOfLines={1}>
-            {row.title?.trim() || t('nav:media_gallery.untitled')}
-          </Text>
+          <EntryRowTitle title={row.title?.trim() || t('nav:media_gallery.untitled')} />
           {row.previewText ? (
-            <Text style={styles.preview} numberOfLines={2}>
+            <Text style={styles.preview} numberOfLines={large ? LARGE_PREVIEW_LINES : 2}>
               {row.previewText}
             </Text>
           ) : null}
@@ -311,10 +317,6 @@ const styles = StyleSheet.create((theme, rt) => ({
   rowText: {
     gap: theme.space(0.5),
   },
-  title: {
-    ...theme.type.rowTitle,
-    color: theme.colors.fg,
-  },
   preview: {
     ...theme.type.preview,
     color: theme.colors.fgSecondary,
@@ -323,6 +325,11 @@ const styles = StyleSheet.create((theme, rt) => ({
     flexDirection: 'row',
     alignItems: 'center',
     gap: theme.space(2),
+  },
+  lockedTopLarge: {
+    flexDirection: 'column',
+    alignItems: 'flex-start',
+    gap: theme.space(1),
   },
   // The UI face: it is the app's label, not an entry's title.
   lockedTitle: {

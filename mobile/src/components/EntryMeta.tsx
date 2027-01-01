@@ -12,6 +12,7 @@ import { TagPicker } from '@/src/components/TagPicker';
 import { IconButton } from '@/src/components/ui/IconButton';
 import { Pill } from '@/src/components/ui/Pill';
 import type { EntryMeta as Meta } from '@/src/hooks/useEntries';
+import { CONTROL_TEXT_CAP, useLargeText } from '@/src/hooks/useLargeText';
 import { useJournals } from '@/src/hooks/useOrganize';
 import { useTheme } from '@/src/hooks/useTheme';
 import { activeLocale, t } from '@/src/i18n';
@@ -64,6 +65,7 @@ type Props = {
  */
 export function EntryMeta({ meta, actions }: Props) {
   const { theme } = useTheme();
+  const large = useLargeText();
   const { journals } = useJournals();
   const [sheet, setSheet] = useState<'date' | 'mood' | 'journal' | 'tags' | null>(null);
   const off = meta === null;
@@ -84,6 +86,9 @@ export function EntryMeta({ meta, actions }: Props) {
           selected={false}
           disabled={off}
           onPress={() => setSheet('date')}
+          // `fill`: a label too long for the line shrinks before it is cut.
+          fill={large}
+          style={large && styles.ownWidth}
         />
         <Pill
           testID="emotion-pill"
@@ -100,6 +105,8 @@ export function EntryMeta({ meta, actions }: Props) {
           }
           disabled={off}
           onPress={() => setSheet('mood')}
+          fill={large}
+          style={large && styles.ownWidth}
         />
         <IconButton
           testID="favorite-button"
@@ -133,6 +140,7 @@ export function EntryMeta({ meta, actions }: Props) {
           }
           disabled={off}
           onPress={() => setSheet('journal')}
+          // Not `fill`: a name has no largest length, and iOS shrinks without a floor. It ends in dots.
           style={styles.journal}
         />
         {/* A tag put on fades in; those the screen opens with come with its push. */}
@@ -204,7 +212,7 @@ export function EntryMeta({ meta, actions }: Props) {
   );
 }
 
-/** A long tag's name is cut at the row's width. */
+/** A long tag's name is cut at the row's width, or wraps there with large text. */
 const CHIP_ROOM = { maxWidth: '100%' } as const;
 
 /** Makes the 10 pt cross a 44 pt target, up to the next chip and no further. */
@@ -218,11 +226,17 @@ function TagChip(props: {
   onRemove: () => void;
 }) {
   const { theme } = useTheme();
+  const large = useLargeText();
   return (
     <View testID={props.testID} style={styles.tag}>
       {theme.material.slab.outline.lip ? <View style={styles.tagLip} /> : null}
-      <View style={styles.tagFace}>
-        <Text style={styles.tagName} numberOfLines={1}>
+      <View style={[styles.tagFace, large && styles.tagFaceLarge]}>
+        <Text
+          style={styles.tagName}
+          // As large as the chips beside it.
+          maxFontSizeMultiplier={CONTROL_TEXT_CAP}
+          numberOfLines={large ? undefined : 1}
+        >
           {props.name}
         </Text>
         <Pressable
@@ -259,6 +273,10 @@ const styles = StyleSheet.create((theme, rt) => {
     journal: {
       maxWidth: rt.fontScale > 1 ? '100%' : '50%',
     },
+    // With large text: a `fill` chip that does not grow to the line's end.
+    ownWidth: {
+      flexGrow: 0,
+    },
     dot: {
       width: theme.space(2.5),
       height: theme.space(2.5),
@@ -287,6 +305,10 @@ const styles = StyleSheet.create((theme, rt) => {
       paddingHorizontal: theme.space(4),
       borderRadius: theme.shape.chip,
       ...theme.material.slab.outline.face,
+    },
+    // `Pill`'s, which only shows once the text is higher than the chip.
+    tagFaceLarge: {
+      paddingVertical: theme.space(1.5),
     },
     tagName: {
       flexShrink: 1,

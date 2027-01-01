@@ -1,14 +1,14 @@
 import { type SFSymbol, SymbolView } from 'expo-symbols';
 import { useState } from 'react';
-import { Alert, View } from 'react-native';
+import { Alert, Text, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { EntryEditorHandle, Format, FormatState } from '@/editor/EntryEditorDom';
-import { ActionButton } from '@/src/components/ActionButton';
 import { Slab } from '@/src/components/ui/Slab';
 import { Spinner } from '@/src/components/ui/Spinner';
 import { useDelayed } from '@/src/hooks/useDelayed';
+import { CONTROL_TEXT_CAP } from '@/src/hooks/useLargeText';
 import { useTheme } from '@/src/hooks/useTheme';
 import { t, type TKey } from '@/src/i18n';
 import { FADE_IN } from '@/src/theme/motion';
@@ -125,12 +125,7 @@ export function EditorToolbar(props: Props) {
             onPress={() => setMore(!more)}
           />
           <View style={styles.done}>
-            <ActionButton
-              testID="toolbar-done"
-              size="sm"
-              label={t('mobile.done')}
-              onPress={() => exec('blur')}
-            />
+            <DoneButton onPress={() => exec('blur')} />
           </View>
         </View>
       </View>
@@ -198,6 +193,32 @@ function AttachButton(props: { adding: boolean; onPress: () => void }) {
   );
 }
 
+/** A small primary `ActionButton`, but its label stops growing while the keys still have room. */
+function DoneButton(props: { onPress: () => void }) {
+  const { theme } = useTheme();
+  const label = t('mobile.done');
+  return (
+    <Slab
+      variant="primary"
+      small
+      testID="toolbar-done"
+      accessibilityLabel={label}
+      hitSlop={4}
+      onPress={props.onPress}
+      faceStyle={styles.doneFace}
+    >
+      <View style={styles.doneContent}>
+        <Text
+          style={[styles.doneLabel, { color: theme.material.slab.primary.label }]}
+          maxFontSizeMultiplier={CONTROL_TEXT_CAP}
+        >
+          {label}
+        </Text>
+      </View>
+    </Slab>
+  );
+}
+
 const styles = StyleSheet.create((theme, rt) => ({
   root: {
     paddingTop: theme.space(1),
@@ -232,5 +253,21 @@ const styles = StyleSheet.create((theme, rt) => ({
   },
   done: {
     flexShrink: 0,
+  },
+  doneFace: {
+    minHeight: theme.control.sm,
+    paddingVertical: theme.space(2),
+    paddingHorizontal: theme.space(4),
+  },
+  doneContent: {
+    flexShrink: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  doneLabel: {
+    flexShrink: 1,
+    textAlign: 'center',
+    ...theme.type.buttonSmall,
+    top: theme.textDrop.md,
   },
 }));

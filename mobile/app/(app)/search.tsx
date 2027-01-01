@@ -6,6 +6,7 @@ import {
   FlatList,
   KeyboardAvoidingView,
   Pressable,
+  ScrollView,
   StyleSheet as NativeStyleSheet,
   Text,
   View,
@@ -14,7 +15,11 @@ import Animated from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { Emotion, SearchResult } from '@/modules/memlore-core';
-import { EntryRowTop } from '@/src/components/EntryRowTop';
+import {
+  EntryRowTitle,
+  EntryRowTop,
+  LARGE_PREVIEW_LINES,
+} from '@/src/components/EntryRowTop';
 import { ErrorText } from '@/src/components/ErrorText';
 import { JournalPicker } from '@/src/components/JournalPicker';
 import { TagPicker } from '@/src/components/TagPicker';
@@ -26,6 +31,7 @@ import { Pill } from '@/src/components/ui/Pill';
 import { Sheet } from '@/src/components/ui/Sheet';
 import { TextField } from '@/src/components/ui/TextField';
 import { useDelayed } from '@/src/hooks/useDelayed';
+import { useLargeText } from '@/src/hooks/useLargeText';
 import { useLockSession } from '@/src/hooks/useLockSession';
 import { useJournals } from '@/src/hooks/useOrganize';
 import { type SearchUiFilters, useSearch } from '@/src/hooks/useSearch';
@@ -47,7 +53,8 @@ const dateFormat = new Intl.DateTimeFormat(activeLocale, {
 /**
  * Keyword search over the listed entries, accent-insensitive, with filters
  * (journal, tags, emotions, time range). Matches are highlighted in each
- * result's title and preview; a tap opens the entry.
+ * result's title and preview; a tap opens the entry. With large text the filters are one
+ * sideways row that scrolls away with the results: above the list they left it no room.
  */
 export default function SearchScreen() {
   const router = useRouter();
@@ -60,6 +67,7 @@ export default function SearchScreen() {
   const [rangeOpen, setRangeOpen] = useState(false);
   const session = useLockSession();
   const { theme } = useTheme();
+  const large = useLargeText();
   const search = useSearch(query, filters);
   const { journals } = useJournals();
   const showSpinner = useDelayed(search.loading && search.results.length === 0);
@@ -107,6 +115,70 @@ export default function SearchScreen() {
     router.push({ pathname: '/entry/[id]', params: { id } });
   }
 
+  const places = (
+    <>
+      <Pill
+        testID="search-journal-filter"
+        label={journalName ?? t('mobile.search.filter.journal')}
+        symbol="chevron.down"
+        fill={!large}
+        selected={filters.journalId !== null}
+        onPress={() => setJournalPickerOpen(true)}
+        style={large && styles.pillSideways}
+      />
+      <Pill
+        testID="search-tag-filter"
+        label={
+          tagCount > 0
+            ? t('mobile.search.filter.tags_count', { count: tagCount })
+            : t('mobile.search.filter.tags')
+        }
+        symbol="chevron.down"
+        fill={!large}
+        selected={tagCount > 0}
+        onPress={() => setTagPickerOpen(true)}
+      />
+      <Pill
+        testID="search-range-filter"
+        label={rangeLabel}
+        accessibilityLabel={`${t('nav:entry_list.filter.range_menu_label')}, ${rangeLabel}`}
+        leading={
+          <SymbolView
+            name="calendar"
+            tintColor={
+              theme.material.slab[filters.range === 'all' ? 'raised' : 'selected'].label
+            }
+            size={15}
+          />
+        }
+        symbol="chevron.down"
+        fill={!large}
+        selected={filters.range !== 'all'}
+        onPress={() => setRangeOpen(true)}
+      />
+    </>
+  );
+  const moods = EMOTIONS.map((emotion) => {
+    const on = filters.emotions.includes(emotion);
+    return (
+      <Pill
+        key={emotion}
+        testID={`search-emotion-${emotion}`}
+        label={t(`editor:emotion.${emotion}`)}
+        leading={
+          <Text allowFontScaling={false} style={styles.face}>
+            {EMOTION_EMOJI[emotion]}
+          </Text>
+        }
+        fill={!large}
+        role="checkbox"
+        accessibilityState={{ checked: on }}
+        selected={on}
+        onPress={() => toggleEmotion(emotion)}
+      />
+    );
+  });
+
   return (
     <View style={styles.screen}>
       <Stack.Screen options={{ title: t('mobile.search.title') }} />
@@ -125,68 +197,12 @@ export default function SearchScreen() {
           clearButtonMode="while-editing"
           returnKeyType="search"
         />
-        <View style={styles.pills}>
-          <Pill
-            testID="search-journal-filter"
-            label={journalName ?? t('mobile.search.filter.journal')}
-            symbol="chevron.down"
-            fill
-            selected={filters.journalId !== null}
-            onPress={() => setJournalPickerOpen(true)}
-          />
-          <Pill
-            testID="search-tag-filter"
-            label={
-              tagCount > 0
-                ? t('mobile.search.filter.tags_count', { count: tagCount })
-                : t('mobile.search.filter.tags')
-            }
-            symbol="chevron.down"
-            fill
-            selected={tagCount > 0}
-            onPress={() => setTagPickerOpen(true)}
-          />
-          <Pill
-            testID="search-range-filter"
-            label={rangeLabel}
-            accessibilityLabel={`${t('nav:entry_list.filter.range_menu_label')}, ${rangeLabel}`}
-            leading={
-              <SymbolView
-                name="calendar"
-                tintColor={
-                  theme.material.slab[filters.range === 'all' ? 'raised' : 'selected'].label
-                }
-                size={15}
-              />
-            }
-            symbol="chevron.down"
-            fill
-            selected={filters.range !== 'all'}
-            onPress={() => setRangeOpen(true)}
-          />
-        </View>
-        <View style={styles.pills}>
-          {EMOTIONS.map((emotion) => {
-            const on = filters.emotions.includes(emotion);
-            return (
-              <Pill
-                key={emotion}
-                testID={`search-emotion-${emotion}`}
-                label={t(`editor:emotion.${emotion}`)}
-                leading={
-                  <Text allowFontScaling={false} style={styles.face}>
-                    {EMOTION_EMOJI[emotion]}
-                  </Text>
-                }
-                fill
-                role="checkbox"
-                accessibilityState={{ checked: on }}
-                selected={on}
-                onPress={() => toggleEmotion(emotion)}
-              />
-            );
-          })}
-        </View>
+        {large ? null : (
+          <>
+            <View style={styles.pills}>{places}</View>
+            <View style={styles.pills}>{moods}</View>
+          </>
+        )}
       </View>
       {search.error ? (
         <View style={styles.error}>
@@ -201,8 +217,9 @@ export default function SearchScreen() {
       >
         {/* The list fades in when it gets its first results; each letter typed then only swaps rows. */}
         <Animated.View
-          key={found ? 'results' : 'none'}
-          entering={found ? FADE_IN : undefined}
+          // With large text the filters are in it too, so it stays.
+          key={found || large ? 'results' : 'none'}
+          entering={found && !large ? FADE_IN : undefined}
           style={layers.fill}
         >
           <FlatList
@@ -210,7 +227,21 @@ export default function SearchScreen() {
             keyExtractor={(result) => result.id}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode="on-drag"
-            contentContainerStyle={[styles.list, !found && styles.listEmpty]}
+            contentContainerStyle={[styles.list, !found && !large && styles.listEmpty]}
+            ListHeaderComponent={
+              large ? (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  keyboardShouldPersistTaps="handled"
+                  style={styles.sideways}
+                  contentContainerStyle={styles.sidewaysPills}
+                >
+                  {places}
+                  {moods}
+                </ScrollView>
+              ) : undefined
+            }
             renderItem={({ item, index }) => (
               <Card>
                 <ResultRow
@@ -226,7 +257,8 @@ export default function SearchScreen() {
               !search.active ? (
                 <EmptyState
                   testID="search-hint"
-                  symbol="magnifyingglass"
+                  // No disc with large text: the words have to show above the keyboard.
+                  symbol={large ? undefined : 'magnifyingglass'}
                   title={t('mobile.search.placeholder_title')}
                   hint={t('mobile.search.placeholder_hint')}
                 />
@@ -235,7 +267,7 @@ export default function SearchScreen() {
               ) : search.error ? undefined : (
                 <EmptyState
                   testID="search-empty"
-                  symbol="text.magnifyingglass"
+                  symbol={large ? undefined : 'text.magnifyingglass'}
                   title={
                     trimmed
                       ? t('mobile.search.empty_keyword', { query: trimmed })
@@ -314,7 +346,8 @@ function ResultRow(props: {
   onPress: () => void;
 }) {
   const { result } = props;
-  const title = result.title?.trim();
+  const large = useLargeText();
+  const title = result.title?.trim() || t('nav:media_gallery.untitled');
   return (
     <Pressable
       testID={`search-result-${props.index}`}
@@ -326,15 +359,11 @@ function ResultRow(props: {
         {/* TODO(later): no star or mood here, the engine's search answer does not carry them
             (docs/LATER.md "Mobile M8a — finishing notes"). */}
         <EntryRowTop when={dateFormat.format(result.entryDate * 1000)} journal={props.journal} />
-        <Text style={styles.title} numberOfLines={1}>
-          {title ? (
-            <Highlighted text={title} query={props.query} />
-          ) : (
-            t('nav:media_gallery.untitled')
-          )}
-        </Text>
+        <EntryRowTitle title={title}>
+          {result.title?.trim() ? <Highlighted text={title} query={props.query} /> : null}
+        </EntryRowTitle>
         {result.previewText ? (
-          <Text style={styles.preview} numberOfLines={2}>
+          <Text style={styles.preview} numberOfLines={large ? LARGE_PREVIEW_LINES : 2}>
             <Highlighted text={result.previewText} query={props.query} />
           </Text>
         ) : null}
@@ -376,6 +405,20 @@ const styles = StyleSheet.create((theme, rt) => ({
     flexWrap: rt.fontScale > 1 ? 'wrap' : 'nowrap',
     gap: theme.space(2),
   },
+  // Edge to edge over the list's own margins, with room for the lip and the shadow of its chips.
+  sideways: {
+    marginVertical: -theme.space(2),
+    marginHorizontal: -theme.layout.gutter,
+  },
+  sidewaysPills: {
+    gap: theme.space(2),
+    paddingVertical: theme.space(2),
+    paddingHorizontal: theme.layout.gutter,
+  },
+  // A long journal name ends in dots before it fills the row.
+  pillSideways: {
+    maxWidth: theme.space(70),
+  },
   face: {
     fontSize: 17,
     lineHeight: 22,
@@ -406,10 +449,6 @@ const styles = StyleSheet.create((theme, rt) => ({
   rowBody: {
     gap: theme.space(0.5),
     paddingVertical: theme.space(3.5),
-  },
-  title: {
-    ...theme.type.rowTitle,
-    color: theme.colors.fg,
   },
   preview: {
     ...theme.type.preview,

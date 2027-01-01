@@ -57,7 +57,11 @@ const SAME_SHAPE = 0.01
 /** A click this soon after a handled tap is that tap's synthetic click. */
 const TAP_CLICK_DEDUPE_MS = 1000
 
-/** Colours and radius are the `--media-*` variables `EntryEditorDom` sets from the theme. */
+/**
+ * Colours and radius are the `--media-*` variables `EntryEditorDom` sets from the theme. A label is
+ * 15 px beside the body's 17 and grows with it; over a picture's box, which keeps its shape, only to
+ * 1.6 times that (`CONTROL_TEXT_CAP`), or a long one would be cut.
+ */
 export const MEDIA_CSS = `
 .memlore-media {
   display: block; position: relative; box-sizing: border-box; overflow: hidden;
@@ -71,10 +75,13 @@ export const MEDIA_CSS = `
 .memlore-media img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain }
 .memlore-media-label {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-  padding: 12px; font-size: 15px; text-align: center; color: var(--media-text, inherit);
+  padding: 12px; font-size: min(var(--editor-font-size) * 15 / 17, 24px);
+  text-align: center; color: var(--media-text, inherit);
 }
 .memlore-media[data-type='video'] .memlore-media-label { align-items: flex-end }
-.memlore-media[data-type='audio'] .memlore-media-label { position: static; padding: 8px 16px }
+.memlore-media[data-type='audio'] .memlore-media-label {
+  position: static; padding: 8px 16px; font-size: calc(var(--editor-font-size) * 15 / 17);
+}
 .memlore-media-badge {
   position: absolute; top: 50%; left: 50%; width: 48px; height: 48px;
   transform: translate(-50%, -50%); border-radius: 50%;

@@ -1,13 +1,26 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Platform, Pressable, RefreshControl, SectionList, Text, View } from 'react-native';
+import {
+  Platform,
+  Pressable,
+  RefreshControl,
+  SectionList,
+  Text,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import Animated from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { EntryRow, Template } from '@/modules/memlore-core';
 import { ActionButton } from '@/src/components/ActionButton';
-import { EntryRowTop } from '@/src/components/EntryRowTop';
+import {
+  EntryRowTitle,
+  EntryRowTop,
+  LARGE_PREVIEW_LINES,
+  useMarkScale,
+} from '@/src/components/EntryRowTop';
 import { EntrySwipe } from '@/src/components/EntrySwipe';
 import { EntryThumb } from '@/src/components/EntryThumb';
 import { ErrorText } from '@/src/components/ErrorText';
@@ -19,9 +32,11 @@ import { EmptyState } from '@/src/components/ui/EmptyState';
 import { FadeIn } from '@/src/components/ui/FadeIn';
 import { IconButton } from '@/src/components/ui/IconButton';
 import { ScreenHeader } from '@/src/components/ui/ScreenHeader';
+import { Title } from '@/src/components/ui/Title';
 import { useDelayed } from '@/src/hooks/useDelayed';
 import { useEntries } from '@/src/hooks/useEntries';
 import { useEntryThumb, useEntryThumbs } from '@/src/hooks/useEntryThumbs';
+import { useLargeText } from '@/src/hooks/useLargeText';
 import { useLockSession } from '@/src/hooks/useLockSession';
 import { useSync, useSyncRefresh } from '@/src/hooks/useSync';
 import { useJournals } from '@/src/hooks/useOrganize';
@@ -83,6 +98,7 @@ export default function EntriesScreen() {
   const pull = useSyncRefresh();
   // Once for the list: every row that asked would listen for itself.
   const reduceMotion = useReduceMotion();
+  const large = useLargeText();
   const { theme } = useTheme();
   const [pickerOpen, setPickerOpen] = useState(false);
   const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
@@ -355,16 +371,21 @@ export default function EntriesScreen() {
           );
         }}
         renderSectionHeader={({ section }) => (
-          <View accessible accessibilityRole="header" style={styles.sectionHeader}>
+          <View
+            accessible
+            accessibilityRole="header"
+            style={[styles.sectionHeader, large && styles.sectionHeaderLarge]}
+          >
             <View pointerEvents="none" style={styles.fadeAbove} />
             <View pointerEvents="none" style={styles.fadeBelow} />
-            <Text style={[styles.dayTitle, section.key === 'today' && styles.today]}>
+            <Title type="section" header={false} style={section.key === 'today' && styles.today}>
               {section.title}
-            </Text>
+            </Title>
             <Text style={styles.dayCaption}>{section.caption}</Text>
           </View>
         )}
-        stickySectionHeadersEnabled
+        // With large text a day's label is a quarter of the screen: it scrolls away with its rows.
+        stickySectionHeadersEnabled={!large}
         onScrollBeginDrag={() => closeSwipe()}
         contentContainerStyle={styles.listContent}
         onEndReached={() => void list.loadMore()}
@@ -444,8 +465,13 @@ export default function EntriesScreen() {
 
 function FilterChevron() {
   const { theme } = useTheme();
+  const scale = useMarkScale();
   return (
-    <SymbolView name="chevron.down" tintColor={theme.colors.fgSecondary} size={theme.symbol.sm} />
+    <SymbolView
+      name="chevron.down"
+      tintColor={theme.colors.fgSecondary}
+      size={theme.symbol.sm * scale}
+    />
   );
 }
 
@@ -468,14 +494,25 @@ function EntryListRow(props: {
   // The one it was mounted in: a row never outlives a change of the list's view.
   const [epoch] = useState(thumbEpoch);
   const preview = row.previewText;
-  // Its lines are counted in this face: another skin's may break them elsewhere.
+  const large = useLargeText();
+  const previewMax = large ? LARGE_PREVIEW_LINES : PREVIEW_LINES;
+  const { fontScale } = useWindowDimensions();
+  // Its lines are counted in this face and size: another skin's, or a larger text, may break them elsewhere.
   const { fontFamily } = useTheme().theme.type.preview;
-  const measured = `${fontFamily}\n${preview}`;
+  const measured = `${fontFamily}\n${fontScale}\n${preview}`;
   // Counted again since the picture is there. State: the compiler keeps what it read from the notes.
   const [recount, setRecount] = useState<{ of: string; lines: number } | null>(null);
   const noted = thumb ? notedPreviewLines(row.id, measured) : null;
   const lines = recount?.of === measured ? recount.lines : noted;
   const note = (counted: number) => notePreviewLines(row.id, measured, counted, epoch);
+  const top = (
+    <EntryRowTop
+      when={timeFormat.format(row.entryDate * 1000)}
+      journal={journal}
+      favorite={row.isFavorite}
+      emotion={row.emotion}
+    />
+  );
   return (
     <Pressable
       testID={`entry-row-${props.index}`}
@@ -494,21 +531,25 @@ function EntryListRow(props: {
       onPress={props.onPress}
       style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
     >
-      <View style={[styles.rowBody, thumb && styles.rowBodyPictured]}>
-        <EntryRowTop
-          when={timeFormat.format(row.entryDate * 1000)}
-          journal={journal}
-          favorite={row.isFavorite}
-          emotion={row.emotion}
-        />
-        <Text style={styles.title} numberOfLines={1}>
-          {row.title?.trim() || t('nav:media_gallery.untitled')}
-        </Text>
+      <View style={[styles.rowBody, thumb && !large && styles.rowBodyPictured]}>
+        {large ? (
+          // The picture's place is there before the picture is: beside the stacked marks, where
+          // its arrival moves nothing. The title and the preview keep the row's width.
+          <View style={styles.rowTopPictured}>
+            {top}
+            {thumb ? (
+              <EntryThumb key={thumb.mediaId} thumb={thumb} reduceMotion={props.reduceMotion} />
+            ) : null}
+          </View>
+        ) : (
+          top
+        )}
+        <EntryRowTitle title={row.title?.trim() || t('nav:media_gallery.untitled')} />
         {preview ? (
           <Text
             style={styles.preview}
             // A picture narrows the text; one more line would change the row's height.
-            numberOfLines={(thumb && lines) || PREVIEW_LINES}
+            numberOfLines={(thumb && !large && lines) || previewMax}
             onTextLayout={(event) => {
               if (!thumb) note(event.nativeEvent.lines.length);
             }}
@@ -517,7 +558,7 @@ function EntryListRow(props: {
           </Text>
         ) : null}
         {/* The picture was there before this face was: counted again, unseen, at the full width. */}
-        {preview && thumb && lines === null ? (
+        {preview && thumb && !large && lines === null ? (
           <View accessibilityElementsHidden pointerEvents="none" style={styles.uncounted}>
             <Text
               style={styles.preview}
@@ -532,7 +573,7 @@ function EntryListRow(props: {
             </Text>
           </View>
         ) : null}
-        {thumb ? (
+        {thumb && !large ? (
           <EntryThumb key={thumb.mediaId} thumb={thumb} reduceMotion={props.reduceMotion} />
         ) : null}
       </View>
@@ -543,6 +584,8 @@ function EntryListRow(props: {
 /** A locked entry shown redacted (Covered): a lock and its time, nothing else. */
 function CoveredRow(props: { row: EntryRow; onPress: () => void }) {
   const { theme } = useTheme();
+  const large = useLargeText();
+  const scale = useMarkScale();
   return (
     <Pressable
       testID="entry-row-locked"
@@ -551,9 +594,12 @@ function CoveredRow(props: { row: EntryRow; onPress: () => void }) {
       style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
     >
       <View style={styles.rowBody}>
-        <View style={styles.rowTop}>
-          <SymbolView name="lock.fill" tintColor={theme.colors.fgMuted} size={14} />
-          <Text style={styles.lockedTitle} numberOfLines={1}>
+        <View style={[styles.rowTop, large && styles.rowTopLarge]}>
+          <SymbolView name="lock.fill" tintColor={theme.colors.fgMuted} size={14 * scale} />
+          <Text
+            style={[styles.lockedTitle, large && styles.lockedTitleLarge]}
+            numberOfLines={large ? undefined : 1}
+          >
             {t('editor:entry_card.locked_entry')}
           </Text>
           <Text style={styles.time}>{timeFormat.format(props.row.entryDate * 1000)}</Text>
@@ -612,6 +658,12 @@ const styles = StyleSheet.create((theme, rt) => ({
     // Opaque: the cards scroll under the sticky label.
     backgroundColor: theme.colors.page,
   },
+  // The weekday under the date: beside it, it would leave the screen.
+  sectionHeaderLarge: {
+    flexDirection: 'column',
+    alignItems: 'flex-start',
+    gap: 0,
+  },
   // The label's edges are soft where they cut a card's shadow, or a card that scrolls under it.
   fadeAbove: {
     position: 'absolute',
@@ -629,10 +681,6 @@ const styles = StyleSheet.create((theme, rt) => ({
     right: 0,
     height: theme.space(2),
     experimental_backgroundImage: theme.material.fadeDown,
-  },
-  dayTitle: {
-    ...theme.type.section,
-    color: theme.colors.fg,
   },
   today: {
     color: theme.colors.accentText,
@@ -666,14 +714,25 @@ const styles = StyleSheet.create((theme, rt) => ({
   rowBodyPictured: {
     paddingRight: theme.layout.thumb + theme.space(3.5),
   },
+  // With large text. As high as a picture needs with one line in it, so every row is before
+  // its picture comes. `EntryThumb` keeps `space(2)` off the top and the bottom of what it is in.
+  rowTopPictured: {
+    minHeight: theme.layout.row + theme.space(2) * 2,
+    marginVertical: -theme.space(2),
+    paddingVertical: theme.space(2),
+    paddingRight: theme.layout.thumb + theme.space(3.5),
+    justifyContent: 'center',
+  },
   rowTop: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: theme.space(2),
   },
-  title: {
-    ...theme.type.rowTitle,
-    color: theme.colors.fg,
+  // As `EntryRowTop` stacks the others.
+  rowTopLarge: {
+    flexDirection: 'column',
+    alignItems: 'flex-start',
+    gap: theme.space(1),
   },
   // The UI face: it is the app's label, not an entry's title.
   lockedTitle: {
@@ -681,6 +740,9 @@ const styles = StyleSheet.create((theme, rt) => ({
     ...theme.type.body,
     top: theme.textDrop.md,
     color: theme.colors.fgMuted,
+  },
+  lockedTitleLarge: {
+    flex: 0,
   },
   time: {
     ...theme.type.caption,

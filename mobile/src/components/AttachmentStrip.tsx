@@ -19,6 +19,7 @@ import { ErrorText } from '@/src/components/ErrorText';
 import { Spinner } from '@/src/components/ui/Spinner';
 import { useDelayed } from '@/src/hooks/useDelayed';
 import type { useEntryMedia } from '@/src/hooks/useEntryMedia';
+import { CONTROL_TEXT_CAP, useLargeText } from '@/src/hooks/useLargeText';
 import { useTheme } from '@/src/hooks/useTheme';
 import { activeLocale, t } from '@/src/i18n';
 import { FADE_IN, OPACITY_TRANSITION } from '@/src/theme/motion';
@@ -104,6 +105,7 @@ function Tile(props: {
   onPress: () => void;
 }) {
   const { theme } = useTheme();
+  const large = useLargeText();
   const { item, opening, compact } = props;
   const kind = kindOf(item.fileType);
   const pictured = kind === 'image' || kind === 'video';
@@ -124,6 +126,7 @@ function Tile(props: {
         styles.tile,
         pictured ? styles.pictureTile : styles.fileTile,
         compact && (pictured ? styles.pictureTileCompact : styles.fileTileCompact),
+        large && !pictured && styles.fileTileLarge,
         (pressed || opening) && styles.tilePressed,
       ]}
     >
@@ -164,13 +167,19 @@ function Tile(props: {
           <View style={styles.fileText}>
             <Text
               style={[styles.fileName, compact && styles.fileNameCompact]}
-              numberOfLines={1}
+              // The tile is a control over the text: it grows, but not to half the screen.
+              maxFontSizeMultiplier={CONTROL_TEXT_CAP}
+              numberOfLines={large && !compact ? 3 : 1}
               ellipsizeMode="middle"
             >
               {item.fileName}
             </Text>
             {size && !compact ? (
-              <Text style={styles.fileSize} numberOfLines={1}>
+              <Text
+                style={styles.fileSize}
+                maxFontSizeMultiplier={CONTROL_TEXT_CAP}
+                numberOfLines={1}
+              >
                 {size}
               </Text>
             ) : null}
@@ -402,6 +411,10 @@ const styles = StyleSheet.create((theme, rt) => ({
   fileTileCompact: {
     width: theme.space(36),
     minHeight: theme.space(12),
+  },
+  // Room for a word of a name on each line; a part of the next tile still shows.
+  fileTileLarge: {
+    width: theme.space(68),
   },
   tilePressed: {
     opacity: 0.6,

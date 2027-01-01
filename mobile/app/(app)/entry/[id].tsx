@@ -41,6 +41,7 @@ import {
 } from '@/src/hooks/useEntries';
 import { useEntryDoc } from '@/src/hooks/useEntryDoc';
 import { type AddMediaResult, useEntryMedia } from '@/src/hooks/useEntryMedia';
+import { useLargeText } from '@/src/hooks/useLargeText';
 import { noteActivity, useLockSession } from '@/src/hooks/useLockSession';
 import { useTemplateLookup } from '@/src/hooks/useTemplates';
 import { useTheme } from '@/src/hooks/useTheme';
@@ -50,6 +51,7 @@ import { t } from '@/src/i18n';
 import { registerFlusher } from '@/src/lib/flushRegistry';
 import { clearPendingRestore } from '@/src/lib/pendingRestore';
 import { useEditorTheme } from '@/src/theme/editorTheme';
+import { typeCap } from '@/src/theme/unistyles';
 
 /** How long "Entry not found" stays readable before the screen goes back. */
 const NOT_FOUND_BACK_MS = 1000;
@@ -64,7 +66,8 @@ const FLUSH_CAP_MS = 3000;
 /**
  * With less than this above the keyboard (at the default text size), title, meta rows, strip and
  * toolbar leave no line for the text: the meta rows then go while it is typed. The iPhone SE
- * and mini, and larger text on the others.
+ * and mini, and larger text on the others. With large text, where a title has several lines, it
+ * goes too, and the meta rows also leave their room to a title that is typed.
  */
 const WRITING_ROOM = 480;
 /** The DOM side only reports these; checked again before handing a URL to iOS. */
@@ -165,6 +168,7 @@ export default function EntryScreen() {
   const vault = useVault();
   const { theme } = useTheme();
   const { fontScale } = useWindowDimensions();
+  const large = useLargeText();
   // The keyboard's frame is in window coordinates; this screen starts below the header.
   const headerHeight = useHeaderHeight();
   const session = useLockSession();
@@ -239,6 +243,10 @@ export default function EntryScreen() {
 
   // The title as typed; null until `getEntry` answered (the field is read-only till then).
   const [title, setTitle] = useState<string | null>(null);
+  const [titleFocused, setTitleFocused] = useState(false);
+  // The keyboard that is up was raised by the title or the text, not by a sheet's field: the
+  // fold hides the view that holds the sheets, and iOS would take them away with it.
+  const [writing, setWriting] = useState(false);
   const titleRef = useRef<string | null>(null);
   // The title last saved (or read); null when unknown, so the next flush saves.
   const savedTitle = useRef<string | null>(null);
@@ -283,7 +291,10 @@ export default function EntryScreen() {
     const show = Keyboard.addListener('keyboardWillShow', (event) =>
       setKeyboardTop(event.endCoordinates.screenY),
     );
-    const hide = Keyboard.addListener('keyboardWillHide', () => setKeyboardTop(null));
+    const hide = Keyboard.addListener('keyboardWillHide', () => {
+      setKeyboardTop(null);
+      setWriting(false);
+    });
     return () => {
       show.remove();
       hide.remove();
@@ -548,7 +559,10 @@ export default function EntryScreen() {
     if (!ok) restoreFailed();
   }, []);
 
-  const onFormatState = useCallback(async (state: FormatState) => setFormat(state), []);
+  const onFormatState = useCallback(async (state: FormatState) => {
+    setFormat(state);
+    if (state.focused) setWriting(true);
+  }, []);
 
   // Typing is activity for the second lock's idle re-lock (throttled by the editor).
   const onEditorActivity = useCallback(async () => noteActivity(), []);
@@ -928,9 +942,11 @@ export default function EntryScreen() {
     });
   }
 
-  const onChangeTitle = (value: string) => {
+  const onChangeTitle = (typed: string) => {
     // Keys are not touches: typing the title keeps the second lock's reveal.
     noteActivity();
+    // The field of several lines keeps the line breaks of a pasted text; a title has none.
+    const value = large ? typed.replace(/\r\n|[\n\r\u2028\u2029]/g, ' ') : typed;
     titleRef.current = value;
     setTitle(value);
     if (titleTimer.current) clearTimeout(titleTimer.current);
@@ -1004,8 +1020,12 @@ export default function EntryScreen() {
 
   // Also during an attach: the picker can take the editor's focus.
   const toolbar = editable === true && format !== null && (format.focused || media.adding);
-  const cramped =
-    keyboardTop !== null && format?.focused === true && keyboardTop / fontScale < WRITING_ROOM;
+  // With large text `writing` says so: between the title's blur and the editor's focus
+  // neither has it, and the rows would come back for a moment.
+  const typing = format?.focused === true || (large && writing);
+  const cramped = keyboardTop !== null && typing && keyboardTop / fontScale < WRITING_ROOM;
+  const titleCap = typeCap(theme.type.entryTitle.fontSize);
+  const titleLine = theme.type.entryTitle.lineHeight * Math.min(fontScale, titleCap);
 
   // One sheet for both: the read after a reveal swaps the content above it,
   // never the sliding sheet itself.
@@ -1042,14 +1062,28 @@ export default function EntryScreen() {
           >
             <TextInput
               testID="entry-title-input"
-              style={styles.title}
+              style={[
+                styles.title,
+                // A very long title scrolls in what the others leave, and never under one line.
+                large && { flexShrink: 1, minHeight: titleLine + theme.space(4) },
+                large && cramped && !titleFocused && styles.folded,
+              ]}
+              maxFontSizeMultiplier={titleCap}
+              // A long title wraps; Return still leaves the field and adds no line.
+              multiline={large}
+              submitBehavior="blurAndSubmit"
               value={shownTitle}
               onChangeText={onChangeTitle}
               onFocus={() => {
                 // An earlier tap on the placeholder must not take the focus from here.
                 pendingFocus.current = false;
+                setTitleFocused(true);
+                setWriting(true);
               }}
-              onBlur={() => void flushTitle()}
+              onBlur={() => {
+                setTitleFocused(false);
+                void flushTitle();
+              }}
               onSubmitEditing={() => void flushTitle()}
               editable={loaded && title !== null && editable !== false}
               placeholder={t('nav:media_gallery.untitled')}
@@ -1066,7 +1100,7 @@ export default function EntryScreen() {
             >
               <EntryMeta meta={actions.meta} actions={{ ...actions, move }} />
             </View>
-            <View style={styles.editor}>
+            <View style={[styles.editor, large && !cramped && styles.editorRoom]}>
               {doc.status === 'ready' && doc.stateB64 !== null ? (
                 <EntryEditorDom
                   key={id}
@@ -1159,6 +1193,10 @@ const styles = StyleSheet.create((theme) => ({
   },
   editor: {
     flex: 1,
+  },
+  // Under a very long title there is still a place to tap.
+  editorRoom: {
+    minHeight: theme.space(24),
   },
   // Text scrolls out softly under the meta rows. As high as the editor's own top padding, so
   // it lies over nothing at rest.

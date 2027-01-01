@@ -107,12 +107,14 @@ export type MediaTheme = {
   radius: number
 }
 
-/** Theme tokens for the entry's text (editorCss.ts): font families, CSS colours, a radius in px. */
+/** Theme tokens for the entry's text (editorCss.ts): font families, CSS colours, two sizes in px. */
 export type EditorTheme = {
   fontFamily: string
   headingFontFamily: string
   /** The page loads the family's files itself; if not, both are CSS names of what is there. */
   fontEmbedded: boolean
+  /** Of the body, with the phone's text size in it; headings and media labels follow it. */
+  fontSize: number
   text: string
   /** List markers, done tasks and the edge of an unticked checkbox. */
   muted: string
@@ -182,7 +184,7 @@ interface Props {
   mediaSizes?: Record<string, MediaSize>
   /** Without it, media nodes use shades of the text colour and square corners. */
   mediaTheme?: MediaTheme
-  /** Applied live: an appearance switch restyles the open entry. */
+  /** Applied live: a switch of skin or of text size restyles the open entry. */
   editorTheme: EditorTheme
   /**
    * Any change drops the pictures at once and asks `loadMedia` again: what
@@ -492,6 +494,7 @@ function editorVariables(theme: EditorTheme): CSSProperties {
   const variables: Record<`--editor-${string}`, string> = {
     '--editor-font': family(theme.fontFamily),
     '--editor-heading-font': family(theme.headingFontFamily),
+    '--editor-font-size': `${theme.fontSize}px`,
     '--editor-text': theme.text,
     '--editor-muted': theme.muted,
     '--editor-page': theme.page,

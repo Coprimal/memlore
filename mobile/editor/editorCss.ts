@@ -1,20 +1,23 @@
 /**
  * The entry's look: every node and mark of the mobile schema (extensions.ts),
  * with the desktop editor's proportions (`.ProseMirror` in src/styles/globals.css).
- * Fonts, colours and the radius are the `--editor-*` variables `EntryEditorDom`
+ * Fonts, the text size, colours and the radius are the `--editor-*` variables `EntryEditorDom`
  * sets from the theme. The WebView has no CSS reset, so the browser's margins
- * go first. EntryPlaceholder repeats the padding, the 17 px / 1.5 text and the
- * 1em between paragraphs: change both together. The bottom padding lets the last
+ * go first. EntryPlaceholder repeats the padding, the text's size and 1.5 lines and
+ * the 1em between paragraphs: change both together. The bottom padding lets the last
  * line scroll clear of the fade above the attachment strip.
- * TODO(later): the text does not follow Dynamic Type (docs/LATER.md "Mobile M8a — finishing notes").
+ * A heading grows with the phone's text size up to 58 px, the ceiling of the native titles
+ * (`typeCap`), and is never smaller than the body.
  */
 export const EDITOR_CSS = `
 /* What the browser draws itself is dark too, whatever the phone's appearance. */
 :root { color-scheme: dark }
+/* The phone's text size is in --editor-font-size: WebKit must not enlarge the text again. */
+:root { -webkit-text-size-adjust: 100% }
 body { margin: 0 }
 .memlore-editor {
   flex: 1; min-width: 0; padding: 12px 20px 28px;
-  font: 400 17px / 1.5 var(--editor-font), system-ui, sans-serif; font-synthesis: none;
+  font: 400 var(--editor-font-size) / 1.5 var(--editor-font), system-ui, sans-serif; font-synthesis: none;
   color: var(--editor-text); background-color: var(--editor-page); caret-color: var(--editor-accent);
 }
 /* Not TipTap's break-spaces, which wraps a word early when only the space after it does not fit. */
@@ -26,9 +29,9 @@ body { margin: 0 }
 .ProseMirror :is(h1, h2, h3, h4, h5, h6) {
   font-family: var(--editor-heading-font), system-ui, sans-serif; font-weight: 700;
 }
-.ProseMirror h1 { font-size: 1.5em; line-height: 1.3; margin-top: 1.4em; margin-bottom: 0.3em }
-.ProseMirror h2 { font-size: 1.25em; line-height: 1.35; margin-top: 1.2em; margin-bottom: 0.25em }
-.ProseMirror h3 { font-size: 1.1em; line-height: 1.4; margin-top: 1em; margin-bottom: 0.2em }
+.ProseMirror h1 { font-size: clamp(1em, 1.5em, 58px); line-height: 1.3; margin-top: 1.4em; margin-bottom: 0.3em }
+.ProseMirror h2 { font-size: clamp(1em, 1.25em, 58px); line-height: 1.35; margin-top: 1.2em; margin-bottom: 0.25em }
+.ProseMirror h3 { font-size: clamp(1em, 1.1em, 58px); line-height: 1.4; margin-top: 1em; margin-bottom: 0.2em }
 .ProseMirror :is(h4, h5, h6) { font-size: 1em; line-height: 1.4; margin-top: 0.8em; margin-bottom: 0.2em }
 .ProseMirror > :first-child { margin-top: 0 }
 

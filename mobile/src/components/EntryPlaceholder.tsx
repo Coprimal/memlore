@@ -4,7 +4,10 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { mediaRatio } from '@/editor/mediaShape';
 import type { InlineMedia } from '@/modules/memlore-core';
+import { useTheme } from '@/src/hooks/useTheme';
 import { t } from '@/src/i18n';
+import { useEditorTheme } from '@/src/theme/editorTheme';
+import { typeCap } from '@/src/theme/unistyles';
 
 /** About how much `content_text` the placeholder shows: a screenful and then some. */
 const BODY_LIMIT = 4000;
@@ -40,6 +43,10 @@ export function EntryPlaceholder(props: {
   style?: StyleProp<ViewStyle>;
   onPress?: () => void;
 }) {
+  // A margin does not grow with the phone's text size by itself, as the texts here do.
+  const { fontSize } = useEditorTheme();
+  // The editor's text stops growing there (`useEditorTheme`): so does its stand-in.
+  const cap = typeCap(useTheme().theme.type.prose.fontSize);
   return (
     // Not one accessibility element: its texts stay readable on their own.
     <Pressable
@@ -54,13 +61,19 @@ export function EntryPlaceholder(props: {
           const first = index === 0;
           if (typeof block === 'string') {
             return (
-              <Text key={index} style={[styles.text, !first && styles.textAfterMedia]}>
+              <Text
+                key={index}
+                maxFontSizeMultiplier={cap}
+                style={[styles.text, !first && { marginTop: fontSize }]}
+              >
                 {block.split('\n').map((line, row) => (
                   <Fragment key={row}>
                     {row > 0 ? (
                       <>
                         {'\n'}
-                        <Text style={styles.gap}>{'\n'}</Text>
+                        <Text maxFontSizeMultiplier={cap} style={styles.gap}>
+                          {'\n'}
+                        </Text>
                       </>
                     ) : null}
                     {line}
@@ -71,7 +84,9 @@ export function EntryPlaceholder(props: {
           }
           return block.node === 'audio' ? (
             <View key={index} style={[styles.audio, !first && styles.afterBlock]}>
-              <Text style={styles.audioLabel}>{t('nav:media_gallery.badge.audio')}</Text>
+              <Text maxFontSizeMultiplier={cap} style={styles.audioLabel}>
+                {t('nav:media_gallery.badge.audio')}
+              </Text>
             </View>
           ) : (
             <View
@@ -135,10 +150,7 @@ const styles = StyleSheet.create((theme) => ({
   gap: {
     lineHeight: theme.type.prose.fontSize,
   },
-  // The editor's margins, collapsed: 1em above a paragraph, 12 px above media.
-  textAfterMedia: {
-    marginTop: theme.type.prose.fontSize,
-  },
+  // The editor's margins, collapsed: 1em above a paragraph (inline), 12 px above media.
   afterBlock: {
     marginTop: 12,
   },
