@@ -149,4 +149,21 @@ mod tests {
         );
         assert_eq!(start_folder(None, downloads(), home()), None);
     }
+
+    // Every save dialog is opened in Rust, so that the page never chooses where a
+    // file is written. `dialog:default` would bring its own one back: that set
+    // holds `allow-message`, `allow-save` and `allow-open`.
+    #[test]
+    fn the_page_may_not_open_a_save_dialog() {
+        let capability: serde_json::Value =
+            serde_json::from_str(include_str!("../../capabilities/default.json")).unwrap();
+        let granted: Vec<&str> = capability["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry.as_str().or(entry["identifier"].as_str()).unwrap())
+            .filter(|name| name.starts_with("dialog:"))
+            .collect();
+        assert_eq!(granted, ["dialog:allow-open"]);
+    }
 }
