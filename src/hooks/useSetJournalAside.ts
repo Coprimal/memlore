@@ -4,13 +4,22 @@ import { setJournalAside } from '../lib/tauri'
 import { makeDefaultTab, useTabStore } from '../stores/tabStore'
 import { restartApp } from './useUpdater'
 
-/** Start of `SET_ASIDE_INCOMPLETE_ERROR` in `memlore-engine/src/vault/set_aside.rs`. */
+/** In `SET_ASIDE_INCOMPLETE_ERROR` in `memlore-engine/src/vault/set_aside.rs`. */
 const INCOMPLETE = 'set aside only in part'
+/** In `SET_ASIDE_UNREADABLE_ERROR`, same file. */
+const UNREADABLE = 'may not read the boot file'
 
 type SetAsideErrorKey =
   | 'boot_file_corrupt.start_again_error'
   | 'boot_file_corrupt.start_again_error_incomplete'
+  | 'boot_file_corrupt.start_again_error_unreadable'
   | 'boot_file_corrupt.start_again_error_restart'
+
+function errorKeyOf(error: string): SetAsideErrorKey {
+  if (error.includes(INCOMPLETE)) return 'boot_file_corrupt.start_again_error_incomplete'
+  if (error.includes(UNREADABLE)) return 'boot_file_corrupt.start_again_error_unreadable'
+  return 'boot_file_corrupt.start_again_error'
+}
 
 /** Set the journal with the damaged unlock file aside, then restart into the
  *  welcome screen. `run` only comes back when one of the two failed. */
@@ -43,11 +52,7 @@ export function useSetJournalAside() {
       setErrorKey('boot_file_corrupt.start_again_error_restart')
     } catch (e) {
       console.error('setJournalAside failed:', e)
-      setErrorKey(
-        String(e).includes(INCOMPLETE)
-          ? 'boot_file_corrupt.start_again_error_incomplete'
-          : 'boot_file_corrupt.start_again_error',
-      )
+      setErrorKey(errorKeyOf(String(e)))
     } finally {
       setRunning(false)
     }

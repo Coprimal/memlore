@@ -15,12 +15,18 @@ use super::startup::holds_no_journal;
 /// places. The frontend matches "set aside only in part".
 pub const SET_ASIDE_INCOMPLETE_ERROR: &str = "The journal was set aside only in part";
 
+/// The boot file may be fine: this process may not read it, or another one holds
+/// it. Nothing was moved. The frontend matches "may not read the boot file".
+pub const SET_ASIDE_UNREADABLE_ERROR: &str = "Memlore may not read the boot file";
+
 /// Move the journal at `db_path` into a new folder `set-aside-<UTC time>` in the
 /// same directory and return that folder. The next start-up is a first launch.
 ///
 /// Only for a journal that `startup_init` calls `BootFileCorrupt`: this asks the
 /// boot file itself and refuses a journal that can be unlocked, and it refuses
-/// while a key is loaded. When a move fails, what was moved goes back.
+/// while a key is loaded. A boot file it may not read is not called damaged
+/// either; one that the disk cannot give back is, or that user has no way on.
+/// When a move fails, what was moved goes back.
 ///
 /// Not `quarantine_db_files`: that one leaves the boot file and the media where
 /// they are and does not undo a move that failed half-way.
@@ -42,8 +48,14 @@ fn set_aside_with(
     if key_state.is_initialized().unwrap_or(true) {
         return Err("The journal is unlocked: it is not set aside".to_string());
     }
+    let boot_path = boot_file::boot_path(db_path);
+    if let Err(e) = fs::read(&boot_path) {
+        if is_refused(&e) {
+            return Err(format!("{SET_ASIDE_UNREADABLE_ERROR}: {e}"));
+        }
+    }
     // The same question as step 2 of `startup_init`.
-    match boot_file::load(&boot_file::boot_path(db_path)) {
+    match boot_file::load(&boot_path) {
         Ok(_) => return Err("The boot file is not damaged: nothing is set aside".to_string()),
         Err(e) if e == boot_file::NO_MODE_LINE_ERROR && holds_no_journal(db_path) => {
             return Err("There is no journal to set aside".to_string());
@@ -87,6 +99,13 @@ fn set_aside_with(
     }
     log::warn!("set aside: {items:?} in {}", folder.display());
     Ok(folder)
+}
+
+/// Whether the system refused the read, which says nothing about the file.
+fn is_refused(e: &io::Error) -> bool {
+    // ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION: another program has it.
+    let is_held = cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33));
+    is_held || e.kind() == io::ErrorKind::PermissionDenied
 }
 
 /// Whether `from` is back at `to`. Never replaces a file that is there by now.
@@ -328,6 +347,28 @@ mod tests {
 
         assert!(set_journal_aside(&journal.db_path, &key_state).is_err());
 
+        assert!(journal.files() == before, "something was moved");
+    }
+
+    /// A good file with the wrong mode or owner, such as after a restore.
+    #[cfg(unix)]
+    #[test]
+    fn a_boot_file_that_may_not_be_read_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let journal = Journal::with_boot_file(&good_boot_file());
+        let before = journal.files();
+        let boot_path = boot_file::boot_path(&journal.db_path);
+        let set_mode = |mode| {
+            fs::set_permissions(&boot_path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+
+        set_mode(0o000);
+        assert_eq!(journal.start(), StartupMode::BootFileCorrupt);
+        let result = set_journal_aside(&journal.db_path, &EncryptionKeyState::new());
+        let error = result.expect_err("the file may be fine");
+        set_mode(0o600);
+
+        assert!(error.contains(SET_ASIDE_UNREADABLE_ERROR), "{error}");
         assert!(journal.files() == before, "something was moved");
     }
 
