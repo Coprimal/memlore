@@ -1108,6 +1108,26 @@ pub async fn onboard_validate_passphrase(
     onboard_validate_passphrase_inner(&provider, &mnemonic).await
 }
 
+/// Whether a join of this session saved the keys here and then failed in the
+/// cloud: it may be tried again, which replaces them. Like the phone's
+/// `require_empty_first_launch`: no journal at the start, unlocked, no entry. A
+/// count that cannot be read is no.
+fn is_unfinished_join<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    state: &AppState,
+    key_state: &EncryptionKeyState,
+) -> Result<bool, String> {
+    use tauri::Manager;
+    let startup = app.state::<std::sync::Mutex<crate::StartupMode>>();
+    let first_launch =
+        *startup.lock().map_err(|e| e.to_string())? == crate::StartupMode::FirstLaunch;
+    if !first_launch || !key_state.is_initialized()? {
+        return Ok(false);
+    }
+    let conn = state.lock()?;
+    Ok(db::count_all_entries(&conn).is_ok_and(|n| n == 0))
+}
+
 /// Step 2 of onboarding: set this device's local password, write its device
 /// slot to Drive, PRAGMA rekey the DB, and unlock the app.
 ///
@@ -1141,8 +1161,8 @@ pub async fn onboard_complete<R: tauri::Runtime>(
     let new_local_password = Zeroizing::new(new_local_password);
 
     // Before the connection is taken out. A device with a journal re-pairs.
-    if db::get_encryption_mode(&*state.lock()?).map_err(|e| e.to_string())? != EncryptionMode::Unset
-    {
+    let mode = db::get_encryption_mode(&*state.lock()?).map_err(|e| e.to_string())?;
+    if mode != EncryptionMode::Unset && !is_unfinished_join(&app, &state, &key_state)? {
         return Err(memlore_engine::vault::setup::ALREADY_SET_UP_ERROR.to_string());
     }
 
@@ -1162,7 +1182,7 @@ pub async fn onboard_complete<R: tauri::Runtime>(
 
     // Connection-swap: take ownership of the real connection while rekeying.
     let real_conn = {
-        let placeholder = memlore_engine::vault::busy_placeholder(db::EncryptionMode::Unset)?;
+        let placeholder = memlore_engine::vault::busy_placeholder(mode)?;
         let mut guard = state.lock()?;
         std::mem::replace(&mut *guard, placeholder)
     };

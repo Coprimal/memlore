@@ -809,6 +809,100 @@ async fn a_join_on_a_device_with_a_journal_changes_nothing() {
     vault.assert_entry_reads();
 }
 
+/// A join that fails in the cloud after it saved the keys here is tried again with
+/// the same button. Refused, it would leave an empty journal without a cloud.
+#[tokio::test]
+async fn a_join_that_failed_in_the_cloud_can_be_finished() {
+    use std::ffi::{c_char, c_int, c_void, CStr};
+    thread_local! {
+        static META: std::cell::RefCell<PathBuf> = Default::default();
+    }
+    // The device rows are written after the last read of the cloud and before the
+    // check that precedes its first write: from then on `_meta.json` is unreadable.
+    unsafe extern "C" fn block_meta(
+        _: *mut c_void,
+        _: c_int,
+        _: *const c_char,
+        table: *const c_char,
+        _: i64,
+    ) {
+        if CStr::from_ptr(table).to_bytes() == b"devices" {
+            META.with_borrow(|meta| {
+                if meta.is_file() {
+                    std::fs::rename(meta, meta.with_extension("saved")).unwrap();
+                    std::fs::create_dir(meta).unwrap();
+                }
+            });
+        }
+    }
+
+    let vault = Vault::create().await;
+    META.replace(vault.cloud_file(META_PATH));
+    let app = mock_app();
+    let data_dir = guard_app_data_dir(&app);
+    let db_path = data_dir.0.join("memlore.db");
+    let state = app.state::<AppState>();
+    let key_state = app.state::<EncryptionKeyState>();
+    let (conn, mode) = startup_init(&db_path, &key_state, &DesktopVaultHooks).unwrap();
+    assert_eq!(mode, StartupMode::FirstLaunch);
+    *app.state::<Mutex<StartupMode>>().lock().unwrap() = mode;
+    state.set_connection(conn).unwrap();
+    let outcome = cloud_folder_connect(
+        app.handle().clone(),
+        app.state(),
+        app.state(),
+        app.state(),
+        "join".to_string(),
+        "local".to_string(),
+        Some(vault._cloud.path().to_string_lossy().into_owned()),
+        String::new(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(outcome, GdriveConnectOutcome::NeedsOnboarding),
+        "{outcome:?}"
+    );
+    let finish = || {
+        crate::commands::crypto::onboard_complete(
+            app.handle().clone(),
+            app.state(),
+            app.state(),
+            vault.phrase.clone(),
+            NEW_PASSWORD.to_string(),
+            "Joined".to_string(),
+            Some("join".to_string()),
+            None,
+        )
+    };
+    let hook = |hook| {
+        let conn = state.lock().unwrap();
+        // SAFETY: a live connection, and a callback without captures.
+        unsafe { rusqlite::ffi::sqlite3_update_hook(conn.handle(), hook, std::ptr::null_mut()) };
+    };
+
+    hook(Some(block_meta));
+    let error = finish().await.unwrap_err();
+    assert!(
+        error.contains("Could not re-verify the cloud vault"),
+        "{error}"
+    );
+    hook(None);
+    vault.unblock_cloud_file(META_PATH);
+
+    finish().await.unwrap();
+
+    assert!(key_state.is_initialized().unwrap());
+    let conn = state.lock().unwrap();
+    let get = |key| db::get_setting(&conn, key).unwrap();
+    assert_eq!(get("sync_connected").as_deref(), Some("true"));
+    assert_eq!(get("sync_provider").as_deref(), Some("local"));
+    let own_id = db::get_or_create_device_id(&conn).unwrap();
+    drop(conn);
+    let slots = vault.cloud_slots().await;
+    assert!(slots.iter().any(|slot| slot.device_id == own_id));
+}
+
 #[tokio::test]
 async fn refused_rotations_leave_no_job_and_change_nothing() {
     let vault = Vault::create().await;
