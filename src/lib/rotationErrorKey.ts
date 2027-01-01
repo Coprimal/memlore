@@ -15,6 +15,8 @@ export function rotationErrorKey(error: string | undefined, fallback: string): s
  * A revoke that failed and may have left a half-done rotation behind. Never
  * answer it with "try again": a second rotation on top of an unfinished one
  * blocks syncing for good.
+ * TODO(later): the page cannot ask whether a rotation job is active, so it
+ * cannot refuse a second start itself. See docs/LATER.md, "Fixer round 7b".
  */
 export const REVOKE_UNFINISHED_KEY = 'settings:security.secure_wizard.revoke.unfinished'
 
