@@ -7,3 +7,6 @@ export async function appDataDir(): Promise<string> {
 export async function join(...parts: string[]): Promise<string> {
   return parts.join('/')
 }
+export async function homeDir(): Promise<string> {
+  return '/Users/preview'
+}

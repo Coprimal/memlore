@@ -2,6 +2,7 @@ import { save } from '@tauri-apps/plugin-dialog'
 
 import { ensureMediaCached } from '../components/media/mediaCache'
 import { isWeb, isWindows } from './platform'
+import { saveDialogPath } from './saveDialogPath'
 import { exportMediaToPath, readMediaBytes, type MediaRow } from './tauri'
 
 export type DownloadResult = 'saved' | 'cancelled' | 'error'
@@ -58,7 +59,9 @@ export async function downloadAttachment(media: MediaRow): Promise<DownloadResul
 
     const destPath = await save({
       title: 'Save attachment',
-      ...(isWindows() ? windowsSaveOptions(media.file_name) : { defaultPath: media.file_name }),
+      ...(isWindows()
+        ? windowsSaveOptions(media.file_name)
+        : { defaultPath: await saveDialogPath(media.file_name) }),
     })
     if (destPath === null || destPath === undefined) return 'cancelled'
 

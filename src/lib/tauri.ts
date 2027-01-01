@@ -3188,6 +3188,10 @@ export const deleteBasemap = (): Promise<void> => invoke('delete_basemap')
  *  `usePackagedApp`, which caches it and checks its type. */
 export const isPackagedApp = (): Promise<boolean> => invoke('is_packaged_app')
 
+/** Windows only: the WebView2 protections that failed in this run, as the codes
+ *  of `src-tauri/src/windows/webview.rs`. Read it through `useWebviewProblems`. */
+export const webviewProblems = (): Promise<string[]> => invoke('webview_problems')
+
 // ─── Uninstall (Settings → General → Danger zone) ────────────────────────────
 
 /** `uninstall_preview` payload. The Rust struct is `rename_all = "camelCase"`. */

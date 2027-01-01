@@ -764,6 +764,14 @@ pub fn lock_encryption(
     app: AppHandle,
     key_state: State<'_, EncryptionKeyState>,
 ) -> Result<(), String> {
+    lock_vault(&app, &key_state)
+}
+
+/// The body of `lock_encryption`, also for a lock that no page asks for.
+pub(crate) fn lock_vault<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    key_state: &EncryptionKeyState,
+) -> Result<(), String> {
     key_state.clear_key()?;
     if let Err(e) = app.emit("app:locked", ()) {
         log::warn!("emit app:locked failed (non-fatal): {e}");
@@ -3997,12 +4005,22 @@ mod tests {
 
     // ─── lock / blob command behavior tests ──────────────────────────────────
 
+    /// The crash handler of the Linux web process locks with it too: the page
+    /// that comes back finds an unlocked vault open.
     #[test]
-    fn test_lock_encryption_clears_key() {
-        let key_state = EncryptionKeyState::new();
+    fn lock_vault_clears_the_key_and_tells_the_workers() {
+        use tauri::{Listener, Manager};
+        let app = crate::test_support::mock_app::mock_app();
+        let key_state = app.state::<EncryptionKeyState>();
         key_state.set_key(Zeroizing::new([99u8; 32])).unwrap();
-        key_state.clear_key().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.listen("app:locked", move |_| tx.send(()).unwrap());
+
+        lock_vault(app.handle(), &key_state).unwrap();
+
         assert!(!key_state.is_initialized().unwrap());
+        rx.recv_timeout(std::time::Duration::from_secs(2))
+            .expect("app:locked");
     }
 
     #[test]
