@@ -1,39 +1,68 @@
-//! Statistics export — universal byte sink for files chosen via the
-//! native save dialog on the frontend.
+//! Statistics export — universal byte sink for files the frontend builds: the
+//! statistics, the recovery sheet and one entry as Markdown.
 //!
-//! The frontend builds the entire payload (CSV / JSON / HTML / PNG zip
-//! / PDF) and hands the resulting bytes plus the user-selected path to
-//! this command. Keeping the writer here means we don't need to ship
-//! `tauri-plugin-fs` or widen frontend filesystem permissions just to
-//! drop a file the user explicitly picked.
+//! The frontend hands over the finished bytes and a suggested file name. Rust
+//! opens the save dialog and writes only to the path the user picked there, so
+//! the page never names one. Keeping the writer here also means we don't need
+//! to ship `tauri-plugin-fs` or widen frontend filesystem permissions.
 
 use std::fs;
-use std::path::Path;
 
 use tauri::State;
 
+use super::save_dialog::ask_save_path;
 use crate::{AppState, EncryptionKeyState};
 
-/// Write the supplied bytes to `path`, creating parent directories
-/// as needed.
-///
-/// Errors are surfaced as plain `String`s so the frontend can render
-/// them inline in the export modal. The command refuses an empty path
-/// (defensive — the Tauri dialog should never return one, but a
-/// programmer mistake should not silently produce a file at `cwd`).
-///
-/// Refuses while the app is locked, before anything touches the path the page
-/// named. The recovery sheet of a first setup passes: its key is already set.
-#[tauri::command]
-pub fn export_stats_file(
-    state: State<'_, AppState>,
-    key_state: State<'_, EncryptionKeyState>,
-    path: String,
-    bytes: Vec<u8>,
-) -> Result<(), String> {
-    export_stats_file_inner(&state, &key_state, &path, &bytes)
+/// The file types the callers save.
+const EXPORT_EXTENSIONS: [&str; 7] = ["csv", "json", "html", "png", "pdf", "zip", "md"];
+
+/// The ending of a suggested `file_name`, if it is one the callers use.
+fn export_extension(file_name: &str) -> Result<&'static str, String> {
+    let ending = file_name.rsplit_once('.').map_or("", |(_, ending)| ending);
+    EXPORT_EXTENSIONS
+        .into_iter()
+        .find(|allowed| *allowed == ending)
+        .ok_or_else(|| {
+            format!(
+                "The file name must end in {}: {file_name}",
+                EXPORT_EXTENSIONS.join(", ")
+            )
+        })
 }
 
+/// Ask the user where to save `bytes`, with `file_name` as the suggestion, and
+/// write them there. Returns the path for display, `None` on a cancel.
+///
+/// Errors are surfaced as plain `String`s so the frontend can render
+/// them inline in the export modal.
+///
+/// Refuses while the app is locked, before the dialog opens and again after it.
+/// The recovery sheet of a first setup passes: its key is already set.
+#[tauri::command]
+pub async fn export_stats_file(
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    key_state: State<'_, EncryptionKeyState>,
+    file_name: String,
+    bytes: Vec<u8>,
+) -> Result<Option<String>, String> {
+    super::media::require_media_unlocked(&*state.lock()?, &key_state)?;
+    let extension = export_extension(&file_name)?;
+    let label = match extension {
+        "md" => "Markdown".to_string(),
+        other => other.to_uppercase(),
+    };
+    let chosen = ask_save_path(window, None, &file_name, Some((&label, extension))).await?;
+    if let Some(path) = &chosen {
+        export_stats_file_inner(&state, &key_state, path, &bytes)?;
+    }
+    Ok(chosen)
+}
+
+/// Writes to `path` exactly as the dialog returned it: a trimmed name could be
+/// another file, which the OS never asked about. The command refuses an empty
+/// path (defensive — a programmer mistake should not silently produce a file at
+/// `cwd`).
 fn export_stats_file_inner(
     state: &AppState,
     key_state: &EncryptionKeyState,
@@ -41,33 +70,13 @@ fn export_stats_file_inner(
     bytes: &[u8],
 ) -> Result<(), String> {
     super::media::require_media_unlocked(&*state.lock()?, key_state)?;
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
+    if path.trim().is_empty() {
         return Err("Export path is empty".to_string());
     }
-    // Every format the callers offer in their save dialog.
     #[cfg(windows)]
-    super::media::check_windows_page_export(
-        trimmed,
-        &["csv", "json", "html", "png", "pdf", "zip", "md"],
-    )?;
+    super::media::check_windows_page_export(path, &EXPORT_EXTENSIONS)?;
 
-    let p = Path::new(trimmed);
-
-    // Create parent directories if missing. The Tauri save dialog
-    // always returns a full path inside an existing directory, but a
-    // user pasting a custom path through future UI affordances might
-    // not — and `fs::write` would fail with a confusing "No such file
-    // or directory" otherwise.
-    if let Some(parent) = p.parent() {
-        if !parent.as_os_str().is_empty() && !parent.exists() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
-        }
-    }
-
-    fs::write(p, bytes).map_err(|e| format!("Failed to write {}: {e}", p.display()))?;
-    Ok(())
+    fs::write(path, bytes).map_err(|e| format!("Failed to write {path}: {e}"))
 }
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
@@ -93,8 +102,17 @@ mod tests {
         }
     }
 
-    /// The page names the path and supplies the bytes: a locked app must not
-    /// touch it.
+    // The page supplies the name and the bytes: no program, script or profile.
+    #[test]
+    fn refuses_a_name_that_is_not_an_export() {
+        for name in ["x.cmd", "x", ".zshrc", "x.pdf.exe", ""] {
+            assert!(export_extension(name).is_err(), "{name:?}");
+        }
+        assert_eq!(export_extension("2024-01-15-a.b.md"), Ok("md"));
+    }
+
+    /// The app can lock while the dialog is open: a locked app must not touch
+    /// the chosen path.
     #[test]
     fn writes_nothing_while_the_app_is_locked() {
         let state = state(crate::db::EncryptionMode::Password);

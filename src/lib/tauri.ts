@@ -1069,11 +1069,11 @@ const readBytes = async (
 export const readMediaBytes = (mediaId: string): Promise<Uint8Array<ArrayBuffer>> =>
   readBytes('read_media_bytes', { mediaId })
 
-/** Copy the decrypted on-disk bytes for `mediaId` to `destPath`. The
- *  frontend drives the native Save As… dialog and passes the chosen
- *  path here. Errors propagate as rejected promises. */
-export const exportMediaToPath = (mediaId: string, destPath: string): Promise<void> =>
-  invoke('export_media_to_path', { mediaId, destPath })
+/** Save the decrypted on-disk bytes for `mediaId`. The backend opens the
+ *  native Save As… dialog, so the page never names a path. Resolves to `false`
+ *  when the user cancels; errors propagate as rejected promises. */
+export const exportMediaToPath = (mediaId: string): Promise<boolean> =>
+  invoke('export_media_to_path', { mediaId })
 
 /** Read THUMBNAIL bytes for the given media id, falling back to the full
  * file when no thumbnail exists on disk. Used by the gallery to keep cell
@@ -2909,11 +2909,12 @@ export const summarizeAiUsage = (period: UsagePeriod): Promise<AiUsageSummary> =
 
 // ─── Stats export (universal byte sink) ──────────────────────────────────────
 
-/** Write `bytes` to `path`. The frontend builds the full payload
- *  (CSV / JSON / HTML / zip / PDF) and the backend only acts as a
- *  file sink, keeping the FS-permission surface tiny. */
-export const exportStatsFile = (path: string, bytes: Uint8Array): Promise<void> =>
-  invoke('export_stats_file', { path, bytes: Array.from(bytes) })
+/** Save `bytes`, with `fileName` as the suggested name. The frontend builds the
+ *  full payload (CSV / JSON / HTML / zip / PDF / Markdown); the backend opens
+ *  the save dialog and writes the file. Resolves to the path, for display only,
+ *  or to `null` when the user cancels. */
+export const exportStatsFile = (fileName: string, bytes: Uint8Array): Promise<string | null> =>
+  invoke('export_stats_file', { fileName, bytes: Array.from(bytes) })
 
 // ─── Paginated list surfaces (Phase 3 frontend foundation) ───────────────────
 

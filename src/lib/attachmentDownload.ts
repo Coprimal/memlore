@@ -1,38 +1,14 @@
-import { save } from '@tauri-apps/plugin-dialog'
-
 import { ensureMediaCached } from '../components/media/mediaCache'
-import { isWeb, isWindows } from './platform'
-import { saveDialogPath } from './saveDialogPath'
+import { isWeb } from './platform'
 import { exportMediaToPath, readMediaBytes, type MediaRow } from './tauri'
 
 export type DownloadResult = 'saved' | 'cancelled' | 'error'
 
 /**
- * The name a stored file gets in the Windows save dialog, without the
- * characters Windows forbids. As `windows_cache_filename` in
- * `memlore-engine/src/ops/media.rs` (`export_media_to_path` refuses a name with
- * another extension), except device names: the dialog itself refuses `NUL`.
- */
-function windowsFileName(name: string): string {
-  return name.replace(/[<>:"/\\|?*\p{Cc}]/gu, '_').replace(/[. ]+$/, '') || '_'
-}
-
-/** Windows adds the filter's extension when the user types a name without one. */
-function windowsSaveOptions(name: string) {
-  const defaultPath = windowsFileName(name)
-  const dot = defaultPath.lastIndexOf('.')
-  const extension = dot < 0 ? '' : defaultPath.slice(dot + 1)
-  return {
-    defaultPath,
-    filters: extension ? [{ name: extension.toUpperCase(), extensions: [extension] }] : undefined,
-  }
-}
-
-/**
- * Save a non-media attachment. Desktop drives the OS "Save As…" dialog and
- * copies the decrypted bytes to the user-chosen path, auto-downloading from
- * the cloud first if the row is not yet cached locally (mirrors the auto-DL
- * policy MediaAttachment uses for inline media). Web reads the decrypted
+ * Save a non-media attachment. On desktop the backend opens the OS "Save As…"
+ * dialog and copies the decrypted bytes to the path the user picks there; the
+ * file is downloaded from the cloud first if the row is not yet cached locally
+ * (mirrors the auto-DL policy MediaAttachment uses for inline media). Web reads the decrypted
  * bytes and hands them to the browser as a download.
  *
  * Returns:
@@ -57,16 +33,7 @@ export async function downloadAttachment(media: MediaRow): Promise<DownloadResul
     const cached = await ensureMediaCached(media.id, false)
     if (!cached) return 'error'
 
-    const destPath = await save({
-      title: 'Save attachment',
-      ...(isWindows()
-        ? windowsSaveOptions(media.file_name)
-        : { defaultPath: await saveDialogPath(media.file_name) }),
-    })
-    if (destPath === null || destPath === undefined) return 'cancelled'
-
-    await exportMediaToPath(media.id, destPath)
-    return 'saved'
+    return (await exportMediaToPath(media.id)) ? 'saved' : 'cancelled'
   } catch (err) {
     console.error('downloadAttachment failed', err)
     return 'error'
