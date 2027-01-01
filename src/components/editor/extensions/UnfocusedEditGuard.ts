@@ -101,17 +101,20 @@ function undoKeyOutside(view: EditorView, event: KeyboardEvent): void {
 
 /** One character of text from a plain key. Not Space, which a focused button needs. */
 function isLetterKey(event: KeyboardEvent): boolean {
-  if (event.metaKey || event.ctrlKey || event.altKey) return false
-  // 229: an input method has the key.
-  if (event.isComposing || event.keyCode === 229) return false
-  return event.key.length === 1 && event.key !== ' '
+  const { key, code, keyCode } = event
+  if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return false
+  // 229: an input method has the key, as Telex has every letter, and may hide its name.
+  // Arrows, Enter and the like keep theirs, or show in the code.
+  if (keyCode === 229 && /^(Process|Unidentified)$/.test(key)) return /^(Key|Digit)/.test(code)
+  return key.length === 1 && key !== ' '
 }
 
 /**
  * With a photo selected and the focus outside, WebKit on macOS sends a letter nowhere:
  * the page gets the key, and no `beforeinput` follows. The keypress goes to what has the
  * focus after the keydown, so the entry takes the focus and ProseMirror then gets the
- * letter (see `NodeSelectionClick`). The page has one selection, so at most one entry acts.
+ * letter (see `NodeSelectionClick`). An input method writes its text there as well.
+ * The page has one selection, so at most one entry acts.
  */
 function letterKeyOutside(view: EditorView, event: KeyboardEvent): void {
   if (event.defaultPrevented || view.hasFocus() || !isAtEntry(view)) return
