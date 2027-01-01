@@ -425,11 +425,18 @@ export function CutoffSteps({ render }: SecureWizardStepProps) {
       return render({
         description: t('settings:security.secure_wizard.cutoff.done_body'),
         content: (
-          <div className="flex justify-center">
-            <WizardDiagram
-              variant="cloud-cut"
-              ariaLabel={t('settings:security.secure_wizard.diagrams.cloud_cut')}
-            />
+          <div className="flex flex-col gap-4">
+            <div className="flex justify-center">
+              <WizardDiagram
+                variant="cloud-cut"
+                ariaLabel={t('settings:security.secure_wizard.diagrams.cloud_cut')}
+              />
+            </div>
+            {state.needsPhraseReset && (
+              <Button variant="secondary" size="sm" className="self-start" onClick={close}>
+                {t('settings:security.secure_wizard.close')}
+              </Button>
+            )}
           </div>
         ),
         primaryAction: state.needsPhraseReset
