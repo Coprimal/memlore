@@ -385,7 +385,11 @@ export function GoogleDriveSettings() {
 
   const handlePickFolder = async () => {
     const path = await pickFolder()
-    if (path) setLocalPath(path)
+    if (path) {
+      userTouchedProvider.current = true
+      setSelected('local')
+      setLocalPath(path)
+    }
   }
 
   const handleReconnect = async () => {

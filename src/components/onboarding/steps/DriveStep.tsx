@@ -157,6 +157,8 @@ export function DriveStep({ onConnectedChange, onBusyChange }: DriveStepProps = 
   const handlePickFolder = async () => {
     const path = await pickFolder()
     if (path) {
+      userTouchedProvider.current = true
+      setSelected('local')
       setLocalPath(path)
       setFolderError(false)
     }
