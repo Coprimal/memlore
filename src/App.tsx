@@ -383,37 +383,6 @@ function App() {
     )
   }
 
-  // Vault was rotated from another device — this device's slot is stale.
-  // User must re-pair before they can use the app.
-  //
-  // I2: WHY force-re-pair precedes LockScreen — neither branch is a bypass:
-  //   - `vault_rotated`: the cloud vault was rotated by another device, so the
-  //     local DB may still be keyed to the OLD master key and the old device
-  //     password can no longer unwrap the new cloud keyring. The 24-word
-  //     mnemonic is the ONLY path forward, and it — not the old password — is
-  //     the security boundary.
-  //   - Reconnect: nothing about the vault is proven yet, and the reconnect
-  //     grants no data access on its own; `gdrive_complete_connect` verifies
-  //     the current local password before it touches anything.
-  if (forceRePairRequired) {
-    // Route on the reason: only a real peer rotation (`vault_rotated`) needs the
-    // 24-word phrase. A failed keyring CHECK — dead token, network blip, or a
-    // cloud keyring that no longer exists — is fixed by reconnecting Drive, and
-    // the phrase cannot help. Unknown/absent reasons take the reconnect screen
-    // too: it is the lighter action, and it self-escalates to this screen if the
-    // reconnect turns up a genuine rotation.
-    return withQuitConfirm(
-      <>
-        <WindowDragRegion />
-        {forceRePairReason === 'vault_rotated' ? (
-          <ForceRePairScreen onCompleted={clearForceRePair} />
-        ) : (
-          <ReconnectDriveScreen onCompleted={clearForceRePair} />
-        )}
-      </>,
-    )
-  }
-
   // Precedes LockScreen: the backend refuses unlock while this browser is flagged removed.
   if (isWeb && webRemoved.removed) {
     return withQuitConfirm(
@@ -448,6 +417,36 @@ function App() {
       <>
         <WindowDragRegion />
         <LockScreen />
+      </>,
+    )
+  }
+
+  // Vault was rotated from another device — this device's slot is stale.
+  // User must re-pair before they can use the app.
+  //
+  // I2: WHY this comes after LockScreen. A scheduled sync can raise the flag
+  // while the app is locked, and a page reload after a crash reads it again. The
+  // engine refuses a re-pair while locked: it has to keep this device's database
+  // key, which only an unlock loads. The flag stays set, so this screen follows
+  // the unlock. Neither branch is a bypass:
+  //   - `vault_rotated`: the 24-word mnemonic is the security boundary.
+  //   - Reconnect: grants no data access on its own; `gdrive_complete_connect`
+  //     verifies the current local password before it touches anything.
+  if (forceRePairRequired) {
+    // Route on the reason: only a real peer rotation (`vault_rotated`) needs the
+    // 24-word phrase. A failed keyring CHECK — dead token, network blip, or a
+    // cloud keyring that no longer exists — is fixed by reconnecting Drive, and
+    // the phrase cannot help. Unknown/absent reasons take the reconnect screen
+    // too: it is the lighter action, and it self-escalates to this screen if the
+    // reconnect turns up a genuine rotation.
+    return withQuitConfirm(
+      <>
+        <WindowDragRegion />
+        {forceRePairReason === 'vault_rotated' ? (
+          <ForceRePairScreen onCompleted={clearForceRePair} />
+        ) : (
+          <ReconnectDriveScreen onCompleted={clearForceRePair} />
+        )}
       </>,
     )
   }

@@ -5,6 +5,7 @@ import { BIP39_EN } from '../../lib/bip39-wordlist-en'
 import { cn } from '../../lib/cn'
 import { MIN_PASSWORD_LEN } from '../../lib/passwordStrength'
 import { errMsg } from '../../lib/errMsg'
+import { lockApp } from '../../lib/lock'
 import { rePairErrorKey } from '../../lib/rotationErrorKey'
 import { completeForceRePair } from '../../lib/tauri'
 import { useStaleForceRePairRecheck } from '../../hooks/useStaleForceRePairRecheck'
@@ -34,7 +35,7 @@ interface Props {
  */
 export function ForceRePairScreen({ onCompleted }: Props) {
   const { t } = useTranslation('auth')
-  const { setLocked, setEncryptionMode } = useSettingsStore()
+  const { setEncryptionMode } = useSettingsStore()
 
   const [phrase, setPhrase] = useState('')
   const [newPassword, setNewPassword] = useState('')
@@ -79,10 +80,7 @@ export function ForceRePairScreen({ onCompleted }: Props) {
     setIsBusy(true)
     try {
       await completeForceRePair(phrase.trim().toLowerCase(), newPassword)
-      // The backend has loaded the key into memory. Mirror that in the
-      // Zustand store so App.tsx skips LockScreen after clearForceRePair().
       setEncryptionMode('password')
-      setLocked(false)
       // Refresh the sync status snapshot in syncStore. Without this, the
       // status the store cached at app init still says "no provider /
       // sync disabled" — even though persist_connect_settings wrote
@@ -98,6 +96,10 @@ export function ForceRePairScreen({ onCompleted }: Props) {
       console.error('completeForceRePair failed:', err)
       setError(t(rePairErrorKey(errMsg(err))))
       setIsBusy(false)
+    } finally {
+      // The user locked Memlore while this ran, and the re-pair loaded the keys
+      // again (also when it failed after that): lock them away again.
+      if (useSettingsStore.getState().isLocked) await lockApp()
     }
   }
 

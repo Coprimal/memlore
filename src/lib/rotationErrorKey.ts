@@ -76,9 +76,9 @@ export function resumeErrorKey(error: string): string | null {
   return null
 }
 
-// The `RE_PAIR_*` constants of the engine's `vault/onboard.rs`.
+// The `RE_PAIR_*` constants of the engine's `vault/onboard.rs`. Without the one
+// for a locked journal: the lock screen covers the page then.
 const RE_PAIR_ERRORS: readonly (readonly [string, string])[] = [
-  ['This journal is locked.', 'error_locked'],
   ['This journal has to be unlocked with its password once more', 'error_unlock_again'],
   ['The key file of this journal is missing', 'error_no_boot_file'],
   ['The re-pair did not finish, and the old password could not be put back', 'error_new_password'],

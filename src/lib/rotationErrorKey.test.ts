@@ -50,7 +50,6 @@ describe('rotationErrorKey', () => {
   })
 
   it.each([
-    ['This journal is locked. Unlock it, then re-pair this device.', 'error_locked'],
     [
       'This journal has to be unlocked with its password once more before it can be re-paired. Quit Memlore, unlock with your password, then re-pair this device.',
       'error_unlock_again',
