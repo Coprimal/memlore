@@ -811,6 +811,11 @@ export function GoogleDriveSettings() {
               : 'gdrive.help.recovery.cancelled_backup',
             { path: cancelledRecovery.backupPath },
           )}
+          {cancelledRecovery.keptMediaPath && (
+            <p className="mt-2">
+              {t('gdrive.help.recovery.kept_media', { path: cancelledRecovery.keptMediaPath })}
+            </p>
+          )}
         </Callout>
       )}
 

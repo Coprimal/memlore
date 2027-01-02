@@ -1717,6 +1717,10 @@ pub struct SyncRecoveryStatus {
     pub status: String,
     pub recovery_generation: i64,
     pub backup_path: Option<String>,
+    /// Only after a cancel: the folder with staged originals that may be cut
+    /// off ([`crate::sync::recovery::recovered_media_dir`]), when it has any.
+    #[serde(default)]
+    pub kept_media_path: Option<String>,
     pub staging_path: Option<String>,
     /// Parsed `verified_counts` JSON object (channel counts, media totals, …).
     pub verified_counts: serde_json::Value,
@@ -1863,6 +1867,7 @@ pub(crate) fn sync_recovery_status_from_job(job: &db::SyncRecoveryJobRow) -> Syn
         status: job.status.clone(),
         recovery_generation: job.recovery_generation,
         backup_path: job.backup_path.clone(),
+        kept_media_path: None,
         staging_path: job.staging_path.clone(),
         verified_counts,
         last_error: job.last_error.clone(),
@@ -1982,7 +1987,13 @@ pub fn gdrive_cancel_sync_recovery<R: Runtime>(
         let cancelled = db::get_sync_recovery_job(&conn, job.id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "cancelled recovery job missing".to_string())?;
-        sync_recovery_status_from_job(&cancelled)
+        let mut status = sync_recovery_status_from_job(&cancelled);
+        if job.operation == crate::sync::recovery::LOCAL_TO_CLOUD_OPERATION {
+            let folder = crate::sync::recovery::recovered_media_dir(&data_dir.join("media"));
+            let has_files = std::fs::read_dir(&folder).is_ok_and(|mut dir| dir.next().is_some());
+            status.kept_media_path = has_files.then(|| folder.to_string_lossy().into_owned());
+        }
+        status
     };
     // Active job is gone — emit null so FE clears recovery chrome.
     emit_sync_recovery_status(&app, None);

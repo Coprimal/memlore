@@ -1047,6 +1047,12 @@ fn copy_into_media_dir(
     Ok(path)
 }
 
+/// The folder beside `media_dir` for staged files of which nobody can say
+/// whether they are whole. Nothing deletes it, and no row names its files.
+pub fn recovered_media_dir(media_dir: &std::path::Path) -> std::path::PathBuf {
+    media_dir.with_file_name("media.recovered")
+}
+
 /// Move the media a recovery downloaded out of its staging folder, which the
 /// next recovery and a cancel delete: an original there can be the last copy
 /// once the cloud is wiped. Returns how many originals it took.
@@ -1060,7 +1066,8 @@ fn copy_into_media_dir(
 /// `resolve_media` downloads in place there, and a crash leaves half of one.
 /// The same is true of `<id>` in the staging folder (see
 /// [`STAGED_ORIGINAL_SUFFIX`]): it counts only when the size is on record and
-/// the file has it.
+/// the file has it. Without a size on record it goes to [`recovered_media_dir`]:
+/// it can be the last copy. With another size it is half a file and stays.
 ///
 /// An original that could not be copied is an error. The caller must stop
 /// before it deletes anything.
@@ -1069,11 +1076,6 @@ pub fn adopt_staged_media(
     staging_media_dir: &std::path::Path,
     media_dir: &std::path::Path,
 ) -> Result<usize, String> {
-    let has_recorded_size = |path: &std::path::Path, size: Option<i64>| {
-        size.and_then(|size| u64::try_from(size).ok())
-            .filter(|size| *size > 0)
-            .is_some_and(|size| path.metadata().is_ok_and(|m| m.len() == size))
-    };
     let mut adopted = 0;
     for row in db::list_media_for_recovery(conn).map_err(|e| e.to_string())? {
         let stored = std::path::Path::new(row.storage_path.trim());
@@ -1084,6 +1086,13 @@ pub fn adopt_staged_media(
             }
             continue;
         }
+        let suffix = std::path::Path::new(&row.file_name)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .filter(|ext| ext.len() <= 10 && ext.chars().all(|c| c.is_ascii_alphanumeric()))
+            .map(|ext| format!(".{ext}"))
+            .unwrap_or_default();
+        let failed = |e: String| format!("keep downloaded original {}: {e}", row.id);
         let source = if bound {
             stored
                 .starts_with(staging_media_dir)
@@ -1093,20 +1102,25 @@ pub fn adopt_staged_media(
             let older = staging_media_dir.join(&row.id);
             if local_media_file_readable(&whole.to_string_lossy()) {
                 Some(whole)
+            } else if local_media_file_readable(&older.to_string_lossy()) {
+                match row.file_size.and_then(|size| u64::try_from(size).ok()) {
+                    None | Some(0) => {
+                        let folder = recovered_media_dir(media_dir);
+                        copy_into_media_dir(&older, &folder, &row.id, &suffix)
+                            .and_then(|_| std::fs::remove_file(&older))
+                            .map_err(|e| failed(e.to_string()))?;
+                        None
+                    }
+                    Some(size) => older
+                        .metadata()
+                        .is_ok_and(|m| m.len() == size)
+                        .then_some(older),
+                }
             } else {
-                (local_media_file_readable(&older.to_string_lossy())
-                    && has_recorded_size(&older, row.file_size))
-                .then_some(older)
+                None
             }
         };
         if let Some(source) = source {
-            let suffix = std::path::Path::new(&row.file_name)
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .filter(|ext| ext.len() <= 10 && ext.chars().all(|c| c.is_ascii_alphanumeric()))
-                .map(|ext| format!(".{ext}"))
-                .unwrap_or_default();
-            let failed = |e: String| format!("keep downloaded original {}: {e}", row.id);
             let path = copy_into_media_dir(&source, media_dir, &row.id, &suffix)
                 .map_err(|e| failed(e.to_string()))?;
             let path = path

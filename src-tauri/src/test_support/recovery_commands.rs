@@ -582,6 +582,38 @@ async fn replace_the_cloud_accepts_photos_that_are_only_in_the_cloud() {
     assert!(opened.is_ok(), "not the key of this device's database");
 }
 
+/// A file that a build up to v0.3.0 left in the staging folder is whole or not,
+/// and only the recorded size can tell. It can be the last copy.
+#[tokio::test]
+async fn cancel_puts_aside_a_photo_whose_size_is_not_on_record() {
+    for (size, kept) in [(None, true), (Some(0), true), (Some(1_000), false)] {
+        let vault = Vault::with_two_epochs().await;
+        let (_, photo) = vault.add_photo(PHOTO);
+        vault.sync().await;
+        vault.evict(&[&photo]);
+        vault.preflight().await.unwrap();
+        let staging = PathBuf::from(vault.active_job().unwrap().staging_path.unwrap());
+        std::fs::remove_dir_all(&staging).unwrap();
+        std::fs::create_dir_all(staging.join("media")).unwrap();
+        std::fs::write(staging.join("media").join(&photo), PHOTO).unwrap();
+        vault
+            .state()
+            .lock()
+            .unwrap()
+            .execute("UPDATE media SET file_size = ?1", [size])
+            .unwrap();
+
+        let cancelled = vault.cancel().unwrap();
+
+        assert!(!staging.exists());
+        let folder = vault._data_dir.0.join("media.recovered");
+        let named = cancelled.kept_media_path.map(PathBuf::from);
+        assert_eq!(named, kept.then(|| folder.clone()), "size {size:?}");
+        let file = std::fs::read(folder.join(format!("{photo}.jpg"))).ok();
+        assert!(file.as_deref() == kept.then_some(PHOTO), "size {size:?}");
+    }
+}
+
 /// Older builds uploaded media under the wrong key, and their preflight could
 /// read exactly those files.
 #[tokio::test]

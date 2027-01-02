@@ -1585,6 +1585,8 @@ export interface SyncRecoveryStatus {
   status: 'pending' | 'running' | 'failed' | 'completed' | string
   recoveryGeneration: number
   backupPath: string | null
+  /** After a cancel: the folder with media that may be incomplete, if any. */
+  keptMediaPath?: string | null
   stagingPath: string | null
   /** Job-row verified_counts JSON (channel/media counts; keys as stored). */
   verifiedCounts: Record<string, unknown>
