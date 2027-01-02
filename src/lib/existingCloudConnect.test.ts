@@ -1,11 +1,47 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { GdriveConnectOutcome } from './tauri'
 import {
   isJournalExistsError,
+  joinCloudErrorKey,
   planExistingCloudConnect,
   routeUnsetConnectOutcome,
   shouldShowExistingCloudCancel,
 } from './existingCloudConnect'
+
+const ONBOARD_RS = '../../src-tauri/crates/memlore-engine/src/vault/onboard.rs'
+
+/** Every string literal of `onboard.rs` before its tests, as Rust builds it. */
+function onboardTexts(): string[] {
+  const code = readFileSync(resolve(__dirname, ONBOARD_RS), 'utf8').split('#[cfg(test)]')[0]
+  return [...code.replace(/^\s*\/\/.*$/gm, '').matchAll(/"((?:[^"\\]|\\[^])*)"/g)].map((m) =>
+    m[1].replace(/\\\n\s*/g, ''),
+  )
+}
+
+describe('joinCloudErrorKey', () => {
+  // The start of each text, and the key it must land on.
+  it.each([
+    ['The cloud vault was rotated by another device', 'onboard.error_phrase_changed'],
+    ['Cloud vault is missing the recovery slot', 'onboard.error_no_recovery_data'],
+    ['Cloud vault _meta.json is missing', 'onboard.error_cloud'],
+    ['Cloud recovery control: ', 'onboard.error_cloud'],
+    ['onboard_complete: failed to read _content.json', 'onboard.error_cloud'],
+    ['The cloud vault _meta.json disappeared', 'onboard.error_cloud'],
+    ['Could not re-verify the cloud vault', 'onboard.error_cloud'],
+    ['An authoritative recovery started', 'onboard.error_cloud'],
+    ['An authoritative recovery is active', 'onboard.error_cloud'],
+    ['Cloud recovery control changed', 'onboard.error_cloud'],
+    ['Cloud keyring generation changed', 'onboard.error_cloud'],
+    ['Wrong recovery phrase', null],
+    ['Failed to write boot file', null],
+  ])('"%s…" in onboard.rs is %s', (start, key) => {
+    const texts = onboardTexts().filter((text) => text.startsWith(start))
+    expect(texts).not.toEqual([])
+    for (const text of texts) expect(joinCloudErrorKey(text)).toBe(key)
+  })
+})
 
 describe('isJournalExistsError', () => {
   it('knows both refusals as the backend writes them', () => {

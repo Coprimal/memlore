@@ -230,6 +230,8 @@ export function OnboardNewDeviceScreen({
 
   if (step === 'passphrase') {
     const importError = qrImport.status.kind === 'error' ? qrImport.status.message : ''
+    const phraseError = validateError || importError
+    const cloudErrorKey = joinCloudErrorKey(phraseError)
 
     return wrapStep(
       <div className={chrome === 'modal' ? 'flex flex-col gap-6' : 'contents'}>
@@ -302,8 +304,8 @@ export function OnboardNewDeviceScreen({
           </Button>
         </div>
 
-        {(validateError || importError) && (
-          <Callout tone="danger">{validateError || importError}</Callout>
+        {phraseError && (
+          <Callout tone="danger">{cloudErrorKey ? t(cloudErrorKey) : phraseError}</Callout>
         )}
       </div>,
       <>
