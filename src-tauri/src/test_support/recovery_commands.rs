@@ -953,3 +953,30 @@ async fn an_unfinished_rebuild_ends_when_another_device_finished_its_own() {
     assert!(superseded.contains("does not match job"), "{superseded}");
     assert!(vault.active_job().is_none());
 }
+
+/// The control file of the cloud went away and was made again: that is no other
+/// recovery, and the job stays.
+#[tokio::test]
+async fn an_unfinished_rebuild_stays_when_the_cloud_lost_its_generation() {
+    let vault = Vault::with_two_epochs().await;
+    vault.replace_the_cloud().await;
+    vault.preflight().await.unwrap();
+    let engine_keys = vault.key_state().snapshot_for_engine().unwrap();
+    vault
+        .rebuild_with(&engine_keys, |_| async {
+            Err(SyncError::Io("the disk went away".to_string()))
+        })
+        .await
+        .unwrap_err();
+    vault.edit_control(|control| {
+        control["recovery_lease"] = serde_json::Value::Null;
+        control["recovery_generation"] = 0.into();
+    });
+
+    let resumed = vault.resume_recovery().await;
+
+    let failed = resumed.unwrap_err();
+    assert!(failed.contains("job=2, cloud=0"), "{failed}");
+    assert!(!failed.contains("does not match job"), "{failed}");
+    assert!(vault.active_job().is_some());
+}

@@ -1739,7 +1739,8 @@ pub async fn clear_cloud_preserving_control_io<P: KeyringV2Io + ?Sized>(
     Ok(())
 }
 
-const FENCE_GENERATION_MISMATCH: &str = "recovery generation mismatch for fence";
+/// The cloud is at the generation of the job or past it, without its lease.
+const FENCE_OVERTAKEN: &str = "recovery generation mismatch for fence, the cloud moved on";
 
 async fn acquire_or_resume_local_to_cloud_lease<P: KeyringV2Io + ?Sized>(
     provider: &P,
@@ -1776,8 +1777,14 @@ async fn acquire_or_resume_local_to_cloud_lease<P: KeyringV2Io + ?Sized>(
             ));
         }
         if generation != control.recovery_generation.saturating_add(1) {
+            // A lower one is no other recovery: the control file was lost.
+            let what = if control.recovery_generation >= generation {
+                FENCE_OVERTAKEN
+            } else {
+                "recovery generation mismatch for fence"
+            };
             return Err(SyncError::Auth(format!(
-                "{FENCE_GENERATION_MISMATCH}: job={generation}, cloud={}",
+                "{what}: job={generation}, cloud={}",
                 control.recovery_generation
             )));
         }
@@ -2106,9 +2113,7 @@ where
         // recovery of its own. This one can never go on, and from `fenced` on
         // there is no cancel, so it ends here, as in the finalize step. Before
         // `fenced` nothing was wiped, and the user can cancel.
-        Err(SyncError::Auth(msg))
-            if job.phase == "fenced" && msg.contains(FENCE_GENERATION_MISMATCH) =>
-        {
+        Err(SyncError::Auth(msg)) if job.phase == "fenced" && msg.contains(FENCE_OVERTAKEN) => {
             let _ = access.with_conn(|conn| {
                 db::cancel_sync_recovery_job(conn, job.id).map_err(|e| SyncError::Io(e.to_string()))
             });
