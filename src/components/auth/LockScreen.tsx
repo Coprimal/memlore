@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '../../hooks/useAuth'
 import { useForceRePairStore } from '../../hooks/useForceRePair'
@@ -19,6 +19,7 @@ import {
   parseUnlockBlocked,
 } from '../../lib/webUnlockErrors'
 import { osTraits, unlockLabelKeys } from '../../lib/platform'
+import { focusWebview } from '../../lib/tauri'
 
 // The unlock waited for a re-pair, which may have changed the password. Mirrors the
 // constant in `src-tauri/src/commands/crypto.rs`.
@@ -49,6 +50,25 @@ export function LockScreen() {
   const [isLoading, setIsLoading] = useState(false)
   const [isBiometricLoading, setIsBiometricLoading] = useState(false)
   const [showForgot, setShowForgot] = useState(false)
+
+  const formRef = useRef<HTMLFormElement>(null)
+
+  // `autoFocus` covers a start and a refused password. After a crash of the page
+  // on Windows the field has the focus while the page itself gets no keys.
+  useEffect(() => {
+    const focusField = () => {
+      const active = document.activeElement
+      // Not away from a button somebody tabbed to.
+      if (active && active !== document.body) return
+      formRef.current?.querySelector('input')?.focus({ preventScroll: true })
+    }
+    focusField()
+    if (osTraits.os === 'windows') {
+      focusWebview().catch((err: unknown) => console.warn('focusWebview failed', err))
+    }
+    window.addEventListener('focus', focusField)
+    return () => window.removeEventListener('focus', focusField)
+  }, [])
 
   // In unlock mode we accept anything non-trivial and let the backend judge.
   const canSubmit = password.length >= 1 && !isLoading && !isBiometricLoading
@@ -141,7 +161,7 @@ export function LockScreen() {
       </div>
 
       {/* Form */}
-      <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+      <form ref={formRef} onSubmit={handleSubmit} className="flex flex-col gap-4">
         <PasswordInput
           key={refusals}
           value={password}

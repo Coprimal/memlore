@@ -1102,6 +1102,14 @@ export const readDisplayMediaBytes = (
  * `getBundleType` of `@tauri-apps/api/app`, a module the web builds do not have. */
 export const getBundleType = (): Promise<string | null> => invoke('plugin:app|bundle_type')
 
+/**
+ * Send the keyboard to the page. Windows only (`capabilities/custom-chrome.json`):
+ * there a page that was loaded again after a crash has no keyboard until a click,
+ * whatever `element.focus()` says.
+ */
+export const focusWebview = (): Promise<void> =>
+  invoke('plugin:webview|set_webview_focus', { label: 'main' })
+
 /** Open a HEIC photo in the system's image viewer (Linux and Windows only). Rejects for any
  * other media, and while the vault is locked. */
 export const openMediaExternally = (mediaId: string): Promise<void> =>
