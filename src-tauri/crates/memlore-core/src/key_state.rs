@@ -232,9 +232,10 @@ impl EncryptionKeyState {
 
     /// Execute a closure with the raw per-device `db_key` bytes.
     ///
-    /// Used by `change_password` to re-wrap `db_key` under a new password KEK
-    /// without going through the HKDF-derived SQLCipher sub-key. The raw `db_key`
-    /// is never exposed outside the closure.
+    /// For callers that need the raw key and not the HKDF-derived SQLCipher
+    /// sub-key: backups, the database swap of a cloud restore, and key changes
+    /// that keep it. `change_password` does not use it: it works on
+    /// [`Self::content_key_list`].
     ///
     /// Returns an error if the key state is not set (app is locked).
     pub fn with_db_key<R>(
@@ -347,6 +348,28 @@ impl EncryptionKeyState {
                     "unknown content-key epoch {epoch} — this device does not hold \
                      the content key for epoch {epoch}"
                 )),
+            },
+            None => Err("Encryption key not initialized — app is locked".to_string()),
+        }
+    }
+
+    /// Execute a closure with the key of `epoch` as it is stored, without the
+    /// derivation that every other accessor adds.
+    ///
+    /// On a [`Self::snapshot_for_engine`] that is the key one step short of the
+    /// one sync files use: what a cloud rebuild up to v0.3.0 sealed its media
+    /// with. Only the second try of a media read may use it
+    /// (`memlore_engine::sync::media_sync::open_media_bytes`), never a write.
+    pub fn with_stored_key_for_epoch<R>(
+        &self,
+        epoch: u32,
+        f: impl FnOnce(&[u8; 32]) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let guard = self.lock_key();
+        match guard.as_ref() {
+            Some(list) => match list.keys.get(&epoch) {
+                Some(key) => f(key),
+                None => Err(format!("unknown content-key epoch {epoch}")),
             },
             None => Err("Encryption key not initialized — app is locked".to_string()),
         }

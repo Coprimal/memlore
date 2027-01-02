@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "custom-chrome",
-  "description": "window controls and resize handles for the custom title bar off macOS",
+  "description": "window controls and resize handles for the custom title bar off macOS, and the keyboard focus of the page",
   "platforms": ["linux", "windows"],
   "windows": ["main"],
   "permissions": [
@@ -12,6 +12,7 @@
     "core:window:allow-is-maximized",
     "core:window:allow-start-resize-dragging",
     "core:window:allow-close",
-    "core:window:allow-destroy"
+    "core:window:allow-destroy",
+    "core:webview:allow-set-webview-focus"
   ]
 }

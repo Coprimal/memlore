@@ -190,6 +190,25 @@ fn hydrate_ai_slots<R: tauri::Runtime>(app: &AppHandle<R>) {
     // Legacy single-slot fallback removed (R11+ installs use gen + embed slots only).
 }
 
+/// The AI providers after an import replaced the settings. The ones from before go
+/// first: whether the app may send a text is read from the settings, so a provider
+/// that is no longer in them must not be the one that answers.
+pub(crate) fn reload_ai_slots<R: tauri::Runtime>(app: &AppHandle<R>) {
+    use crate::ai::{embedder::stub_embedder_for_indexer, indexer::EntryIndexer};
+    use tauri::Manager;
+
+    let registry = app.state::<crate::ai::provider_registry::ProviderRegistry>();
+    registry.clear_generation();
+    registry.clear_image();
+    registry.clear_embedding();
+    registry.clear_memory_generation();
+    registry.clear_memory_embedding();
+    app.state::<EntryIndexer>()
+        .swappable()
+        .swap(stub_embedder_for_indexer());
+    hydrate_ai_slots(app);
+}
+
 /// The desktop tail of every unlock path: the password, the OS key store
 /// (keyring / Touch ID / Windows Hello) and the phrase recovery. The real DB
 /// and the keys must already be in place. Best-effort: nothing here can fail
@@ -380,6 +399,9 @@ pub async fn change_password<R: tauri::Runtime>(
     // (same pattern as `initialize_encryption`), so nothing non-Send crosses an
     // `.await`.
     let app_for_blocking = app.clone();
+    // A key rotation or re-pair in the middle would leave the new password with
+    // the old master key.
+    let turn = vault_keys_turn().await;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app_for_blocking.state::<AppState>();
         let key_state = app_for_blocking.state::<EncryptionKeyState>();
@@ -395,6 +417,8 @@ pub async fn change_password<R: tauri::Runtime>(
     })
     .await
     .map_err(|e| e.to_string())??;
+    // An unlock does not wait for the network.
+    drop(turn);
 
     {
         let state = app.state::<AppState>();
@@ -646,8 +670,9 @@ static RE_PAIRS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 /// Matched in `LockScreen.tsx`.
 const INVALID_PASSWORD_AFTER_RE_PAIR: &str = "INVALID_PASSWORD_AFTER_RE_PAIR";
 
-/// Held by a running re-pair or key rotation and by every unlock. An unlock in the
-/// middle could load the old keys over the new ones. A lock never waits for it.
+/// Held by a running re-pair, key rotation or password change and by every unlock.
+/// An unlock in the middle could load the old keys over the new ones. A lock never
+/// waits for it.
 pub(crate) async fn vault_keys_turn() -> tokio::sync::MutexGuard<'static, ()> {
     static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     TURN.lock().await
@@ -1083,24 +1108,19 @@ fn acquire_drive_provider_with_pending<R: tauri::Runtime>(
     state: &AppState,
     session_id: Option<&str>,
 ) -> Result<crate::sync::CloudProvider, String> {
-    use crate::sync::gdrive_provider::GDriveProvider;
     use crate::sync::CloudProvider;
     use tauri::Manager;
 
     let session_state = app.state::<crate::GDriveSessionState>();
     if let Some(session) = session_state.get_clone() {
-        return GDriveProvider::new_live(session)
-            .map(CloudProvider::GDrive)
-            .map_err(|e| e.to_string());
+        return crate::commands::gdrive::session_provider(state, session);
     }
 
     if let Some(pending) = session_id.and_then(crate::commands::pending_drive_session::peek) {
         return match pending {
             crate::commands::pending_drive_session::PendingCloudSession::GDrive {
                 session, ..
-            } => GDriveProvider::new_live(session)
-                .map(CloudProvider::GDrive)
-                .map_err(|e| e.to_string()),
+            } => crate::commands::gdrive::session_provider(state, session),
             crate::commands::pending_drive_session::PendingCloudSession::Folder {
                 root_path,
                 ..
@@ -1444,6 +1464,8 @@ pub async fn revoke_device<R: tauri::Runtime>(
     let provider = acquire_drive_provider(&app, &state)?;
 
     change_keys_then_lock_if_asked(&app, &key_state, async {
+        // Again: a password change may have run while this waited for its turn.
+        verify_rotation_password(&state, &current_password)?;
         revoke_device_inner(
             &provider,
             &state,
@@ -1551,6 +1573,8 @@ pub async fn rotate_master_key<R: tauri::Runtime>(
     let provider = acquire_drive_provider(&app, &state)?;
 
     change_keys_then_lock_if_asked(&app, &key_state, async {
+        // Again: see `revoke_device`.
+        verify_rotation_password(&state, &current_password)?;
         rotate_master_key_inner(
             &provider,
             &state,
@@ -1607,6 +1631,8 @@ pub async fn reset_recovery_phrase<R: tauri::Runtime>(
     let provider = acquire_drive_provider(&app, &state)?;
 
     change_keys_then_lock_if_asked(&app, &key_state, async {
+        // Again: see `revoke_device`.
+        verify_rotation_password(&state, &current_password)?;
         reset_recovery_phrase_inner(
             &provider,
             &state,

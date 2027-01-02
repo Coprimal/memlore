@@ -265,7 +265,7 @@ export function ExportModal() {
               onClick={handleReset}
               className="border-border-default bg-elevated text-fg-secondary hover:bg-surface-subtle rounded-lg border px-3 py-1.5 text-xs font-medium"
             >
-              {t('modal.export_button')}
+              {t('modal.export_again_button')}
             </button>
           </div>
         </div>

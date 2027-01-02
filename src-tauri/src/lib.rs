@@ -260,6 +260,7 @@ pub fn run() {
             #[cfg(windows)]
             os_key_store::init(&data_dir);
             let db_path = data_dir.join("memlore.db");
+            sync::recovery::bring_back_journal_of_a_cut_swap(&db_path)?;
 
             // ── Startup encryption detection ──────────────────────────────
             //
@@ -921,6 +922,7 @@ pub fn run() {
             commands::export::write_markdown_zip,
             // Import (E3)
             commands::import::import_data,
+            commands::import::cancel_import_wait,
             commands::import::preview_apple_journal_import,
             commands::import::write_apple_journal_import_report,
             // Geocoding

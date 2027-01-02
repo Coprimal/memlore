@@ -8,23 +8,22 @@
 //! must not print it.
 
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 
 use memlore_engine::ops::entries::{create_entry_impl, save_entry_content_impl};
 use memlore_engine::vault::biometric::{read_biometric_enabled, write_biometric_enabled};
 use memlore_engine::vault::onboard::{
     onboard_complete_inner, onboard_validate_passphrase_inner, WRONG_RECOVERY_PHRASE_ERROR,
 };
-use memlore_engine::vault::setup::{begin_first_time_setup_inner, confirm_first_time_setup};
 use memlore_engine::vault::startup::startup_init;
 use memlore_engine::vault::unlock::unlock_with_password;
 use memlore_engine::yjs_doc::build_entry_yjs;
 use rusqlite::Connection;
-use tauri::test::MockRuntime;
 use tauri::Manager;
 use zeroize::Zeroizing;
 
-use super::mock_app::{guard_app_data_dir, mock_app, AppDataDirGuard};
+use super::mock_app::{guard_app_data_dir, mock_app};
+use super::{Vault, ENTRY_TEXT, ENTRY_TITLE, PASSWORD};
 use crate::commands::cloud::cloud_folder_connect;
 use crate::commands::crypto::{
     change_password, recover_with_passphrase, refresh_devices_from_cloud, remove_device,
@@ -32,147 +31,28 @@ use crate::commands::crypto::{
 };
 use crate::commands::gdrive::GdriveConnectOutcome;
 use crate::commands::keychain::{DesktopVaultHooks, OS_KEK_WIPES};
-use crate::commands::sync::{
-    configured_cloud_provider, ensure_safe_to_push, make_configured_provider, SyncInProgressGuard,
-    SYNC_GUARD_TEST_LOCK, SYNC_IN_PROGRESS_ERR,
-};
+use crate::commands::sync::{ensure_safe_to_push, SyncInProgressGuard, SYNC_IN_PROGRESS_ERR};
 use crate::db;
-use crate::sync::engine::{SyncEngine, SyncTrigger};
 use crate::sync::keyring_v2::io::{
     device_slot_path, list_device_slots, read_meta, write_device_slot, write_meta, CONTENT_PATH,
     META_PATH, RECOVERY_PATH,
 };
 use crate::sync::keyring_v2::types::{DeviceSlotV2, KeyringMetaV2, KEYRING_V2_VERSION};
-use crate::sync::rotation::state as job_state;
-use crate::sync::CloudProvider;
+use crate::sync::rotation::{state as job_state, ROTATION_ALREADY_ACTIVE_ERROR};
 use crate::utils::boot_file::{self, BootFile, UnlockMethod};
-use crate::utils::encryption::{
-    derive_sqlcipher_key, key_fingerprint, wrap_content_key, KdfParams,
-};
+use crate::utils::encryption::{derive_sqlcipher_key, key_fingerprint, wrap_content_key};
 use crate::utils::recovery::generate_recovery_mnemonic;
 use crate::{AppState, EncryptionKeyState, StartupMode};
 
-const PASSWORD: &str = "old-password-12";
 const NEW_PASSWORD: &str = "new-password-34";
 /// Device ids are hex and dashes; anything else is skipped when listed.
 const PEER_ID: &str = "0b5e55ed-0000-4000-8000-000000000001";
-const ENTRY_TITLE: &str = "Before";
-const ENTRY_TEXT: &str = "Written before the account command";
 /// Marks the in-memory connection of a locked app, to tell it from the vault.
 const PLACEHOLDER_MARKER: &str = "test_locked_placeholder";
 
-/// An unlocked desktop vault of the current shape, holding one entry and
-/// connected to a folder cloud with its published keyring and one peer device.
-///
-/// It holds [`SYNC_GUARD_TEST_LOCK`] for its whole life, because the connect
-/// and the rotation commands take the process-wide sync guard: a test must not
-/// lock it again.
-struct Vault {
-    // Before the data dir guard: the DB closes before its folder goes.
-    app: tauri::App<MockRuntime>,
-    _data_dir: AppDataDirGuard,
-    _cloud: tempfile::TempDir,
-    db_path: PathBuf,
-    phrase: String,
-    entry_id: String,
-    _sync_lock: MutexGuard<'static, ()>,
-}
-
 impl Vault {
     async fn create() -> Self {
-        let sync_lock = SYNC_GUARD_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-
-        let app = mock_app();
-        // The commands and the cleanup both use this folder: never let it be
-        // the real `app.memlore` or `app.memlore.dev` one.
-        let resolved = app.path().app_data_dir().unwrap();
-        assert!(
-            resolved
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("app.memlore.mock-app-")),
-            "not a mock app data dir: {resolved:?}"
-        );
-        let data_dir = guard_app_data_dir(&app);
-        let db_path = data_dir.0.join("memlore.db");
-
-        let phrase = {
-            let state = app.state::<AppState>();
-            let key_state = app.state::<EncryptionKeyState>();
-            let (conn, mode) = startup_init(&db_path, &key_state, &DesktopVaultHooks).unwrap();
-            assert_eq!(mode, StartupMode::FirstLaunch);
-            state.set_connection(conn).unwrap();
-            let handle = {
-                let conn = state.lock().unwrap();
-                begin_first_time_setup_inner(&conn, PASSWORD, "Desktop", KdfParams::FAST).unwrap()
-            };
-            let answers: Vec<String> = handle
-                .challenge_indices
-                .iter()
-                .map(|&i| handle.mnemonic[i].clone())
-                .collect();
-            confirm_first_time_setup(
-                &db_path,
-                &state,
-                &key_state,
-                &handle.setup_id,
-                &answers,
-                PASSWORD,
-                None,
-                None,
-                &DesktopVaultHooks,
-            )
-            .unwrap();
-            handle.mnemonic.join(" ")
-        };
-
-        let entry_id = {
-            let state = app.state::<AppState>();
-            let conn = state.lock().unwrap();
-            let journal = db::list_journals(&conn, None).unwrap()[0].id.clone();
-            let entry = create_entry_impl(
-                &conn,
-                &journal,
-                Some(ENTRY_TITLE),
-                None,
-                None,
-                1_700_000_000,
-            )
-            .unwrap();
-            let (yjs, text, preview) = build_entry_yjs(&[ENTRY_TEXT], &[]);
-            save_entry_content_impl(&conn, &entry.id, &yjs, &text, &preview).unwrap();
-            entry.id
-        };
-
-        let cloud = tempfile::tempdir().unwrap();
-        let outcome = cloud_folder_connect(
-            app.handle().clone(),
-            app.state(),
-            app.state(),
-            app.state(),
-            "account-commands".to_string(),
-            "local".to_string(),
-            Some(cloud.path().to_string_lossy().into_owned()),
-            PASSWORD.to_string(),
-        )
-        .await
-        .unwrap();
-        assert!(
-            matches!(outcome, GdriveConnectOutcome::Ready),
-            "{outcome:?}"
-        );
-
-        let vault = Self {
-            app,
-            _data_dir: data_dir,
-            _cloud: cloud,
-            db_path,
-            phrase,
-            entry_id,
-            _sync_lock: sync_lock,
-        };
+        let vault = Self::connected().await;
         vault.add_peer().await;
 
         // The connect publishes the keyring best-effort, and a boot file
@@ -208,22 +88,20 @@ impl Vault {
             .any(|d| d.device_id == PEER_ID && !d.is_current));
     }
 
-    fn state(&self) -> tauri::State<'_, AppState> {
-        self.app.state()
-    }
-
-    fn key_state(&self) -> tauri::State<'_, EncryptionKeyState> {
-        self.app.state()
-    }
-
-    fn provider(&self) -> CloudProvider {
-        configured_cloud_provider(&self.state().lock().unwrap())
-            .unwrap()
-            .expect("the vault is connected")
-    }
-
     fn setting(&self, key: &str) -> Option<String> {
         db::get_setting(&self.state().lock().unwrap(), key).unwrap()
+    }
+
+    fn settings(&self) -> Vec<(String, String)> {
+        let state = self.state();
+        let conn = state.lock().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT key, value FROM settings ORDER BY key")
+            .unwrap();
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
     }
 
     fn boot_path(&self) -> PathBuf {
@@ -344,19 +222,8 @@ impl Vault {
         db::list_devices(&self.state().lock().unwrap()).unwrap()
     }
 
-    fn own_device_id(&self) -> String {
-        db::get_or_create_device_id(&self.state().lock().unwrap()).unwrap()
-    }
-
     fn latest_job(&self) -> Option<db::RotationJobRow> {
         db::find_latest_rotation_job(&self.state().lock().unwrap()).unwrap()
-    }
-
-    fn cloud_file(&self, path: &str) -> PathBuf {
-        let CloudProvider::Folder(folder) = self.provider() else {
-            panic!("the vault is connected to a folder");
-        };
-        folder.root().join(path)
     }
 
     /// Puts a directory where a cloud file goes, so writing or deleting that
@@ -406,21 +273,6 @@ impl Vault {
             phrase.map(str::to_string),
         )
         .await
-    }
-
-    /// One engine sync of a device of this vault with the folder cloud.
-    async fn sync_device(&self, state: &AppState, keys: &EncryptionKeyState) {
-        let provider = make_configured_provider(&self.state().lock().unwrap())
-            .unwrap()
-            .unwrap();
-        let device_id = db::get_or_create_device_id(&state.lock().unwrap()).unwrap();
-        let key = keys.with_sync_key(|key| Ok(Zeroizing::new(*key))).unwrap();
-        let snapshot = keys.snapshot_for_engine().unwrap();
-        let summary = SyncEngine::new(provider, device_id)
-            .sync_now(state, &key, &snapshot, SyncTrigger::Manual)
-            .await
-            .unwrap();
-        assert!(summary.errors.is_empty(), "{:?}", summary.errors);
     }
 
     async fn before_rotation(&self) -> BeforeRotation {
@@ -566,6 +418,34 @@ async fn change_password_refuses_a_wrong_old_password_and_changes_nothing() {
     assert!(vault.boot_bytes() == before, "the boot file changed");
     vault.lock();
     vault.unlock(PASSWORD).unwrap();
+}
+
+/// Only the password a rotation was started with can finish it.
+#[tokio::test]
+async fn change_password_is_refused_while_a_rotation_is_unfinished() {
+    let vault = Vault::create().await;
+    vault.block_cloud_file(CONTENT_PATH);
+    let stopped = vault.run(Rotation::Rotate, PASSWORD, &vault.phrase).await;
+    vault.unblock_cloud_file(CONTENT_PATH);
+    assert!(stopped.is_err());
+    assert_ne!(vault.latest_job().unwrap().state, job_state::DONE);
+    let before = (vault.boot_bytes(), vault.settings());
+    let change = || {
+        change_password(
+            vault.app.handle().clone(),
+            PASSWORD.to_string(),
+            NEW_PASSWORD.to_string(),
+        )
+    };
+
+    let refused = change().await;
+
+    assert_eq!(refused, Err(ROTATION_ALREADY_ACTIVE_ERROR.to_string()));
+    assert!((vault.boot_bytes(), vault.settings()) == before);
+
+    assert!(vault.resume(None).await.unwrap());
+    change().await.unwrap();
+    vault.assert_only_the_new_password_unlocks();
 }
 
 #[tokio::test]
@@ -770,24 +650,44 @@ async fn a_lock_during_a_rotation_holds_and_an_unlock_waits_for_its_end() {
     }
 }
 
+/// A rotation that waited for a password change must not put the old one back.
+#[tokio::test]
+async fn a_rotation_refuses_a_password_that_changed_while_it_waited() {
+    for rotation in [Rotation::Rotate, Rotation::Reset, Rotation::Revoke] {
+        let vault = Vault::create().await;
+        let turn = crate::commands::crypto::vault_keys_turn().await;
+        let change = async {
+            // The command has checked the password and waits once it holds this guard.
+            while SyncInProgressGuard::try_acquire().is_some() {
+                tokio::task::yield_now().await;
+            }
+            memlore_engine::vault::password::change_password(
+                &vault.db_path,
+                &vault.state(),
+                &vault.key_state(),
+                &Zeroizing::new(PASSWORD.to_string()),
+                &Zeroizing::new(NEW_PASSWORD.to_string()),
+                &DesktopVaultHooks,
+            )
+            .unwrap();
+            drop(turn);
+        };
+
+        let (result, ()) = tokio::join!(vault.run(rotation, PASSWORD, &vault.phrase), change);
+
+        assert_eq!(result.unwrap_err(), "Invalid password", "{rotation:?}");
+        assert!(vault.latest_job().is_none(), "{rotation:?}");
+        vault.assert_only_the_new_password_unlocks();
+    }
+}
+
 /// A join is for a device without a journal. It used to take the connection out
 /// before it found out.
 #[tokio::test]
 async fn a_join_on_a_device_with_a_journal_changes_nothing() {
     let vault = Vault::create().await;
-    let rows = || {
-        let state = vault.state();
-        let conn = state.lock().unwrap();
-        let mut stmt = conn
-            .prepare("SELECT key, value FROM settings ORDER BY key")
-            .unwrap();
-        let rows = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .unwrap();
-        rows.collect::<Result<Vec<(String, String)>, _>>().unwrap()
-    };
     let devices = || format!("{:?}", vault.devices());
-    let before = (vault.boot_bytes(), rows(), devices());
+    let before = (vault.boot_bytes(), vault.settings(), devices());
 
     let result = crate::commands::crypto::onboard_complete(
         vault.app.handle().clone(),
@@ -805,7 +705,7 @@ async fn a_join_on_a_device_with_a_journal_changes_nothing() {
         result,
         Err(memlore_engine::vault::setup::ALREADY_SET_UP_ERROR.to_string())
     );
-    assert!((vault.boot_bytes(), rows(), devices()) == before);
+    assert!((vault.boot_bytes(), vault.settings(), devices()) == before);
     vault.assert_entry_reads();
 }
 

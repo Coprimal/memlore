@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   needsResumeDialog,
+  passwordChangeErrorKey,
   rePairErrorKey,
   resumeErrorKey,
   revokeErrorKey,
@@ -23,6 +24,17 @@ describe('rotationErrorKey', () => {
     }
     expect(needsResumeDialog(revokeErrorKey('network: connection reset'))).toBe(true)
     expect(needsResumeDialog(revokeErrorKey('Invalid password'))).toBe(false)
+  })
+
+  it('sends a password change on top of an unfinished rotation to the resume dialog', () => {
+    const fallback = 'settings:security.password.failed'
+    const refused = passwordChangeErrorKey(ALREADY_ACTIVE, fallback)
+    expect(refused).toBe('settings:security.password.rotation_active')
+    expect(needsResumeDialog(refused)).toBe(true)
+    const wrong = passwordChangeErrorKey('Old password is incorrect', fallback)
+    expect(wrong).toBe('settings:gdrive.errors.invalid_password')
+    expect(needsResumeDialog(wrong)).toBe(false)
+    expect(passwordChangeErrorKey('disk full', fallback)).toBe(fallback)
   })
 
   it.each([

@@ -1102,6 +1102,14 @@ export const readDisplayMediaBytes = (
  * `getBundleType` of `@tauri-apps/api/app`, a module the web builds do not have. */
 export const getBundleType = (): Promise<string | null> => invoke('plugin:app|bundle_type')
 
+/**
+ * Send the keyboard to the page. Windows only (`capabilities/custom-chrome.json`):
+ * there a page that was loaded again after a crash has no keyboard until a click,
+ * whatever `element.focus()` says.
+ */
+export const focusWebview = (): Promise<void> =>
+  invoke('plugin:webview|set_webview_focus', { label: 'main' })
+
 /** Open a HEIC photo in the system's image viewer (Linux and Windows only). Rejects for any
  * other media, and while the vault is locked. */
 export const openMediaExternally = (mediaId: string): Promise<void> =>
@@ -1585,6 +1593,8 @@ export interface SyncRecoveryStatus {
   status: 'pending' | 'running' | 'failed' | 'completed' | string
   recoveryGeneration: number
   backupPath: string | null
+  /** After a cancel: the folder with media that may be incomplete, if any. */
+  keptMediaPath?: string | null
   stagingPath: string | null
   /** Job-row verified_counts JSON (channel/media counts; keys as stored). */
   verifiedCounts: Record<string, unknown>
@@ -1593,6 +1603,8 @@ export interface SyncRecoveryStatus {
   blocksNormalSync: boolean
   canResume: boolean
   canCancelSafely: boolean
+  /** Cancel brings back the vault that a restore had replaced, or has done so. */
+  undoesRestore?: boolean
   nextStep: SyncRecoveryStep | null
   errorClass: SyncRecoveryErrorClass | null
   createdAt: number
@@ -1616,6 +1628,8 @@ export interface LocalAuthoritativeRebuildResult {
   entriesAdopted: number
   journalsAdopted: number
   mediaPathsBound: number
+  /** Ids of media for which a file of unknown size, maybe cut off, was used. */
+  mediaOfUnknownSize: string[]
   mediaReset: number
   versionsReset: number
   pushedEntries: number
@@ -2068,6 +2082,8 @@ export interface ImportSummary {
   errors: string[]
   warnings?: ImportWarning[]
   apple?: AppleImportReport
+  /** "Replace all" restored a full backup: this device is connected to no sync folder now. */
+  syncOff?: boolean
 }
 
 export type AppleJournalDatePolicy = 'html_visible'
@@ -2112,6 +2128,9 @@ export const importData = (
   }
   return invoke('import_data', payload)
 }
+
+/** Stops a "Replace all" that still waits for a sync: it ends with `IMPORT_CANCELLED`. */
+export const cancelImportWait = (): Promise<void> => invoke('cancel_import_wait')
 
 export const previewAppleJournalImport = (
   src: string,

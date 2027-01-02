@@ -975,6 +975,7 @@ fn write_memlore_zip(
             journal_count: summary.journal_count,
             tag_count: summary.tag_count,
             media_count: summary.media_count,
+            media_only_in_cloud: Vec::new(),
         };
         let manifest_json =
             serde_json::to_vec_pretty(&manifest).map_err(|e| format!("manifest serialize: {e}"))?;

@@ -4443,6 +4443,28 @@ pub fn tombstone_journal_from_sync_lww(
     Ok(media_paths)
 }
 
+/// For a journal tombstone in this device's own folder, read after a full
+/// restore ([`OWN_FOLDER_FIRST_KEY`]): the user has the journal back since then
+/// and may have written in it, which does not move the journal's own
+/// `updated_at`. With a live entry newer than the tombstone the journal stays,
+/// and becomes newer than the tombstone, so that it also comes back at the peers.
+/// Returns whether it stays. A peer's tombstone never asks
+/// ([`cascade_journal_entries_delete`] says why).
+pub fn keep_journal_written_in_since(conn: &Connection, id: &str, deleted_at: i64) -> Result<bool> {
+    let deleted_at = deleted_at.min(now_unix() + crate::sync::engine::MAX_CLOCK_SKEW_SECS);
+    let kept = conn.execute(
+        "UPDATE journals SET updated_at = MAX(updated_at, ?2) + 1
+         WHERE id = ?1 AND is_deleted = 0 AND EXISTS (
+             SELECT 1 FROM entries
+             WHERE journal_id = ?1 AND is_deleted = 0 AND updated_at > ?2)",
+        rusqlite::params![id, deleted_at],
+    )? > 0;
+    if kept {
+        mark_journal_pending(conn, id)?;
+    }
+    Ok(kept)
+}
+
 /// LWW upsert of a synced journal payload. Returns `true` when the
 /// row was inserted or updated (remote payload won LWW), `false` when
 /// the local row was preserved.
@@ -4768,6 +4790,15 @@ pub const LAST_SYNC_AT_KEY: &str = "last_sync_at";
 /// vault were compared with what was recorded as pushed. Not in
 /// `SYNCABLE_SETTING_KEYS`.
 pub const SYNC_FOLDER_CHECKED_KEY: &str = "sync_folder_checked";
+/// Device-local: set by a full restore, which can leave this database older than
+/// this device's own folder in the cloud. While it is set, a cycle reads that
+/// folder before it writes or deletes anything there. Not in
+/// `SYNCABLE_SETTING_KEYS`, and never in a backup.
+pub const OWN_FOLDER_FIRST_KEY: &str = "sync_own_folder_first";
+
+pub fn reads_own_folder_first(conn: &Connection) -> Result<bool> {
+    Ok(get_setting(conn, OWN_FOLDER_FIRST_KEY)?.is_some())
+}
 
 pub fn get_sync_provider(conn: &Connection) -> Result<Option<String>> {
     get_setting(conn, SYNC_PROVIDER_KEY)
@@ -9313,13 +9344,15 @@ pub fn list_media_local_paths(conn: &Connection) -> Result<Vec<MediaLocalPathRow
     rows.collect()
 }
 
-/// Media inventory for local-authoritative recovery preflight: local path,
+/// Media inventory for local-authoritative recovery preflight: local paths,
 /// optional cloud reference, and declared size for disk-budget estimation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaRecoveryRow {
     pub id: String,
     pub file_name: String,
+    pub file_type: String,
     pub storage_path: String,
+    pub thumbnail_path: Option<String>,
     pub cloud_path: Option<String>,
     pub file_size: Option<i64>,
 }
@@ -9328,7 +9361,7 @@ pub struct MediaRecoveryRow {
 /// local-to-cloud rebuild. Includes cloud-only rows (`storage_path` empty).
 pub fn list_media_for_recovery(conn: &Connection) -> Result<Vec<MediaRecoveryRow>> {
     let mut stmt = conn.prepare(
-        "SELECT id, file_name, storage_path, cloud_path, file_size
+        "SELECT id, file_name, storage_path, cloud_path, file_size, file_type, thumbnail_path
          FROM media
          ORDER BY id ASC",
     )?;
@@ -9339,6 +9372,8 @@ pub fn list_media_for_recovery(conn: &Connection) -> Result<Vec<MediaRecoveryRow
             storage_path: row.get(2)?,
             cloud_path: row.get(3)?,
             file_size: row.get(4)?,
+            file_type: row.get(5)?,
+            thumbnail_path: row.get(6)?,
         })
     })?;
     rows.collect()
@@ -9493,14 +9528,12 @@ pub fn requeue_failed_media_by_ids(conn: &Connection, ids: &[String]) -> Result<
 pub struct LocalAuthoritativePrepareCounts {
     pub entries: usize,
     pub journals: usize,
-    pub media_paths_bound: usize,
     pub media_reset: usize,
     pub versions_reset: usize,
 }
 
 /// Atomically prepare every ownership/upload ledger for a local-authoritative
 /// cloud rebuild:
-/// - bind staged cloud-only media originals onto `storage_path` when present
 /// - hard-fail with itemized media ids if any original is still unreadable
 /// - adopt every entry + journal (including tombstones)
 /// - reset media + version upload state and clear stale cloud paths
@@ -9508,15 +9541,9 @@ pub struct LocalAuthoritativePrepareCounts {
 /// Does not touch device-local job tables, key material, or recovery generation.
 pub fn prepare_local_authoritative_rebuild(
     conn: &Connection,
-    staging_path: Option<&str>,
 ) -> Result<LocalAuthoritativePrepareCounts> {
     let tx = conn.unchecked_transaction()?;
     let mut counts = LocalAuthoritativePrepareCounts::default();
-
-    let media_dir = staging_path
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|staging| std::path::Path::new(staging).join("media"));
 
     let rows = {
         let mut stmt = tx.prepare("SELECT id, storage_path FROM media ORDER BY id ASC")?;
@@ -9534,23 +9561,9 @@ pub fn prepare_local_authoritative_rebuild(
                 .map(|m| m.is_file())
                 .unwrap_or(false)
             && std::fs::File::open(path).is_ok();
-        if already_readable {
-            continue;
+        if !already_readable {
+            missing_media_ids.push(id);
         }
-        if let Some(ref media_dir) = media_dir {
-            let staged = media_dir.join(&id);
-            let staged_str = staged.to_string_lossy();
-            let staged_ok = staged.is_file() && std::fs::File::open(&staged).is_ok();
-            if staged_ok {
-                let changed = tx.execute(
-                    "UPDATE media SET storage_path = ?1 WHERE id = ?2",
-                    rusqlite::params![staged_str.as_ref(), id],
-                )?;
-                counts.media_paths_bound += changed;
-                continue;
-            }
-        }
-        missing_media_ids.push(id);
     }
 
     if !missing_media_ids.is_empty() {
@@ -10240,20 +10253,32 @@ pub fn bump_media_accessed(conn: &Connection, id: &str, now: i64) -> Result<()> 
     Ok(())
 }
 
+/// "Replace the cloud from this device" is between its check and its end. It
+/// wipes the cloud again when it is resumed, so an original that it uploaded
+/// already is still the only copy, and without it no resume can go on.
+const NO_UNFINISHED_CLOUD_REBUILD: &str = "NOT EXISTS ( \
+     SELECT 1 FROM sync_recovery_jobs \
+     WHERE operation = 'local_to_cloud' AND status != 'completed' \
+       AND phase NOT IN ('created', 'preflight'))";
+
 /// Sum the `file_size` of all media that have been uploaded to the cloud
 /// AND still have a local file (the LRU-evictable set).
 ///
 /// Pending uploads and error rows are excluded: pending rows are the source
 /// of truth on this device (never evict them), and error rows are incomplete.
+/// Zero while a cloud rebuild is unfinished.
 pub fn sum_evictable_cache_bytes(conn: &Connection) -> Result<i64> {
     let total: Option<i64> = conn
         .query_row(
-            "SELECT COALESCE(SUM(file_size), 0) FROM media \
-             WHERE upload_status = 'uploaded' \
-               AND cloud_path IS NOT NULL \
-               AND storage_path IS NOT NULL \
-               AND storage_path != '' \
-               AND file_size IS NOT NULL",
+            &format!(
+                "SELECT COALESCE(SUM(file_size), 0) FROM media \
+                 WHERE upload_status = 'uploaded' \
+                   AND cloud_path IS NOT NULL \
+                   AND storage_path IS NOT NULL \
+                   AND storage_path != '' \
+                   AND file_size IS NOT NULL \
+                   AND {NO_UNFINISHED_CLOUD_REBUILD}"
+            ),
             [],
             |r| r.get(0),
         )
@@ -10267,6 +10292,7 @@ pub fn sum_evictable_cache_bytes(conn: &Connection) -> Result<i64> {
 /// - `upload_status = 'uploaded'` (cloud has a copy)
 /// - `cloud_path IS NOT NULL` (we know where to re-fetch from)
 /// - `storage_path` points to a non-empty string (there's a local file to delete)
+/// - no cloud rebuild is unfinished
 ///
 /// Rows with `last_accessed_at = NULL` (never touched since creation) come first.
 pub fn list_evictable_media(conn: &Connection) -> Result<Vec<Media>> {
@@ -10276,6 +10302,7 @@ pub fn list_evictable_media(conn: &Connection) -> Result<Vec<Media>> {
            AND cloud_path IS NOT NULL \
            AND storage_path IS NOT NULL \
            AND storage_path != '' \
+           AND {NO_UNFINISHED_CLOUD_REBUILD} \
          ORDER BY COALESCE(last_accessed_at, 0) ASC, created_at ASC"
     ))?;
     let rows = stmt.query_map([], row_to_media)?;
@@ -20018,7 +20045,7 @@ mod crypto_tests {
         }
         set_pull_revision(&conn, "peer-a", "metadata", "revision-a").unwrap();
 
-        prepare_local_authoritative_rebuild(&conn, None).unwrap();
+        prepare_local_authoritative_rebuild(&conn).unwrap();
 
         let count: i64 = conn
             .query_row("SELECT COUNT(*) FROM sync_push_state", [], |r| r.get(0))
@@ -27349,6 +27376,10 @@ pub fn complete_sync_recovery_job(conn: &Connection, id: i64) -> Result<()> {
     if changed == 0 {
         return Err(rusqlite::Error::QueryReturnedNoRows);
     }
+    if operation == crate::sync::recovery::LOCAL_TO_CLOUD_OPERATION {
+        // The user chose this device's state over what its folder had.
+        delete_setting(conn, OWN_FOLDER_FIRST_KEY)?;
+    }
     Ok(())
 }
 
@@ -27533,6 +27564,25 @@ mod sync_recovery_job_tests {
                 && latest.id != first,
             "completed jobs must be excluded from active lookup and must not block a new job"
         );
+    }
+
+    #[test]
+    fn a_cloud_replaced_from_this_device_is_not_read_first() {
+        let conn = setup();
+        for (operation, generation, reads_first) in
+            [("cloud_to_local", 1, true), ("local_to_cloud", 2, false)]
+        {
+            set_setting(&conn, OWN_FOLDER_FIRST_KEY, "1").unwrap();
+            let id = create_sync_recovery_job(&conn, operation, generation, None, None).unwrap();
+            advance_to_release_pending(&conn, id);
+            assert!(reads_own_folder_first(&conn).unwrap(), "{operation}");
+            complete_sync_recovery_job(&conn, id).unwrap();
+            assert_eq!(
+                reads_own_folder_first(&conn).unwrap(),
+                reads_first,
+                "{operation}"
+            );
+        }
     }
 
     #[test]

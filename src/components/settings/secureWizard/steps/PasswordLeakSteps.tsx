@@ -2,8 +2,10 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { useAuth } from '../../../../hooks/useAuth'
+import { needsResumeDialog, passwordChangeErrorKey } from '../../../../lib/rotationErrorKey'
 import { useSecureWizardStore } from '../../../../stores/secureWizardStore'
 import { Button } from '../../../common/Button'
+import { closeUnfinishedRevoke } from '../closeUnfinishedRevoke'
 import { ChangePasswordFields, type ChangePasswordValues } from '../fields/ChangePasswordFields'
 import type { SecureWizardStepProps } from '../types'
 
@@ -78,7 +80,10 @@ export function PasswordLeakSteps({ render }: SecureWizardStepProps) {
     const result = await changePassword(passwordValues.oldPassword, passwordValues.newPassword)
 
     if (!result.success) {
-      setStepStatus('error', 'settings:security.secure_wizard.errors.generic')
+      setStepStatus(
+        'error',
+        passwordChangeErrorKey(result.error, 'settings:security.secure_wizard.errors.generic'),
+      )
       return
     }
 
@@ -109,7 +114,7 @@ export function PasswordLeakSteps({ render }: SecureWizardStepProps) {
       <div className="space-y-5">
         <ChangePasswordFields
           key={passwordFieldsKey}
-          disabled={stepStatus === 'running'}
+          disabled={stepStatus === 'running' || needsResumeDialog(errorKey)}
           onChange={handlePasswordValuesChange}
         />
 
@@ -120,17 +125,19 @@ export function PasswordLeakSteps({ render }: SecureWizardStepProps) {
         ) : null}
       </div>
     ),
-    primaryAction: {
-      label: t(
-        stepStatus === 'running'
-          ? 'settings:security.password.updating'
-          : 'settings:security.password.update',
-      ),
-      onClick: () => {
-        void handlePasswordChange()
-      },
-      disabled: !passwordValues.isValid,
-      loading: stepStatus === 'running',
-    },
+    primaryAction: needsResumeDialog(errorKey)
+      ? { label: t('settings:security.secure_wizard.close'), onClick: closeUnfinishedRevoke }
+      : {
+          label: t(
+            stepStatus === 'running'
+              ? 'settings:security.password.updating'
+              : 'settings:security.password.update',
+          ),
+          onClick: () => {
+            void handlePasswordChange()
+          },
+          disabled: !passwordValues.isValid,
+          loading: stepStatus === 'running',
+        },
   })
 }

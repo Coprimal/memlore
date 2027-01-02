@@ -252,8 +252,7 @@ export function useAuth() {
         setBiometricEnabled(false)
         return { success: true }
       } catch (error) {
-        const message = error instanceof Error ? error.message : 'Failed to change password'
-        return { success: false, error: message }
+        return { success: false, error: errMsg(error) }
       }
     },
     [setBiometricEnabled],

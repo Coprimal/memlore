@@ -2,7 +2,16 @@ import { ensureMediaCached } from '../components/media/mediaCache'
 import { isWeb } from './platform'
 import { exportMediaToPath, readMediaBytes, type MediaRow } from './tauri'
 
-export type DownloadResult = 'saved' | 'cancelled' | 'error'
+export type DownloadResult = 'saved' | 'cancelled' | 'missing' | 'error'
+
+/** What to tell the user after a download, as a key of the `editor` texts. */
+export const DOWNLOAD_FAILURES: Partial<Record<DownloadResult, string>> = {
+  missing: 'file_viewer.download_missing',
+  error: 'file_viewer.download_error',
+}
+
+/** Long enough to read them. */
+export const DOWNLOAD_FAILURE_TOAST_MS = 6000
 
 /**
  * Save a non-media attachment. On desktop the backend opens the OS "Save As…"
@@ -14,7 +23,8 @@ export type DownloadResult = 'saved' | 'cancelled' | 'error'
  * Returns:
  * - `'saved'` — file written to disk (web: download handed to the browser).
  * - `'cancelled'` — user dismissed the Save dialog (desktop only).
- * - `'error'` — bytes could not be fetched or the copy failed.
+ * - `'missing'` — the file is not on this device and could not be fetched (desktop only).
+ * - `'error'` — the copy failed (web: or the bytes could not be read).
  */
 export async function downloadAttachment(media: MediaRow): Promise<DownloadResult> {
   try {
@@ -31,7 +41,7 @@ export async function downloadAttachment(media: MediaRow): Promise<DownloadResul
     // user does not see the dialog open against an empty source. The
     // call is idempotent + deduped at the cache layer.
     const cached = await ensureMediaCached(media.id, false)
-    if (!cached) return 'error'
+    if (!cached) return 'missing'
 
     return (await exportMediaToPath(media.id)) ? 'saved' : 'cancelled'
   } catch (err) {

@@ -663,6 +663,23 @@ impl SyncPlatformHooks for DesktopSyncHooks<'_> {
             .unwrap_or_else(|_| std::path::PathBuf::from("."))
             .join("media")
     }
+
+    /// Only macOS 13 has such stubs: later versions, and iCloud for Windows,
+    /// download a file when it is read.
+    #[cfg(target_os = "macos")]
+    fn download_from_icloud(&self, files: &[std::path::PathBuf]) {
+        log::info!("icloud: asking for {} files of this device", files.len());
+        let refused = files
+            .iter()
+            .filter_map(|file| crate::macos::icloud::start_download(file).err());
+        let refused: Vec<String> = refused.collect();
+        if let Some(first) = refused.first() {
+            log::warn!(
+                "icloud: {} downloads refused, first: {first}",
+                refused.len()
+            );
+        }
+    }
 }
 
 impl CloudConnectHooks for DesktopSyncHooks<'_> {
@@ -1166,6 +1183,11 @@ pub(crate) fn ensure_remote_recovery_push_allowed(
 /// guard conditions.
 pub(crate) fn begin_push_entry(state: &AppState) -> Result<SyncInProgressGuard, String> {
     ensure_safe_to_push(state)?;
+    // After a full restore the next cycle first reads this device's own folder.
+    // The entry waits for it, like one that is saved while a sync runs.
+    if db::reads_own_folder_first(&*state.lock()?).map_err(|e| e.to_string())? {
+        return Err(SYNC_IN_PROGRESS_ERR.to_string());
+    }
     SyncInProgressGuard::try_acquire().ok_or_else(|| SYNC_IN_PROGRESS_ERR.to_string())
 }
 
@@ -2202,6 +2224,19 @@ mod tests {
     }
 
     // ─── Bug 2: run_push_entry single-flight guard ───────────────────────────
+
+    /// After a full restore one saved entry must not overtake the cycle that
+    /// reads this device's own folder first.
+    #[test]
+    fn begin_push_entry_waits_for_the_own_folder_after_a_restore() {
+        let _lock = SYNC_GUARD_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let state = make_state();
+        db::set_setting(&state.lock().unwrap(), db::OWN_FOLDER_FIRST_KEY, "1").unwrap();
+        let err = begin_push_entry(&state).err();
+        assert_eq!(err.as_deref(), Some(SYNC_IN_PROGRESS_ERR));
+    }
 
     /// Bug 2 — blocked while guard held: `begin_push_entry` (the seam used by
     /// `run_push_entry`) must return `SYNC_IN_PROGRESS_ERR` when another sync

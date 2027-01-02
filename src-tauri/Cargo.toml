@@ -152,15 +152,18 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
   "NSView",
   "NSWindow",
 ] }
-# The About panel with centred credits (`macos::about_panel`) — the versions
-# objc2-app-kit already pulls in.
+# The About panel with centred credits (`macos::about_panel`) and the downloads
+# from iCloud Drive (`macos::icloud`) — the versions objc2-app-kit already pulls in.
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = [
   "std",
   "NSAttributedString",
   "NSData",
   "NSDictionary",
+  "NSError",
+  "NSFileManager",
   "NSString",
+  "NSURL",
 ] }
 # The main queue for `macos::terminate`, the version tao already pulls in.
 dispatch2 = "0.3"
