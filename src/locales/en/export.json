@@ -14,7 +14,8 @@
     "catchup_incomplete": "Export is unavailable until sync finishes ({{pulled}} / {{total}} entries synced).",
     "success_count_one": "Export complete: {{count}} entry",
     "success_count_other": "Export complete: {{count}} entries",
-    "error": "Export failed"
+    "error": "Export failed",
+    "error_folder_refused": "Memlore may not write to this folder. Choose another one."
   },
   "format": {
     "memlore_json": "Memlore JSON (full backup)",

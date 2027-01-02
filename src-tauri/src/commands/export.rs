@@ -179,6 +179,30 @@ fn is_free(path: &Path) -> Result<bool, String> {
     }
 }
 
+/// What the page gets when the system does not let Memlore write to the export
+/// folder; it has a text for it (`ExportModal.tsx`).
+const FOLDER_REFUSED: &str = "EXPORT_FOLDER_REFUSED";
+
+/// The system's own words only go to the log. Matched by number, because the
+/// text is in the system's language: access denied or a read-only disk, while
+/// the engine makes the new file.
+fn page_error(error: String) -> String {
+    let codes: &[u8] = if cfg!(windows) {
+        &[5, 19, 65]
+    } else {
+        &[1, 13, 30]
+    };
+    let refused = error.starts_with("Failed to create ")
+        && codes
+            .iter()
+            .any(|code| error.ends_with(&format!("(os error {code})")));
+    if !refused {
+        return error;
+    }
+    log::warn!("export: {error}");
+    FOLDER_REFUSED.to_string()
+}
+
 /// Where the next export goes. Looks into the folder, which can be on a network
 /// share: refuses while the app is locked, before that.
 fn next_export_path<R: Runtime>(
@@ -239,7 +263,8 @@ pub(crate) fn export_data_to<R: Runtime>(
         env!("CARGO_PKG_VERSION"),
         &DesktopCredentialStore,
         Some(&QUITTING),
-    )?;
+    )
+    .map_err(page_error)?;
     if let Ok(mut last) = last_export.0.lock() {
         *last = Some(dest_path);
     }
@@ -298,7 +323,8 @@ pub(crate) fn write_markdown_zip_to<R: Runtime>(
     entries: Vec<(String, String)>,
 ) -> Result<u64, String> {
     let dest_path = PathBuf::from(&dest);
-    let count = write_markdown_zip_unlocked(key_state, &ExportEvents(app), dest, entries)?;
+    let count = write_markdown_zip_unlocked(key_state, &ExportEvents(app), dest, entries)
+        .map_err(page_error)?;
     if let Ok(mut last) = last_export.0.lock() {
         *last = Some(dest_path);
     }
@@ -327,6 +353,25 @@ mod tests {
 
     impl TransferProgress for Unwatched {
         fn report(&self, _percent: u8, _phase: &'static str) {}
+    }
+
+    /// The start of the text and the number are the engine's and the system's.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_the_system_refuses_has_its_own_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::TempDir::new().unwrap();
+        let mode = |mode| {
+            std::fs::set_permissions(dir.path(), PermissionsExt::from_mode(mode)).unwrap();
+        };
+        let dest = dir.path().join("x.zip").to_string_lossy().into_owned();
+        let write = || crate::ops::export::write_markdown_zip(&Unwatched, dest.clone(), vec![]);
+        mode(0o555);
+        let error = write().unwrap_err();
+        mode(0o755);
+        assert_eq!(page_error(error), FOLDER_REFUSED);
+        let other = "Failed to create export file: No space left on device (os error 28)";
+        assert_eq!(page_error(other.to_string()), other);
     }
 
     #[test]

@@ -14,7 +14,8 @@
     "catchup_incomplete": "Chưa thể xuất cho đến khi đồng bộ hoàn tất (đã đồng bộ {{pulled}} / {{total}} mục).",
     "success_count_one": "Xuất hoàn tất: {{count}} mục",
     "success_count_other": "Xuất hoàn tất: {{count}} mục",
-    "error": "Xuất thất bại"
+    "error": "Xuất thất bại",
+    "error_folder_refused": "Memlore không được phép ghi vào thư mục này. Hãy chọn thư mục khác."
   },
   "format": {
     "memlore_json": "Memlore JSON (sao lưu đầy đủ)",
