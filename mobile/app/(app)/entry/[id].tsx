@@ -14,6 +14,7 @@ import {
   Linking,
   Platform,
   TextInput,
+  type TextInputInstance,
   useWindowDimensions,
   View,
 } from 'react-native';
@@ -308,6 +309,7 @@ export default function EntryScreen() {
   // The text was pulled back to its top: what folded for it is open (see `WRITING_ROOM`).
   const [topOpen, setTopOpen] = useState(false);
   const titleRef = useRef<string | null>(null);
+  const titleInput = useRef<TextInputInstance>(null);
   // The title last saved (or read); null when unknown, so the next flush saves.
   const savedTitle = useRef<string | null>(null);
   const titleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -474,6 +476,12 @@ export default function EntryScreen() {
     }
     router.setParams({ template: undefined });
   }, [templateId, editable, template, router]);
+
+  // A long title stays scrolled to where it was typed: once left, it shows its start again. Not
+  // from `onBlur`, where iOS drops the call if the last change of the text is not rendered yet.
+  useEffect(() => {
+    if (!titleFocused) titleInput.current?.setSelection(0, 0);
+  }, [titleFocused]);
 
   /** Saves the typed title now if it changed; resolves once every title save ended. */
   const flushTitle = useCallback((): Promise<void> => {
@@ -1285,6 +1293,7 @@ export default function EntryScreen() {
             keyboardVerticalOffset={headerHeight}
           >
             <TextInput
+              ref={titleInput}
               testID="entry-title-input"
               accessibilityLabel={t('mobile.entry.title_label')}
               style={[
