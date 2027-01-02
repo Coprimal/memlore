@@ -240,6 +240,7 @@ pub fn restore_full_snapshot(conn: &Connection, snapshot: &FullBackupSnapshot) -
     }
 
     let providers_before = ai_providers(conn)?;
+    let indexing_consent = get_setting(conn, ai::BACKGROUND_INDEXING_HOSTED_CONSENT_AT)?;
     conn.execute_batch("PRAGMA defer_foreign_keys = ON;")?;
     for table_name in FULL_SNAPSHOT_TABLES.iter().rev() {
         if *table_name == "settings" {
@@ -283,6 +284,9 @@ pub fn restore_full_snapshot(conn: &Connection, snapshot: &FullBackupSnapshot) -
         for key in AI_CONSENTS {
             forget_setting(conn, key)?;
         }
+    } else if let Some(agreed_at) = indexing_consent {
+        // Writing the address anew looked like a change of it.
+        set_setting(conn, ai::BACKGROUND_INDEXING_HOSTED_CONSENT_AT, &agreed_at)?;
     }
 
     clear_sync_provider(conn)?;
@@ -1018,6 +1022,34 @@ mod tests {
         set_setting(&conn, "ai_provider_keyring", r#"{"openai":"new"}"#).unwrap();
         restore_full_snapshot(&conn, &backup).unwrap();
         assert_eq!(value("ai_privacy_accepted_at"), None);
+    }
+
+    /// The worker asks about the address it sends to. The same address again is
+    /// no new one, another one is.
+    #[test]
+    fn the_consent_to_background_indexing_goes_with_the_address() {
+        let conn = setup();
+        let at = |host: &str, time: i64| {
+            format!(r#"{{"custom":{{"endpoint":"https://{host}/v1","updated_at":{time}}}}}"#)
+        };
+        let consent = ai::BACKGROUND_INDEXING_HOSTED_CONSENT_AT;
+        for (key, value) in [
+            ("ai_provider_endpoints", at("mine.example", 5).as_str()),
+            ("ai_embed_provider", "custom"),
+            (consent, "1600000000"),
+        ] {
+            set_setting(&conn, key, value).unwrap();
+        }
+        let backup = export_full_snapshot(&conn).unwrap();
+
+        restore_full_snapshot(&conn, &backup).unwrap();
+        let value = get_setting(&conn, consent).unwrap();
+        assert_eq!(value.as_deref(), Some("1600000000"));
+
+        let other = at("other.example", 9);
+        set_setting(&conn, "ai_provider_endpoints", &other).unwrap();
+        restore_full_snapshot(&conn, &backup).unwrap();
+        assert_eq!(get_setting(&conn, consent).unwrap(), None);
     }
 
     /// `entries` got `trashed_at` in v0.2.3: the last column of a vault that was
