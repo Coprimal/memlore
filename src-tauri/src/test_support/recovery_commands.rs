@@ -10,7 +10,7 @@
 //! they can read a file proves nothing about its key.
 
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use memlore_engine::ops::entries::{create_entry_impl, save_entry_content_impl};
@@ -23,10 +23,10 @@ use zeroize::Zeroizing;
 use super::{Vault, PASSWORD};
 use crate::commands::crypto::rotate_master_key;
 use crate::commands::gdrive::{
-    gdrive_begin_cloud_authoritative_staging, gdrive_commit_cloud_authoritative_restore,
-    gdrive_finalize_local_authoritative_recovery, gdrive_materialize_cloud_authoritative_staging,
-    gdrive_preflight_local_authoritative_recovery, gdrive_rebuild_cloud_from_local,
-    load_rebuild_keyring_material,
+    gdrive_begin_cloud_authoritative_staging, gdrive_cancel_sync_recovery,
+    gdrive_commit_cloud_authoritative_restore, gdrive_finalize_local_authoritative_recovery,
+    gdrive_materialize_cloud_authoritative_staging, gdrive_preflight_local_authoritative_recovery,
+    gdrive_rebuild_cloud_from_local, gdrive_resume_sync_recovery, load_rebuild_keyring_material,
 };
 use crate::commands::sync::make_configured_provider;
 use crate::db;
@@ -170,6 +170,39 @@ impl Vault {
         .map(|_| ())
     }
 
+    /// What the dialog does when it is closed.
+    fn cancel(&self) -> Result<(), String> {
+        gdrive_cancel_sync_recovery(self.app.handle().clone(), self.app.state()).map(|_| ())
+    }
+
+    /// "Resume", until the recovery is done.
+    async fn resume_to_the_end(&self) {
+        loop {
+            let status = gdrive_resume_sync_recovery(
+                self.app.handle().clone(),
+                self.app.state(),
+                self.app.state(),
+                self.app.state(),
+            )
+            .await
+            .unwrap();
+            if !status.is_active {
+                return;
+            }
+        }
+    }
+
+    /// This device never had the thumbnail of a photo from elsewhere.
+    fn forget_thumbnail(&self, media_id: &str) {
+        std::fs::remove_file(self.media(media_id).thumbnail_path.unwrap()).unwrap();
+        db::update_media_thumbnail_path(&self.state().lock().unwrap(), media_id, None).unwrap();
+    }
+
+    /// Where the folder cloud keeps the files of all generations.
+    fn cloud_generations(&self) -> PathBuf {
+        self.cloud_file("generations")
+    }
+
     /// "Replace the cloud from this device", without an interruption.
     async fn replace_the_cloud(&self) {
         self.preflight().await.unwrap();
@@ -210,6 +243,7 @@ impl Vault {
             LocalAuthoritativeRebuildOpts {
                 job_id,
                 keyring: Some(keyring),
+                media_dir: self._data_dir.0.join("media"),
             },
             move || wipe(wiped),
         )
@@ -413,4 +447,115 @@ async fn replace_the_cloud_works_again_after_an_older_build_did_it() {
     let backup = vault.preflight().await.unwrap().backup_path;
 
     assert!(zip_member(&backup, &format!("media/{photo}.jpg")) == PHOTO);
+}
+
+#[tokio::test]
+async fn a_wipe_that_stops_halfway_keeps_photos_that_were_only_in_the_cloud() {
+    let vault = Vault::with_two_epochs().await;
+    let (entry, photo) = vault.add_photo(PHOTO);
+    vault.sync().await;
+    vault.evict(&[&photo]);
+    vault.forget_thumbnail(&photo);
+    vault.preflight().await.unwrap();
+    let engine_keys = vault.key_state().snapshot_for_engine().unwrap();
+
+    let stopped = vault
+        .rebuild_with(&engine_keys, |_| async {
+            std::fs::remove_dir_all(vault.cloud_generations()).unwrap();
+            Err(SyncError::Io("the disk went away".to_string()))
+        })
+        .await;
+    assert!(stopped.unwrap_err().contains("the disk went away"));
+    let cancelled = vault.cancel();
+
+    assert!(vault.original(&photo).as_deref() == Some(PHOTO), "lost");
+    assert!(cancelled.is_err(), "half of the cloud is gone");
+    vault.resume_to_the_end().await;
+    SecondDevice::of(&vault)
+        .assert_opens(&vault, &entry, &photo, PHOTO)
+        .await;
+}
+
+/// After a rebuild by a build up to v0.3.0 the rows point into its staging
+/// folder.
+#[tokio::test]
+async fn opening_and_closing_the_dialog_keeps_originals_of_an_earlier_rebuild() {
+    let vault = Vault::with_two_epochs().await;
+    let (_, photo) = vault.add_photo(PHOTO);
+    let staging = vault
+        ._data_dir
+        .0
+        .join("sync_recovery/local_to_cloud/staging/media");
+    std::fs::create_dir_all(&staging).unwrap();
+    let staged = staging.join(&photo);
+    std::fs::rename(vault.media(&photo).storage_path, &staged).unwrap();
+    db::update_media_storage_path(
+        &vault.state().lock().unwrap(),
+        &photo,
+        staged.to_str().unwrap(),
+    )
+    .unwrap();
+
+    let opened = vault.preflight().await;
+    let closed = vault.cancel();
+
+    assert!(vault.original(&photo).as_deref() == Some(PHOTO), "lost");
+    opened.unwrap();
+    closed.unwrap();
+}
+
+/// A download that broke off in the media folder has the name of the original.
+#[tokio::test]
+async fn half_a_file_in_the_media_folder_is_not_taken_for_the_original() {
+    let vault = Vault::with_two_epochs().await;
+    let (entry, photo) = vault.add_photo(PHOTO);
+    vault.sync().await;
+    vault.evict(&[&photo]);
+    let half = vault._data_dir.0.join("media").join(format!("{photo}.jpg"));
+    std::fs::write(&half, &PHOTO[..PHOTO.len() / 2]).unwrap();
+
+    vault.replace_the_cloud().await;
+
+    assert!(vault.original(&photo).as_deref() == Some(PHOTO));
+    SecondDevice::of(&vault)
+        .assert_opens(&vault, &entry, &photo, PHOTO)
+        .await;
+}
+
+#[tokio::test]
+async fn clear_cache_during_an_unfinished_rebuild_keeps_everything() {
+    let vault = Vault::with_two_epochs().await;
+    let first = vault.add_photo(PHOTO);
+    let second = vault.add_photo(b"another photo");
+    vault.preflight().await.unwrap();
+    let engine_keys = vault.key_state().snapshot_for_engine().unwrap();
+    let stopped = vault
+        .rebuild_with(&engine_keys, |cloud| {
+            let (vault, second) = (&vault, &second);
+            async move {
+                cloud.clear_cloud_preserving_control().await?;
+                // A folder in the place of the second photo: its upload fails.
+                let generation =
+                    db::get_sync_recovery_generation(&vault.state().lock().unwrap()).unwrap();
+                let blocked = vault
+                    .cloud_generations()
+                    .join(format!("g-{generation}"))
+                    .join(format!("{}/media/{}", vault.own_device_id(), second.1));
+                std::fs::create_dir_all(blocked).unwrap();
+                Ok(())
+            }
+        })
+        .await;
+    assert!(stopped.unwrap_err().contains("upload"));
+    assert_eq!(vault.media(&first.1).upload_status, "uploaded");
+
+    clear_all_cache(&vault.state().lock().unwrap()).unwrap();
+
+    assert!(vault.original(&first.1).as_deref() == Some(PHOTO), "lost");
+    vault.resume_to_the_end().await;
+    let other = SecondDevice::of(&vault);
+    other.assert_opens(&vault, &first.0, &first.1, PHOTO).await;
+    other
+        .assert_opens(&vault, &second.0, &second.1, b"another photo")
+        .await;
 }

@@ -254,10 +254,9 @@ export function GoogleDriveSettings() {
   const recoveryActive = recovery?.isActive === true
   const recoveryBlocksActions = recoveryActive || recoveryActionBusy
   const recoveryConfirmOpen = recoveryActive && recovery && !wizardReplaceConfirmOpen
-  // Resume only for retryable / no-error (backend canResume already gates;
-  // keep a UI-side check so Terminal/PreflightBlocker never show Resume).
-  const showRecoveryResume =
-    !!recovery?.canResume && (recovery.errorClass === null || recovery.errorClass === 'retryable')
+  // The backend decides, error included: after the fence of a rebuild there is
+  // no cancel, so Resume stays whatever the error class is.
+  const showRecoveryResume = !!recovery?.canResume
   // Recovery errors arrive as raw engineer-facing strings — translate them
   // into copy the user can act on.
   const translateRecoveryFailure = (raw: string, operation: string | null | undefined) => {

@@ -727,6 +727,8 @@ pub struct LocalAuthoritativePreflightOpts {
     pub free_bytes_override: Option<u64>,
     /// Resume an existing job when re-running preflight after failure.
     pub existing_job_id: Option<i64>,
+    /// The app's media folder: see [`adopt_staged_media`].
+    pub media_dir: std::path::PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -934,6 +936,199 @@ fn cleanup_incomplete_staging(staging_path: &std::path::Path) {
     remove_dir_if_exists(staging_path);
 }
 
+/// Give a finished download its name. Until then it has another one, so that a
+/// crash in the middle never leaves a part of a file that looks whole.
+fn finish_file(part: &std::path::Path, path: &std::path::Path) -> std::io::Result<()> {
+    std::fs::File::options()
+        .write(true)
+        .open(part)?
+        .sync_all()?;
+    std::fs::rename(part, path)
+}
+
+/// Download the original of `row` into the staging folder as `<id>`.
+async fn stage_original(
+    provider: &dyn crate::sync::provider::SyncProvider,
+    engine_keys: &memlore_core::key_state::EncryptionKeyState,
+    row: &db::MediaRecoveryRow,
+    owner_device_id: &str,
+    staging_media_dir: &std::path::Path,
+) -> Result<std::path::PathBuf, SyncError> {
+    let part = staging_media_dir.join(format!("{}.part", row.id));
+    let staged = staging_media_dir.join(&row.id);
+    crate::sync::media_sync::fetch_media(provider, engine_keys, &row.id, owner_device_id, &part)
+        .await?;
+    finish_file(&part, &staged).map_err(|e| SyncError::Io(e.to_string()))?;
+    Ok(staged)
+}
+
+/// The same for the thumbnails that are missing here: the rebuild deletes them
+/// in the cloud, and the gallery of every other device would lose them. A
+/// failure costs the thumbnail, nothing else.
+async fn stage_missing_thumbnails(
+    provider: &dyn crate::sync::provider::SyncProvider,
+    engine_keys: &memlore_core::key_state::EncryptionKeyState,
+    rows: &[db::MediaRecoveryRow],
+    staging_media_dir: &std::path::Path,
+) {
+    for row in rows {
+        let has_one = row
+            .thumbnail_path
+            .as_deref()
+            .is_some_and(local_media_file_readable);
+        // Nothing else ever gets a thumbnail.
+        let can_have_one =
+            row.file_type.starts_with("image/") || row.file_type.starts_with("video/");
+        if has_one || !can_have_one || !is_safe_entity_id(&row.id) {
+            continue;
+        }
+        let Some(Ok(owner)) = row
+            .cloud_path
+            .as_deref()
+            .map(|path| crate::ops::media::validate_cloud_path(path, &row.id))
+        else {
+            continue;
+        };
+        let part = staging_media_dir.join(format!("{}.thumb.part", row.id));
+        let staged = staging_media_dir.join(format!("{}{THUMBNAIL_SUFFIX}", row.id));
+        let fetched = crate::sync::media_sync::fetch_media_thumbnail(
+            provider,
+            engine_keys,
+            &row.id,
+            owner,
+            &part,
+        )
+        .await
+        .and_then(|_| finish_file(&part, &staged).map_err(|e| SyncError::Io(e.to_string())));
+        match fetched {
+            Ok(()) | Err(SyncError::NotFound(_)) => {}
+            Err(e) => log::warn!("recovery: a thumbnail could not be downloaded: {e}"),
+        }
+    }
+}
+
+const THUMBNAIL_SUFFIX: &str = ".thumb.jpg";
+
+/// Put `source` into the media folder as `<id><suffix>`, or as
+/// `<id>-1<suffix>` and so on when that name is taken, and return where it is.
+/// `source` stays. By the id, because `file_name` can be the user's own name,
+/// which two media rows can share.
+fn copy_into_media_dir(
+    source: &std::path::Path,
+    media_dir: &std::path::Path,
+    id: &str,
+    suffix: &str,
+) -> std::io::Result<std::path::PathBuf> {
+    std::fs::create_dir_all(media_dir)?;
+    let mut path = media_dir.join(format!("{id}{suffix}"));
+    let mut number = 0u32;
+    loop {
+        // Never replaces a file, unlike a rename.
+        match std::fs::hard_link(source, &path) {
+            Ok(()) => return Ok(path),
+            Err(_) if path.symlink_metadata().is_ok() => {
+                number += 1;
+                path = media_dir.join(format!("{id}-{number}{suffix}"));
+            }
+            // This volume has no hard links.
+            Err(_) => break,
+        }
+    }
+    let part = media_dir.join(format!("{id}{suffix}.part"));
+    let copied = std::fs::copy(source, &part).and_then(|_| finish_file(&part, &path));
+    if let Err(e) = copied {
+        remove_if_exists(&part);
+        return Err(e);
+    }
+    Ok(path)
+}
+
+/// Move the media a recovery downloaded out of its staging folder, which the
+/// next recovery and a cancel delete: an original there can be the last copy
+/// once the cloud is wiped. Returns how many originals it took.
+///
+/// For each row whose original lies in `staging_media_dir`, and for each row
+/// without a readable original that has one there as `<id>`: copy it into
+/// `media_dir`, then store the new path. The staged file stays, so a crash in
+/// between loses nothing and the next run does it again.
+///
+/// A file in `media_dir` is never taken for an original by its name alone:
+/// `resolve_media` downloads in place there, and a crash leaves half of one.
+/// With `may_be_cut` the same is true of the staging folder (a build up to
+/// v0.3.0 stopped in the middle of a download): a file without the
+/// recorded size is left out then.
+///
+/// An original that could not be copied is an error. The caller must stop
+/// before it deletes anything.
+fn adopt_staged_media(
+    conn: &Connection,
+    staging_media_dir: &std::path::Path,
+    media_dir: &std::path::Path,
+    may_be_cut: bool,
+) -> Result<usize, String> {
+    let has_other_size = |path: &std::path::Path, size: Option<i64>| {
+        size.and_then(|size| u64::try_from(size).ok())
+            .filter(|size| *size > 0)
+            .is_some_and(|size| path.metadata().map(|m| m.len() != size).unwrap_or(true))
+    };
+    let mut adopted = 0;
+    for row in db::list_media_for_recovery(conn).map_err(|e| e.to_string())? {
+        let stored = std::path::Path::new(row.storage_path.trim());
+        let bound = local_media_file_readable(&row.storage_path);
+        if !is_safe_entity_id(&row.id) {
+            if bound && stored.starts_with(staging_media_dir) {
+                return Err(format!("staged media has an unsafe id: {:?}", row.id));
+            }
+            continue;
+        }
+        let source = if bound {
+            stored
+                .starts_with(staging_media_dir)
+                .then(|| stored.to_path_buf())
+        } else {
+            let staged = staging_media_dir.join(&row.id);
+            (local_media_file_readable(&staged.to_string_lossy())
+                && !(may_be_cut && has_other_size(&staged, row.file_size)))
+            .then_some(staged)
+        };
+        if let Some(source) = source {
+            let suffix = std::path::Path::new(&row.file_name)
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .filter(|ext| ext.len() <= 10 && ext.chars().all(|c| c.is_ascii_alphanumeric()))
+                .map(|ext| format!(".{ext}"))
+                .unwrap_or_default();
+            let failed = |e: String| format!("keep downloaded original {}: {e}", row.id);
+            let path = copy_into_media_dir(&source, media_dir, &row.id, &suffix)
+                .map_err(|e| failed(e.to_string()))?;
+            let path = path
+                .to_str()
+                .ok_or_else(|| failed("non-UTF-8 media path".to_string()))?;
+            db::update_media_storage_path(conn, &row.id, path)
+                .map_err(|e| failed(e.to_string()))?;
+            adopted += 1;
+        }
+
+        let thumbnail = staging_media_dir.join(format!("{}{THUMBNAIL_SUFFIX}", row.id));
+        let has_thumbnail = row
+            .thumbnail_path
+            .as_deref()
+            .is_some_and(local_media_file_readable);
+        if !has_thumbnail && local_media_file_readable(&thumbnail.to_string_lossy()) {
+            let kept = copy_into_media_dir(&thumbnail, media_dir, &row.id, THUMBNAIL_SUFFIX)
+                .map_err(|e| e.to_string())
+                .and_then(|path| {
+                    db::update_media_thumbnail_path(conn, &row.id, path.to_str())
+                        .map_err(|e| e.to_string())
+                });
+            if let Err(e) = kept {
+                log::warn!("recovery: a downloaded thumbnail could not be kept: {e}");
+            }
+        }
+    }
+    Ok(adopted)
+}
+
 fn with_preflight_conn<A, T, F>(access: &A, f: F) -> Result<T, LocalAuthoritativePreflightError>
 where
     A: crate::sync::engine::ConnAccess + ?Sized,
@@ -964,8 +1159,11 @@ where
 ///
 /// Guarantees:
 /// - never deletes cloud objects
-/// - does not mutate media rows or other user data
-/// - downloads cloud-only originals into the job staging directory only
+/// - does not mutate user data. Of the media rows it changes only the path, and
+///   only of originals and thumbnails that an earlier recovery left in the
+///   staging folder (see [`adopt_staged_media`]), before it empties that folder
+/// - downloads cloud-only originals and thumbnails into the job staging
+///   directory only
 /// - on failure, removes incomplete staging; retains any finished backup
 ///
 /// Active-vault access is via [`crate::sync::engine::ConnAccess`]: the lock is
@@ -1031,6 +1229,14 @@ where
     // ── Cloud / keyring readability (read-only) ──────────────────────────
     probe_cloud_and_keyring_readable(keyring).await?;
 
+    // ── Keep what an earlier recovery left in the staging folder ─────────
+    let staging_path = opts.work_dir.join("staging");
+    let staging_media = staging_path.join("media");
+    with_preflight_conn(access, |conn| {
+        adopt_staged_media(conn, &staging_media, &opts.media_dir, true)
+            .map_err(|e| preflight_err(LocalAuthoritativePreflightErrorKind::JobFailed, e))
+    })?;
+
     let media_rows = with_preflight_conn(access, |conn| {
         db::list_media_for_recovery(conn).map_err(|e| {
             preflight_err(
@@ -1064,8 +1270,6 @@ where
     }
 
     // ── Job + staging ────────────────────────────────────────────────────
-    let staging_path = opts.work_dir.join("staging");
-    let staging_media = staging_path.join("media");
     // Fresh staging for this attempt; prior incomplete downloads are discarded.
     cleanup_incomplete_staging(&staging_path);
     std::fs::create_dir_all(&staging_media).map_err(|e| {
@@ -1204,17 +1408,16 @@ where
             }
         };
 
-        let staged = staging_media.join(&row.id);
-        match crate::sync::media_sync::fetch_media(
+        match stage_original(
             media_provider,
             &engine_keys,
-            &row.id,
+            row,
             &device_id,
-            &staged,
+            &staging_media,
         )
         .await
         {
-            Ok(_) => {
+            Ok(staged) => {
                 if !local_media_file_readable(staged.to_string_lossy().as_ref()) {
                     missing.push(row.id.clone());
                     let _ = std::fs::remove_file(&staged);
@@ -1234,7 +1437,6 @@ where
                     // Treat other download failures as missing for itemized abort.
                     missing.push(row.id.clone());
                 }
-                let _ = std::fs::remove_file(&staged);
             }
         }
     }
@@ -1253,6 +1455,8 @@ where
         fail_job(access, job_id, &err);
         return Err(err);
     }
+
+    stage_missing_thumbnails(media_provider, &engine_keys, &media_rows, &staging_media).await;
 
     // ── Automatic timestamped recovery backup ────────────────────────────
     let stamp = {
@@ -1430,6 +1634,8 @@ pub struct LocalAuthoritativeRebuildOpts {
     pub job_id: i64,
     /// Keyring republish material. `None` skips control-plane keyring files.
     pub keyring: Option<LocalAuthoritativeKeyringMaterial>,
+    /// The app's media folder: see [`adopt_staged_media`].
+    pub media_dir: std::path::PathBuf,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -1700,11 +1906,53 @@ where
     }
 }
 
+/// Bring back the originals a build up to v0.3.0 let "Clear cache" take in the
+/// middle of a rebuild: it had uploaded them already, and without them no
+/// resume can go on. What cannot be had is left to
+/// [`db::prepare_local_authoritative_rebuild`], which refuses by name.
+async fn stage_evicted_originals<C: crate::sync::engine::ConnAccess>(
+    access: &C,
+    provider: &dyn crate::sync::provider::SyncProvider,
+    engine_keys: &memlore_core::key_state::EncryptionKeyState,
+    staging_media_dir: &std::path::Path,
+) {
+    let Ok(rows) = access.with_conn(|conn| {
+        db::list_media_for_recovery(conn).map_err(|e| SyncError::Io(e.to_string()))
+    }) else {
+        return;
+    };
+    for row in rows {
+        if local_media_file_readable(&row.storage_path)
+            || !is_safe_entity_id(&row.id)
+            || staging_media_dir.join(&row.id).exists()
+        {
+            continue;
+        }
+        let Some(Ok(owner)) = row
+            .cloud_path
+            .as_deref()
+            .map(|path| crate::ops::media::validate_cloud_path(path, &row.id))
+        else {
+            continue;
+        };
+        if let Err(e) = stage_original(provider, engine_keys, &row, owner, staging_media_dir).await
+        {
+            log::warn!("recovery: an original could not be fetched again: {e}");
+        }
+    }
+}
+
 /// Rebuild every cloud channel from the local vault after preflight/backup.
 ///
 /// Phases (adjacent, resumable):
-/// - `backup` → acquire fence, clear cloud payloads, prepare local ledgers → `fenced`
-/// - `fenced` → keyring + push every channel (manifest last) → `transfer`
+/// - `backup` → keep the downloaded originals, acquire fence, prepare local
+///   ledgers → `fenced`
+/// - `fenced` → clear cloud payloads, keyring + push every channel (manifest
+///   last) → `transfer`
+///
+/// Nothing in the cloud is deleted before `fenced`, from where cancel is
+/// refused, and before every original is on this device outside the staging
+/// folder. A resume from `fenced` does all of it again.
 /// - `transfer` → already uploaded; returns success for Task 2 (Task 3 verifies)
 ///
 /// Acquires [`crate::sync::guard::SyncInProgressGuard`] for the duration
@@ -1818,6 +2066,28 @@ where
         return Err(err);
     }
 
+    // ── Originals leave the staging folder ───────────────────────────────
+    let staging_media = job
+        .staging_path
+        .as_deref()
+        .map(|staging| std::path::Path::new(staging).join("media"));
+    let mut media_paths_bound = 0;
+    if let Some(staging_media) = staging_media.as_deref() {
+        if job.phase == "fenced" {
+            stage_evicted_originals(access, sync_provider.as_ref(), key_state, staging_media).await;
+        }
+        match with_rebuild_conn(access, |conn| {
+            adopt_staged_media(conn, staging_media, &opts.media_dir, false)
+                .map_err(|e| rebuild_err(LocalAuthoritativeRebuildErrorKind::PrepareFailed, e))
+        }) {
+            Ok(adopted) => media_paths_bound = adopted,
+            Err(e) => {
+                fail_job(access, job.id, &e);
+                return Err(e);
+            }
+        }
+    }
+
     // ── Fence ────────────────────────────────────────────────────────────
     let permit = match acquire_or_resume_local_to_cloud_lease(keyring, &job, device_id).await {
         Ok(p) => p,
@@ -1855,21 +2125,10 @@ where
         return Err(e);
     }
 
-    // ── Cloud payload wipe (preserve fence) ──────────────────────────────
-    // Re-run on fenced resume: deletes are idempotent; lease stays live.
-    if let Err(e) = clear_cloud().await {
-        let err = rebuild_err(
-            LocalAuthoritativeRebuildErrorKind::CloudClearFailed,
-            e.to_string(),
-        );
-        fail_job(access, job.id, &err);
-        return Err(err);
-    }
-
     // ── Local adoption + upload prep (single transaction) ────────────────
     let prepared = match with_rebuild_conn(access, |conn| {
         map_db_err(
-            db::prepare_local_authoritative_rebuild(conn, job.staging_path.as_deref()),
+            db::prepare_local_authoritative_rebuild(conn),
             LocalAuthoritativeRebuildErrorKind::PrepareFailed,
         )
     }) {
@@ -1880,18 +2139,11 @@ where
         }
     };
 
-    // Drop peer device rows whose cloud slots are gone; force keyring dirty.
-    let _ = with_rebuild_conn(access, |conn| {
-        let _ = db::delete_non_current_devices(conn);
-        let _ = db::set_setting(conn, db::KEYRING_DIRTY_KEY, "1");
-        Ok(())
-    });
-
     let fence_counts = serde_json::json!({
         "recovery_generation": permit.recovery_generation,
         "entries_adopted": prepared.entries,
         "journals_adopted": prepared.journals,
-        "media_paths_bound": prepared.media_paths_bound,
+        "media_paths_bound": media_paths_bound,
         "media_reset": prepared.media_reset,
         "versions_reset": prepared.versions_reset,
     })
@@ -1907,6 +2159,24 @@ where
         fail_job(access, job.id, &e);
         return Err(e);
     }
+
+    // ── Cloud payload wipe (preserve fence) ──────────────────────────────
+    // Re-run on fenced resume: deletes are idempotent; lease stays live.
+    if let Err(e) = clear_cloud().await {
+        let err = rebuild_err(
+            LocalAuthoritativeRebuildErrorKind::CloudClearFailed,
+            e.to_string(),
+        );
+        fail_job(access, job.id, &err);
+        return Err(err);
+    }
+
+    // Drop peer device rows whose cloud slots are gone; force keyring dirty.
+    let _ = with_rebuild_conn(access, |conn| {
+        let _ = db::delete_non_current_devices(conn);
+        let _ = db::set_setting(conn, db::KEYRING_DIRTY_KEY, "1");
+        Ok(())
+    });
 
     // ── Control-plane: password keyring ───────────────────────────────────
     // No keyring material would leave a wiped keyring — fail closed.
@@ -1968,7 +2238,7 @@ where
         "recovery_generation": permit.recovery_generation,
         "entries_adopted": prepared.entries,
         "journals_adopted": prepared.journals,
-        "media_paths_bound": prepared.media_paths_bound,
+        "media_paths_bound": media_paths_bound,
         "media_reset": prepared.media_reset,
         "versions_reset": prepared.versions_reset,
         "pushed_entries": push_stats.pushed,
@@ -1988,6 +2258,11 @@ where
         fail_job(access, job.id, &e);
         return Err(e);
     }
+    // Every row points into the media folder now. A staged file is a second
+    // link to the same bytes, which would keep them after an eviction.
+    if let Some(staging_path) = job.staging_path.as_deref() {
+        cleanup_incomplete_staging(std::path::Path::new(staging_path));
+    }
 
     Ok(LocalAuthoritativeRebuildResult {
         job_id: job.id,
@@ -1995,7 +2270,7 @@ where
         recovery_generation: permit.recovery_generation,
         entries_adopted: prepared.entries,
         journals_adopted: prepared.journals,
-        media_paths_bound: prepared.media_paths_bound,
+        media_paths_bound,
         media_reset: prepared.media_reset,
         versions_reset: prepared.versions_reset,
         pushed_entries: push_stats.pushed,
@@ -6955,6 +7230,7 @@ mod tests {
             work_dir: work.path().to_path_buf(),
             free_bytes_override: Some(u64::MAX / 4),
             existing_job_id: None,
+            media_dir: work.path().join("app-media"),
         }
     }
 
@@ -7551,6 +7827,13 @@ mod tests {
         }
     }
 
+    /// The media folder [`default_opts`] named, in the active job's work dir.
+    fn media_dir_beside_staging(conn: &Connection) -> std::path::PathBuf {
+        let job = db::find_active_sync_recovery_job(conn).unwrap();
+        let staging = job.and_then(|job| job.staging_path).unwrap_or_default();
+        std::path::Path::new(&staging).with_file_name("app-media")
+    }
+
     fn seed_yjs_entry(conn: &Connection, title: &str) -> String {
         use yrs::{Doc, ReadTxn, StateVector, Text, Transact};
 
@@ -7595,6 +7878,7 @@ mod tests {
             work_dir: work.path().to_path_buf(),
             free_bytes_override: Some(u64::MAX / 4),
             existing_job_id: None,
+            media_dir: work.path().join("app-media"),
         };
         let result = local_authoritative_preflight(conn, provider, provider, &keys.app, opts)
             .await
@@ -7657,6 +7941,7 @@ mod tests {
             &keys.engine,
             LocalAuthoritativeRebuildOpts {
                 job_id: pre.job_id,
+                media_dir: media_dir_beside_staging(&conn),
                 keyring: Some(dummy_rebuild_keyring_material("Device")),
             },
             move || async move { clear_cloud_preserving_control_io(clear_p.as_ref()).await },
@@ -7787,6 +8072,7 @@ mod tests {
             &keys.engine,
             LocalAuthoritativeRebuildOpts {
                 job_id: pre.job_id,
+                media_dir: media_dir_beside_staging(&conn),
                 keyring: Some(dummy_rebuild_keyring_material("Device")),
             },
             move || async move { clear_cloud_preserving_control_io(clear_p.as_ref()).await },
@@ -7905,6 +8191,7 @@ mod tests {
             &keys.engine,
             LocalAuthoritativeRebuildOpts {
                 job_id: pre.job_id,
+                media_dir: media_dir_beside_staging(&conn),
                 // Staged media path bind is not keyring-specific, but rebuild
                 // requires keyring material unconditionally now (always
                 // encrypted — no none-mode shortcut anymore).
@@ -7962,6 +8249,7 @@ mod tests {
             &keys.engine,
             LocalAuthoritativeRebuildOpts {
                 job_id: pre.job_id,
+                media_dir: media_dir_beside_staging(&conn),
                 keyring: Some(material),
             },
             move || async move { clear_cloud_preserving_control_io(clear_p.as_ref()).await },
@@ -8038,6 +8326,7 @@ mod tests {
             &keys.engine,
             LocalAuthoritativeRebuildOpts {
                 job_id: pre.job_id,
+                media_dir: media_dir_beside_staging(&conn),
                 keyring: Some(material),
             },
             move || async move { clear_cloud_preserving_control_io(clear_p.as_ref()).await },
@@ -8082,6 +8371,7 @@ mod tests {
             &keys.engine,
             LocalAuthoritativeRebuildOpts {
                 job_id: pre.job_id,
+                media_dir: media_dir_beside_staging(&conn),
                 keyring: None,
             },
             move || async move { clear_cloud_preserving_control_io(clear_p.as_ref()).await },
@@ -8134,7 +8424,7 @@ mod tests {
         )
         .unwrap();
         // Empty local path, no staging dir → must fail before clearing cloud_path.
-        let err = db::prepare_local_authoritative_rebuild(&conn, None).unwrap_err();
+        let err = db::prepare_local_authoritative_rebuild(&conn).unwrap_err();
         let msg = err.to_string();
         assert!(
             msg.contains(media_id),
@@ -8177,6 +8467,7 @@ mod tests {
             &keys.engine,
             LocalAuthoritativeRebuildOpts {
                 job_id: pre.job_id,
+                media_dir: media_dir_beside_staging(&conn),
                 keyring: None,
             },
             move || async move { clear_cloud_preserving_control_io(clear_p.as_ref()).await },
@@ -8214,6 +8505,7 @@ mod tests {
             &keys.engine,
             LocalAuthoritativeRebuildOpts {
                 job_id: pre.job_id,
+                media_dir: media_dir_beside_staging(&conn),
                 keyring: Some(dummy_rebuild_keyring_material("Device")),
             },
             move || async move { clear_cloud_preserving_control_io(clear_p.as_ref()).await },
@@ -8232,6 +8524,7 @@ mod tests {
             &keys.engine,
             LocalAuthoritativeRebuildOpts {
                 job_id: pre.job_id,
+                media_dir: media_dir_beside_staging(&conn),
                 keyring: Some(dummy_rebuild_keyring_material("Device")),
             },
             move || async move { clear_cloud_preserving_control_io(clear_p2.as_ref()).await },
@@ -8268,7 +8561,7 @@ mod tests {
         clear_cloud_preserving_control_io(&provider)
             .await
             .expect("clear");
-        db::prepare_local_authoritative_rebuild(&conn, job.staging_path.as_deref()).unwrap();
+        db::prepare_local_authoritative_rebuild(&conn).unwrap();
         db::advance_sync_recovery_job(
             &conn,
             pre.job_id,
@@ -8289,6 +8582,7 @@ mod tests {
             &keys.engine,
             LocalAuthoritativeRebuildOpts {
                 job_id: pre.job_id,
+                media_dir: media_dir_beside_staging(&conn),
                 keyring: Some(dummy_rebuild_keyring_material("Device")),
             },
             move || async move { clear_cloud_preserving_control_io(clear_p.as_ref()).await },
@@ -8330,6 +8624,7 @@ mod tests {
                 &test_keys().engine,
                 LocalAuthoritativeRebuildOpts {
                     job_id,
+                    media_dir: media_dir_beside_staging(&conn),
                     keyring: Some(dummy_rebuild_keyring_material("Device")),
                 },
                 || async { Ok(()) },
@@ -8365,6 +8660,7 @@ mod tests {
             &keys.engine,
             LocalAuthoritativeRebuildOpts {
                 job_id: pre.job_id,
+                media_dir: media_dir_beside_staging(&conn),
                 keyring,
             },
             move || async move { clear_cloud_preserving_control_io(clear_p.as_ref()).await },

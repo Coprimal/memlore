@@ -1035,18 +1035,18 @@ pub async fn gdrive_preflight_local_authoritative_recovery<R: Runtime>(
     let provider = acquire_cloud_provider(&state, Some(&session_state))?;
     let _sync_guard = acquire_recovery_preflight_guard()?;
 
-    let work_dir = app
+    let data_dir = app
         .path()
         .app_data_dir()
-        .map_err(|e| format!("Failed to resolve app data dir: {e}"))?
-        .join("sync_recovery")
-        .join("local_to_cloud");
+        .map_err(|e| format!("Failed to resolve app data dir: {e}"))?;
+    let work_dir = data_dir.join("sync_recovery").join("local_to_cloud");
     std::fs::create_dir_all(&work_dir)
         .map_err(|e| format!("Failed to create recovery work dir: {e}"))?;
     let opts = crate::sync::recovery::LocalAuthoritativePreflightOpts {
         work_dir,
         free_bytes_override: None,
         existing_job_id: None,
+        media_dir: data_dir.join("media"),
     };
 
     // ConnAccess short-locks AppState per DB call so cloud/keyring I/O and
@@ -1186,6 +1186,8 @@ pub async fn gdrive_rebuild_cloud_from_local<R: Runtime>(
     session_state: State<'_, GDriveSessionState>,
     key_state: State<'_, EncryptionKeyState>,
 ) -> Result<crate::sync::recovery::LocalAuthoritativeRebuildResult, String> {
+    use tauri::Manager;
+
     let provider = std::sync::Arc::new(acquire_cloud_provider(&state, Some(&session_state))?);
 
     // The keys before the connection, as everywhere: the other order can wait
@@ -1212,6 +1214,11 @@ pub async fn gdrive_rebuild_cloud_from_local<R: Runtime>(
         (job.id, device_id, keyring)
     };
 
+    let media_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to resolve app data dir: {e}"))?
+        .join("media");
     let provider_for_clear = provider.clone();
 
     let result = crate::sync::recovery::local_authoritative_rebuild(
@@ -1224,6 +1231,7 @@ pub async fn gdrive_rebuild_cloud_from_local<R: Runtime>(
         crate::sync::recovery::LocalAuthoritativeRebuildOpts {
             job_id,
             keyring: keyring_material,
+            media_dir,
         },
         move || async move { provider_for_clear.clear_cloud_preserving_control().await },
     )
@@ -1720,8 +1728,8 @@ fn next_recovery_step(operation: &str, phase: &str) -> Option<SyncRecoveryStep> 
 fn can_cancel_recovery_safely(operation: &str, phase: &str) -> bool {
     let rank = recovery_phase_rank(phase);
     match operation {
-        // Fence is acquired at `fenced`; cloud wipe follows. Abandon only
-        // before that rank so we never leave a live marker ownerless.
+        // The cloud is wiped from `fenced` on. Abandon only before that, or
+        // half of it stays gone.
         crate::sync::recovery::LOCAL_TO_CLOUD_OPERATION => rank < recovery_phase_rank("fenced"),
         // Staging discard is safe until atomic local swap (`commit`).
         crate::sync::recovery::CLOUD_TO_LOCAL_OPERATION => rank < recovery_phase_rank("commit"),
@@ -1744,13 +1752,22 @@ pub(crate) fn sync_recovery_status_from_job(job: &db::SyncRecoveryJobRow) -> Syn
         .map(classify_recovery_error);
     // Resume only for in-flight or retryable failures. Terminal / preflight
     // blockers require the user to fix the underlying issue (or re-run a
-    // fresh preflight), not hammer Resume.
+    // fresh preflight), not hammer Resume. After the fence of a rebuild there
+    // is no fresh preflight and no cancel, and half of the cloud may be gone:
+    // only another recovery that took over ends it.
+    let past_fence = job.operation == crate::sync::recovery::LOCAL_TO_CLOUD_OPERATION
+        && recovery_phase_rank(&job.phase) >= recovery_phase_rank("fenced");
+    let taken_over = job
+        .last_error
+        .as_deref()
+        .is_some_and(|e| e.to_ascii_lowercase().contains("competing"));
     let can_resume = is_active
         && next_step.is_some()
-        && !matches!(
-            error_class,
-            Some(SyncRecoveryErrorClass::Terminal | SyncRecoveryErrorClass::PreflightBlocker)
-        );
+        && ((past_fence && !taken_over)
+            || !matches!(
+                error_class,
+                Some(SyncRecoveryErrorClass::Terminal | SyncRecoveryErrorClass::PreflightBlocker)
+            ));
     let verified_counts =
         serde_json::from_str(&job.verified_counts).unwrap_or_else(|_| serde_json::json!({}));
 
@@ -2778,6 +2795,33 @@ mod tests {
             finalize_phase.next_step,
             Some(SyncRecoveryStep::LocalFinalize)
         );
+    }
+
+    /// From the fence on, half of the cloud may be gone and cancel is refused:
+    /// no word of an error may take "Resume" away as well.
+    #[test]
+    fn recovery_status_local_to_cloud_can_always_resume_after_the_fence() {
+        let can_resume = |phase, error| {
+            sync_recovery_status_from_job(&make_job_row(
+                "local_to_cloud",
+                phase,
+                "failed",
+                Some(error),
+            ))
+            .can_resume
+        };
+        for error in [
+            "io error: the disk is full",
+            "media original unreadable",
+            "recovery generation mismatch for fence",
+        ] {
+            assert!(can_resume("fenced", error), "{error}");
+            assert!(can_resume("transfer", error), "{error}");
+            // Cancel is still possible here.
+            assert!(!can_resume("backup", error), "{error}");
+        }
+        let taken_over = "a competing authoritative recovery already owns the cloud lease";
+        assert!(!can_resume("fenced", taken_over));
     }
 
     #[test]
