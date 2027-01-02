@@ -428,10 +428,12 @@ pub async fn run_sync_cycle(
     {
         let needs_migration = {
             let conn = state.lock()?;
-            db::get_setting(&conn, db::NEEDS_CLOUD_CONTENT_MIGRATION)
-                .map_err(|e| e.to_string())?
-                .as_deref()
-                == Some("1")
+            let needed = db::get_setting(&conn, db::NEEDS_CLOUD_CONTENT_MIGRATION)
+                .map_err(|e| e.to_string())?;
+            // It wipes the own folder, so after a restore it waits for a later
+            // cycle, once the engine has read that folder.
+            needed.as_deref() == Some("1")
+                && !db::reads_own_folder_first(&conn).map_err(|e| e.to_string())?
         };
         if needs_migration {
             log::info!("run_sync_now: NEEDS_CLOUD_CONTENT_MIGRATION flag set — running wipe+repush migration");
@@ -728,6 +730,11 @@ pub async fn import_web_outbox_after_sync(
 ) -> Result<(u64, Option<PendingAcks>), String> {
     let cloud_opt = {
         let conn = state.lock().map_err(|e| e.to_string())?;
+        // The cycle stopped before this device's own folder was read. The acks go
+        // into that folder, from a ledger the restore has emptied.
+        if db::reads_own_folder_first(&conn).map_err(|e| e.to_string())? {
+            return Ok((0, None));
+        }
         configured_cloud_provider(&conn, hooks.credentials())?
     };
     if matches!(cloud_opt, Some(CloudProvider::Folder(_))) || summary.scope_mismatch {
@@ -1706,17 +1713,24 @@ mod tests {
     /// No Drive token: the probe never runs the cycle.
     struct NoCredentials;
 
+    thread_local! {
+        /// How often this thread looked for a Drive connection.
+        static LOOKED_FOR_DRIVE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
     impl CloudCredentialStore for NoCredentials {
         fn client_config(
             &self,
             _conn: &rusqlite::Connection,
         ) -> Result<crate::sync::cloud_config::GDriveClientConfig, String> {
+            LOOKED_FOR_DRIVE.set(LOOKED_FOR_DRIVE.get() + 1);
             Err("no Drive client in these tests".to_string())
         }
         fn load_refresh_token(
             &self,
             _conn: &rusqlite::Connection,
         ) -> Result<Option<Zeroizing<String>>, String> {
+            LOOKED_FOR_DRIVE.set(LOOKED_FOR_DRIVE.get() + 1);
             Ok(None)
         }
         fn store_refresh_token(
@@ -2756,6 +2770,56 @@ mod tests {
                 w.a.file(&w.root, &format!("entries/{entry}.bin"));
                 w.a.file(&w.root, &format!("media/{photo}"));
             }
+        }
+    }
+
+    /// The steps of a cycle around the engine write into this device's own folder
+    /// too. They wait like the push while that folder was not read: the import of
+    /// web edits, whose acks would come from a list that the restore emptied, and
+    /// the old content migration, which wipes the folder.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn nothing_around_the_engine_writes_before_the_own_folder_was_read() {
+        let _lock = session_lock();
+        let w = WentOn::new().await;
+        w.restore();
+        w.a.connect_to(&w.root).await.unwrap();
+        db::set_setting(
+            &w.a.state.lock().unwrap(),
+            db::NEEDS_CLOUD_CONTENT_MIGRATION,
+            "1",
+        )
+        .unwrap();
+        std::fs::write(w.a.folder(&w.root).join("metadata.json"), b"{").unwrap();
+        let before = tree(&w.a.folder(&w.root));
+        // Without a content key the migration fails, but only after the wipe.
+        let _ = w.a.cycle_after_start().await;
+        assert!(before == tree(&w.a.folder(&w.root)), "the folder changed");
+        {
+            let conn = w.a.state.lock().unwrap();
+            let flag = db::get_setting(&conn, db::NEEDS_CLOUD_CONTENT_MIGRATION).unwrap();
+            assert_eq!(flag.as_deref(), Some("1"));
+            db::set_sync_provider(&conn, "gdrive").unwrap();
+        }
+
+        let engine =
+            SyncEngine::new_for_session(Arc::new(LocalSyncProvider::new(&w.root)), w.a.id.clone());
+        for (mark, looks) in [(true, false), (false, true)] {
+            if !mark {
+                let conn = w.a.state.lock().unwrap();
+                db::delete_setting(&conn, db::OWN_FOLDER_FIRST_KEY).unwrap();
+            }
+            LOOKED_FOR_DRIVE.set(0);
+            let _ = import_web_outbox_after_sync(
+                &NoopHooks,
+                &w.a.state,
+                &w.a.keys,
+                &engine,
+                &w.a.id,
+                &SyncSummary::default(),
+            )
+            .await;
+            assert_eq!(LOOKED_FOR_DRIVE.get() > 0, looks, "mark: {mark}");
         }
     }
 
