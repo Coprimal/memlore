@@ -1926,6 +1926,12 @@ mod tests {
             .unwrap_or(None)
         }
 
+        fn title_count(&self) -> usize {
+            db::list_all_entries(&self.state.lock().unwrap())
+                .unwrap()
+                .len()
+        }
+
         fn pending(&self) -> u64 {
             db::count_pending_entries(&self.state.lock().unwrap()).unwrap()
         }
@@ -2176,6 +2182,179 @@ mod tests {
         b.sync().await;
         db::clear_surface_push_hash(&b.state.lock().unwrap(), "metadata").unwrap();
         assert_eq!(b.cycle_after_start().await.unwrap().pushed, 0);
+    }
+
+    // ─── "Replace all" with the backup of a synced vault ─────────────────────
+
+    use crate::ops::export::{export_data_inner, ExportFormat, ExportScope};
+    use crate::ops::import::{import_data_inner, ImportEnv, ImportFormat, ImportMode};
+
+    impl Device {
+        fn with_key(key: [u8; 32]) -> Self {
+            let keys = EncryptionKeyState::new();
+            keys.set_key(Zeroizing::new(key)).unwrap();
+            let conn = Connection::open_in_memory().unwrap();
+            migrate(&conn).unwrap();
+            Self::with(conn, keys)
+        }
+
+        fn export_all(&self, zip: &Path) {
+            export_data_inner(
+                None,
+                &self.state,
+                &self.keys,
+                zip.to_string_lossy().into_owned(),
+                ExportFormat::MemloreJson,
+                ExportScope::All,
+                "0.3.0",
+            )
+            .unwrap();
+        }
+
+        fn replace_all(&self, zip: &Path, media_root: &Path) -> crate::ops::import::ImportSummary {
+            let env = ImportEnv {
+                media_root,
+                control: Default::default(),
+                lost_import_dir: None,
+                transcode_videos: false,
+            };
+            import_data_inner(
+                env,
+                &self.state,
+                &self.keys,
+                zip.to_string_lossy().into_owned(),
+                ImportFormat::MemloreZip,
+                ImportMode::ReplaceAll,
+                None,
+            )
+            .unwrap()
+            .0
+        }
+
+        /// The upload state of every media row: status, has a file, cloud path.
+        fn media(&self) -> Vec<(String, bool, Option<String>)> {
+            let conn = self.state.lock().unwrap();
+            let mut stmt = conn
+                .prepare(
+                    "SELECT upload_status, storage_path != '', cloud_path FROM media
+                     ORDER BY storage_path = ''",
+                )
+                .unwrap();
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)));
+            rows.unwrap().map(Result::unwrap).collect()
+        }
+    }
+
+    /// The backup of a synced vault holds the id of its device and its sync
+    /// connection. Put into another install with "Replace all" they must not
+    /// come along: the next cycle would write over the files of that device,
+    /// with other keys or beside it.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_restored_backup_writes_into_nobodys_sync_folder() {
+        let _lock = session_lock();
+        for case in [
+            "fresh vault",
+            "vault with its own folder",
+            "device of the same vault",
+        ] {
+            let (dir, root, _away, a, b) = two_devices().await;
+            let [media, media_of_c, own] = ["media", "media-c", "FC"].map(|n| dir.path().join(n));
+            for folder in [&media, &media_of_c, &own] {
+                std::fs::create_dir(folder).unwrap();
+            }
+            let entry = a.write("of a");
+            a.add_tag("tag of a");
+            {
+                let conn = a.state.lock().unwrap();
+                db::set_setting(&conn, "theme", "dark").unwrap();
+                for name in ["here", "evicted"] {
+                    crate::ops::media::save_media_to_media_dir(
+                        &conn,
+                        &media,
+                        &entry,
+                        name.as_bytes(),
+                        "mov",
+                        "attached",
+                    )
+                    .unwrap();
+                }
+            }
+            a.sync().await;
+            b.sync().await;
+            let evicted: String = {
+                let conn = a.state.lock().unwrap();
+                let id = "SELECT id FROM media ORDER BY id LIMIT 1";
+                let id: String = conn.query_row(id, [], |r| r.get(0)).unwrap();
+                db::update_media_storage_path(&conn, &id, "").unwrap();
+                id
+            };
+            let zip = dir.path().join("a.memlore.zip");
+            a.export_all(&zip);
+
+            let c = match case {
+                "device of the same vault" => b,
+                _ => Device::with_key([9u8; 32]),
+            };
+            if case == "vault with its own folder" {
+                c.connect_to(&own).await.unwrap();
+                c.write("of c");
+                c.sync().await;
+            }
+            let before = (tree(&root), tree(&own));
+
+            let summary = c.replace_all(&zip, &media_of_c);
+
+            let cycle = c.cycle_after_start().await;
+            assert!(
+                before == (tree(&root), tree(&own)),
+                "{case}: a folder changed"
+            );
+            assert!(cycle.is_err(), "{case}: still connected");
+            assert!(summary.sync_off, "{case}");
+            {
+                let conn = c.state.lock().unwrap();
+                assert_ne!(c.id, a.id);
+                assert_eq!(db::get_or_create_device_id(&conn).unwrap(), c.id, "{case}");
+                let connected = configured_cloud_provider(&conn, &NoCredentials).unwrap();
+                assert!(connected.is_none(), "{case}");
+                // The journal is there.
+                let theme = db::get_setting(&conn, "theme").unwrap();
+                assert_eq!(theme.as_deref(), Some("dark"), "{case}");
+                let tags = db::list_tags(&conn, None).unwrap();
+                assert!(tags.iter().any(|t| t.name == "tag of a"), "{case}");
+            }
+            assert_eq!(c.title(&entry).as_deref(), Some("of a"), "{case}");
+            assert_eq!(c.title_count(), 2, "{case}");
+            // All of it waits for a first push, and no file may be evicted.
+            assert_eq!(c.pending(), 2, "{case}");
+            let in_cloud = format!("{}/media/{evicted}", a.id);
+            assert_eq!(
+                c.media(),
+                [
+                    ("pending".to_string(), true, None),
+                    ("uploaded".to_string(), false, Some(in_cloud)),
+                ],
+                "{case}"
+            );
+
+            // The vault of the backup goes on.
+            let peer = Device::connected(&root).await;
+            a.write("later");
+            a.sync().await;
+            peer.sync().await;
+            assert_eq!(peer.title(&entry).as_deref(), Some("of a"), "{case}");
+
+            // Connected again on purpose, it writes under its own id only.
+            if case == "device of the same vault" {
+                let of_a = tree(&a.folder(&root));
+                c.connect_to(&root).await.unwrap();
+                c.sync().await;
+                assert!(of_a == tree(&a.folder(&root)), "the folder of A changed");
+                assert!(c.folder(&root).join("metadata.json").exists());
+                a.sync().await;
+            }
+        }
     }
 
     // ─── A folder an older build made anew, still in use ─────────────────────

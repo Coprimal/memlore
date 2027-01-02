@@ -42,8 +42,8 @@ documents and texts are built with today's Markdown import and text extraction,
 so a change there (or in how `yrs` encodes a document) fails that test too,
 though the archive format did not change: look at the fixture builder first.
 
-No test restores the snapshot: a restore refuses a table whose columns differ
-from the current schema, so it would fail at the next new column.
+One test restores the snapshot with "Replace all" into a vault that syncs: the
+entries arrive, and the vault keeps its own device id and is disconnected.
 
 ## recovery-sheet-v1.pdf
 

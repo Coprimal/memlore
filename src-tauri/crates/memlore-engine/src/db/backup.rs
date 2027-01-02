@@ -3,6 +3,12 @@ use rusqlite::types::{Value, ValueRef};
 use rusqlite::{params_from_iter, Connection, OptionalExtension, Result};
 use serde::{Deserialize, Serialize};
 
+use super::queries::*;
+use crate::sync::connect::{
+    GDRIVE_SCOPE_UPGRADE_REQUIRED_KEY, GDRIVE_STORAGE_APP_USED_KEY, GDRIVE_STORAGE_TOTAL_KEY,
+    GDRIVE_STORAGE_USED_KEY,
+};
+
 const FULL_SNAPSHOT_VERSION: u32 = 1;
 
 // `entry_embedding_jobs` (the device-local dirty queue) is deliberately NOT
@@ -33,6 +39,72 @@ const FULL_SNAPSHOT_TABLES: &[&str] = &[
     "rotation_job_items",
     "pending_first_time_setup",
 ];
+
+/// Tables that belong to the device and not to the journal: the devices of its
+/// vault, its unfinished key change and its set-up. A restore never takes them
+/// from a backup and leaves this device's own rows alone.
+const DEVICE_TABLES: &[&str] = &[
+    "devices",
+    "rotation_job",
+    "rotation_job_items",
+    "pending_first_time_setup",
+];
+
+/// What the device of the backup had pushed. A restore makes these rows itself.
+const PUSHED_TABLES: &[&str] = &["sync_state", "journal_sync_state"];
+
+/// Settings that no sync carries to another device and that a restore takes from
+/// a backup all the same: preferences, and keys of map services. See
+/// [`is_restored_setting`].
+const RESTORED_LOCAL_SETTINGS: &[&str] = &[
+    "ui_language",
+    "theme_surface_style",
+    "theme_custom_google_font_local_path",
+    "editor_media_strip_collapsed",
+    "editor_mention_include_locked",
+    "editor_right_to_left_enabled",
+    "media_view_mode",
+    "media_cache_max_bytes",
+    "media_max_photo_upload_bytes",
+    "media_max_video_upload_bytes",
+    "speech_language",
+    "map_tile_source",
+    "web_map_tiles_consent",
+    "mapbox_api_key",
+    "maptiler_api_key",
+    "google_api_key",
+    "on_device_llm_terms_accepted_at",
+];
+
+/// The sync connection of this device. Not here: `gdrive_client_id` and
+/// `gdrive_client_secret`, which name the app and no account.
+const SYNC_CONNECTION_SETTINGS: &[&str] = &[
+    "sync_connected",
+    LAST_SYNC_AT_KEY,
+    SYNC_FOLDER_CHECKED_KEY,
+    "gdrive_refresh_token",
+    "gdrive_root_folder_id",
+    "gdrive_email",
+    GDRIVE_STORAGE_USED_KEY,
+    GDRIVE_STORAGE_TOTAL_KEY,
+    GDRIVE_STORAGE_APP_USED_KEY,
+    GDRIVE_SCOPE_UPGRADE_REQUIRED_KEY,
+];
+
+/// Whether a restore takes this setting from a backup. An allowlist: a setting
+/// it does not know stays as it is on this device, so that no identity, no key
+/// of a vault and no sync connection can come from another device's backup.
+fn is_restored_setting(key: &str) -> bool {
+    // They say how this database was migrated, not what somebody chose.
+    let is_migration_mark = key.ends_with("_migrated")
+        || key.starts_with("ai_audit_log_")
+        || key == "ai_reviews_period_pk";
+    is_syncable_setting(key)
+        || RESTORED_LOCAL_SETTINGS.contains(&key)
+        || (key.starts_with("ai_") && !is_migration_mark)
+        // Which Apple Journal entries the restored journals hold.
+        || key.starts_with(APPLE_IMPORT_FINGERPRINT_INDEX_PREFIX)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FullBackupSnapshot {
@@ -84,6 +156,18 @@ pub fn export_full_snapshot(conn: &Connection) -> Result<FullBackupSnapshot> {
     })
 }
 
+/// Puts the journal of a backup in place of the one that is here: entries,
+/// journals, tags, media rows, templates, chats and preferences.
+///
+/// This device stays itself. Its id, its registration and the keys of its vault
+/// are not touched, whatever the backup says, and it is connected to no sync
+/// folder afterwards, not even to its own: with the backup's id, connection or
+/// push records, the next cycle would write into the folder of the device that
+/// made the backup. Everything counts as never pushed, as on a device that was
+/// never connected. The caller does the same for the media with
+/// [`requeue_restored_media`], once it has put the files in place.
+///
+/// The caller holds a transaction.
 pub fn restore_full_snapshot(conn: &Connection, snapshot: &FullBackupSnapshot) -> Result<()> {
     if snapshot.snapshot_version != FULL_SNAPSHOT_VERSION {
         return Err(rusqlite::Error::InvalidParameterName(format!(
@@ -94,12 +178,17 @@ pub fn restore_full_snapshot(conn: &Connection, snapshot: &FullBackupSnapshot) -
 
     conn.execute_batch("PRAGMA defer_foreign_keys = ON;")?;
     for table_name in FULL_SNAPSHOT_TABLES.iter().rev() {
-        if table_exists(conn, table_name)? {
+        if *table_name == "settings" {
+            delete_restored_settings(conn)?;
+        } else if !DEVICE_TABLES.contains(table_name) && table_exists(conn, table_name)? {
             conn.execute(&format!("DELETE FROM {}", quote_ident(table_name)), [])?;
         }
     }
 
     for table_name in FULL_SNAPSHOT_TABLES {
+        if DEVICE_TABLES.contains(table_name) || PUSHED_TABLES.contains(table_name) {
+            continue;
+        }
         let Some(table) = snapshot.tables.iter().find(|t| t.name == *table_name) else {
             continue;
         };
@@ -118,9 +207,46 @@ pub fn restore_full_snapshot(conn: &Connection, snapshot: &FullBackupSnapshot) -
         insert_table_rows(conn, table)?;
     }
 
+    clear_sync_provider(conn)?;
+    for key in SYNC_CONNECTION_SETTINGS {
+        delete_setting(conn, key)?;
+    }
+    clear_all_surface_push_hashes(conn)?;
+    clear_all_pull_revisions(conn)?;
+    outbox_imports_clear(conn)?;
+    adopt_all_local_entries(conn)?;
+    adopt_all_local_journals(conn)?;
+    reset_all_version_upload_status_to_pending(conn)?;
+
     if table_exists(conn, "entries_fts")? {
         conn.execute("INSERT INTO entries_fts(entries_fts) VALUES('rebuild')", [])?;
     }
+    Ok(())
+}
+
+fn delete_restored_settings(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare("SELECT key FROM settings")?;
+    let keys: Vec<String> = stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_>>()?;
+    for key in keys.iter().filter(|key| is_restored_setting(key)) {
+        conn.execute("DELETE FROM settings WHERE key = ?1", [key])?;
+    }
+    Ok(())
+}
+
+/// The upload state of the media after [`restore_full_snapshot`]: one with its
+/// file here was never uploaded by this device, so a later connect uploads it
+/// (this device's entries point at its own folder) and nothing evicts the file
+/// before. One without its file keeps the place in the cloud that the backup
+/// names, where it can still be fetched from once this device is connected to
+/// that vault again.
+pub fn requeue_restored_media(conn: &Connection) -> Result<()> {
+    conn.execute(
+        "UPDATE media SET upload_status = 'pending', uploaded_at = NULL, cloud_path = NULL
+         WHERE storage_path != ''",
+        [],
+    )?;
     Ok(())
 }
 
@@ -265,7 +391,15 @@ fn insert_table_rows(conn: &Connection, table: &BackupTable) -> Result<()> {
         quote_ident(&table.name)
     );
     let mut stmt = conn.prepare(&sql)?;
+    let key_column = (table.name == "settings")
+        .then(|| table.columns.iter().position(|col| col == "key"))
+        .flatten();
     for row in &table.rows {
+        if let Some(key) = key_column.and_then(|idx| row.get(idx)) {
+            if !matches!(key, BackupValue::Text(key) if is_restored_setting(key)) {
+                continue;
+            }
+        }
         let values = row
             .iter()
             .map(sql_value_from_backup)
@@ -306,10 +440,6 @@ fn quote_ident(name: &str) -> String {
 mod tests {
     use super::*;
     use crate::db::schema::migrate;
-    use crate::db::{
-        create_entry, create_journal, get_entry_content, list_all_entries, save_entry_content,
-        search_entries, set_setting, CreateEntryParams,
-    };
 
     fn setup() -> Connection {
         let conn = Connection::open_in_memory().expect("in-memory db");
@@ -454,6 +584,120 @@ mod tests {
 
         let hits = search_entries(&conn, "unique-backup-fts-token", None).expect("search");
         assert_eq!(hits.len(), 1, "FTS index usable after snapshot restore");
+    }
+
+    /// A backup holds the whole `settings` table and the tables of the device
+    /// that made it. Of these only what somebody chose may come back.
+    #[test]
+    fn restore_full_snapshot_keeps_this_device_and_disconnects_it() {
+        let (theirs, ours) = (setup(), setup());
+        for (conn, whose) in [(&theirs, "theirs"), (&ours, "ours")] {
+            for key in [
+                // This device and its vault.
+                DEVICE_ID_KEY,
+                "kek_salt",
+                "wrapped_encryption_key",
+                "encryption_mode",
+                "password_hash",
+                "biometric_unlock_enabled",
+                "recovery_wrapped_master",
+                "wrapped_content_list",
+                "content_key_epoch",
+                "cloud_master_fingerprint",
+                "keyring_dirty",
+                "sync_recovery_generation",
+                "rotation_new_recovery_mnemonic",
+                "ai_reviews_period_pk",
+                "a_setting_of_a_later_build",
+                // The connection.
+                SYNC_PROVIDER_KEY,
+                SYNC_CONFIG_JSON_KEY,
+                "sync_connected",
+                LAST_SYNC_AT_KEY,
+                "gdrive_refresh_token",
+                "gdrive_email",
+                // What somebody chose.
+                "theme",
+                "map_tile_source",
+                "second_lock_verifier",
+                "ai_provider_keyring",
+            ] {
+                set_setting(conn, key, whose).unwrap();
+            }
+            set_sync_enabled(conn, true).unwrap();
+            set_surface_push_hash(conn, "tags", whose).unwrap();
+            set_pull_revision(conn, "peer", "metadata", whose).unwrap();
+            insert_rotation_job(conn, whose, "new", 1, 2, None).unwrap();
+            conn.execute(
+                "INSERT INTO devices (device_id, name, created_at, last_seen_at, is_current)
+                 VALUES (?1, ?1, 0, 0, 1)",
+                [whose],
+            )
+            .unwrap();
+        }
+
+        restore_full_snapshot(&ours, &export_full_snapshot(&theirs).unwrap()).unwrap();
+
+        let value = |key: &str| get_setting(&ours, key).unwrap();
+        for (expected, keys) in [
+            (
+                Some("ours"),
+                &[
+                    DEVICE_ID_KEY,
+                    "kek_salt",
+                    "wrapped_encryption_key",
+                    "encryption_mode",
+                    "password_hash",
+                    "biometric_unlock_enabled",
+                    "recovery_wrapped_master",
+                    "wrapped_content_list",
+                    "content_key_epoch",
+                    "cloud_master_fingerprint",
+                    "keyring_dirty",
+                    "sync_recovery_generation",
+                    "rotation_new_recovery_mnemonic",
+                    "ai_reviews_period_pk",
+                    "a_setting_of_a_later_build",
+                ][..],
+            ),
+            (
+                None,
+                &[
+                    SYNC_PROVIDER_KEY,
+                    SYNC_CONFIG_JSON_KEY,
+                    "sync_connected",
+                    LAST_SYNC_AT_KEY,
+                    "gdrive_refresh_token",
+                    "gdrive_email",
+                ],
+            ),
+            (
+                Some("theirs"),
+                &[
+                    "theme",
+                    "map_tile_source",
+                    "second_lock_verifier",
+                    "ai_provider_keyring",
+                ],
+            ),
+        ] {
+            for key in keys {
+                assert_eq!(value(key).as_deref(), expected, "{key}");
+            }
+        }
+        assert!(!get_sync_enabled(&ours).unwrap());
+        assert_eq!(get_surface_push_hash(&ours, "tags").unwrap(), None);
+        assert_eq!(get_pull_revision(&ours, "peer", "metadata").unwrap(), None);
+        for (table, column) in [("devices", "name"), ("rotation_job", "old_fingerprint")] {
+            let rows: String = ours
+                .query_row(
+                    &format!("SELECT group_concat({column}) FROM {table}"),
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(rows, "ours", "{table}");
+        }
     }
 
     /// `entries` got `trashed_at` in v0.2.3: the last column of a vault that was

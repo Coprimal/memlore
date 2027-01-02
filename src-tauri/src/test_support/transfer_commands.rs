@@ -1059,6 +1059,63 @@ async fn golden_archive_without_its_snapshot_fills_an_empty_vault() {
     assert_fills_an_empty_vault(&archive).await;
 }
 
+/// The snapshot an older build wrote, into a vault that syncs. The import waits
+/// for a running sync, and leaves no connection behind, also not the Drive
+/// session in memory.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn golden_archive_replaces_a_synced_vault_and_disconnects_it() {
+    let _lock = crate::commands::sync::SYNC_GUARD_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let vault = Vault::empty();
+    let session = vault.app.state::<crate::GDriveSessionState>();
+    session.set(memlore_engine::sync::gdrive_provider::GDriveSession {
+        access_token: String::new(),
+        expires_at: std::time::Instant::now(),
+        refresh_token: Zeroizing::new("refresh".to_string()),
+        client_id: "client".to_string(),
+        client_secret: None,
+    });
+    let state = vault.app.state::<AppState>();
+    {
+        let conn = state.lock().unwrap();
+        db::set_setting(&conn, db::DEVICE_ID_KEY, "this-device").unwrap();
+        db::set_sync_provider(&conn, "gdrive").unwrap();
+        db::set_sync_enabled(&conn, true).unwrap();
+    }
+    let replace = || {
+        import_data(
+            vault.app.handle().clone(),
+            path_text(&transfer_fixture(GOLDEN_ARCHIVE)),
+            ImportFormat::MemloreZip,
+            ImportMode::ReplaceAll,
+            None,
+            None,
+        )
+    };
+
+    let sync = crate::commands::sync::SyncInProgressGuard::try_acquire().unwrap();
+    let while_syncing =
+        tokio::time::timeout(std::time::Duration::from_millis(600), replace()).await;
+    assert!(while_syncing.is_err(), "it did not wait for the sync");
+    assert!(vault.entries().is_empty());
+    drop(sync);
+    let summary = replace().await.unwrap();
+
+    assert!(summary.sync_off);
+    assert!(summary.errors.is_empty(), "{summary:?}");
+    let ids: Vec<String> = vault.entries().into_iter().map(|e| e.id).collect();
+    for id in EXPORTED_ENTRIES {
+        assert!(ids.iter().any(|i| i == id), "{id}");
+    }
+    assert!(session.get_clone().is_none());
+    let conn = state.lock().unwrap();
+    assert_eq!(db::get_sync_provider(&conn).unwrap(), None);
+    assert!(!db::get_sync_enabled(&conn).unwrap());
+    assert_eq!(db::get_or_create_device_id(&conn).unwrap(), "this-device");
+}
+
 /// A phone's export, made in steps, with the media compressed or stored.
 #[tokio::test]
 async fn readable_export_fills_an_empty_vault() {

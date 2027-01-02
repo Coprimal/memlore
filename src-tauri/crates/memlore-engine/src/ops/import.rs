@@ -14,7 +14,9 @@
 //!   rules of its own.
 //! - **ReplaceAll** — all existing entries, tags, media, and entry-tag rows
 //!   are deleted before the import runs. Journals are preserved and will be
-//!   upserted from the archive's `journals.json` if present.
+//!   upserted from the archive's `journals.json` if present. A full backup
+//!   replaces the whole journal and disconnects sync; the device keeps its own
+//!   id and keys (see `db::restore_full_snapshot`).
 //!
 //! Both modes remove the empty journal a new vault starts with, when nobody used
 //! it and the archive brings another one (`db::untouched_starter_journal`).
@@ -96,6 +98,10 @@ pub struct ImportSummary {
     /// The user stopped the import: the counts are what it had finished.
     #[serde(default)]
     pub cancelled: bool,
+    /// "Replace all" restored a full backup: this device is connected to no sync
+    /// folder now.
+    #[serde(default)]
+    pub sync_off: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1900,6 +1906,7 @@ fn restore_snapshot(
             errors.push(format!("media {}: {e}", m.id));
         }
     }
+    db::requeue_restored_media(&tx).map_err(|e| format!("reset media upload state: {e}"))?;
 
     let imported = db::list_all_entries(&tx)
         .map_err(|e| format!("count restored entries: {e}"))?
@@ -1911,6 +1918,7 @@ fn restore_snapshot(
         imported,
         skipped_duplicates: 0,
         errors,
+        sync_off: true,
         ..ImportSummary::default()
     })
 }
@@ -6007,6 +6015,7 @@ pub(crate) fn persist_apple_journal_import(
             entries_source_changed: source_changed,
         }),
         cancelled: false,
+        sync_off: false,
     })
 }
 
@@ -13688,6 +13697,7 @@ span.sPaint {{color: #c41e3a}}
         .expect("prepare");
         let summary = ImportSummary {
             cancelled: false,
+            sync_off: false,
             imported: 0,
             skipped_duplicates: 0,
             errors: Vec::new(),

@@ -5,6 +5,7 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
@@ -12,11 +13,12 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 use super::save_dialog::ask_save_path;
 use crate::commands::compression::{CompressionJob, CompressionQueue};
 use crate::commands::import_media_rescue::old_import_dir;
+use crate::commands::sync::SyncInProgressGuard;
 use crate::ops::export::TransferProgress;
 use crate::ops::import::{AppleJournalImportPreview, ImportEnv, VideoToCompress};
 use crate::ops::transfer::TransferControl;
 use crate::video_backend::{transcode_availability, TranscodeAvailability};
-use crate::{AppState, EncryptionKeyState};
+use crate::{AppState, EncryptionKeyState, GDriveSessionState};
 
 pub use crate::ops::import::{AppleJournalImportOptions, ImportFormat, ImportMode, ImportSummary};
 
@@ -107,6 +109,10 @@ fn enqueue_import_video_compression<R: Runtime>(app: &AppHandle<R>, videos: Vec<
 /// seconds and would freeze the WebView IPC loop — progress events never
 /// paint and the window stops responding. Same pattern as `sync_now` /
 /// `uninstall_preview`.
+///
+/// "Replace all" with a full backup disconnects sync. It waits for a running
+/// cycle, which would go on writing into the folder it began with, and then
+/// drops the Drive session that lives outside the database.
 #[tauri::command]
 pub async fn import_data<R: Runtime>(
     app: AppHandle<R>,
@@ -116,6 +122,14 @@ pub async fn import_data<R: Runtime>(
     journal_id: Option<String>,
     options: Option<AppleJournalImportOptions>,
 ) -> Result<ImportSummary, String> {
+    let _sync_guard = match mode {
+        ImportMode::MergeNewer => None,
+        ImportMode::ReplaceAll => Some(
+            SyncInProgressGuard::acquire_waiting(Duration::from_secs(600))
+                .await
+                .ok_or("Sync kept running for over 10 minutes, so nothing was imported.")?,
+        ),
+    };
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let key_state = app.state::<EncryptionKeyState>();
@@ -148,6 +162,11 @@ pub async fn import_data<R: Runtime>(
             journal_id,
             options,
         )?;
+        if summary.sync_off {
+            if let Some(session) = app.try_state::<GDriveSessionState>() {
+                session.clear();
+            }
+        }
         enqueue_import_video_compression(&app, videos);
         progress.finish();
         Ok(summary)
