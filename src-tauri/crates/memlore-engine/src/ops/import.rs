@@ -6757,7 +6757,11 @@ mod tests {
 
     /// An archive as v0.1.0 wrote it: its members, and the columns its tables
     /// had then in the order they stood in a new vault. Written out here, so that
-    /// it stays what it was when the schema grows.
+    /// it stays what it was when the schema grows. Left out are the tables without
+    /// a row in a simple vault: `journal_sync_state`, `entry_embedding_chunks`,
+    /// `location_aliases`, `templates`, `streak_cache`, `reminders`, the chats,
+    /// `ai_audit_log`, the fonts, `devices`, the key rotation's and
+    /// `pending_first_time_setup`. v0.1.0 wrote them too, mostly empty.
     #[test]
     fn replace_all_takes_an_archive_of_v0_1_0() {
         use serde_json::{json, Value};
@@ -6782,11 +6786,12 @@ mod tests {
             json!({ "name": name, "columns": columns, "rows": rows })
         };
         let snapshot = json!({ "snapshot_version": 1, "tables": [
-            table("settings", "key value updated_at", json!([
-                ["device_id", "device-of-the-archive", 5],
-                ["kek_salt", "salt-of-the-archive", 5],
-                ["sync_provider", "gdrive", 5],
-                ["theme", "dark", 5],
+            table("settings", "key value updated_at deleted_at", json!([
+                ["device_id", "device-of-the-archive", 5, null],
+                ["kek_salt", "salt-of-the-archive", 5, null],
+                ["sync_provider", "gdrive", 5, null],
+                ["theme", "dark", 5, null],
+                ["font_size", "20", 5, 6],
             ])),
             table(
                 "journals",
@@ -6902,6 +6907,7 @@ mod tests {
         assert_eq!(std::fs::read(&media.storage_path).unwrap(), b"photo");
         let setting = |key: &str| db::get_setting(&conn, key).unwrap();
         assert_eq!(setting("theme").as_deref(), Some("dark"));
+        assert_eq!(setting("font_size"), None, "deleted there");
         assert_eq!(setting("sync_provider"), None);
         assert_ne!(setting("kek_salt").as_deref(), Some("salt-of-the-archive"));
         assert_eq!(db::get_or_create_device_id(&conn).unwrap(), own_id);
