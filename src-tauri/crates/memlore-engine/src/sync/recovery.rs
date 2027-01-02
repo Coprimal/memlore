@@ -5582,6 +5582,20 @@ pub fn perform_cloud_authoritative_swap(
 pub fn rollback_cloud_authoritative_swap(
     plan: &CloudAuthoritativeSwapPlan,
 ) -> Result<(), CloudAuthoritativeCommitError> {
+    roll_back_swap(
+        plan,
+        &plan.active_media_path.with_file_name("media.failed-commit"),
+    )
+}
+
+/// The media folder first, when the swap had come that far, and the database
+/// last, in one rename over the one in use. So there is a database at every
+/// moment, and until the last step it is the one with the open job. The media in
+/// use go to `parked_media`.
+fn roll_back_swap(
+    plan: &CloudAuthoritativeSwapPlan,
+    parked_media: &std::path::Path,
+) -> Result<(), CloudAuthoritativeCommitError> {
     if !plan.rollback_db_path.is_file() {
         return Err(commit_err(
             CloudAuthoritativeCommitErrorKind::RollbackFailed,
@@ -5592,35 +5606,34 @@ pub fn rollback_cloud_authoritative_swap(
         ));
     }
 
-    // Park the failed staging promote (current active) back toward staging if present.
-    if plan.active_db_path.exists() {
-        // Prefer not to clobber an existing staging path; use a temp sibling.
-        let failed = plan.staging_db_path.with_extension("db.failed-commit");
-        let _ = std::fs::rename(&plan.active_db_path, &failed);
+    // Without it the swap never reached the media: the folder in use is the
+    // real one.
+    if plan.rollback_media_path.exists() {
+        let failed = |e: std::io::Error| {
+            commit_err(
+                CloudAuthoritativeCommitErrorKind::RollbackFailed,
+                format!("restore active media from rollback: {e}"),
+            )
+        };
+        if plan.active_media_path.exists() {
+            remove_dir_if_exists(parked_media);
+            std::fs::rename(&plan.active_media_path, parked_media).map_err(failed)?;
+        }
+        if let Err(e) = std::fs::rename(&plan.rollback_media_path, &plan.active_media_path) {
+            let _ = std::fs::rename(parked_media, &plan.active_media_path);
+            return Err(failed(e));
+        }
     }
+
+    // Before the rename: a `-wal` left here would be read as part of the other
+    // database. The one in use was closed after a checkpoint, or is thrown away.
+    remove_sqlite_sidecars(&plan.active_db_path);
     std::fs::rename(&plan.rollback_db_path, &plan.active_db_path).map_err(|e| {
         commit_err(
             CloudAuthoritativeCommitErrorKind::RollbackFailed,
             format!("restore active db from rollback: {e}"),
         )
-    })?;
-
-    if plan.active_media_path.exists() {
-        let failed_media = plan.active_media_path.with_file_name("media.failed-commit");
-        remove_dir_if_exists(&failed_media);
-        let _ = std::fs::rename(&plan.active_media_path, &failed_media);
-    }
-    if plan.rollback_media_path.exists() {
-        std::fs::rename(&plan.rollback_media_path, &plan.active_media_path).map_err(|e| {
-            commit_err(
-                CloudAuthoritativeCommitErrorKind::RollbackFailed,
-                format!("restore active media from rollback: {e}"),
-            )
-        })?;
-    }
-
-    remove_sqlite_sidecars(&plan.active_db_path);
-    Ok(())
+    })
 }
 
 /// Re-apply device-local settings/secrets that were side-filed during begin.
@@ -6360,6 +6373,30 @@ pub fn restore_is_swapped_in(
                 && plan.rollback_db_path.is_file()))
 }
 
+/// Where [`undo_empty_cloud_restore`] puts the media folder of the empty vault.
+/// After an undo that was cut short it is still there.
+const UNDO_MEDIA_DIR: &str = "media.cloud-restore-undo";
+
+/// An undo that was cut short had moved the media of the empty vault to
+/// `parked`: back to `media`, where its database looks for them.
+fn take_back_parked_media(
+    parked: &std::path::Path,
+    media: &std::path::Path,
+) -> std::io::Result<()> {
+    if !parked.is_dir() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(media)?;
+    for file in std::fs::read_dir(parked)? {
+        let file = file?;
+        let target = media.join(file.file_name());
+        if !target.exists() {
+            std::fs::rename(file.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
 /// Bring back the vault that the restore `job` replaced with nothing (see
 /// [`restore_found_nothing`]). Nothing of `empty`, the vault in use, was ever
 /// synced, and a sync of it would take this device's entries out of the cloud.
@@ -6368,7 +6405,10 @@ pub fn restore_is_swapped_in(
 /// The settings of this device (the password, the keys, the sign-in to the
 /// cloud) come along: the vault from before may have older ones.
 ///
-/// After an error the caller opens what is at the path of the vault again.
+/// After an error the caller opens what is at the path of the vault again. That
+/// is the empty one until the last rename, with its job open: cancel again runs
+/// all of this again. The job in the vault from before is closed while that
+/// vault still lies aside, so it is never in use with an open job.
 pub fn undo_empty_cloud_restore(
     empty: Connection,
     job: &db::SyncRecoveryJobRow,
@@ -6378,6 +6418,9 @@ pub fn undo_empty_cloud_restore(
     if !plan.rollback_db_path.is_file() {
         return Err("the vault from before the restore is not on this device".to_string());
     }
+    let parked_media = plan.active_media_path.with_file_name(UNDO_MEDIA_DIR);
+    take_back_parked_media(&parked_media, &plan.active_media_path)
+        .map_err(|e| format!("media of the vault in use: {e}"))?;
     let staging = staging_result_from_job(job, 0)?;
     let backup_path = staging.backup_path.with_file_name(format!(
         "memlore-before-undo-{}.memlore.zip",
@@ -6404,11 +6447,9 @@ pub fn undo_empty_cloud_restore(
     checkpoint_sqlite_for_swap(&empty)?;
     drop(empty);
 
-    // The rollback moves the empty vault in here.
-    std::fs::create_dir_all(&staging.staging_path).map_err(|e| format!("staging folder: {e}"))?;
-    rollback_cloud_authoritative_swap(plan).map_err(|e| e.to_string())?;
+    roll_back_swap(plan, &parked_media).map_err(|e| e.to_string())?;
     discard_cloud_authoritative_staging(&staging.staging_path);
-    remove_dir_if_exists(&plan.active_media_path.with_file_name("media.failed-commit"));
+    remove_dir_if_exists(&parked_media);
     if let Some(work_dir) = staging.staging_path.parent() {
         remove_if_exists(&work_dir.join(COMMIT_MARKER_FILE));
     }
@@ -11723,6 +11764,171 @@ mod tests {
         rollback_cloud_authoritative_swap(&plan).unwrap();
         assert_eq!(std::fs::read(&active_db).unwrap(), b"active-plain");
         assert!(active_media.join("a.bin").is_file());
+    }
+
+    // ── The way back from a restore that replaced the vault with nothing ─────
+
+    const UNDO_KEY: [u8; 32] = [7; 32];
+
+    /// A journal with a photo, and the empty vault that a build up to v0.3.0 put
+    /// in its place. A photo was added to the empty one since.
+    struct EmptiedVault {
+        root: TempDir,
+        plan: CloudAuthoritativeSwapPlan,
+        since: String,
+    }
+
+    impl EmptiedVault {
+        /// Without `media_too` the app died between the two halves of the swap.
+        fn new(media_too: bool) -> Self {
+            let root = TempDir::new().unwrap();
+            let dir = root.path();
+            let staging = dir.join("work").join("staging");
+            let plan = cloud_authoritative_swap_plan(
+                &dir.join("memlore.db"),
+                &staging.join(STAGING_DB_FILE),
+                &dir.join("media"),
+                &staging.join(STAGING_MEDIA_DIR),
+            );
+            std::fs::create_dir_all(&plan.active_media_path).unwrap();
+            std::fs::create_dir_all(&plan.staging_media_path).unwrap();
+            let before = Self::open(&plan.active_db_path);
+            add_photo_file(&before, &plan.active_media_path, "before.jpg");
+            let empty = Self::open(&plan.staging_db_path);
+            for conn in [&before, &empty] {
+                let job = db::create_sync_recovery_job(
+                    conn,
+                    CLOUD_TO_LOCAL_OPERATION,
+                    1,
+                    dir.join("work").join("backup.memlore.zip").to_str(),
+                    staging.to_str(),
+                )
+                .unwrap();
+                conn.execute(
+                    "UPDATE sync_recovery_jobs
+                     SET phase = ?1, status = 'failed', verified_counts = ?2 WHERE id = ?3",
+                    rusqlite::params![
+                        if media_too { "finalize" } else { "commit" },
+                        r#"{"channels":[{"name":"entries","records":0}]}"#,
+                        job
+                    ],
+                )
+                .unwrap();
+                checkpoint_sqlite_for_swap(conn).unwrap();
+            }
+            drop((before, empty));
+            if media_too {
+                perform_cloud_authoritative_swap(&plan).unwrap();
+            } else {
+                std::fs::rename(&plan.active_db_path, &plan.rollback_db_path).unwrap();
+                std::fs::rename(&plan.staging_db_path, &plan.active_db_path).unwrap();
+            }
+            let empty = Self::open(&plan.active_db_path);
+            let since = add_photo_file(&empty, &plan.active_media_path, "since.jpg");
+            Self { root, plan, since }
+        }
+
+        fn open(path: &std::path::Path) -> Connection {
+            let conn = open_cloud_authoritative_staging_db(path, &UNDO_KEY).unwrap();
+            migrate(&conn).unwrap();
+            conn
+        }
+
+        fn undo(
+            &self,
+            plan: &CloudAuthoritativeSwapPlan,
+        ) -> Result<(Connection, std::path::PathBuf), String> {
+            let empty = Self::open(&self.plan.active_db_path);
+            let job = db::find_active_sync_recovery_job(&empty)
+                .unwrap()
+                .expect("cancel is still possible");
+            assert!(restore_found_nothing(&job) && restore_is_swapped_in(&job, &self.plan));
+            undo_empty_cloud_restore(empty, &job, plan, &UNDO_KEY)
+        }
+
+        /// The journal and its photo are back, and the backup has the other one.
+        fn assert_undone(&self, undone: Result<(Connection, std::path::PathBuf), String>) {
+            let (vault, backup) = undone.unwrap();
+            assert_eq!(Self::photos(&vault), ["before.jpg"]);
+            assert!(db::find_active_sync_recovery_job(&vault).unwrap().is_none());
+            let photo = std::fs::read(self.plan.active_media_path.join("before.jpg"));
+            assert_eq!(photo.expect("the photo is lost"), b"before.jpg");
+            let mut zip = zip::ZipArchive::new(std::fs::File::open(backup).unwrap()).unwrap();
+            assert!(zip.by_name(&format!("media/{}.jpg", self.since)).is_ok());
+            let left: Vec<_> = std::fs::read_dir(self.root.path())
+                .unwrap()
+                .map(|file| file.unwrap().file_name().into_string().unwrap())
+                .filter(|name| name.starts_with("media") && name != "media")
+                .collect();
+            assert!(left.is_empty(), "{left:?}");
+        }
+
+        fn photos(conn: &Connection) -> Vec<String> {
+            let rows = db::list_media_for_recovery(conn).unwrap();
+            rows.into_iter().map(|row| row.file_name).collect()
+        }
+    }
+
+    fn add_photo_file(conn: &Connection, media_dir: &std::path::Path, name: &str) -> String {
+        let path = media_dir.join(name);
+        std::fs::write(&path, name).unwrap();
+        add_media_row(conn, name, path.to_str().unwrap(), Some(name.len() as i64))
+    }
+
+    fn add_media_row(conn: &Connection, name: &str, path: &str, size: Option<i64>) -> String {
+        let entry_id = seed_entry(conn);
+        let media = db::create_media(
+            conn,
+            db::CreateMediaParams {
+                entry_id: &entry_id,
+                file_name: name,
+                file_type: "image/jpeg",
+                storage_path: path,
+                file_size: size,
+                sort_order: 0,
+                insertion_mode: "attached",
+                exif_date: None,
+                exif_latitude: None,
+                exif_longitude: None,
+                width: None,
+                height: None,
+            },
+        );
+        media.unwrap().id
+    }
+
+    #[test]
+    fn undo_keeps_a_media_folder_the_swap_never_reached() {
+        let vault = EmptiedVault::new(false);
+        vault.assert_undone(vault.undo(&vault.plan));
+    }
+
+    /// The database step fails: a folder is in the way of it.
+    #[test]
+    fn undo_that_stopped_before_the_database_can_run_again() {
+        let vault = EmptiedVault::new(true);
+        let in_the_way = vault.root.path().join("in-the-way");
+        std::fs::create_dir(&in_the_way).unwrap();
+        let stopped = vault.undo(&CloudAuthoritativeSwapPlan {
+            active_db_path: in_the_way,
+            ..vault.plan.clone()
+        });
+        stopped.expect_err("the undo did not stop");
+        assert!(vault.plan.active_media_path.join("before.jpg").is_file());
+
+        vault.assert_undone(vault.undo(&vault.plan));
+    }
+
+    /// The app died between the two media steps and made an empty folder at its
+    /// next start.
+    #[test]
+    fn undo_that_stopped_between_the_media_folders_can_run_again() {
+        let vault = EmptiedVault::new(true);
+        let media = &vault.plan.active_media_path;
+        std::fs::rename(media, media.with_file_name("media.cloud-restore-undo")).unwrap();
+        std::fs::create_dir(media).unwrap();
+
+        vault.assert_undone(vault.undo(&vault.plan));
     }
 
     /// The memlore-core copy of `authorize_recovery_push` must agree with the
