@@ -43,7 +43,7 @@ use crate::sync::keyring_v2::io::{
     META_PATH, RECOVERY_PATH,
 };
 use crate::sync::keyring_v2::types::{DeviceSlotV2, KeyringMetaV2, KEYRING_V2_VERSION};
-use crate::sync::rotation::state as job_state;
+use crate::sync::rotation::{state as job_state, ROTATION_ALREADY_ACTIVE_ERROR};
 use crate::sync::CloudProvider;
 use crate::utils::boot_file::{self, BootFile, UnlockMethod};
 use crate::utils::encryption::{
@@ -224,6 +224,18 @@ impl Vault {
 
     fn setting(&self, key: &str) -> Option<String> {
         db::get_setting(&self.state().lock().unwrap(), key).unwrap()
+    }
+
+    fn settings(&self) -> Vec<(String, String)> {
+        let state = self.state();
+        let conn = state.lock().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT key, value FROM settings ORDER BY key")
+            .unwrap();
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
     }
 
     fn boot_path(&self) -> PathBuf {
@@ -568,6 +580,34 @@ async fn change_password_refuses_a_wrong_old_password_and_changes_nothing() {
     vault.unlock(PASSWORD).unwrap();
 }
 
+/// Only the password a rotation was started with can finish it.
+#[tokio::test]
+async fn change_password_is_refused_while_a_rotation_is_unfinished() {
+    let vault = Vault::create().await;
+    vault.block_cloud_file(CONTENT_PATH);
+    let stopped = vault.run(Rotation::Rotate, PASSWORD, &vault.phrase).await;
+    vault.unblock_cloud_file(CONTENT_PATH);
+    assert!(stopped.is_err());
+    assert_ne!(vault.latest_job().unwrap().state, job_state::DONE);
+    let before = (vault.boot_bytes(), vault.settings());
+    let change = || {
+        change_password(
+            vault.app.handle().clone(),
+            PASSWORD.to_string(),
+            NEW_PASSWORD.to_string(),
+        )
+    };
+
+    let refused = change().await;
+
+    assert_eq!(refused, Err(ROTATION_ALREADY_ACTIVE_ERROR.to_string()));
+    assert!((vault.boot_bytes(), vault.settings()) == before);
+
+    assert!(vault.resume(None).await.unwrap());
+    change().await.unwrap();
+    vault.assert_only_the_new_password_unlocks();
+}
+
 #[tokio::test]
 async fn recovery_sets_a_new_password_and_keeps_the_recovery_slot() {
     let vault = Vault::create().await;
@@ -775,19 +815,8 @@ async fn a_lock_during_a_rotation_holds_and_an_unlock_waits_for_its_end() {
 #[tokio::test]
 async fn a_join_on_a_device_with_a_journal_changes_nothing() {
     let vault = Vault::create().await;
-    let rows = || {
-        let state = vault.state();
-        let conn = state.lock().unwrap();
-        let mut stmt = conn
-            .prepare("SELECT key, value FROM settings ORDER BY key")
-            .unwrap();
-        let rows = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .unwrap();
-        rows.collect::<Result<Vec<(String, String)>, _>>().unwrap()
-    };
     let devices = || format!("{:?}", vault.devices());
-    let before = (vault.boot_bytes(), rows(), devices());
+    let before = (vault.boot_bytes(), vault.settings(), devices());
 
     let result = crate::commands::crypto::onboard_complete(
         vault.app.handle().clone(),
@@ -805,7 +834,7 @@ async fn a_join_on_a_device_with_a_journal_changes_nothing() {
         result,
         Err(memlore_engine::vault::setup::ALREADY_SET_UP_ERROR.to_string())
     );
-    assert!((vault.boot_bytes(), rows(), devices()) == before);
+    assert!((vault.boot_bytes(), vault.settings(), devices()) == before);
     vault.assert_entry_reads();
 }
 
