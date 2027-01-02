@@ -2068,6 +2068,8 @@ export interface ImportSummary {
   errors: string[]
   warnings?: ImportWarning[]
   apple?: AppleImportReport
+  /** "Replace all" restored a full backup: this device is connected to no sync folder now. */
+  syncOff?: boolean
 }
 
 export type AppleJournalDatePolicy = 'html_visible'

@@ -19,6 +19,7 @@ import {
   type ImportSummary,
 } from '../../../lib/tauri'
 import { useJournalStore } from '../../../stores/journalStore'
+import { useSyncStore } from '../../../stores/syncStore'
 import { Button } from '../../common/Button'
 import { Modal } from '../../common/Modal'
 import { SegmentedControl } from '../../common/SegmentedControl'
@@ -165,6 +166,7 @@ export function ImportModal() {
   const { t } = useTranslation('import')
   const journals = useJournalStore((s) => s.journals)
   const activeJournalId = useJournalStore((s) => s.activeJournalId)
+  const isSyncConnected = useSyncStore((s) => s.status?.configured ?? false)
   const apple = useAppleJournalImport()
 
   const [format, setFormat] = useState<ImportFormat>('memlore_zip')
@@ -233,6 +235,11 @@ export function ImportModal() {
         needsJournal ? journalId : undefined,
       )
       await refreshAfterImport()
+      if (result.syncOff) {
+        // The import took the connection away, and with it the cause of any error.
+        const sync = useSyncStore.getState()
+        await Promise.all([sync.dismissError(), sync.refreshSettings()])
+      }
       setSummary(result)
       setPhase('success')
     } catch (err) {
@@ -516,6 +523,9 @@ export function ImportModal() {
             {t('confirm.replace_title')}
           </p>
           <p className="text-danger-fg mt-1 text-xs">{t('confirm.replace_body')}</p>
+          {isSyncConnected && format === 'memlore_zip' && (
+            <p className="text-danger-fg mt-1 text-xs">{t('confirm.replace_disconnects')}</p>
+          )}
           <label
             htmlFor="replace-confirm-input"
             className="text-danger-fg mt-3 mb-1 block text-xs font-medium"
@@ -565,6 +575,9 @@ export function ImportModal() {
               <li>{t('modal.errors_count', { count: summary.errors.length })}</li>
             )}
           </ul>
+          {summary.syncOff && (
+            <p className="text-fg-secondary mt-2 text-xs">{t('modal.sync_off')}</p>
+          )}
           <button
             type="button"
             onClick={handleReset}

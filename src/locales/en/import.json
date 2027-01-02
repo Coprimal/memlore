@@ -17,7 +17,8 @@
     "error": "Import failed",
     "imported_count": "{{count}} imported",
     "skipped_count": "{{count}} skipped (duplicates)",
-    "errors_count": "{{count}} errors"
+    "errors_count": "{{count}} errors",
+    "sync_off": "Sync is off on this device. To sync again, connect it in Settings → Sync."
   },
   "format": {
     "memlore_zip": "Memlore backup (.memlore.zip)",
@@ -94,6 +95,7 @@
   "confirm": {
     "replace_title": "Replace all entries?",
     "replace_body": "This permanently deletes every entry, tag and media attachment currently in your journal. Type DELETE to confirm.",
+    "replace_disconnects": "A full backup also disconnects sync on this device. Nothing in your sync folder changes, and you can connect again in Settings → Sync.",
     "input_label": "Confirmation",
     "input_placeholder": "Type DELETE",
     "cancel": "Cancel",
