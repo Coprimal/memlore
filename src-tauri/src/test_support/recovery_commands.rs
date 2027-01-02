@@ -905,3 +905,29 @@ async fn replace_this_device_works_with_a_photo_that_is_only_in_the_cloud() {
     assert_eq!(manifest["media_count"], 1);
     assert_eq!(manifest["media_only_in_cloud"], serde_json::json!([photo]));
 }
+
+// ── Leftovers of other recoveries ────────────────────────────────────────────
+
+/// It can never go on, and after the fence there is no cancel.
+#[tokio::test]
+async fn an_unfinished_rebuild_ends_when_another_device_finished_its_own() {
+    let vault = Vault::with_two_epochs().await;
+    vault.preflight().await.unwrap();
+    let engine_keys = vault.key_state().snapshot_for_engine().unwrap();
+    vault
+        .rebuild_with(&engine_keys, |_| async {
+            Err(SyncError::Io("the disk went away".to_string()))
+        })
+        .await
+        .unwrap_err();
+    vault.edit_control(|control| {
+        control["recovery_lease"] = serde_json::Value::Null;
+        control["recovery_generation"] = 2.into();
+    });
+
+    let resumed = vault.resume_recovery().await;
+
+    let superseded = resumed.unwrap_err();
+    assert!(superseded.contains("does not match job"), "{superseded}");
+    assert!(vault.active_job().is_none());
+}

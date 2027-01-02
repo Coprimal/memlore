@@ -1731,6 +1731,8 @@ pub async fn clear_cloud_preserving_control_io<P: KeyringV2Io + ?Sized>(
     Ok(())
 }
 
+const FENCE_GENERATION_MISMATCH: &str = "recovery generation mismatch for fence";
+
 async fn acquire_or_resume_local_to_cloud_lease<P: KeyringV2Io + ?Sized>(
     provider: &P,
     job: &db::SyncRecoveryJobRow,
@@ -1767,7 +1769,7 @@ async fn acquire_or_resume_local_to_cloud_lease<P: KeyringV2Io + ?Sized>(
         }
         if generation != control.recovery_generation.saturating_add(1) {
             return Err(SyncError::Auth(format!(
-                "recovery generation mismatch for fence: job={generation}, cloud={}",
+                "{FENCE_GENERATION_MISMATCH}: job={generation}, cloud={}",
                 control.recovery_generation
             )));
         }
@@ -2095,6 +2097,21 @@ where
             let err = rebuild_err(LocalAuthoritativeRebuildErrorKind::CompetingRecovery, msg);
             fail_job(access, job.id, &err);
             return Err(err);
+        }
+        // Our lease is gone and the cloud moved on: another device finished a
+        // recovery of its own. This one can never go on, and from `fenced` on
+        // there is no cancel, so it ends here, as in the finalize step. Before
+        // `fenced` nothing was wiped, and the user can cancel.
+        Err(SyncError::Auth(msg))
+            if job.phase == "fenced" && msg.contains(FENCE_GENERATION_MISMATCH) =>
+        {
+            let _ = access.with_conn(|conn| {
+                db::cancel_sync_recovery_job(conn, job.id).map_err(|e| SyncError::Io(e.to_string()))
+            });
+            return Err(rebuild_err(
+                LocalAuthoritativeRebuildErrorKind::FenceFailed,
+                format!("the cloud generation does not match job {}: {msg}", job.id),
+            ));
         }
         Err(e) => {
             let err = rebuild_err(
