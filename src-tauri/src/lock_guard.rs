@@ -7,7 +7,7 @@
 
 use std::sync::Mutex;
 
-use tauri::{ipc::Invoke, AppHandle, Manager, Runtime};
+use tauri::{ipc::Invoke, AppHandle, Listener, Manager, Runtime};
 
 use crate::{EncryptionKeyState, StartupMode};
 
@@ -73,6 +73,27 @@ pub(crate) fn guard<R: Runtime>(
         }
         handler(invoke)
     }
+}
+
+/// Whether the keys are loaded, for work in the background and for events to the
+/// page, which [`guard`] does not see. Waits for nothing.
+pub(crate) fn is_unlocked<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.try_state::<EncryptionKeyState>()
+        .is_some_and(|keys| keys.is_initialized().unwrap_or(false))
+}
+
+/// Runs `work` after every unlock. The page can send `app:unlocked` too, so this
+/// asks the keys first.
+pub(crate) fn after_unlock<R: Runtime>(
+    app: &AppHandle<R>,
+    work: impl Fn(&AppHandle<R>) + Send + 'static,
+) {
+    let handle = app.clone();
+    app.listen("app:unlocked", move |_event| {
+        if is_unlocked(&handle) {
+            work(&handle);
+        }
+    });
 }
 
 /// Whether the app counts as locked. This runs on the thread of the window for

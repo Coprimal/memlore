@@ -35,6 +35,7 @@ use crate::commands::ai_provider::{
     slot_provider_privacy_accepted,
 };
 use crate::db;
+use crate::lock_guard::is_unlocked;
 use crate::{AppState, EncryptionKeyState};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -150,6 +151,22 @@ impl BackfillManager {
             total,
             generation,
         });
+        Some((cancel, generation))
+    }
+
+    /// [`Self::start`], refused while the app is locked. A lock cancels the run it
+    /// finds, so this takes the slot first and asks afterwards.
+    pub fn start_unless_locked(
+        &self,
+        model_id: String,
+        total: u64,
+        key_state: &EncryptionKeyState,
+    ) -> Option<(CancellationToken, u64)> {
+        let (cancel, generation) = self.start(model_id, total)?;
+        if !key_state.is_initialized().unwrap_or(false) {
+            self.finish_if_current(generation);
+            return None;
+        }
         Some((cancel, generation))
     }
 
@@ -735,15 +752,6 @@ impl Default for InFlightChatRegistry {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// Whether the page may be sent text of the journal: a locked page hears every
-/// event too.
-fn is_unlocked(app: &tauri::AppHandle) -> bool {
-    use tauri::Manager;
-    app.state::<EncryptionKeyState>()
-        .is_initialized()
-        .unwrap_or(false)
 }
 
 /// Drop-side cleanup for one streaming `suggest_title` task. Removes
@@ -6801,6 +6809,7 @@ pub async fn start_backfill(
     state: State<'_, AppState>,
     registry: State<'_, ProviderRegistry>,
     manager: State<'_, BackfillManager>,
+    key_state: State<'_, EncryptionKeyState>,
 ) -> Result<BackfillStatus, String> {
     // 1. Gate: at least one cache-consuming feature must be on. C8 fix:
     //    this used to be an ad-hoc `semantic || emotion` check that omitted
@@ -6864,7 +6873,7 @@ pub async fn start_backfill(
     //    already running. `manager.start()` returning `None` means the
     //    worker is already in flight (the normal steady state once
     //    auto-started) — not an error.
-    match manager.start(model_id.clone(), 0) {
+    match manager.start_unless_locked(model_id.clone(), 0, &key_state) {
         Some((cancel, generation)) => {
             if force {
                 if let Err(e) =
@@ -7545,8 +7554,13 @@ async fn run_backfill_loop(
 /// listener (resume-on-unlock), and reused by [`start_backfill`] (manual
 /// "Start indexing"). `BackfillManager`'s single-slot reservation is the
 /// double-spawn guard: if a run is already in flight, this is a no-op.
+/// Also a no-op while the app is locked: a sync that was running at the lock can
+/// ask for it. The next unlock starts it.
 pub fn start_indexing_worker(app: tauri::AppHandle) {
     use tauri::Manager;
+    if !is_unlocked(&app) {
+        return;
+    }
     // Also ensure the background memory worker (Phase 3 T3.4) is running.
     // Idempotent via OnceLock — placed before the embedding backfill's
     // single-slot guard so a memory spawn is attempted on every call, not only
@@ -7555,7 +7569,9 @@ pub fn start_indexing_worker(app: tauri::AppHandle) {
     crate::commands::ai_memory::start_memory_worker(app.clone());
     let manager = app.state::<BackfillManager>();
     let indexer = app.state::<EntryIndexer>();
-    let Some((cancel, generation)) = manager.start(indexer.model_id(), 0) else {
+    let Some((cancel, generation)) =
+        manager.start_unless_locked(indexer.model_id(), 0, &app.state::<EncryptionKeyState>())
+    else {
         return; // already running
     };
     tauri::async_runtime::spawn(run_backfill_loop(app.clone(), cancel, generation));
@@ -7786,6 +7802,21 @@ mod tests {
         assert!(!m.status().running);
         let third = m.start("openai:v1".into(), 7);
         assert!(third.is_some(), "post-clear start succeeds again");
+    }
+
+    #[test]
+    fn backfill_manager_starts_no_run_while_locked() {
+        let m = BackfillManager::new();
+        let keys = EncryptionKeyState::new();
+        assert!(m
+            .start_unless_locked("openai:v1".into(), 0, &keys)
+            .is_none());
+
+        // The refused start left the slot free for the unlock.
+        keys.set_key(zeroize::Zeroizing::new([7u8; 32])).unwrap();
+        assert!(m
+            .start_unless_locked("openai:v1".into(), 0, &keys)
+            .is_some());
     }
 
     // ─── R6 — InFlightChatRegistry ──────────────────────────────────────────
