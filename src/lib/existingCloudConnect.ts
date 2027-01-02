@@ -27,6 +27,22 @@ export function isJournalExistsError(raw: string): boolean {
   )
 }
 
+/**
+ * i18n key (namespace `auth`) for a join that the cloud stopped, else `null`.
+ * The texts are those of `onboard_complete_inner` in the engine's
+ * `vault/onboard.rs`; the same button finishes the join once the cloud answers.
+ */
+export function joinCloudErrorKey(raw: string): string | null {
+  if (raw.includes('was rotated by another device while re-pairing')) {
+    return 'onboard.error_phrase_changed'
+  }
+  return /while re-pairing|^Could not re-verify the cloud vault|^Cloud recovery control: |^Cloud vault (_meta\.json )?is missing|^An authoritative recovery is active|^(not found|io|network): /.test(
+    raw,
+  )
+    ? 'onboard.error_cloud'
+    : null
+}
+
 /** How WelcomeScreen should start an "I already have a journal" connect. */
 export type ExistingCloudConnectPlan =
   | { kind: 'gdrive' }
