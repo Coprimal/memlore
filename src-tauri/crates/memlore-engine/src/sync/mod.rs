@@ -43,6 +43,7 @@ pub mod pending_session;
 pub mod platform;
 pub mod provider;
 pub mod recovery;
+mod remade_folder;
 pub mod rotation;
 pub mod safety;
 #[doc(hidden)]
