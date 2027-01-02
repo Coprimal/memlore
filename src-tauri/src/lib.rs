@@ -2,7 +2,7 @@ use std::fs;
 use std::sync::Mutex;
 #[cfg(target_os = "macos")]
 use tauri::menu::{MenuBuilder, MenuItem, PredefinedMenuItem, SubmenuBuilder};
-use tauri::{Emitter, Listener, Manager};
+use tauri::{Emitter, Manager};
 
 pub mod ai;
 mod app_identity;
@@ -480,36 +480,8 @@ pub fn run() {
                 }
             }
 
-            // Cancel any in-flight backfill the moment the app locks. The
-            // grace-period embedder swap that previously fired here is
-            // gone — Phase 6 v2 has no on-device model session to release.
-            let lock_app_handle = app.handle().clone();
-            app.handle().listen("app:locked", move |_event| {
-                let manager = lock_app_handle.state::<commands::ai::BackfillManager>();
-                manager.cancel();
-                let indexer = lock_app_handle.state::<ai::indexer::EntryIndexer>();
-                indexer
-                    .swappable()
-                    .swap(ai::embedder::stub_embedder_for_indexer());
-                lock_app_handle
-                    .state::<commands::speech::SpeechJobs>()
-                    .cancel_all();
-                lock_app_handle
-                    .state::<std::sync::Arc<commands::dictation::Dictations>>()
-                    .cancel_all();
-                lock_app_handle
-                    .state::<std::sync::Arc<commands::ai::InFlightChatRegistry>>()
-                    .cancel_all();
-                // The page ends its voice memo too, but only when it still runs.
-                lock_app_handle
-                    .state::<commands::audio::Recorder>()
-                    .discard();
-                // Do not stop the MCP server here. The socket must stay up
-                // so a client gets "Memlore is locked" instead of ECONNREFUSED.
-            });
-
-            // Resume the background-indexing worker on unlock (mirrors the
-            // `app:locked` cancel above). `start_indexing_worker` is a
+            // Resume the background-indexing worker on unlock (a lock
+            // cancels it, `commands::crypto::lock_vault`). `start_indexing_worker` is a
             // double-spawn-safe no-op if a run is already in flight — the
             // gate re-check happens inside the worker's own tick, so this
             // listener doesn't need to read settings itself.

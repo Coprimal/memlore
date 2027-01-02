@@ -107,7 +107,7 @@ fn mark_startup_recovered(mode: &std::sync::Mutex<crate::StartupMode>) {
 /// Hydrate the AI provider registry and the indexer from the now-decrypted
 /// `settings` table. We can't do this earlier because the API key + the
 /// provider config row both live behind SQLCipher, and a lock swaps the
-/// indexer to the stub embedder (`app:locked` listener in `lib.rs`).
+/// indexer to the stub embedder ([`end_work_at_lock`]).
 /// Best-effort — a malformed config row must not prevent unlock.
 fn hydrate_ai_slots<R: tauri::Runtime>(app: &AppHandle<R>) {
     use tauri::Manager;
@@ -623,10 +623,10 @@ pub async fn initialize_encryption(app: AppHandle, password: String) -> Result<(
 
 /// Lock encryption: clear the key from memory (Zeroizing wipes it on drop).
 ///
-/// Also emits `app:locked` so background workers (Phase 6 backfill, future
-/// model-loading services) can release per-session resources. The emit is
-/// best-effort — failure to deliver the event must not prevent the key from
-/// being wiped, since clearing the key is the actual security guarantee.
+/// Also ends the work that reads the journal or sends it to the page, and emits
+/// `app:locked` for the page. The emit is best-effort — failure to deliver the
+/// event must not prevent the key from being wiped, since clearing the key is the
+/// actual security guarantee.
 #[tauri::command]
 pub fn lock_encryption(
     app: AppHandle,
@@ -682,7 +682,39 @@ fn name_a_re_pair(error: String, before: u64) -> String {
     }
 }
 
-/// The body of `lock_encryption`, also for a lock that no page asks for.
+/// Ends what must not go on behind a lock. Called directly and not by a listener:
+/// `emit` can put the event in a queue while another thread is emitting, and then
+/// nothing ends until the next event. Waits for nothing. A test app may not have
+/// all of these.
+fn end_work_at_lock<R: tauri::Runtime>(app: &AppHandle<R>) {
+    use crate::ai::{embedder::stub_embedder_for_indexer, indexer::EntryIndexer};
+    use crate::commands::{ai, audio, dictation, speech};
+    use std::sync::Arc;
+    use tauri::Manager;
+
+    if let Some(backfill) = app.try_state::<ai::BackfillManager>() {
+        backfill.cancel();
+    }
+    if let Some(indexer) = app.try_state::<EntryIndexer>() {
+        indexer.swappable().swap(stub_embedder_for_indexer());
+    }
+    if let Some(answers) = app.try_state::<Arc<ai::InFlightChatRegistry>>() {
+        answers.cancel_all();
+    }
+    if let Some(jobs) = app.try_state::<speech::SpeechJobs>() {
+        jobs.cancel_all();
+    }
+    if let Some(dictations) = app.try_state::<Arc<dictation::Dictations>>() {
+        dictations.cancel_all();
+    }
+    // The page ends its voice memo too, but only when it still runs.
+    if let Some(recorder) = app.try_state::<audio::Recorder>() {
+        recorder.discard();
+    }
+}
+
+/// The body of `lock_encryption`, also for a lock that no page asks for: every
+/// lock of the desktop comes through here.
 pub(crate) fn lock_vault<R: tauri::Runtime>(
     app: &AppHandle<R>,
     key_state: &EncryptionKeyState,
@@ -690,6 +722,8 @@ pub(crate) fn lock_vault<R: tauri::Runtime>(
     // Before the keys go: see `change_keys_then_lock_if_asked`.
     LOCKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     key_state.clear_key()?;
+    // After the keys: what starts in between sees that they are gone.
+    end_work_at_lock(app);
     if let Err(e) = app.emit("app:locked", ()) {
         log::warn!("emit app:locked failed (non-fatal): {e}");
     }
@@ -2872,6 +2906,27 @@ mod tests {
         assert!(!key_state.is_initialized().unwrap());
         rx.recv_timeout(std::time::Duration::from_secs(2))
             .expect("app:locked");
+    }
+
+    /// No listener runs in this app: the lock must not depend on the event.
+    #[test]
+    fn lock_vault_ends_running_answers_and_indexing_itself() {
+        use crate::commands::ai::{BackfillManager, InFlightChatRegistry};
+        use std::sync::Arc;
+        use tauri::Manager;
+        let app = crate::test_support::mock_app::mock_app();
+        app.manage(BackfillManager::new());
+        app.manage(Arc::new(InFlightChatRegistry::new()));
+        let (indexing, _) = app
+            .state::<BackfillManager>()
+            .start("openai:v1".into(), 0)
+            .unwrap();
+        let (answer, _) = app.state::<Arc<InFlightChatRegistry>>().start("e1");
+
+        lock_vault(app.handle(), &app.state::<EncryptionKeyState>()).unwrap();
+
+        assert!(indexing.is_cancelled());
+        assert!(answer.is_cancelled());
     }
 
     /// A re-pair loads the keys again when it is done. The unlock that waited

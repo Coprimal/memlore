@@ -249,7 +249,7 @@ mod tests {
         rx
     }
 
-    /// What the `app:locked` listener in `lib.rs` does to the indexer.
+    /// What a lock does to the indexer.
     fn swap_indexer_to_stub(app: &tauri::App<tauri::test::MockRuntime>) {
         app.state::<EntryIndexer>()
             .swappable()

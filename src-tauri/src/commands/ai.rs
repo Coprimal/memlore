@@ -75,8 +75,8 @@ impl BackfillManager {
         }
     }
 
-    /// Cancel any in-flight backfill. Called by the `app:locked` listener
-    /// in `lib.rs` so a locked DB doesn't get re-encrypted by an
+    /// Cancel any in-flight backfill. Called by a lock
+    /// (`commands::crypto::lock_vault`) so a locked DB doesn't get re-encrypted by an
     /// in-progress indexing pass, and by `pause_backfill` from the UI.
     /// Fires the token only — the slot stays occupied until the cancelled
     /// loop's OWN task notices and its `BackfillRunGuard` drops. That's
@@ -7420,7 +7420,7 @@ fn emit_worker_tick_outcomes(
 ///
 /// Ticks forever at `ai_backfill_interval_ms` (the SAME per-request
 /// throttle Task 4's spec reuses — no second interval key) until `cancel`
-/// fires (`pause_backfill` or the `app:locked` listener), re-resolving the
+/// fires (`pause_backfill` or a lock), re-resolving the
 /// embedding provider and re-reading both gates every tick via
 /// [`run_worker_tick_inner`] so a later provider config / feature toggle /
 /// consent grant resumes indexing with no separate wake needed.
