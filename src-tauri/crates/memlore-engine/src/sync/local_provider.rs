@@ -35,10 +35,13 @@ use super::provider::{ConditionalRead, FileKind, SyncError, SyncProvider};
 /// the cache.
 const REV_LOCAL_PREFIX: &str = "local:";
 
-/// Starts the error a connected folder vault gives while its folder is away
-/// (unplugged, renamed, iCloud signed out) or holds no vault. Stable: the
-/// frontend matches it (`syncStore.ts`).
+/// Starts the error a connected folder vault gives while its folder is not
+/// there (renamed, drive not mounted, iCloud signed out) or holds no vault.
+/// Stable: the frontend matches it (`syncStore.ts`).
 pub const SYNC_FOLDER_MISSING: &str = "SYNC_FOLDER_MISSING";
+/// Starts the error while the folder cannot be looked at for another reason
+/// (time-out, stale handle, drive not ready): the next cycle may reach it.
+pub const SYNC_FOLDER_UNREACHABLE: &str = "SYNC_FOLDER_UNREACHABLE";
 
 /// Minimum length for any id used as a path component. UUIDs are 36,
 /// nanoid is typically 10–21. A length of 4 is deliberately generous so
@@ -168,6 +171,12 @@ fn is_ignored_root_listing(name: &str) -> bool {
     name.contains(".tmp") || name.contains("tmp-")
 }
 
+/// `.<name>.icloud` beside `path`.
+fn icloud_stub(path: &Path) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    path.with_file_name(format!(".{name}.icloud"))
+}
+
 struct FenceState {
     enabled: AtomicBool,
     expected_generation: AtomicU64,
@@ -178,7 +187,8 @@ struct FenceState {
 pub struct LocalSyncProvider {
     root: PathBuf,
     fence: Arc<FenceState>,
-    connected: bool,
+    /// The file under `.meta` that proves the vault is there, once connected.
+    witness: Option<String>,
 }
 
 impl LocalSyncProvider {
@@ -194,41 +204,51 @@ impl LocalSyncProvider {
                 expected_generation: AtomicU64::new(u64::MAX),
                 permit: RwLock::new(None),
             }),
-            connected: false,
+            witness: None,
         }
     }
 
     /// Mark the folder as the one a vault is already connected to: from then on
     /// it is listed and written only while the vault is there, and its root is
-    /// never created. Connect itself does not set this.
-    pub fn of_connected_vault(mut self) -> Self {
-        self.connected = true;
+    /// never created. Connect itself does not set this. The proof is the
+    /// `control.json` every connect has written since v0.1.0.
+    pub fn of_connected_vault(self) -> Self {
+        self.with_witness("control.json".to_string())
+    }
+
+    /// [`Self::of_connected_vault`] with another file under `.meta` as the proof.
+    pub(crate) fn with_witness(mut self, witness: String) -> Self {
+        self.witness = Some(witness);
         self
     }
 
-    /// [`SYNC_FOLDER_MISSING`] unless the folder holds the `control.json` every
-    /// connect has written since v0.1.0. Always `Ok` before the vault is
-    /// connected (see [`Self::of_connected_vault`]).
+    /// An error unless the vault is in the folder. Always `Ok` before the vault
+    /// is connected (see [`Self::of_connected_vault`]).
     pub async fn ensure_vault_present(&self) -> Result<(), SyncError> {
-        if !self.connected {
+        let Some(witness) = &self.witness else {
             return Ok(());
-        }
-        let meta = self.root.join(".meta");
-        match fs::metadata(meta.join("control.json")).await {
-            Ok(_) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Err(map_io(e)),
-            // macOS 13 leaves this stub for a file iCloud has evicted.
-            Err(_)
-                if fs::metadata(meta.join(".control.json.icloud"))
-                    .await
-                    .is_ok() =>
-            {
+        };
+        let path = self.root.join(".meta").join(witness);
+        let Err(e) = fs::metadata(&path).await else {
+            return Ok(());
+        };
+        match e.kind() {
+            // macOS 13 leaves a stub for a file iCloud has evicted.
+            std::io::ErrorKind::NotFound if fs::metadata(icloud_stub(&path)).await.is_ok() => {
                 Ok(())
             }
-            // Not only `NotFound`: an unplugged drive or a network share that is
-            // away has other error kinds.
-            Err(e) => Err(SyncError::Io(format!("{SYNC_FOLDER_MISSING}: {e}"))),
+            std::io::ErrorKind::NotFound => {
+                Err(SyncError::Io(format!("{SYNC_FOLDER_MISSING}: {e}")))
+            }
+            std::io::ErrorKind::PermissionDenied => Err(map_io(e)),
+            _ => Err(SyncError::Io(format!("{SYNC_FOLDER_UNREACHABLE}: {e}"))),
         }
+    }
+
+    /// When `relative` was last written in the folder, if it is there.
+    pub(crate) async fn written_at(&self, relative: &str) -> Option<std::time::SystemTime> {
+        let path = self.device_root().join(relative);
+        fs::metadata(path).await.ok()?.modified().ok()
     }
 
     pub fn root(&self) -> &Path {

@@ -27,6 +27,7 @@ use super::force_re_pair::set_force_re_pair_flags;
 use super::force_re_pair::PullLegKeyringCheck;
 use super::keyring_publish::reupload_current_device_slot;
 use super::keyring_publish::try_reupload_keyring_and_update_dirty_flag;
+use super::local_provider::LocalSyncProvider;
 use super::outbox_import::OutboxBridgeEvent;
 use super::outbox_import::OutboxEventSink;
 use super::platform::SyncPhase;
@@ -218,33 +219,76 @@ pub async fn flush_device_slot_dirty_if_needed(state: &AppState, creds: &dyn Clo
 /// away: it must not be made again, and what this device pushed stays recorded
 /// for the real one. Drive has no folder to look for.
 ///
-/// The first cycle that finds the folder (after it was away, or the first one
-/// of a build with this check) pushes the whole-table surfaces again: older
-/// builds made a missing folder anew and recorded their pushes into that copy.
+/// Once the folder is back, the own-cloud reconcile of the next cycle compares
+/// it with what this device pushed, as after every start and on "Sync now".
 async fn ensure_sync_folder_present(
     state: &AppState,
     creds: &dyn CloudCredentialStore,
 ) -> Result<(), String> {
-    let folder = {
+    let (folder, checked) = {
         let conn = state.lock()?;
-        match configured_cloud_provider(&conn, creds)? {
-            Some(CloudProvider::Folder(folder)) => folder,
-            _ => return Ok(()),
-        }
+        let Some(CloudProvider::Folder(folder)) = configured_cloud_provider(&conn, creds)? else {
+            return Ok(());
+        };
+        let checked =
+            db::get_setting(&conn, db::SYNC_FOLDER_CHECKED_KEY).map_err(|e| e.to_string())?;
+        (folder, checked.is_some())
     };
-    let present = folder.ensure_vault_present().await;
-    let conn = state.lock()?;
-    if let Err(e) = present {
-        db::delete_setting(&conn, db::SYNC_FOLDER_CHECKED_KEY).map_err(|e| e.to_string())?;
+    if let Err(e) = folder.ensure_vault_present().await {
+        reset_session_own_cloud_reconciled();
         return Err(e.to_string());
     }
-    let checked = db::get_setting(&conn, db::SYNC_FOLDER_CHECKED_KEY).map_err(|e| e.to_string())?;
-    if checked.is_none() {
-        db::clear_surface_push_hashes_but_manifest(&conn).map_err(|e| e.to_string())?;
-        reset_session_own_cloud_reconciled();
-        db::set_setting(&conn, db::SYNC_FOLDER_CHECKED_KEY, "1").map_err(|e| e.to_string())?;
+    if !checked {
+        forget_surfaces_older_than_their_push(state, &folder).await?;
     }
     Ok(())
+}
+
+/// Builds up to v0.3.0 made a missing folder anew and recorded their pushes
+/// into that copy. With the real folder back, a whole-table surface (tags,
+/// settings, the index, …) counts as pushed while the file is an older one:
+/// its time is before the recorded push. Forget those, so they are written
+/// again. Never a file newer than its push: then this database is the older
+/// side (restored from a backup) and must not write over it.
+async fn forget_surfaces_older_than_their_push(
+    state: &AppState,
+    folder: &LocalSyncProvider,
+) -> Result<(), String> {
+    /// A push is recorded right after its write; FAT keeps times to 2 s.
+    const SLACK: Duration = Duration::from_secs(10);
+    let (pushes, device_id) = {
+        let conn = state.lock()?;
+        (
+            db::list_surface_push_times(&conn).map_err(|e| e.to_string())?,
+            db::get_or_create_device_id(&conn).map_err(|e| e.to_string())?,
+        )
+    };
+    let mut stale = Vec::new();
+    for (surface, pushed_at) in pushes {
+        let file = match surface.as_str() {
+            // The reconcile compares the manifest itself.
+            "metadata" => continue,
+            // Written last, whenever a month changed.
+            "index:catalog" => "index/months.bin".to_string(),
+            month if month.starts_with("index:") => continue,
+            other => format!("{other}.bin"),
+        };
+        let pushed_at = std::time::UNIX_EPOCH + Duration::from_secs(pushed_at.max(0) as u64);
+        let written_at = folder.written_at(&format!("{device_id}/{file}")).await;
+        if written_at.is_some_and(|t| t + SLACK < pushed_at) {
+            stale.push(surface);
+        }
+    }
+    let conn = state.lock()?;
+    for surface in &stale {
+        if surface.starts_with("index:") {
+            db::clear_month_index_push_hashes(&conn).map_err(|e| e.to_string())?;
+        } else {
+            db::clear_surface_push_hash(&conn, surface).map_err(|e| e.to_string())?;
+        }
+    }
+    log::info!("sync folder: surfaces to write again: {stale:?}");
+    db::set_setting(&conn, db::SYNC_FOLDER_CHECKED_KEY, "1").map_err(|e| e.to_string())
 }
 
 /// One sync cycle, run by a caller that already holds the single-flight
@@ -1728,7 +1772,7 @@ mod tests {
     // ─── The sync folder is away ─────────────────────────────────────────────
 
     use crate::sync::connect::complete_cloud_connect;
-    use crate::sync::local_provider::{LocalSyncProvider, SYNC_FOLDER_MISSING};
+    use crate::sync::local_provider::SYNC_FOLDER_MISSING;
     use crate::sync::pending_session::PendingCloudSession;
     use std::path::{Path, PathBuf};
 
@@ -1742,23 +1786,35 @@ mod tests {
     }
 
     impl Device {
-        /// A device of the vault of [`KEY`], connected to `root` the way
-        /// Settings does it.
+        /// A device of the vault of [`KEY`], connected to `root`.
         async fn connected(root: &Path) -> Self {
-            let state = make_state();
             let keys = EncryptionKeyState::new();
             keys.set_key(Zeroizing::new(KEY)).unwrap();
-            let (journal, id) = {
-                let conn = state.lock().unwrap();
-                (
-                    db::create_journal(&conn, "J", None).unwrap().id,
-                    db::get_or_create_device_id(&conn).unwrap(),
-                )
-            };
+            let conn = Connection::open_in_memory().unwrap();
+            migrate(&conn).unwrap();
+            Self::connect(conn, keys, root).await.expect("connect")
+        }
+
+        fn with(conn: Connection, keys: EncryptionKeyState) -> Self {
+            Self {
+                journal: db::create_journal(&conn, "J", None).unwrap().id,
+                id: db::get_or_create_device_id(&conn).unwrap(),
+                state: AppState::new(conn),
+                keys,
+            }
+        }
+
+        /// Connect to `root` the way Settings does it.
+        async fn connect(
+            conn: Connection,
+            keys: EncryptionKeyState,
+            root: &Path,
+        ) -> Result<Self, String> {
+            let device = Self::with(conn, keys);
             complete_cloud_connect(
                 &NoopHooks,
-                &state,
-                &keys,
+                &device.state,
+                &device.keys,
                 "session",
                 CloudProvider::Folder(LocalSyncProvider::new(root)),
                 PendingCloudSession::Folder {
@@ -1769,14 +1825,42 @@ mod tests {
                 true,
                 "",
             )
-            .await
-            .expect("connect");
+            .await?;
+            Ok(device)
+        }
+
+        /// This device (of the vault of [`KEY`]) as it is now, as a backup of
+        /// its data folder holds it.
+        fn backup(&self, file: &Path) -> Self {
+            let conn = self.state.lock().unwrap();
+            conn.execute("VACUUM INTO ?1", [file.to_string_lossy()])
+                .unwrap();
             Self {
-                state,
-                keys,
-                journal,
-                id,
+                state: AppState::new(Connection::open(file).unwrap()),
+                keys: {
+                    let keys = EncryptionKeyState::new();
+                    keys.set_key(Zeroizing::new(KEY)).unwrap();
+                    keys
+                },
+                journal: self.journal.clone(),
+                id: self.id.clone(),
             }
+        }
+
+        /// As if edited `seconds` after it was written.
+        fn edit(&self, entry: &str, title: &str, seconds: i64) {
+            let conn = self.state.lock().unwrap();
+            db::update_entry(&conn, entry, Some(title), None, None).unwrap();
+            conn.execute(
+                "UPDATE entries SET updated_at = updated_at + ?2 WHERE id = ?1",
+                rusqlite::params![entry, seconds],
+            )
+            .unwrap();
+            db::mark_entry_pending(&conn, entry).unwrap();
+        }
+
+        fn add_tag(&self, name: &str) {
+            db::create_tag(&self.state.lock().unwrap(), name, None).unwrap();
         }
 
         fn write(&self, title: &str) -> String {
@@ -1810,10 +1894,15 @@ mod tests {
 
         /// What builds up to v0.3.0 did: a cycle that makes a missing root.
         async fn sync_like_an_older_build(&self, root: &Path) {
+            let summary = self.older_cycle(root).await;
+            assert!(summary.errors.is_empty(), "{:?}", summary.errors);
+        }
+
+        async fn older_cycle(&self, root: &Path) -> SyncSummary {
             reset_session_own_cloud_reconciled();
             let provider = Arc::new(LocalSyncProvider::new(root).with_recovery_fence(0, None));
             let key = self.keys.with_sync_key(|k| Ok(Zeroizing::new(*k))).unwrap();
-            let summary = SyncEngine::new_for_session(provider, self.id.clone())
+            SyncEngine::new_for_session(provider, self.id.clone())
                 .sync_now(
                     &self.state,
                     &key,
@@ -1821,8 +1910,7 @@ mod tests {
                     SyncTrigger::Automatic,
                 )
                 .await
-                .unwrap();
-            assert!(summary.errors.is_empty(), "{:?}", summary.errors);
+                .unwrap()
         }
 
         fn title(&self, entry: &str) -> Option<String> {
@@ -1837,8 +1925,12 @@ mod tests {
             db::count_pending_entries(&self.state.lock().unwrap()).unwrap()
         }
 
+        fn folder(&self, root: &Path) -> PathBuf {
+            root.join("generations/g-0").join(&self.id)
+        }
+
         fn file(&self, root: &Path, name: &str) -> Vec<u8> {
-            let path = root.join("generations/g-0").join(&self.id).join(name);
+            let path = self.folder(root).join(name);
             std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
         }
     }
@@ -1854,6 +1946,29 @@ mod tests {
         b.sync().await;
         a.sync().await;
         (dir, root, away, a, b)
+    }
+
+    /// Every file under `dir` with its bytes.
+    fn tree(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = std::collections::BTreeMap::new();
+        for child in std::fs::read_dir(dir).unwrap() {
+            let path = child.unwrap().path();
+            if path.is_dir() {
+                files.extend(tree(&path));
+            } else {
+                files.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+        files
+    }
+
+    /// Everything under `dir` was last written an hour ago.
+    fn age(dir: &Path) {
+        let then = std::time::SystemTime::now() - Duration::from_secs(3600);
+        for file in tree(dir).into_keys() {
+            let file = std::fs::File::options().write(true).open(file).unwrap();
+            file.set_modified(then).unwrap();
+        }
     }
 
     fn session_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -1923,7 +2038,21 @@ mod tests {
             .await,
         );
         missing(SyncProvider::list_devices(&folder).await.map(|_| ()));
+        missing(
+            crate::sync::recovery::bootstrap_sync_control(&folder, 1)
+                .await
+                .map(|_| ()),
+        );
         assert!(!root.exists());
+
+        // Any reason but "not there" is no missing folder. (Windows reports
+        // this one as not found.)
+        #[cfg(unix)]
+        {
+            std::fs::write(&root, b"a file").unwrap();
+            let err = folder.ensure_vault_present().await.unwrap_err().to_string();
+            assert!(err.contains("SYNC_FOLDER_UNREACHABLE"), "{err}");
+        }
     }
 
     /// The leftover of builds up to v0.3.0: pushes recorded into a folder they
@@ -1940,20 +2069,11 @@ mod tests {
         assert_eq!(a.title(&edited).as_deref(), Some("before"));
         let old_tags = b.file(&root, "tags.bin");
 
+        age(&root);
         std::fs::rename(&root, &away).unwrap();
         let written = b.write("into the copy");
-        {
-            let conn = b.state.lock().unwrap();
-            db::update_entry(&conn, &edited, Some("after"), None, None).unwrap();
-            // A later second, or last-write-wins sees no edit.
-            conn.execute(
-                "UPDATE entries SET updated_at = updated_at + 5 WHERE id = ?1",
-                [&edited],
-            )
-            .unwrap();
-            db::mark_entry_pending(&conn, &edited).unwrap();
-            db::create_tag(&conn, "new tag", None).unwrap();
-        }
+        b.edit(&edited, "after", 5);
+        b.add_tag("new tag");
         b.sync_like_an_older_build(&root).await;
         assert_eq!(b.pending(), 0, "the older build counts them as pushed");
         // This build has not looked at the folder yet.
@@ -1976,8 +2096,9 @@ mod tests {
         let _lock = session_lock();
         let (_dir, root, away, _a, b) = two_devices().await;
         let old_tags = b.file(&root, "tags.bin");
+        age(&root);
         std::fs::rename(&root, &away).unwrap();
-        db::create_tag(&b.state.lock().unwrap(), "new tag", None).unwrap();
+        b.add_tag("new tag");
         b.sync_like_an_older_build(&root).await;
         db::delete_setting(&b.state.lock().unwrap(), db::SYNC_FOLDER_CHECKED_KEY).unwrap();
         std::fs::remove_dir_all(&root).unwrap();
@@ -1987,26 +2108,69 @@ mod tests {
         assert_ne!(b.file(&root, "tags.bin"), old_tags);
     }
 
-    /// The manifests of this device are gone from the folder, its entry files
-    /// are not: they are written again, and a first push that was cut short
-    /// (no manifest written yet) keeps what it did push.
+    /// The data folder was restored from a backup: the same device id, a
+    /// database older than what this device has pushed since. The cloud is the
+    /// newer side, and nothing of it may be written over.
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
-    async fn missing_manifests_are_written_again() {
+    async fn a_database_older_than_the_cloud_overwrites_nothing() {
+        let _lock = session_lock();
+        let (dir, root, _away, _a, b) = two_devices().await;
+        let edited = b.write("before");
+        b.sync().await;
+        let restored = b.backup(&dir.path().join("backup.db"));
+        b.edit(&edited, "after", 5);
+        b.write("later");
+        b.add_tag("later");
+        b.sync().await;
+
+        // Also when the backup is of an older build, which checked nothing.
+        db::delete_setting(&restored.state.lock().unwrap(), db::SYNC_FOLDER_CHECKED_KEY).unwrap();
+        let before = tree(&b.folder(&root));
+        restored.sync().await;
+        assert!(before == tree(&b.folder(&root)), "the cloud was changed");
+        assert_eq!(restored.pending(), 0);
+    }
+
+    /// An own manifest that cannot be compared (gone, evicted by iCloud on
+    /// macOS 13, not readable, no manifest) queues nothing again and stops no
+    /// push.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn an_own_manifest_that_cannot_be_read_queues_nothing() {
         let _lock = session_lock();
         let (_dir, root, _away, _a, b) = two_devices().await;
-        let own = root.join("generations/g-0").join(&b.id);
-        std::fs::remove_file(own.join("metadata.json")).unwrap();
-        std::fs::remove_dir_all(own.join("index")).unwrap();
-        b.sync().await;
-        b.file(&root, "metadata.json");
-        b.file(&root, "index/2023-11.bin");
-        b.file(&root, "index/months.bin");
+        let manifest = b.folder(&root).join("metadata.json");
+        let stub = b.folder(&root).join(".metadata.json.icloud");
 
-        std::fs::remove_file(own.join("metadata.json")).unwrap();
+        for case in ["gone", "evicted", "garbage"] {
+            match case {
+                "gone" => std::fs::remove_file(&manifest).unwrap(),
+                "evicted" => std::fs::rename(&manifest, &stub).unwrap(),
+                _ => std::fs::write(&manifest, b"{").unwrap(),
+            }
+            b.write(case);
+            let summary = b.cycle_after_start().await.unwrap();
+            assert!(summary.errors.is_empty(), "{case}: {:?}", summary.errors);
+            assert_eq!(summary.pushed, 1, "{case}: only the new entry");
+            serde_json::from_slice::<serde_json::Value>(&b.file(&root, "metadata.json")).unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |mode| std::fs::set_permissions(&manifest, PermissionsExt::from_mode(mode));
+            mode(0o000).unwrap();
+            let summary = b.cycle_after_start().await.unwrap();
+            mode(0o644).unwrap();
+            assert!(summary.errors.is_empty(), "{:?}", summary.errors);
+            assert_eq!(summary.pushed, 0);
+        }
+
+        // A first push that was cut short, with no manifest recorded yet.
+        b.write("first push");
+        b.sync().await;
         db::clear_surface_push_hash(&b.state.lock().unwrap(), "metadata").unwrap();
-        let summary = b.cycle_after_start().await.unwrap();
-        assert_eq!(summary.pushed, 0, "pushed entries were queued again");
+        assert_eq!(b.cycle_after_start().await.unwrap().pushed, 0);
     }
 
     /// Connect, and only connect, makes what a fresh vault needs.

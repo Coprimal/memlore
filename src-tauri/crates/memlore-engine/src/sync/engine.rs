@@ -786,18 +786,20 @@ impl SyncEngine {
             .into_iter()
             .collect::<std::collections::HashSet<_>>();
 
-        // What this device last published, as it is in the cloud now. `None`:
-        // not there, or not readable as a manifest.
+        // What this device last published, as it is in the cloud now. Only a
+        // manifest that was read is compared; anything else (not there, evicted
+        // by iCloud, unreadable while offline) must not stop or change a push.
         let metadata_path = format!("{}/metadata.json", self.device_id);
-        let cloud_manifest: Option<DeviceMetadata> = if device_root_paths.contains(&metadata_path) {
+        let mut cloud_manifest: Option<DeviceMetadata> = None;
+        if device_root_paths.contains(&metadata_path) {
             match self.provider.read_file(&metadata_path).await {
-                Ok(bytes) => serde_json::from_slice(&bytes).ok(),
-                Err(SyncError::NotFound(_)) => None,
-                Err(e) => return Err(e),
+                Ok(bytes) => match serde_json::from_slice(&bytes) {
+                    Ok(manifest) => cloud_manifest = Some(manifest),
+                    Err(e) => log::warn!("reconcile: own manifest not compared: {e}"),
+                },
+                Err(e) => log::warn!("reconcile: own manifest not compared: {e}"),
             }
-        } else {
-            None
-        };
+        }
 
         // One-time prune of the orphaned Ask Journal singleton. The surface
         // was removed from `SINGLETON_BLOB_NAMES` and no longer has a push/
@@ -894,7 +896,9 @@ impl SyncEngine {
                 db::set_setting(conn, db::ORPHAN_ADOPTION_DONE_KEY, "1").map_err(sync_io)?;
                 log::info!("reconcile: adopted orphan entries={entries} journals={journals}");
             }
-            self.requeue_if_manifest_regressed(conn, cloud_manifest)?;
+            if let Some(cloud) = &cloud_manifest {
+                self.requeue_if_cloud_is_older(conn, cloud)?;
+            }
             db::requeue_missing_owned_sync_content(
                 conn,
                 &self.device_id,
@@ -952,47 +956,83 @@ impl SyncEngine {
         Ok(media_paths.into_iter().collect())
     }
 
-    /// A cloud folder can go back in time: another copy of it is put in place,
+    /// A cloud folder can go back in time: an older copy of it is put in place,
     /// or an older build recorded its pushes into a folder it had made anew.
     /// Every file is there then, so a listing shows nothing. When the manifest
-    /// is not the one this device wrote last, queue the rows it does not list
-    /// as they are here and forget all surface hashes (index included).
+    /// is not the one this device wrote last and lists rows as they were
+    /// before, queue those rows and have the index and the manifest rebuilt.
+    ///
+    /// The other direction looks the same but must not be touched: after this
+    /// database was restored from a backup the cloud is NEWER, and a push from
+    /// here would put old text over it. One row that is newer there, or unknown
+    /// here, is enough to leave everything as it is.
     ///
     /// No recorded manifest means a first push that was cut short: what it did
     /// push counts, or it would start over at every launch.
-    fn requeue_if_manifest_regressed(
+    fn requeue_if_cloud_is_older(
         &self,
         conn: &Connection,
-        cloud: Option<DeviceMetadata>,
+        cloud: &DeviceMetadata,
     ) -> Result<(), SyncError> {
         let Some(pushed) = db::get_surface_push_hash(conn, "metadata").map_err(sync_io)? else {
             return Ok(());
         };
-        if let Some(cloud) = &cloud {
-            let bytes =
-                metadata_hash_bytes(cloud).map_err(|e| SyncError::Serialization(e.to_string()))?;
-            if Self::surface_content_hash(&bytes) == pushed {
-                return Ok(());
+        if manifest_hash(cloud).as_ref() == Some(&pushed) {
+            return Ok(());
+        }
+        // (is a journal, id) -> version, for entries and journals alike.
+        fn versions(manifest: &DeviceMetadata) -> HashMap<(bool, String), (i64, i64)> {
+            let entries = manifest
+                .entries
+                .iter()
+                .map(|e| ((false, e.entry_id.clone()), (e.updated_at, e.local_version)));
+            let journals = manifest.journals.iter().map(|j| {
+                (
+                    (true, j.journal_id.clone()),
+                    (j.updated_at, j.local_version),
+                )
+            });
+            entries.chain(journals).collect()
+        }
+        let there = versions(cloud);
+        let here =
+            versions(&build_local_manifest(conn, &self.device_id, false, false).map_err(sync_io)?);
+        // Rows that are here without a ledger row (taken from a peer).
+        let mut known: HashMap<(bool, String), i64> = build_local_diff_view(conn, &self.device_id)
+            .map_err(sync_io)?
+            .entries
+            .into_iter()
+            .map(|e| ((false, e.entry_id), e.updated_at))
+            .collect();
+        known.extend(
+            db::list_local_journal_summaries_full(conn)
+                .map_err(sync_io)?
+                .into_iter()
+                .map(|j| ((true, j.journal_id), j.updated_at)),
+        );
+        let cloud_is_ahead = there.iter().any(|(row, version)| match here.get(row) {
+            Some(own) => version > own,
+            None => known.get(row).is_none_or(|own| version.0 > *own),
+        });
+        if cloud_is_ahead {
+            log::warn!("reconcile: the cloud is ahead of this database; nothing queued");
+            return Ok(());
+        }
+        let (mut entries, mut journals) = (Vec::new(), Vec::new());
+        for ((is_journal, id), version) in here {
+            if there.get(&(is_journal, id.clone())) != Some(&version) {
+                if is_journal {
+                    journals.push(id);
+                } else {
+                    entries.push(id);
+                }
             }
         }
-        let cloud = cloud.unwrap_or_default();
-        let local = build_local_manifest(conn, &self.device_id, false, false).map_err(sync_io)?;
-        let listed: HashMap<_, _> = cloud.entries.iter().map(|e| (&e.entry_id, e)).collect();
-        let entries: Vec<String> = local
-            .entries
-            .iter()
-            .filter(|e| listed.get(&e.entry_id) != Some(e))
-            .map(|e| e.entry_id.clone())
-            .collect();
-        let listed: HashMap<_, _> = cloud.journals.iter().map(|j| (&j.journal_id, j)).collect();
-        let journals: Vec<String> = local
-            .journals
-            .iter()
-            .filter(|j| listed.get(&j.journal_id) != Some(j))
-            .map(|j| j.journal_id.clone())
-            .collect();
+        if entries.is_empty() && journals.is_empty() {
+            return Ok(());
+        }
         log::warn!(
-            "reconcile: the cloud manifest is not the last one pushed; queued entries={} journals={}",
+            "reconcile: the cloud holds an older manifest; queued entries={} journals={}",
             entries.len(),
             journals.len()
         );
@@ -6776,6 +6816,12 @@ fn metadata_hash_bytes(manifest: &DeviceMetadata) -> Result<Vec<u8>, serde_json:
     let mut for_hash = manifest.clone();
     for_hash.generated_at = 0;
     serde_json::to_vec(&for_hash)
+}
+
+/// The `sync_push_state` hash of `manifest`, as the push stores it.
+pub(super) fn manifest_hash(manifest: &DeviceMetadata) -> Option<String> {
+    let bytes = metadata_hash_bytes(manifest).ok()?;
+    Some(SyncEngine::surface_content_hash(&bytes))
 }
 
 /// Build the manifest this device should **publish** to peers.

@@ -4635,16 +4635,26 @@ pub fn clear_all_surface_push_hashes(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// [`clear_all_surface_push_hashes`], but keep the hash of `metadata.json`: the
-/// own-cloud reconcile compares it with the manifest that is really there.
-pub fn clear_surface_push_hashes_but_manifest(conn: &Connection) -> Result<()> {
-    conn.execute("DELETE FROM sync_push_state WHERE surface != 'metadata'", [])?;
+/// When each whole-table surface was last pushed: `(surface, unix seconds)`.
+pub fn list_surface_push_times(conn: &Connection) -> Result<Vec<(String, i64)>> {
+    let mut stmt = conn.prepare("SELECT surface, updated_at FROM sync_push_state")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    rows.collect()
+}
+
+/// Forget what was pushed of the month index, so it is built and written again.
+pub fn clear_month_index_push_hashes(conn: &Connection) -> Result<()> {
+    conn.execute(
+        "DELETE FROM sync_push_state WHERE surface LIKE 'index:%'",
+        [],
+    )?;
     Ok(())
 }
 
-/// Queue these entries and journals again and forget every surface hash, in
-/// one transaction. For a cloud folder that does not hold what this device
-/// recorded as pushed (an older copy of it came back).
+/// Queue these entries and journals again and have the month index and the
+/// manifest written again, in one transaction. For a cloud folder that holds an
+/// older state than the one this device pushed. The other surfaces are looked
+/// at by the next cycle ([`SYNC_FOLDER_CHECKED_KEY`]).
 pub fn requeue_unpublished(
     conn: &Connection,
     entry_ids: &[String],
@@ -4663,7 +4673,9 @@ pub fn requeue_unpublished(
             [id],
         )?;
     }
-    clear_all_surface_push_hashes(&tx)?;
+    clear_month_index_push_hashes(&tx)?;
+    clear_surface_push_hash(&tx, "metadata")?;
+    delete_setting(&tx, SYNC_FOLDER_CHECKED_KEY)?;
     tx.commit()
 }
 
@@ -4752,8 +4764,9 @@ pub fn clear_all_pull_revisions(conn: &Connection) -> Result<()> {
 pub const SYNC_PROVIDER_KEY: &str = "sync_provider";
 pub const SYNC_CONFIG_JSON_KEY: &str = "sync_config_json";
 pub const LAST_SYNC_AT_KEY: &str = "last_sync_at";
-/// Device-local: set while the folder of a `local` / `icloud` vault was there at
-/// the last cycle. Not in `SYNCABLE_SETTING_KEYS`.
+/// Device-local: set once the surfaces in the folder of a `local` / `icloud`
+/// vault were compared with what was recorded as pushed. Not in
+/// `SYNCABLE_SETTING_KEYS`.
 pub const SYNC_FOLDER_CHECKED_KEY: &str = "sync_folder_checked";
 
 pub fn get_sync_provider(conn: &Connection) -> Result<Option<String>> {
