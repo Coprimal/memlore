@@ -1024,8 +1024,8 @@ fn acquire_recovery_preflight_guard() -> Result<crate::commands::sync::SyncInPro
 /// local-authoritative cloud rebuild. Work dir is under app data; the session
 /// provider is reconstructed from the live GDrive session.
 #[tauri::command]
-pub async fn gdrive_preflight_local_authoritative_recovery(
-    app: AppHandle,
+pub async fn gdrive_preflight_local_authoritative_recovery<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     session_state: State<'_, GDriveSessionState>,
     key_state: State<'_, EncryptionKeyState>,
@@ -1180,8 +1180,8 @@ fn load_rebuild_keyring_material(
 /// preserving control authority, adopts all local content, uploads every
 /// channel, and advances the job to `transfer` for Task 3 verification.
 #[tauri::command]
-pub async fn gdrive_rebuild_cloud_from_local(
-    app: AppHandle,
+pub async fn gdrive_rebuild_cloud_from_local<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     session_state: State<'_, GDriveSessionState>,
     key_state: State<'_, EncryptionKeyState>,
@@ -1233,8 +1233,8 @@ pub async fn gdrive_rebuild_cloud_from_local(
 /// and complete the local-to-cloud recovery job. Resumable from `transfer`
 /// through `fence_release_pending`.
 #[tauri::command]
-pub async fn gdrive_finalize_local_authoritative_recovery(
-    app: AppHandle,
+pub async fn gdrive_finalize_local_authoritative_recovery<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     session_state: State<'_, GDriveSessionState>,
     key_state: State<'_, EncryptionKeyState>,
@@ -1292,8 +1292,8 @@ pub async fn gdrive_finalize_local_authoritative_recovery(
 /// atomic commit step. Materialize (Task 2) starts from the resulting
 /// job phase `backup`.
 #[tauri::command]
-pub async fn gdrive_begin_cloud_authoritative_staging(
-    app: AppHandle,
+pub async fn gdrive_begin_cloud_authoritative_staging<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     session_state: State<'_, GDriveSessionState>,
     key_state: State<'_, EncryptionKeyState>,
@@ -1349,8 +1349,8 @@ pub async fn gdrive_begin_cloud_authoritative_staging(
 /// Requires an active `cloud_to_local` job at phase `backup` (or resumable
 /// materialize phases). Never writes to Drive; never mutates the active vault.
 #[tauri::command]
-pub async fn gdrive_materialize_cloud_authoritative_staging(
-    app: AppHandle,
+pub async fn gdrive_materialize_cloud_authoritative_staging<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     session_state: State<'_, GDriveSessionState>,
     key_state: State<'_, EncryptionKeyState>,
@@ -1410,8 +1410,8 @@ pub async fn gdrive_materialize_cloud_authoritative_staging(
 /// restore preserved device-local settings, reopen through `AppState`, emit a
 /// refresh event, run one normal sync, and delete rollback files only on success.
 #[tauri::command]
-pub async fn gdrive_commit_cloud_authoritative_restore(
-    app: AppHandle,
+pub async fn gdrive_commit_cloud_authoritative_restore<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     session_state: State<'_, GDriveSessionState>,
     key_state: State<'_, EncryptionKeyState>,
@@ -1778,7 +1778,7 @@ fn read_sync_recovery_status(
     Ok(job.map(|j| sync_recovery_status_from_job(&j)))
 }
 
-fn emit_sync_recovery_status(app: &AppHandle, status: Option<&SyncRecoveryStatus>) {
+fn emit_sync_recovery_status<R: Runtime>(app: &AppHandle<R>, status: Option<&SyncRecoveryStatus>) {
     if let Err(e) = app.emit(SYNC_RECOVERY_STATUS_EVENT, status) {
         log::warn!("emit_sync_recovery_status: failed to emit {SYNC_RECOVERY_STATUS_EVENT}: {e}");
     }
@@ -1786,7 +1786,7 @@ fn emit_sync_recovery_status(app: &AppHandle, status: Option<&SyncRecoveryStatus
 
 /// Read the active job (if any) and emit `sync:recovery-status-changed`.
 /// Best-effort: lock / read failures are logged and never fail the caller.
-fn emit_current_sync_recovery_status(app: &AppHandle, state: &AppState) {
+fn emit_current_sync_recovery_status<R: Runtime>(app: &AppHandle<R>, state: &AppState) {
     match state.lock() {
         Ok(conn) => match read_sync_recovery_status(&conn) {
             Ok(status) => emit_sync_recovery_status(app, status.as_ref()),
@@ -1812,8 +1812,8 @@ pub fn get_sync_recovery_status(
 /// before a live remote fence (local→cloud) or before local vault swap
 /// (cloud→local). Discards local staging when present; never mutates Drive.
 #[tauri::command]
-pub fn gdrive_cancel_sync_recovery(
-    app: AppHandle,
+pub fn gdrive_cancel_sync_recovery<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
 ) -> Result<SyncRecoveryStatus, String> {
     let status = {
@@ -1897,8 +1897,8 @@ static RESUME_GUARD_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// idempotent and re-read the persisted job row. Returns the post-step
 /// status snapshot (may still be active when more steps remain).
 #[tauri::command]
-pub async fn gdrive_resume_sync_recovery(
-    app: AppHandle,
+pub async fn gdrive_resume_sync_recovery<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     session_state: State<'_, GDriveSessionState>,
     key_state: State<'_, EncryptionKeyState>,
