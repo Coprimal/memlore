@@ -69,7 +69,7 @@ const RESTORED_LOCAL_SETTINGS: &[&str] = &[
     "media_max_photo_upload_bytes",
     "media_max_video_upload_bytes",
     "speech_language",
-    // But see [`restore_full_snapshot`] for the online map.
+    // But see [`restore_full_snapshot`] for the online ones.
     MAP_TILE_SOURCE,
     "ai_show_message_meta",
     // Names a journal of the backup.
@@ -133,7 +133,7 @@ const AI_PROVIDER_SETTINGS: &[&str] = &[
     PROVIDER_KEYRING,
 ];
 
-/// `offline`, `mapkit` or `maptiler`.
+/// `offline`, `mapkit`, `maptiler`, or empty when none was picked.
 const MAP_TILE_SOURCE: &str = "map_tile_source";
 
 /// A path on the disk of the device that made the backup. The font is picked again.
@@ -278,10 +278,11 @@ pub fn restore_full_snapshot(conn: &Connection, snapshot: &FullBackupSnapshot) -
         insert_table_rows(conn, table)?;
     }
 
-    // The online map tells a company which places the journal shows. A file must
-    // not turn it on.
+    // An online map tells a company which places the journal shows. A file must
+    // not turn one on: any source but the offline one counts as online.
     let map_source = get_setting(conn, MAP_TILE_SOURCE)?;
-    if map_source.as_deref() == Some("maptiler") && map_source != map_source_before {
+    let is_offline = matches!(map_source.as_deref(), None | Some("" | "offline"));
+    if !is_offline && map_source != map_source_before {
         match map_source_before {
             Some(source) => set_setting(conn, MAP_TILE_SOURCE, &source)?,
             None => forget_setting(conn, MAP_TILE_SOURCE)?,
@@ -804,7 +805,6 @@ mod tests {
                 "gdrive_email",
                 // What somebody chose.
                 "theme",
-                "map_tile_source",
                 "second_lock_verifier",
                 "ai_provider_keyring",
             ] {
@@ -859,12 +859,7 @@ mod tests {
             ),
             (
                 Some("theirs"),
-                &[
-                    "theme",
-                    "map_tile_source",
-                    "second_lock_verifier",
-                    "ai_provider_keyring",
-                ],
+                &["theme", "second_lock_verifier", "ai_provider_keyring"],
             ),
         ] {
             for key in keys {
@@ -1100,15 +1095,24 @@ mod tests {
         assert_eq!(value("ai_privacy_accepted_at"), None);
     }
 
-    /// The online map sends what the journal shows of it to MapTiler.
+    /// An online map sends the places that the journal shows to a company. Any
+    /// source but the offline one counts as online, also one of a later build.
     #[test]
     fn a_backup_never_turns_the_online_map_on() {
-        for (here, in_file, expected) in [
-            (None, "maptiler", None),
-            (Some("offline"), "maptiler", Some("offline")),
-            (Some("maptiler"), "maptiler", Some("maptiler")),
+        let mut cases = vec![
+            (None, "offline", Some("offline")),
             (Some("maptiler"), "offline", Some("offline")),
-        ] {
+            (Some("maptiler"), "", Some("")),
+            (Some("maptiler"), "mapkit", Some("maptiler")),
+        ];
+        for online in ["maptiler", "mapkit", "of a later build"] {
+            cases.extend([
+                (None, online, None),
+                (Some("offline"), online, Some("offline")),
+                (Some(online), online, Some(online)),
+            ]);
+        }
+        for (here, in_file, expected) in cases {
             let (theirs, ours) = (setup(), setup());
             set_setting(&theirs, MAP_TILE_SOURCE, in_file).unwrap();
             if let Some(here) = here {
