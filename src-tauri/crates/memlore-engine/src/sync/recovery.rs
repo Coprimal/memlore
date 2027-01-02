@@ -5346,6 +5346,7 @@ pub struct CloudAuthoritativeSwapPlan {
     pub active_media_path: std::path::PathBuf,
     pub staging_media_path: std::path::PathBuf,
     pub rollback_db_path: std::path::PathBuf,
+    /// Exists only after a swap of a build up to v0.3.0, which moved the media.
     pub rollback_media_path: std::path::PathBuf,
 }
 
@@ -5940,9 +5941,10 @@ fn open_active_after_swap(path: &std::path::Path, db_key: &[u8; 32]) -> Result<C
     open_cloud_authoritative_staging_db(path, db_key)
 }
 
-/// Prepare staging (preserve settings, remap media, seed job), checkpoint and
-/// close both databases, atomically swap DB/media, reopen the promoted vault,
-/// optionally run one normal sync, then drop rollback files only on success.
+/// Prepare staging (preserve settings, put the restored media beside those in
+/// use, seed job), checkpoint and close both databases, put the staged database
+/// in place, reopen the promoted vault, optionally run one normal sync, then
+/// drop the rollback files and the old media only on success.
 ///
 /// `active_conn` is consumed (closed) before the filesystem swap. On success
 /// the returned connection is the reopened active vault. On failure the
