@@ -118,6 +118,28 @@ describe('recoveryBlockerMessage', () => {
     })
   })
 
+  it('says that a refused cancel deleted nothing, whatever the disk said', () => {
+    expect(
+      recoveryFailureMessage(
+        'recovery not cancelled, nothing was deleted: keep downloaded original a1: disk full',
+      ),
+    ).toEqual({ key: `${K}failed_cancel_keeps_media` })
+  })
+
+  it('keeps a cancel apart that could not tell what the restore had done', () => {
+    expect(
+      recoveryFailureMessage(
+        'recovery not cancelled: whether the restore replaced this vault is unknown',
+      ),
+    ).toEqual({ key: `${K}failed_cancel_unproven` })
+  })
+
+  it('says that there is nothing in the cloud to restore from', () => {
+    expect(
+      recoveryBlockerMessage('the cloud holds no data of any device; nothing was replaced'),
+    ).toEqual({ key: `${K}blocked_cloud_empty` })
+  })
+
   it('falls back to the raw text so unmapped blockers stay diagnosable', () => {
     expect(recoveryBlockerMessage('  create staging media dir: EACCES  ')).toEqual({
       key: `${K}blocked_unknown`,

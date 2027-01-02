@@ -105,6 +105,11 @@ interface SyncStoreState {
    */
   recovery: SyncRecoveryStatus | null
   /**
+   * The recovery cancelled last, so that the page can still say where its
+   * backup is. Null once dismissed or when another recovery starts.
+   */
+  cancelledRecovery: SyncRecoveryStatus | null
+  /**
    * Unix ms at which the scheduler will next attempt a sync after a failure.
    * Null when no backoff is active (success / manual Sync now / first run).
    */
@@ -143,6 +148,7 @@ interface SyncStoreState {
   updateSettings: (next: SyncSettings) => Promise<void>
   resumeRecovery: () => Promise<SyncRecoveryStatus>
   cancelRecovery: () => Promise<SyncRecoveryStatus>
+  dismissCancelledRecovery: () => void
   /** Start local→cloud recovery preflight (creates/resumes job + backup). */
   preflightLocalRecovery: () => Promise<LocalAuthoritativePreflightResult>
   /** Start cloud→local recovery staging (creates/resumes job + backup). */
@@ -258,6 +264,7 @@ const initialSnapshot = {
   lastSummary: null,
   progress: null,
   recovery: null as SyncRecoveryStatus | null,
+  cancelledRecovery: null as SyncRecoveryStatus | null,
   retryAt: null,
   notices: [] as WebNotice[],
   initialized: false,
@@ -789,12 +796,15 @@ export const useSyncStore = create<SyncStoreState>()((set, get) => ({
 
   cancelRecovery: async () => {
     const next = await tauriGdriveCancelSyncRecovery()
-    set({ recovery: null })
+    set({ recovery: null, cancelledRecovery: next })
     await get().refresh()
     return next
   },
 
+  dismissCancelledRecovery: () => set({ cancelledRecovery: null }),
+
   preflightLocalRecovery: async () => {
+    set({ cancelledRecovery: null })
     try {
       const result = await tauriGdrivePreflightLocalAuthoritativeRecovery()
       await get().refreshRecovery()
@@ -809,6 +819,7 @@ export const useSyncStore = create<SyncStoreState>()((set, get) => ({
   },
 
   beginCloudRecoveryStaging: async () => {
+    set({ cancelledRecovery: null })
     try {
       const result = await tauriGdriveBeginCloudAuthoritativeStaging()
       await get().refreshRecovery()

@@ -34,6 +34,10 @@ pub struct ExportManifest {
     pub journal_count: u64,
     pub tag_count: u64,
     pub media_count: u64,
+    /// Attachments whose original is not in this archive, because it was only in
+    /// the cloud: see [`write_memlore_backup_of_this_device`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media_only_in_cloud: Vec<String>,
 }
 
 /// Returned to the frontend after a successful export.
@@ -129,6 +133,37 @@ pub fn write_complete_memlore_backup(
     db_key: Option<&[u8; 32]>,
     app_version: &str,
 ) -> Result<ExportSummary, String> {
+    write_recovery_backup(conn, dest, path_overrides, &[], db_key, app_version)
+}
+
+/// The same for a recovery that leaves the cloud as it is: the originals
+/// `only_in_cloud` (media ids) are left out, and the manifest names them.
+pub fn write_memlore_backup_of_this_device(
+    conn: &rusqlite::Connection,
+    dest: &std::path::Path,
+    only_in_cloud: &[String],
+    db_key: &[u8; 32],
+    app_version: &str,
+) -> Result<ExportSummary, String> {
+    let no_overrides = std::collections::HashMap::new();
+    write_recovery_backup(
+        conn,
+        dest,
+        &no_overrides,
+        only_in_cloud,
+        Some(db_key),
+        app_version,
+    )
+}
+
+fn write_recovery_backup(
+    conn: &rusqlite::Connection,
+    dest: &std::path::Path,
+    path_overrides: &std::collections::HashMap<String, PathBuf>,
+    only_in_cloud: &[String],
+    db_key: Option<&[u8; 32]>,
+    app_version: &str,
+) -> Result<ExportSummary, String> {
     let dest_path = dest.to_path_buf();
     let tmp_path = {
         let mut p = dest_path.clone();
@@ -174,6 +209,9 @@ pub fn write_complete_memlore_backup(
             db::list_backup_media_files(conn).map_err(|e| format!("list media: {e}"))?;
         let mut media_count = 0u64;
         for m in &media_rows {
+            if only_in_cloud.contains(&m.id) {
+                continue;
+            }
             let ext = std::path::Path::new(&m.file_name)
                 .extension()
                 .and_then(|e| e.to_str())
@@ -219,6 +257,7 @@ pub fn write_complete_memlore_backup(
             journal_count: journals.len() as u64,
             tag_count: tags.len() as u64,
             media_count,
+            media_only_in_cloud: only_in_cloud.to_vec(),
         };
         let manifest_json =
             serde_json::to_vec_pretty(&manifest).map_err(|e| format!("manifest serialize: {e}"))?;
@@ -233,7 +272,7 @@ pub fn write_complete_memlore_backup(
             journal_count: journals.len() as u64,
             tag_count: tags.len() as u64,
             media_count,
-            media_skipped: 0,
+            media_skipped: only_in_cloud.len() as u64,
         })
     })();
 

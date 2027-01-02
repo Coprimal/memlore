@@ -1593,6 +1593,8 @@ export interface SyncRecoveryStatus {
   status: 'pending' | 'running' | 'failed' | 'completed' | string
   recoveryGeneration: number
   backupPath: string | null
+  /** After a cancel: the folder with media that may be incomplete, if any. */
+  keptMediaPath?: string | null
   stagingPath: string | null
   /** Job-row verified_counts JSON (channel/media counts; keys as stored). */
   verifiedCounts: Record<string, unknown>
@@ -1601,6 +1603,8 @@ export interface SyncRecoveryStatus {
   blocksNormalSync: boolean
   canResume: boolean
   canCancelSafely: boolean
+  /** Cancel brings back the vault that a restore had replaced, or has done so. */
+  undoesRestore?: boolean
   nextStep: SyncRecoveryStep | null
   errorClass: SyncRecoveryErrorClass | null
   createdAt: number
@@ -1624,6 +1628,8 @@ export interface LocalAuthoritativeRebuildResult {
   entriesAdopted: number
   journalsAdopted: number
   mediaPathsBound: number
+  /** Ids of media for which a file of unknown size, maybe cut off, was used. */
+  mediaOfUnknownSize: string[]
   mediaReset: number
   versionsReset: number
   pushedEntries: number
