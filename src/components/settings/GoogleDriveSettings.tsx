@@ -39,7 +39,7 @@ import {
   useGdriveConnectStore,
 } from '../../stores/gdriveConnectStore'
 import { useSyncRecoveryWizardStore } from '../../stores/syncRecoveryWizardStore'
-import { useSyncStore } from '../../stores/syncStore'
+import { isSyncFolderMissing, useSyncStore } from '../../stores/syncStore'
 import { useTabStore } from '../../stores/tabStore'
 import { useUiStore } from '../../stores/uiStore'
 import { OnboardNewDeviceScreen } from '../auth/OnboardNewDeviceScreen'
@@ -125,6 +125,19 @@ function recoveryStatusLabelKey(status: string): string {
   return 'gdrive.help.recovery.status_running'
 }
 
+/** For a sync folder that never comes back, also when an older version made an
+ *  empty one in its place and several devices go on in it. */
+const FOLDER_GONE_STEPS = [
+  'cloud.folder_gone.local_first',
+  'cloud.folder_gone.local_others',
+] as const
+/** The folder in iCloud Drive has a fixed name, so the old one must make room. */
+const ICLOUD_GONE_STEPS = [
+  'cloud.folder_gone.icloud_rename',
+  'cloud.folder_gone.icloud_first',
+  'cloud.folder_gone.icloud_others',
+] as const
+
 /**
  * `GoogleDriveSettings` — Cloud Service connection panel inside Sync Settings.
  *
@@ -144,6 +157,7 @@ export function GoogleDriveSettings() {
   const pickFolder = usePickFolder()
   const lastErrorAction = useSyncStore((s) => s.lastErrorAction)
   const lastError = useSyncStore((s) => s.lastError)
+  const folderMissing = useSyncStore((s) => isSyncFolderMissing(s.lastErrorKey))
   const isSyncing = useSyncStore((s) => s.isSyncing)
   const syncFooterIconOnly = useUiStore((s) => s.syncFooterIconOnly)
   const setSyncFooterIconOnly = useUiStore((s) => s.setSyncFooterIconOnly)
@@ -544,6 +558,7 @@ export function GoogleDriveSettings() {
     caps.syncAdmin &&
     isConnected &&
     !!lastError &&
+    !folderMissing &&
     lastErrorAction?.kind !== 'gdrive_token_revoked' &&
     lastErrorAction?.kind !== 'cross_mode_needs_password' &&
     lastErrorAction?.kind !== 'cross_mode_needs_no_password' &&
@@ -585,7 +600,7 @@ export function GoogleDriveSettings() {
       title={isConnected && provider ? providerLabel(provider, t) : t('cloud.title')}
       hint={t('cloud.hint')}
       titleAccessory={
-        isConnected ? (
+        isConnected && !folderMissing ? (
           <span className="bg-success/15 text-success-text text-2xs inline-flex items-center rounded-full px-1.5 py-0.5 font-medium">
             {t('cloud.badge_connected')}
           </span>
@@ -942,6 +957,17 @@ export function GoogleDriveSettings() {
           )}
         </div>
       </form>
+
+      {isConnected && folderMissing && (
+        <Callout tone="info" size="sm" className="mt-4" title={t('cloud.folder_gone.title')}>
+          <ol className="flex list-decimal flex-col gap-1 ps-4">
+            {(provider === 'icloud' ? ICLOUD_GONE_STEPS : FOLDER_GONE_STEPS).map((key) => (
+              <li key={key}>{t(key)}</li>
+            ))}
+          </ol>
+          <p className="mt-1.5">{t('cloud.folder_gone.nothing_lost')}</p>
+        </Callout>
+      )}
 
       {isConnected && (
         <SyncStatus

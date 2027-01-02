@@ -61,7 +61,7 @@ export function isWindows(): boolean {
   return detectPlatform() === 'windows'
 }
 
-/** `autoCorrect` of a multi-line prose field. Off on macOS, where the app cannot quit
+/** `autoCorrect` of a text field, one line or more. Off on macOS, where the app cannot quit
  *  while the system's autocorrect bubble is open. The spelling check is not affected. */
 export function proseAutoCorrect(): 'off' | undefined {
   return isMacOS() ? 'off' : undefined

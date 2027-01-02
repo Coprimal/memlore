@@ -851,7 +851,16 @@
       "not_empty": "Nơi đó đã có file nhưng không có nhật ký Memlore nào. Chưa có gì thay đổi. Nếu dùng thư mục trên máy, hãy chọn một thư mục trống hoặc thư mục đang chứa nhật ký của bạn."
     },
     "connect_with": "Kết nối {{provider}}",
-    "badge_connected": "Đã kết nối"
+    "badge_connected": "Đã kết nối",
+    "folder_gone": {
+      "title": "Nếu thư mục đó đã mất hẳn",
+      "local_first": "Trên một thiết bị, ngắt kết nối ở bên dưới rồi kết nối với một thư mục mới, trống. Chờ đến khi đồng bộ xong.",
+      "local_others": "Trên từng thiết bị còn lại, ngắt kết nối rồi chọn đúng thư mục đó.",
+      "icloud_rename": "Trong iCloud Drive, đổi tên thư mục Memlore nếu có.",
+      "icloud_first": "Trên một thiết bị, ngắt kết nối ở bên dưới rồi kết nối lại với iCloud Drive. Memlore sẽ tạo thư mục mới. Chờ đến khi đồng bộ xong.",
+      "icloud_others": "Trên từng thiết bị còn lại, chờ thư mục mới xuất hiện trong iCloud Drive, rồi ngắt kết nối và kết nối lại.",
+      "nothing_lost": "Không có gì trên các thiết bị của bạn bị mất."
+    }
   },
   "gdrive": {
     "footer_icon_only": {
@@ -889,7 +898,7 @@
       "keyring_mismatch": "Khóa mã hóa trên {{provider}} được tạo bằng mật khẩu khác. Nhập mật khẩu bạn đã dùng khi thiết lập Memlore trên thiết bị khác.",
       "keyring_corrupted": "File khóa mã hóa trên {{provider}} bị hỏng. Hãy ngắt kết nối, xóa thủ công .meta/keyring.json trong thư mục Memlore, sau đó kết nối lại.",
       "invalid_password": "Mật khẩu không đúng. Vui lòng thử lại.",
-      "v1_wiped_reconnect": "Đã xóa định dạng khóa cũ. Vui lòng kết nối lại Google Drive để hoàn tất nâng cấp.",
+      "v1_wiped_reconnect": "Đã xóa định dạng khóa cũ. Vui lòng kết nối lại để hoàn tất nâng cấp.",
       "connect_failed": "Không thể kết nối {{provider}}: {{message}}"
     },
     "help": {

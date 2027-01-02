@@ -8253,6 +8253,51 @@ mod tests {
         assert!(result.pushed_entries >= 1);
     }
 
+    /// "Replace the cloud from this device" with the sync folder gone since the
+    /// preflight, at the first run and at a resume: it must not make a vault in
+    /// the folder's old place.
+    #[tokio::test]
+    async fn local_authoritative_rebuild_never_makes_a_missing_sync_folder() {
+        let _sync_lock = lock_sync_guard_for_test();
+        let conn = setup();
+        let _ = db::get_or_create_device_id(&conn);
+        seed_yjs_entry(&conn, "folder gone");
+        let job_id = run_preflight_for_rebuild(&conn, &CountingProvider::new())
+            .await
+            .job_id;
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("FA");
+
+        for _ in ["first run", "resume"] {
+            let folder = std::sync::Arc::new(
+                crate::sync::LocalSyncProvider::new(&root)
+                    .with_recovery_fence(0, None)
+                    .of_connected_vault(),
+            );
+            let err = local_authoritative_rebuild(
+                &conn,
+                folder.clone(),
+                folder.as_ref(),
+                REBUILD_DEVICE,
+                &make_sync_key(),
+                &make_key_state(),
+                LocalAuthoritativeRebuildOpts {
+                    job_id,
+                    keyring: Some(dummy_rebuild_keyring_material("Device")),
+                },
+                || async { Ok(()) },
+            )
+            .await
+            .expect_err("the folder is gone");
+            assert!(err.message.contains("SYNC_FOLDER_MISSING"), "{err:?}");
+            assert!(!root.exists(), "the folder was made again");
+            let job = db::get_sync_recovery_job(&conn, job_id).unwrap().unwrap();
+            assert_ne!(job.status, "completed");
+            let reason = job.last_error.unwrap_or_default();
+            assert!(reason.contains("SYNC_FOLDER_MISSING"), "{reason}");
+        }
+    }
+
     // ── local_authoritative_verify_and_finalize (Task 3) ─────────────────
 
     async fn rebuild_to_transfer(

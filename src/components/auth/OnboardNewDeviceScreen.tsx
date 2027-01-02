@@ -11,7 +11,7 @@ import { useBiometricAvailability } from '../../hooks/useBiometricAvailability'
 import { useRecoveryQrImport } from '../../hooks/useRecoveryQrImport'
 import { MIN_PASSWORD_LEN, passwordStrength, type Strength } from '../../lib/passwordStrength'
 import { BIP39_EN } from '../../lib/bip39-wordlist-en'
-import { isJournalExistsError } from '../../lib/existingCloudConnect'
+import { isJournalExistsError, joinCloudErrorKey } from '../../lib/existingCloudConnect'
 import { asCloudProviderKind, providerLabel } from '../../lib/providerLabel'
 import * as tauri from '../../lib/tauri'
 import type { CloudProviderKind } from '../../lib/tauri'
@@ -188,19 +188,23 @@ export function OnboardNewDeviceScreen({
       // verbatim. The WelcomeScreen wrapper does the friendly
       // mapping for entry-point errors; here we just show the raw string
       // because this screen is reached only through the onboarding flow.
-      // The web device-conflict sentinel is the exception: it is translated.
+      // The web device-conflict sentinel and the cloud errors are the
+      // exceptions: they are translated.
       const msg =
         typeof err === 'string'
           ? err
           : err instanceof Error
             ? err.message
             : t('onboard.error_fallback')
+      const cloudErrorKey = joinCloudErrorKey(msg)
       setFinishError(
         msg === WEB_DEVICE_CONFLICT
           ? t('onboard.device_conflict')
           : isJournalExistsError(msg)
             ? t('welcome_first_run.journal_exists')
-            : msg,
+            : cloudErrorKey
+              ? t(cloudErrorKey)
+              : msg,
       )
     } finally {
       setIsFinishing(false)
@@ -226,6 +230,8 @@ export function OnboardNewDeviceScreen({
 
   if (step === 'passphrase') {
     const importError = qrImport.status.kind === 'error' ? qrImport.status.message : ''
+    const phraseError = validateError || importError
+    const cloudErrorKey = joinCloudErrorKey(phraseError)
 
     return wrapStep(
       <div className={chrome === 'modal' ? 'flex flex-col gap-6' : 'contents'}>
@@ -298,8 +304,8 @@ export function OnboardNewDeviceScreen({
           </Button>
         </div>
 
-        {(validateError || importError) && (
-          <Callout tone="danger">{validateError || importError}</Callout>
+        {phraseError && (
+          <Callout tone="danger">{cloudErrorKey ? t(cloudErrorKey) : phraseError}</Callout>
         )}
       </div>,
       <>

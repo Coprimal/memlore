@@ -18,6 +18,7 @@ import { TextInput } from '../common/TextInput'
 import { Button } from '../common/Button'
 import { Toggle } from '../settings/Toggle'
 import { cn } from '../../lib/cn'
+import { proseAutoCorrect } from '../../lib/platform'
 import { useTags } from '../../hooks/useTags'
 import { useCapabilities } from '../../hooks/useCapabilities'
 import { listJournalAutoTags } from '../../lib/tauri'
@@ -362,6 +363,7 @@ export function JournalForm({ journal, onSave, onCancel, externalError }: Journa
                     ref={tagInputRef}
                     type="text"
                     value={tagQuery}
+                    autoCorrect={proseAutoCorrect()}
                     onFocus={() => setTagSuggestionsOpen(true)}
                     onChange={(e) => {
                       setTagQuery(e.target.value)

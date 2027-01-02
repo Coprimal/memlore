@@ -383,6 +383,7 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   'confirm_first_time_setup',
   'disable_biometric_unlock',
   'enable_biometric_unlock',
+  'is_boot_file_missing',
   'move_windows_hello_here',
   'recover_with_passphrase',
   'set_journal_aside',

@@ -854,7 +854,16 @@
       "not_empty": "That place already holds files, but no Memlore journal. Nothing was changed. For a local folder, choose an empty one, or the one that holds your journal."
     },
     "connect_with": "Connect {{provider}}",
-    "badge_connected": "Connected"
+    "badge_connected": "Connected",
+    "folder_gone": {
+      "title": "If that folder is gone for good",
+      "local_first": "On one device, disconnect below and connect to a new, empty folder. Wait until it has synced.",
+      "local_others": "On each other device, disconnect and choose that same folder.",
+      "icloud_rename": "In iCloud Drive, rename the folder named Memlore if there is one.",
+      "icloud_first": "On one device, disconnect below and connect to iCloud Drive again. Memlore makes a new folder. Wait until it has synced.",
+      "icloud_others": "On each other device, wait until the new folder shows in iCloud Drive, then disconnect and connect again.",
+      "nothing_lost": "Nothing on your devices is lost."
+    }
   },
   "gdrive": {
     "footer_icon_only": {
@@ -892,7 +901,7 @@
       "keyring_mismatch": "The encryption key on {{provider}} was created with a different password. Enter the password you used when you first set up Memlore on your other device.",
       "keyring_corrupted": "The encryption key file on {{provider}} is corrupted. Disconnect, manually delete .meta/keyring.json from the Memlore folder, then reconnect.",
       "invalid_password": "Incorrect password. Please try again.",
-      "v1_wiped_reconnect": "An older keyring format was found and removed. Please reconnect Google Drive to complete the upgrade.",
+      "v1_wiped_reconnect": "An older key format was found and removed. Please connect again to complete the upgrade.",
       "connect_failed": "Failed to connect {{provider}}: {{message}}"
     },
     "help": {

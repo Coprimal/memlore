@@ -5,6 +5,7 @@ import { Modal } from '../common/Modal'
 import { TextInput } from '../common/TextInput'
 import { useSetJournalAside } from '../../hooks/useSetJournalAside'
 import { osTraits, unlockLabelKeys } from '../../lib/platform'
+import { scrollToAlert } from '../../lib/scrollToAlert'
 
 /** Typed to arm the button, as in `UninstallModal`. Not localized, as there. */
 const CONFIRM_TOKEN = 'Memlore'
@@ -21,11 +22,13 @@ const UNDO_STEP_KEYS = [
 ] as const
 
 interface Props {
+  /** The unlock file is missing: the 24 words cannot open the journal. */
+  missing: boolean
   onClose: () => void
 }
 
 /** Sets the journal of the "Unlock file needs repair" page aside. */
-export function StartAgainModal({ onClose }: Props) {
+export function StartAgainModal({ missing, onClose }: Props) {
   const { t } = useTranslation('auth')
   const { dataDir, running, errorKey, run } = useSetJournalAside()
   const [typed, setTyped] = useState('')
@@ -53,11 +56,6 @@ export function StartAgainModal({ onClose }: Props) {
       <Modal.Header>{t('boot_file_corrupt.start_again_title')}</Modal.Header>
 
       <Modal.Body className="space-y-4">
-        {errorKey != null && (
-          <p className="text-danger-text text-sm" role="alert">
-            {t(errorKey)}
-          </p>
-        )}
         <p className="text-fg text-sm leading-relaxed">
           {t('boot_file_corrupt.start_again_moved')}
         </p>
@@ -74,7 +72,13 @@ export function StartAgainModal({ onClose }: Props) {
         <p className="text-fg-secondary text-sm leading-relaxed">
           {t('boot_file_corrupt.start_again_next')}
         </p>
-        <p className="text-fg text-sm leading-relaxed">{t('boot_file_corrupt.start_again_lost')}</p>
+        <p className="text-fg text-sm leading-relaxed">
+          {t(
+            missing
+              ? 'boot_file_corrupt.start_again_lost_missing'
+              : 'boot_file_corrupt.start_again_lost',
+          )}
+        </p>
         <p className="text-fg text-sm leading-relaxed">{t(UNLOCK_LABELS.setAside)}</p>
         <div className="text-fg-secondary space-y-1.5 text-sm leading-relaxed">
           <p>{t('boot_file_corrupt.start_again_undo')}</p>
@@ -101,6 +105,11 @@ export function StartAgainModal({ onClose }: Props) {
             placeholder={CONFIRM_TOKEN}
           />
         </div>
+        {errorKey != null && (
+          <p ref={scrollToAlert} className="text-danger-text text-sm" role="alert">
+            {t(errorKey)}
+          </p>
+        )}
       </Modal.Body>
 
       <Modal.Footer>

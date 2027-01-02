@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
-import { useSyncStore, __resetSyncStoreForTests } from './syncStore'
+import { isSyncFolderMissing, useSyncStore, __resetSyncStoreForTests } from './syncStore'
 import { useAiSettingsStore } from './aiSettingsStore'
 import type {
   SyncProgressEvent,
@@ -1129,6 +1129,45 @@ describe('syncStore', () => {
         'pull: templates: network: error sending request for url (https://www.googleapis.com/drive/v3/files?...&spaces=appDataFolder)',
     })
     expect(useSyncStore.getState().lastErrorKey).toBe('nav:sync.network_error')
+  })
+
+  it.each([
+    ['local', 'nav:sync.folder_missing'],
+    ['icloud', 'nav:sync.icloud_missing'],
+  ])(
+    'a missing %s sync folder is named, never shown raw or as connected',
+    async (provider, key) => {
+      const error = 'io: SYNC_FOLDER_MISSING: No such file or directory (os error 2)'
+      await useSyncStore.getState().init()
+      fireStatus({
+        state: 'error',
+        enabled: true,
+        provider,
+        lastSync: 1,
+        entriesPending: 1,
+        error,
+      })
+      expect(useSyncStore.getState().lastErrorKey).toBe(key)
+      vi.mocked(tauri.syncNow).mockRejectedValueOnce(error)
+      await expect(useSyncStore.getState().syncNow()).rejects.toBe(error)
+      expect(useSyncStore.getState().lastErrorKey).toBe(key)
+      expect(isSyncFolderMissing(key)).toBe(true)
+    },
+  )
+
+  it('a sync folder that cannot be reached right now is no missing folder', async () => {
+    await useSyncStore.getState().init()
+    fireStatus({
+      state: 'error',
+      enabled: true,
+      provider: 'local',
+      lastSync: 1,
+      entriesPending: 0,
+      error: 'io: SYNC_FOLDER_UNREACHABLE: Stale NFS file handle (os error 70)',
+    })
+    const key = useSyncStore.getState().lastErrorKey
+    expect(key).toBe('nav:sync.folder_unreachable')
+    expect(isSyncFolderMissing(key)).toBe(false)
   })
 
   it('non-transport backend error leaves lastErrorKey null (raw message shown)', async () => {

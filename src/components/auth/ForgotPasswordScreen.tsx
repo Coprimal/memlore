@@ -73,12 +73,14 @@ export function ForgotPasswordScreen({ onCancel, onSuccess, cancelLabel }: Props
       //   is even checked, so it must NOT fall into the generic
       //   "double-check your phrase" fallback below — that tells the user
       //   to retry something that can never succeed.
+      // - "not password-locked" — the boot file is missing: the same, the words
+      //   have nothing to open.
       // Everything else (wrong phrase, self-verify failure) collapses to the
       // localized generic fallback rather than leaking raw backend text.
       const raw = typeof err === 'string' ? err : err instanceof Error ? err.message : ''
       const msg = raw.includes('No recovery slot')
         ? t('forgot.no_recovery_slot')
-        : raw.includes('cannot be repaired')
+        : raw.includes('cannot be repaired') || raw.includes('not password-locked')
           ? t('forgot.boot_file_unrecoverable')
           : t('forgot.error_fallback')
       console.error('recoverWithPassphrase failed:', err)
