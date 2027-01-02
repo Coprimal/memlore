@@ -27358,6 +27358,10 @@ pub fn complete_sync_recovery_job(conn: &Connection, id: i64) -> Result<()> {
     if changed == 0 {
         return Err(rusqlite::Error::QueryReturnedNoRows);
     }
+    if operation == crate::sync::recovery::LOCAL_TO_CLOUD_OPERATION {
+        // The user chose this device's state over what its folder had.
+        delete_setting(conn, OWN_FOLDER_FIRST_KEY)?;
+    }
     Ok(())
 }
 
@@ -27542,6 +27546,25 @@ mod sync_recovery_job_tests {
                 && latest.id != first,
             "completed jobs must be excluded from active lookup and must not block a new job"
         );
+    }
+
+    #[test]
+    fn a_cloud_replaced_from_this_device_is_not_read_first() {
+        let conn = setup();
+        for (operation, generation, reads_first) in
+            [("cloud_to_local", 1, true), ("local_to_cloud", 2, false)]
+        {
+            set_setting(&conn, OWN_FOLDER_FIRST_KEY, "1").unwrap();
+            let id = create_sync_recovery_job(&conn, operation, generation, None, None).unwrap();
+            advance_to_release_pending(&conn, id);
+            assert!(reads_own_folder_first(&conn).unwrap(), "{operation}");
+            complete_sync_recovery_job(&conn, id).unwrap();
+            assert_eq!(
+                reads_own_folder_first(&conn).unwrap(),
+                reads_first,
+                "{operation}"
+            );
+        }
     }
 
     #[test]
