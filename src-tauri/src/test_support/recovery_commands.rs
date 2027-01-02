@@ -1,0 +1,403 @@
+//! The two cloud recoveries, end to end: the desktop's own commands on a vault
+//! on disk with a folder cloud, and a second device that reads the result as a
+//! normal sync and `resolve_media` do.
+//!
+//! Master, database key and the two content keys all differ here. With one key
+//! for everything, a recovery that uses the wrong one looks right.
+//!
+//! [`Vault::open_strictly`] opens a cloud file with the key of a normal sync
+//! only. The readers of the engine also open what older builds wrote, so that
+//! they can read a file proves nothing about its key.
+
+use std::io::Read;
+use std::path::Path;
+use std::sync::Arc;
+
+use memlore_engine::ops::entries::{create_entry_impl, save_entry_content_impl};
+use memlore_engine::ops::media::validate_cloud_path;
+use memlore_engine::yjs_doc::build_entry_yjs;
+use rusqlite::Connection;
+use tauri::Manager;
+use zeroize::Zeroizing;
+
+use super::{Vault, PASSWORD};
+use crate::commands::crypto::rotate_master_key;
+use crate::commands::gdrive::{
+    gdrive_begin_cloud_authoritative_staging, gdrive_commit_cloud_authoritative_restore,
+    gdrive_finalize_local_authoritative_recovery, gdrive_materialize_cloud_authoritative_staging,
+    gdrive_preflight_local_authoritative_recovery, gdrive_rebuild_cloud_from_local,
+    load_rebuild_keyring_material,
+};
+use crate::commands::sync::make_configured_provider;
+use crate::db;
+use crate::sync::engine::SyncEngine;
+use crate::sync::media_cache::clear_all_cache;
+use crate::sync::media_sync::{fetch_media, fetch_media_thumbnail};
+use crate::sync::provider::{SyncError, SyncProvider};
+use crate::sync::recovery::{
+    local_authoritative_rebuild, LocalAuthoritativePreflightResult, LocalAuthoritativeRebuildOpts,
+};
+use crate::sync::CloudProvider;
+use crate::utils::encryption::decrypt_data;
+use crate::{AppState, EncryptionKeyState};
+
+const PHOTO: &[u8] = b"the original of a photo, long enough to be cut in half";
+const THUMBNAIL: &[u8] = b"its thumbnail";
+
+/// An entry with one attached photo and its thumbnail, as an attach leaves it.
+fn add_photo(conn: &Connection, media_dir: &Path, photo: &[u8]) -> (String, String) {
+    let journal = match db::list_journals(conn, None).unwrap().first() {
+        Some(journal) => journal.id.clone(),
+        None => db::create_journal(conn, "Journal", None).unwrap().id,
+    };
+    let entry =
+        create_entry_impl(conn, &journal, Some("Photo"), None, None, 1_700_000_000).unwrap();
+    let (yjs, text, preview) = build_entry_yjs(&["A day with a photo"], &[]);
+    save_entry_content_impl(conn, &entry.id, &yjs, &text, &preview).unwrap();
+
+    std::fs::create_dir_all(media_dir).unwrap();
+    let original = media_dir.join(format!("{}.jpg", entry.id));
+    std::fs::write(&original, photo).unwrap();
+    let media = db::create_media(
+        conn,
+        db::CreateMediaParams {
+            entry_id: &entry.id,
+            file_name: "holiday.jpg",
+            file_type: "image/jpeg",
+            storage_path: original.to_str().unwrap(),
+            file_size: Some(photo.len() as i64),
+            sort_order: 0,
+            insertion_mode: "attached",
+            exif_date: None,
+            exif_latitude: None,
+            exif_longitude: None,
+            width: None,
+            height: None,
+        },
+    )
+    .unwrap();
+    let thumbnail = media_dir.join(format!("{}.thumb.jpg", media.id));
+    std::fs::write(&thumbnail, THUMBNAIL).unwrap();
+    db::update_media_thumbnail_path(conn, &media.id, thumbnail.to_str()).unwrap();
+    (entry.id, media.id)
+}
+
+fn media_row(conn: &Connection, media_id: &str) -> db::Media {
+    db::get_media(conn, media_id).unwrap().expect("a media row")
+}
+
+impl Vault {
+    /// A vault with two content-key epochs.
+    async fn with_two_epochs() -> Self {
+        let vault = Self::connected().await;
+        vault.rotate().await;
+        vault
+    }
+
+    /// A second content key, and every key of the vault another one.
+    async fn rotate(&self) {
+        rotate_master_key(
+            self.app.handle().clone(),
+            self.app.state(),
+            self.app.state(),
+            PASSWORD.to_string(),
+            self.phrase.clone(),
+        )
+        .await
+        .unwrap();
+        let list = self.key_state().content_key_list().unwrap();
+        let mut keys: Vec<[u8; 32]> = list.keys.values().map(|key| **key).collect();
+        keys.extend([*list.db_key, *list.master]);
+        keys.sort();
+        keys.dedup();
+        assert!(list.keys.len() == 2 && keys.len() == 4, "keys must differ");
+    }
+
+    fn add_photo(&self, photo: &[u8]) -> (String, String) {
+        let media_dir = self._data_dir.0.join("media");
+        add_photo(&self.state().lock().unwrap(), &media_dir, photo)
+    }
+
+    async fn sync(&self) {
+        self.sync_device(&self.state(), &self.key_state()).await;
+    }
+
+    fn media(&self, media_id: &str) -> db::Media {
+        media_row(&self.state().lock().unwrap(), media_id)
+    }
+
+    fn original(&self, media_id: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.media(media_id).storage_path).ok()
+    }
+
+    /// "Clear cache" took the originals: they are only in the cloud now.
+    fn evict(&self, media_ids: &[&str]) {
+        clear_all_cache(&self.state().lock().unwrap()).unwrap();
+        for media_id in media_ids {
+            assert_eq!(self.media(media_id).storage_path, "");
+        }
+    }
+
+    async fn preflight(&self) -> Result<LocalAuthoritativePreflightResult, String> {
+        gdrive_preflight_local_authoritative_recovery(
+            self.app.handle().clone(),
+            self.app.state(),
+            self.app.state(),
+            self.app.state(),
+        )
+        .await
+    }
+
+    async fn rebuild(&self) -> Result<(), String> {
+        gdrive_rebuild_cloud_from_local(
+            self.app.handle().clone(),
+            self.app.state(),
+            self.app.state(),
+            self.app.state(),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn finalize(&self) -> Result<(), String> {
+        gdrive_finalize_local_authoritative_recovery(
+            self.app.handle().clone(),
+            self.app.state(),
+            self.app.state(),
+            self.app.state(),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// "Replace the cloud from this device", without an interruption.
+    async fn replace_the_cloud(&self) {
+        self.preflight().await.unwrap();
+        self.rebuild().await.unwrap();
+        self.finalize().await.unwrap();
+    }
+
+    /// The engine's rebuild of the active job, with a state of the caller's
+    /// choice for the media and its own way to wipe the cloud.
+    async fn rebuild_with<F, Fut>(
+        &self,
+        media_keys: &EncryptionKeyState,
+        wipe: F,
+    ) -> Result<(), String>
+    where
+        F: FnOnce(Arc<CloudProvider>) -> Fut,
+        Fut: std::future::Future<Output = Result<(), SyncError>>,
+    {
+        let provider = Arc::new(self.provider());
+        let wiped = provider.clone();
+        let keys = self.key_state().content_key_list()?;
+        let sync_key = self.key_state().with_sync_key(|key| Ok(*key))?;
+        let (job_id, device_id, keyring) = {
+            let state = self.state();
+            let conn = state.lock()?;
+            let job = db::find_active_sync_recovery_job(&conn).unwrap().unwrap();
+            let device_id = db::get_or_create_device_id(&conn).unwrap();
+            let keyring = load_rebuild_keyring_material(&conn, &device_id, &keys)?;
+            (job.id, device_id, keyring)
+        };
+        local_authoritative_rebuild(
+            &*self.state(),
+            provider.clone(),
+            provider.as_ref(),
+            &device_id,
+            &sync_key,
+            media_keys,
+            LocalAuthoritativeRebuildOpts {
+                job_id,
+                keyring: Some(keyring),
+            },
+            move || wipe(wiped),
+        )
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    }
+
+    /// A media file of the cloud, opened with the key every sync uses and
+    /// without a second try.
+    async fn open_strictly(&self, cloud_path: &str) -> Result<Vec<u8>, String> {
+        let sealed = self.provider().read_file(cloud_path).await.unwrap();
+        let keys = self.key_state().content_key_list().unwrap();
+        memlore_core::envelope::open_media(&keys, &sealed).map_err(|e| e.to_string())
+    }
+
+    /// The photo and its thumbnail are in this device's cloud folder, under the
+    /// right key.
+    async fn assert_cloud_has_the_photo(&self, media_id: &str, photo: &[u8]) {
+        let path = format!("{}/media/{media_id}", self.own_device_id());
+        let original = self.open_strictly(&path).await;
+        assert!(original.as_deref() == Ok(photo), "{original:?}");
+        let thumbnail = self.open_strictly(&format!("{path}.thumb")).await;
+        assert!(thumbnail.as_deref() == Ok(THUMBNAIL), "{thumbnail:?}");
+    }
+}
+
+/// A second device of the vault: the same content keys, a database of its own.
+struct SecondDevice {
+    state: AppState,
+    keys: EncryptionKeyState,
+    dir: tempfile::TempDir,
+}
+
+impl SecondDevice {
+    fn of(vault: &Vault) -> Self {
+        let conn = Connection::open_in_memory().unwrap();
+        db::schema::migrate(&conn).unwrap();
+        // What a device takes over from the cloud before it pulls.
+        let generation = db::get_sync_recovery_generation(&vault.state().lock().unwrap()).unwrap();
+        if generation > 0 {
+            db::set_sync_recovery_generation(&conn, generation).unwrap();
+        }
+        let list = vault.key_state().content_key_list().unwrap();
+        let keys = EncryptionKeyState::new();
+        keys.set_content_state(
+            list.keys.clone(),
+            list.latest,
+            Zeroizing::new([0xD2; 32]),
+            list.master.clone(),
+        )
+        .unwrap();
+        Self {
+            state: AppState::new(conn),
+            keys,
+            dir: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    /// The entry, the photo and the thumbnail, as a pull and then a look at
+    /// the photo bring them.
+    async fn assert_opens(&self, vault: &Vault, entry_id: &str, media_id: &str, photo: &[u8]) {
+        let provider = make_configured_provider(&vault.state().lock().unwrap())
+            .unwrap()
+            .unwrap();
+        let device_id = db::get_or_create_device_id(&self.state.lock().unwrap()).unwrap();
+        let key = self.keys.with_sync_key(|key| Ok(*key)).unwrap();
+        let snapshot = self.keys.snapshot_for_engine().unwrap();
+        let stats = SyncEngine::new(provider.clone(), device_id)
+            .pull_remote(&self.state, &key, &snapshot)
+            .await
+            .unwrap();
+        assert!(stats.errors.is_empty(), "{:?}", stats.errors);
+
+        let media = {
+            let conn = self.state.lock().unwrap();
+            let entry = db::get_entry(&conn, entry_id).unwrap();
+            assert!(entry.is_some(), "the second device has no entry");
+            media_row(&conn, media_id)
+        };
+        let owner = validate_cloud_path(media.cloud_path.as_deref().unwrap(), media_id).unwrap();
+        let file = self.dir.path().join(media_id);
+        let provider = provider.as_ref();
+        fetch_media(provider, &snapshot, media_id, owner, &file)
+            .await
+            .expect("the second device opens the photo");
+        assert!(std::fs::read(&file).unwrap() == photo);
+        fetch_media_thumbnail(provider, &snapshot, media_id, owner, &file)
+            .await
+            .expect("the second device opens the thumbnail");
+        assert!(std::fs::read(&file).unwrap() == THUMBNAIL);
+    }
+}
+
+fn zip_member(zip: &Path, name: &str) -> Vec<u8> {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(zip).unwrap()).unwrap();
+    let mut bytes = Vec::new();
+    archive
+        .by_name(name)
+        .unwrap()
+        .read_to_end(&mut bytes)
+        .unwrap();
+    bytes
+}
+
+/// The materialize step blocks in place, which needs more than one thread.
+#[tokio::test(flavor = "multi_thread")]
+async fn replace_this_device_restores_entries_and_photos() {
+    let vault = Vault::with_two_epochs().await;
+    let peer = SecondDevice::of(&vault);
+    let (entry, photo) = {
+        let conn = peer.state.lock().unwrap();
+        add_photo(&conn, peer.dir.path(), PHOTO)
+    };
+    vault.sync_device(&peer.state, &peer.keys).await;
+
+    gdrive_begin_cloud_authoritative_staging(
+        vault.app.handle().clone(),
+        vault.app.state(),
+        vault.app.state(),
+        vault.app.state(),
+    )
+    .await
+    .unwrap();
+    gdrive_materialize_cloud_authoritative_staging(
+        vault.app.handle().clone(),
+        vault.app.state(),
+        vault.app.state(),
+        vault.app.state(),
+    )
+    .await
+    .unwrap();
+    gdrive_commit_cloud_authoritative_restore(
+        vault.app.handle().clone(),
+        vault.app.state(),
+        vault.app.state(),
+        vault.app.state(),
+    )
+    .await
+    .unwrap();
+
+    let restored = db::get_entry(&vault.state().lock().unwrap(), &entry).unwrap();
+    assert_eq!(restored.unwrap().title.as_deref(), Some("Photo"));
+    assert!(vault.original(&photo).as_deref() == Some(PHOTO));
+    let thumbnail = vault.media(&photo).thumbnail_path.expect("a thumbnail");
+    assert!(std::fs::read(thumbnail).unwrap() == THUMBNAIL);
+}
+
+#[tokio::test]
+async fn replace_the_cloud_accepts_photos_that_are_only_in_the_cloud() {
+    let vault = Vault::connected().await;
+    let (_, older) = vault.add_photo(PHOTO);
+    vault.sync().await;
+    vault.rotate().await;
+    let (_, newer) = vault.add_photo(b"sealed under the second content key");
+    vault.sync().await;
+    vault.evict(&[&older, &newer]);
+
+    let backup = vault.preflight().await.unwrap().backup_path;
+
+    assert!(zip_member(&backup, &format!("media/{older}.jpg")) == PHOTO);
+    zip_member(&backup, &format!("media/{newer}.jpg"));
+    // The backup holds the whole journal: a key of zeros would leave it open.
+    let snapshot = zip_member(&backup, "full_snapshot.json.enc");
+    assert!(decrypt_data(&[0; 32], &snapshot).is_err(), "a key of zeros");
+    let opened = vault
+        .key_state()
+        .with_db_key(|key| decrypt_data(key, &snapshot));
+    assert!(opened.is_ok(), "not the key of this device's database");
+}
+
+/// Older builds uploaded media under the wrong key, and their preflight could
+/// read exactly those files.
+#[tokio::test]
+async fn replace_the_cloud_works_again_after_an_older_build_did_it() {
+    let vault = Vault::with_two_epochs().await;
+    let (_, photo) = vault.add_photo(PHOTO);
+    vault.preflight().await.unwrap();
+    vault
+        .rebuild_with(&vault.key_state(), |cloud| async move {
+            cloud.clear_cloud_preserving_control().await
+        })
+        .await
+        .unwrap();
+    vault.finalize().await.unwrap();
+    vault.evict(&[&photo]);
+
+    let backup = vault.preflight().await.unwrap().backup_path;
+
+    assert!(zip_member(&backup, &format!("media/{photo}.jpg")) == PHOTO);
+}

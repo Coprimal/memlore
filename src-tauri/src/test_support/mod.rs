@@ -1,5 +1,6 @@
 mod account_commands;
 pub mod mock_app;
+mod recovery_commands;
 mod transfer_commands;
 
 use std::path::PathBuf;

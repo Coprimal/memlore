@@ -1073,7 +1073,7 @@ pub async fn gdrive_preflight_local_authoritative_recovery<R: Runtime>(
 /// (per-slot wrapped blobs) plus fingerprints from `key_state` — mirroring
 /// [`publish_v2_keyring_with_provider`]. Never places the raw compact list into
 /// `ContentEntryV2.wrapped_content` or leaves fingerprints empty.
-fn load_rebuild_keyring_material(
+pub(crate) fn load_rebuild_keyring_material(
     conn: &rusqlite::Connection,
     device_id: &str,
     keys: &crate::ContentKeyList,
