@@ -22,11 +22,13 @@ const UNDO_STEP_KEYS = [
 ] as const
 
 interface Props {
+  /** The unlock file is missing: the 24 words cannot open the journal. */
+  missing: boolean
   onClose: () => void
 }
 
 /** Sets the journal of the "Unlock file needs repair" page aside. */
-export function StartAgainModal({ onClose }: Props) {
+export function StartAgainModal({ missing, onClose }: Props) {
   const { t } = useTranslation('auth')
   const { dataDir, running, errorKey, run } = useSetJournalAside()
   const [typed, setTyped] = useState('')
@@ -70,7 +72,13 @@ export function StartAgainModal({ onClose }: Props) {
         <p className="text-fg-secondary text-sm leading-relaxed">
           {t('boot_file_corrupt.start_again_next')}
         </p>
-        <p className="text-fg text-sm leading-relaxed">{t('boot_file_corrupt.start_again_lost')}</p>
+        <p className="text-fg text-sm leading-relaxed">
+          {t(
+            missing
+              ? 'boot_file_corrupt.start_again_lost_missing'
+              : 'boot_file_corrupt.start_again_lost',
+          )}
+        </p>
         <p className="text-fg text-sm leading-relaxed">{t(UNLOCK_LABELS.setAside)}</p>
         <div className="text-fg-secondary space-y-1.5 text-sm leading-relaxed">
           <p>{t('boot_file_corrupt.start_again_undo')}</p>

@@ -28,12 +28,10 @@ use super::force_re_pair::PullLegKeyringCheck;
 use super::keyring_publish::reupload_current_device_slot;
 use super::keyring_publish::try_reupload_keyring_and_update_dirty_flag;
 use super::local_provider::LocalSyncProvider;
-use super::local_provider::SYNC_FOLDER_MISSING;
 use super::outbox_import::OutboxBridgeEvent;
 use super::outbox_import::OutboxEventSink;
 use super::platform::SyncPhase;
 use super::platform::SyncPlatformHooks;
-use super::remade_folder::adopt_remade_folder;
 use super::stall_guard::retry_with_stall_guard;
 use super::stall_guard::stall_reason_text;
 use super::stall_guard::StallTrackingReporter;
@@ -225,7 +223,6 @@ pub async fn flush_device_slot_dirty_if_needed(state: &AppState, creds: &dyn Clo
 /// it with what this device pushed, as after every start and on "Sync now".
 async fn ensure_sync_folder_present(
     state: &AppState,
-    key_state: &EncryptionKeyState,
     creds: &dyn CloudCredentialStore,
 ) -> Result<(), String> {
     let (folder, checked) = {
@@ -238,13 +235,8 @@ async fn ensure_sync_folder_present(
         (folder, checked.is_some())
     };
     if let Err(e) = folder.ensure_vault_present().await {
-        let e = e.to_string();
-        if !e.contains(SYNC_FOLDER_MISSING)
-            || !adopt_remade_folder(state, key_state, &folder).await?
-        {
-            reset_session_own_cloud_reconciled();
-            return Err(e);
-        }
+        reset_session_own_cloud_reconciled();
+        return Err(e.to_string());
     }
     if !checked {
         forget_surfaces_older_than_their_push(state, &folder).await?;
@@ -324,7 +316,7 @@ pub async fn run_sync_cycle(
     // dropped (e.g. retry-abort in reencrypt_items) but the rotation_jobs row
     // is still active.
     ensure_safe_to_push(state)?;
-    if let Err(e) = ensure_sync_folder_present(state, key_state, hooks.credentials()).await {
+    if let Err(e) = ensure_sync_folder_present(state, hooks.credentials()).await {
         hooks.on_status(SyncPhase::Error, state, Some(e.clone()));
         return Err(e);
     }
@@ -1780,6 +1772,7 @@ mod tests {
     // ─── The sync folder is away ─────────────────────────────────────────────
 
     use crate::sync::connect::complete_cloud_connect;
+    use crate::sync::local_provider::SYNC_FOLDER_MISSING;
     use crate::sync::pending_session::PendingCloudSession;
     use std::path::{Path, PathBuf};
 
@@ -1818,10 +1811,15 @@ mod tests {
             root: &Path,
         ) -> Result<Self, String> {
             let device = Self::with(conn, keys);
+            device.connect_to(root).await?;
+            Ok(device)
+        }
+
+        async fn connect_to(&self, root: &Path) -> Result<(), String> {
             complete_cloud_connect(
                 &NoopHooks,
-                &device.state,
-                &device.keys,
+                &self.state,
+                &self.keys,
                 "session",
                 CloudProvider::Folder(LocalSyncProvider::new(root)),
                 PendingCloudSession::Folder {
@@ -1832,8 +1830,8 @@ mod tests {
                 true,
                 "",
             )
-            .await?;
-            Ok(device)
+            .await
+            .map(|_| ())
         }
 
         /// This device (of the vault of [`KEY`]) as it is now, as a backup of
@@ -1852,10 +1850,6 @@ mod tests {
                 journal: self.journal.clone(),
                 id: self.id.clone(),
             }
-        }
-
-        fn setting(&self, key: &str) -> Option<String> {
-            db::get_setting(&self.state.lock().unwrap(), key).unwrap()
         }
 
         /// As if edited `seconds` after it was written.
@@ -1922,13 +1916,6 @@ mod tests {
                 )
                 .await
                 .unwrap()
-        }
-
-        /// The registry slot every clean cycle of those builds wrote.
-        fn slot_like_an_older_build(&self, root: &Path) {
-            let slots = root.join(".meta/keyring/devices");
-            std::fs::create_dir_all(&slots).unwrap();
-            std::fs::write(slots.join(format!("{}.json", self.id)), b"{}").unwrap();
         }
 
         fn title(&self, entry: &str) -> Option<String> {
@@ -2239,9 +2226,14 @@ mod tests {
         Device::connect(conn, keys, root).await
     }
 
-    /// Two devices whose folder went away for good, and which an older build
-    /// let go on in the folder it made anew.
-    async fn remade_folder() -> (tempfile::TempDir, PathBuf, Device, Device, String) {
+    /// Two devices whose folder went away for good, and which an older build let
+    /// go on in the folder it made anew. Such a folder is never taken over, with
+    /// however many devices in it: that would write keys on a guess. Both stop,
+    /// and the steps the page names (Settings > Sync) bring both back.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_remade_folder_stops_its_devices_until_they_connect_to_a_new_one() {
+        let _lock = session_lock();
         let dir = tempfile::TempDir::new().unwrap();
         let root = dir.path().join("FA");
         let (conn, keys, words) = new_vault();
@@ -2251,88 +2243,31 @@ mod tests {
         a.sync().await;
         b.sync().await;
         std::fs::remove_dir_all(&root).unwrap();
-        for device in [&a, &b] {
+        for device in [&a, &b, &a] {
             device.sync_like_an_older_build(&root).await;
-            device.slot_like_an_older_build(&root);
         }
-        assert!(!root.join(".meta/control.json").exists());
-        (dir, root, a, b, words)
-    }
-
-    #[tokio::test]
-    #[allow(clippy::await_holding_lock)]
-    async fn a_remade_folder_two_devices_use_is_taken_over() {
-        let _lock = session_lock();
-        let (_dir, root, a, b, words) = remade_folder().await;
-        assert!(joined(&root, &words).await.is_err(), "no keyring there yet");
 
         let from_a = a.write("from a");
-        a.sync().await;
         let from_b = b.write("from b");
-        b.sync().await;
+        let before = tree(&root);
+        for device in [&a, &b] {
+            let err = device.cycle_after_start().await.unwrap_err();
+            assert!(err.contains(SYNC_FOLDER_MISSING), "{err}");
+        }
+        assert!(before == tree(&root), "something was written");
+
+        let new_root = dir.path().join("new");
+        for device in [&a, &b] {
+            crate::sync::connect::apply_disconnect_clear(&device.state, &NoopHooks).unwrap();
+            device.connect_to(&new_root).await.unwrap();
+            device.sync().await;
+        }
         a.sync().await;
         assert_eq!(b.title(&from_a).as_deref(), Some("from a"));
         assert_eq!(a.title(&from_b).as_deref(), Some("from b"));
-        let control: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(root.join(".meta/control.json")).unwrap())
-                .unwrap();
-        assert_eq!(control["recovery_generation"], 0);
-
-        let c = joined(&root, &words).await.expect("a third device joins");
+        let c = joined(&new_root, &words).await.expect("a third joins");
         c.sync().await;
         assert_eq!(c.title(&from_b).as_deref(), Some("from b"));
-        for device in [&a, &b] {
-            assert_eq!(device.setting(db::FORCE_RE_PAIR_REQUIRED), None);
-        }
-    }
-
-    /// Without the full proof the folder is refused and nothing is written.
-    #[tokio::test]
-    #[allow(clippy::await_holding_lock)]
-    async fn a_remade_folder_without_proof_is_refused() {
-        let _lock = session_lock();
-        for case in [
-            "alone",
-            "recovered here",
-            "recovered by a peer",
-            "another vault's device",
-            "own manifest differs",
-            "control file not downloaded yet",
-            "another keyring",
-        ] {
-            let (_dir, root, a, b, _) = remade_folder().await;
-            let meta = root.join(".meta");
-            match case {
-                "alone" => std::fs::remove_dir_all(b.folder(&root)).unwrap(),
-                "recovered here" => {
-                    db::set_sync_recovery_generation(&a.state.lock().unwrap(), 1).unwrap()
-                }
-                "recovered by a peer" => {
-                    std::fs::create_dir_all(root.join("generations/g-1")).unwrap()
-                }
-                "another vault's device" => {
-                    let other = Device::connected(&root.with_file_name("other")).await;
-                    other.older_cycle(&root).await;
-                }
-                "own manifest differs" => {
-                    std::fs::write(a.folder(&root).join("metadata.json"), b"{}").unwrap()
-                }
-                "control file not downloaded yet" => {
-                    std::fs::write(meta.join("control.json.nextcloud"), b"").unwrap()
-                }
-                _ => {
-                    let other = root.with_file_name("other");
-                    let (conn, keys, _) = new_vault();
-                    Device::connect(conn, keys, &other).await.unwrap();
-                    let name = "keyring/_meta.json";
-                    std::fs::copy(other.join(".meta").join(name), meta.join(name)).unwrap();
-                }
-            }
-            let before = tree(&root);
-            let err = a.cycle_after_start().await.unwrap_err();
-            assert!(err.contains(SYNC_FOLDER_MISSING), "{case}: {err}");
-            assert!(before == tree(&root), "{case}: something was written");
-        }
     }
 
     /// Connect, and only connect, makes what a fresh vault needs.

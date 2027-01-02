@@ -125,6 +125,19 @@ function recoveryStatusLabelKey(status: string): string {
   return 'gdrive.help.recovery.status_running'
 }
 
+/** For a sync folder that never comes back, also when an older version made an
+ *  empty one in its place and several devices go on in it. */
+const FOLDER_GONE_STEPS = [
+  'cloud.folder_gone.local_first',
+  'cloud.folder_gone.local_others',
+] as const
+/** The folder in iCloud Drive has a fixed name, so the old one must make room. */
+const ICLOUD_GONE_STEPS = [
+  'cloud.folder_gone.icloud_rename',
+  'cloud.folder_gone.icloud_first',
+  'cloud.folder_gone.icloud_others',
+] as const
+
 /**
  * `GoogleDriveSettings` — Cloud Service connection panel inside Sync Settings.
  *
@@ -944,6 +957,17 @@ export function GoogleDriveSettings() {
           )}
         </div>
       </form>
+
+      {isConnected && folderMissing && (
+        <Callout tone="info" size="sm" className="mt-4" title={t('cloud.folder_gone.title')}>
+          <ol className="flex list-decimal flex-col gap-1 ps-4">
+            {(provider === 'icloud' ? ICLOUD_GONE_STEPS : FOLDER_GONE_STEPS).map((key) => (
+              <li key={key}>{t(key)}</li>
+            ))}
+          </ol>
+          <p className="mt-1.5">{t('cloud.folder_gone.nothing_lost')}</p>
+        </Callout>
+      )}
 
       {isConnected && (
         <SyncStatus

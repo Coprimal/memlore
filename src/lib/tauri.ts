@@ -876,6 +876,8 @@ export async function recoverWithPassphrase(
  * unlocked. Restart the app afterwards.
  */
 export const setJournalAside = (): Promise<void> => invoke('set_journal_aside')
+/** The app started into that page because the unlock file is missing, not damaged. */
+export const isBootFileMissing = (): Promise<boolean> => invoke('is_boot_file_missing')
 export async function lockEncryption(): Promise<void> {
   return invoke('lock_encryption')
 }
