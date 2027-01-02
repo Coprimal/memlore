@@ -965,7 +965,7 @@
         "backup_path": "Backup: {{path}}",
         "cancelled_backup": "Recovery cancelled. The backup made for it is still here: {{path}}",
         "undo_hint": "The last restore found nothing on {{provider}} and left this device without entries. Cancel the recovery to bring your journal back.",
-        "undone_backup": "Your journal from before the restore is back. If you do not see it, quit Memlore and open it again. A backup of what was written in the meantime: {{path}}",
+        "undone_backup": "Your journal from before the restore is back. If you do not see it, quit Memlore and open it again. What was written in the meantime is in a backup that cannot be added to a journal, only put in its place. If you import it with \"Replace all\", the journal that just came back is removed. The backup: {{path}}",
         "resume": "Resume",
         "cancel": "Cancel recovery",
         "resuming": "Resuming…",

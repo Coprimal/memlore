@@ -962,7 +962,7 @@
         "backup_path": "Sao lưu: {{path}}",
         "cancelled_backup": "Đã hủy khôi phục. Bản sao lưu được tạo cho lần đó vẫn còn ở đây: {{path}}",
         "undo_hint": "Lần khôi phục vừa rồi không tìm thấy gì trên {{provider}} và để lại thiết bị này không có bài viết nào. Hãy hủy khôi phục để lấy lại nhật ký của bạn.",
-        "undone_backup": "Nhật ký trước lần khôi phục đã trở lại. Nếu chưa thấy, hãy thoát Memlore rồi mở lại. Bản sao lưu những gì đã viết trong thời gian đó: {{path}}",
+        "undone_backup": "Nhật ký trước lần khôi phục đã trở lại. Nếu chưa thấy, hãy thoát Memlore rồi mở lại. Những gì đã viết trong thời gian đó nằm trong một bản sao lưu không thể gộp vào nhật ký mà chỉ có thể thay thế nhật ký. Nếu bạn nhập nó bằng \"Thay thế\", nhật ký vừa trở lại sẽ bị xóa. Bản sao lưu: {{path}}",
         "resume": "Tiếp tục",
         "cancel": "Hủy khôi phục",
         "resuming": "Đang tiếp tục…",
