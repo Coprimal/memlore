@@ -1922,7 +1922,10 @@ pub fn get_sync_recovery_status(
 /// vault with an empty one ([`crate::sync::recovery::restore_found_nothing`]).
 /// The vault from before comes back, and the returned `backup_path` is the
 /// backup of what was written in the empty one.
-#[tauri::command]
+///
+/// `async`: it can copy media and write that backup, which would freeze the
+/// window on the main thread.
+#[tauri::command(async)]
 pub fn gdrive_cancel_sync_recovery<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, AppState>,
