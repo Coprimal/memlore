@@ -47,6 +47,8 @@ type Props = {
   onAttach: () => void;
   /** A dictation runs: its key stays down, and ends it. */
   dictating: boolean;
+  /** No dictation can start now: its key waits. */
+  dictateDisabled: boolean;
   onDictate: () => void;
   /** Right before the prompt for a link's address opens. */
   onEditLink: () => void;
@@ -131,6 +133,7 @@ export function EditorToolbar(props: Props) {
                 symbol="mic"
                 label={t('editor:dictation.start')}
                 selected={props.dictating}
+                disabled={props.dictateDisabled}
                 onPress={props.onDictate}
               />
             </>
@@ -156,6 +159,7 @@ function ToolbarButton(props: {
   symbol: SFSymbol;
   label: string;
   selected: boolean;
+  disabled?: boolean;
   onPress: () => void;
 }) {
   const { theme } = useTheme();
@@ -168,6 +172,7 @@ function ToolbarButton(props: {
       testID={props.testID}
       accessibilityLabel={props.label}
       accessibilityState={{ selected: props.selected }}
+      disabled={props.disabled}
       hitSlop={BUTTON_SLOP}
       onPress={props.onPress}
       style={styles.button}

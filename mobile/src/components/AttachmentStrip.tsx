@@ -39,6 +39,8 @@ type Props = {
   error: string | null;
   loadPreview: LoadPreview;
   onOpen: (mediaId: string) => void;
+  /** A long press on a voice memo, or its VoiceOver action; `name` is its tile's. */
+  onMemoMenu: (mediaId: string, name: string) => void;
   /** The strip is the screen's last row: keep it above the home indicator. */
   atBottom: boolean;
   /** Smaller tiles, to leave room to write while the keyboard is up. */
@@ -49,8 +51,8 @@ type Props = {
  * The entry's media under its editor, a tray with one row of tiles; nothing when there is
  * no media. It fades in, as does each picture once it is decoded. A photo or a video shows its picture, anything else its name and
  * size, a voice memo what it is and its length. A tap dims its tile at once; the spinner comes only when the file
- * takes longer. A fade over what lies above it (the editor) ends its last line
- * softly.
+ * takes longer. A long press on a voice memo asks for its menu; nothing else has one. A fade
+ * over what lies above it (the editor) ends its last line softly.
  */
 export function AttachmentStrip(props: Props) {
   const compact = props.compact ?? false;
@@ -87,6 +89,9 @@ export function AttachmentStrip(props: Props) {
                   compact={compact}
                   loadPreview={props.loadPreview}
                   onPress={() => props.onOpen(item.id)}
+                  onMenu={
+                    canDelete(item) ? (name) => props.onMemoMenu(item.id, name) : undefined
+                  }
                 />
               )}
             />
@@ -104,10 +109,11 @@ function Tile(props: {
   compact: boolean;
   loadPreview: LoadPreview;
   onPress: () => void;
+  onMenu?: (name: string) => void;
 }) {
   const { theme } = useTheme();
   const large = useLargeText();
-  const { item, opening, compact } = props;
+  const { item, opening, compact, onMenu } = props;
   const kind = kindOf(item.fileType);
   const pictured = kind === 'image' || kind === 'video';
   const url = usePicture(item, pictured, props.loadPreview);
@@ -129,7 +135,10 @@ function Tile(props: {
       accessibilityRole="button"
       accessibilityLabel={detail ? `${name}, ${detail}` : name}
       accessibilityState={{ busy: opening }}
+      accessibilityActions={onMenu && MEMO_ACTIONS}
+      onAccessibilityAction={onMenu && (() => onMenu(name))}
       onPress={props.onPress}
+      onLongPress={onMenu && (() => onMenu(name))}
       style={({ pressed }) => [
         styles.tile,
         pictured ? styles.pictureTile : styles.fileTile,
@@ -317,6 +326,14 @@ const MEDIA_LABELS: MediaLabels = {
   photo: t('nav:media_gallery.badge.image'),
   video: t('nav:media_gallery.badge.video'),
 };
+
+/** The only one: it opens the menu, as the long press does. */
+const MEMO_ACTIONS = [{ name: 'delete', label: t('mobile.voice.delete') }];
+
+/** The engine's rule for `deleteAudioMemo`: a recording that no text shows. */
+function canDelete(item: EntryMedia): boolean {
+  return item.insertionMode === 'attached' && item.fileType === 'audio/wav';
+}
 
 type Kind = 'image' | 'video' | 'audio' | 'file';
 

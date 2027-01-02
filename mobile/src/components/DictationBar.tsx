@@ -25,7 +25,12 @@ import { FADE_IN } from '@/src/theme/motion';
 
 const PARTIAL_LINES = 2;
 
+/** As the sentences take it: they put "tiếng" before it in Vietnamese. */
 const languageName = (language: DictationLanguage) => t(`mobile.dictation.lang_${language}`);
+
+/** The same where it stands alone. */
+const languageLabel = (language: DictationLanguage) =>
+  t('mobile.dictation.language_name', { language: languageName(language) });
 
 function statusText({ phase, language }: DictationView): string | null {
   switch (phase) {
@@ -85,6 +90,8 @@ export function DictationBar(props: {
   const { view, running, other, ...dictation } = props.dictation;
   const { phase, language, notice } = view;
   const status = statusText(view);
+  // Under "English is not available" a chip that says "English" would not look like the way out.
+  const offered = notice === 'speech_unavailable' ? other : null;
   const hint =
     phase === 'download' && notice === null
       ? t('mobile.dictation.download_hint', { language: languageName(language) })
@@ -141,10 +148,15 @@ export function DictationBar(props: {
               {other !== null ? (
                 <Pill
                   testID="dictation-language"
-                  label={languageName(language)}
+                  label={languageLabel(offered ?? language)}
                   selected={false}
                   accessibilityLabel={t('editor:dictation.language')}
-                  accessibilityValue={{ text: languageName(language) }}
+                  accessibilityValue={{ text: languageLabel(language) }}
+                  accessibilityHint={
+                    offered !== null
+                      ? t('mobile.dictation.switch_to', { language: languageName(offered) })
+                      : undefined
+                  }
                   disabled={phase === 'stopping' || phase === 'downloading'}
                   onPress={() => dictation.switchLanguage(other)}
                 />

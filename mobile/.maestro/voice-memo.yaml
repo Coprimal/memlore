@@ -185,3 +185,38 @@ onFlowComplete:
 - assertVisible:
     id: attachment-1
     text: "Voice memo, 0 min [1-5] sec"
+
+# Delete one: a long press, the menu, the alert. The other one stays, also after a reopen.
+- longPressOn:
+    id: attachment-1
+- tapOn: "Delete recording"
+- extendedWaitUntil:
+    visible: "Delete this recording\\?"
+    timeout: 10000
+- tapOn: "Delete"
+- extendedWaitUntil:
+    notVisible:
+      id: attachment-1
+    timeout: 10000
+- assertVisible:
+    id: attachment-0
+    text: "Voice memo, 0 min [1-5] sec"
+- tapOn:
+    point: "10%,7%"
+- extendedWaitUntil:
+    visible:
+      id: entry-count
+    timeout: 10000
+- tapOn:
+    id: entry-row-0
+- extendedWaitUntil:
+    notVisible:
+      id: entry-placeholder
+    timeout: 15000
+- extendedWaitUntil:
+    visible:
+      id: attachment-0
+      text: "Voice memo, 0 min [1-5] sec"
+    timeout: 15000
+- assertNotVisible:
+    id: attachment-1

@@ -130,7 +130,7 @@ export type EditorTheme = {
   /** Of the body, with the phone's text size in it; headings and media labels follow it. */
   fontSize: number
   text: string
-  /** List markers, done tasks and the edge of an unticked checkbox. */
+  /** List markers, done tasks, the edge of an unticked checkbox and the hint of an empty entry. */
   muted: string
   /** Behind the text. */
   page: string
@@ -157,6 +157,8 @@ export type EditorLabels = {
   body?: string
   /** Above an entry that only opens read-only here; English when absent. */
   readOnly?: string
+  /** Shown in an empty text that can be written; nothing when absent. */
+  hint?: string
 }
 
 interface Props {
@@ -413,6 +415,14 @@ export default function EntryEditorDom({
       }
     }
 
+    // The hint's class (editorCss.ts): on our own element, as ProseMirror sets the attributes of
+    // its own. Now, so that the hint is there before the placeholder goes.
+    const markEmpty = () => element.classList.toggle('is-empty', editor.isEmpty)
+    markEmpty()
+    editor.on('transaction', ({ transaction }) => {
+      if (transaction.docChanged) markEmpty()
+    })
+
     // Like the desktop's skip of the initial Collaboration sync: save only
     // when the document really differs from what was last stored.
     let lastSaved = Y.snapshot(doc)
@@ -560,7 +570,11 @@ export default function EntryEditorDom({
     // never land on it. `flex: 1` makes the writing surface the full width.
     <div
       className="memlore-editor"
-      style={{ ...editorVariables(editorTheme), ...(mediaTheme && mediaVariables(mediaTheme)) }}
+      style={{
+        ...editorVariables(editorTheme),
+        ...hintVariable(labels?.hint),
+        ...(mediaTheme && mediaVariables(mediaTheme)),
+      }}
     >
       <style>
         {/* Below a short text too, where an opaque WebView shows the system's grey in dark. */}
@@ -602,6 +616,14 @@ function editorVariables(theme: EditorTheme): CSSProperties {
     '--editor-radius': `${theme.radius}px`,
   }
   return variables
+}
+
+/** The hint as a CSS string; without it, `EDITOR_CSS` draws none. */
+function hintVariable(hint: string | undefined): CSSProperties {
+  const variable: Record<`--editor-${string}`, string> = hint
+    ? { '--editor-hint': JSON.stringify(hint) }
+    : {}
+  return variable
 }
 
 /** The variables `MEDIA_CSS` paints with. */

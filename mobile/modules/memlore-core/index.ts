@@ -749,8 +749,11 @@ declare class MemloreCoreModule extends NativeModule<MemloreCoreEvents> {
    */
   pickMedia(entryId: string, limit: number): Promise<EntryMedia[]>;
   /**
-   * Takes one photo with the camera and attaches it like `pickMedia`; null when
-   * the user cancelled or the camera was closed. ERR_IO unless
+   * Takes one photo or video with the camera and attaches it like `pickMedia`; null
+   * when the user cancelled or the camera was closed. How long a video may be
+   * follows from the size limit (10 seconds to 5 minutes). It films with sound, so
+   * it ends a dictation (`interrupted`), and rejects with ERR_MIC_UNAVAILABLE while
+   * there is a voice memo that is neither saved nor discarded. ERR_IO unless
    * `isCameraAvailable()`.
    */
   captureMedia(entryId: string): Promise<EntryMedia | null>;
@@ -762,6 +765,14 @@ declare class MemloreCoreModule extends NativeModule<MemloreCoreEvents> {
    * Resolves with how many were deleted; refused like `listEntryMedia`.
    */
   removeUnreferencedMedia(entryId: string, mediaIds: string[]): Promise<number>;
+  /**
+   * Deletes a saved voice memo of the entry (attached, `audio/wav`), on every
+   * device that syncs too; it cannot be brought back. ERR_NOT_FOUND when the item
+   * is no voice memo of this entry or is gone; refused like `listEntryMedia`
+   * (ERR_LOCKED, ERR_NOT_FOUND, ERR_SECOND_LOCK_REQUIRED). A call that rejects
+   * deleted nothing.
+   */
+  deleteAudioMemo(entryId: string, mediaId: string): Promise<void>;
 
   // Voice memo: one at a time, recorded natively; JS never gets its file.
   // `onVoiceMemo` reports it.
@@ -806,8 +817,8 @@ declare class MemloreCoreModule extends NativeModule<MemloreCoreEvents> {
 
   // Dictation: speech to text on the phone only, one session at a time, reported
   // by `onDictation`. Nothing is recorded. A lock, a re-lock, a closed invisible
-  // vault and an inactive app end it with `privacy`, `startVoiceMemo` with
-  // `interrupted`. Never log what it hears.
+  // vault and an inactive app end it with `privacy`, `startVoiceMemo` and
+  // `captureMedia` with `interrupted`. Never log what it hears.
   /** Never rejects. It can change while the app runs: ask before each start. */
   dictationLanguages(): Promise<Record<DictationLanguage, DictationLanguageState>>;
   /**

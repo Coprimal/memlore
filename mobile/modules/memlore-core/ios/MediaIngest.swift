@@ -11,6 +11,9 @@ enum MediaSource {
   /// A photo just taken: its pixels as the sensor gave them, how to turn them
   /// and its tags.
   case camera(CGImage, CGImagePropertyOrientation, [CFString: Any])
+  /// A video just filmed, where `MediaIngest.stageCapture` put it. It is in no
+  /// library: what is not attached is lost.
+  case cameraVideo(URL)
 }
 
 /// Brings picked photos and videos into an entry: each item in turn is copied to
@@ -25,10 +28,15 @@ enum MediaSource {
 /// invisible vault and a trip to the background also interrupt a run: items
 /// attached by then stay, the rest is dropped.
 ///
+/// A filmed video waits for its run in a folder of its own: the end of another run,
+/// which wipes the staging folder, must not take it.
+///
 /// Logs hold error codes only, never a path, a file name or a tag.
 final class MediaIngest: @unchecked Sendable {
   private static let stagingRoot = FileManager.default.temporaryDirectory
     .appendingPathComponent("memlore-ingest", isDirectory: true)
+  private static let captureRoot = FileManager.default.temporaryDirectory
+    .appendingPathComponent("memlore-capture", isDirectory: true)
   private static let protection: [FileAttributeKey: Any] = [
     .protectionKey: FileProtectionType.complete
   ]
@@ -46,6 +54,10 @@ final class MediaIngest: @unchecked Sendable {
   /// Of a video's poster, as on the desktop.
   private static let posterMaxEdge = 512
   private static let posterQuality = 0.8
+  /// For a filmed video that is still over the size limit, and the presets that
+  /// make no larger file than it.
+  private static let smallPreset = AVAssetExportPreset960x540
+  private static let smallPresets: Set<String> = [smallPreset, AVAssetExportPreset640x480]
 
   private struct State {
     /// Why the run ends early.
@@ -77,12 +89,7 @@ final class MediaIngest: @unchecked Sendable {
   /// does not stop the others; with nothing added it throws the first item's
   /// error. Call once.
   func run(entryId: String, engine: MemloreEngine) throws -> [EntryMediaFfi] {
-    defer {
-      Self.wipeStaging()
-      DispatchQueue.main.async {
-        MainActor.assumeIsolated { self.unregister() }
-      }
-    }
+    defer { end() }
     try checkInterrupted()
     let policy = try engine.mediaIngestPolicy()
     var added: [EntryMediaFfi] = []
@@ -107,6 +114,18 @@ final class MediaIngest: @unchecked Sendable {
     return added
   }
 
+  /// What `run` does last. Call it on `ingestQueue` when `run` cannot start; twice is
+  /// fine.
+  func end() {
+    Self.wipeStaging()
+    // Of a run that ended before it took them. Not the folder: the camera may
+    // be filming again.
+    for case .cameraVideo(let file) in sources { try? FileManager.default.removeItem(at: file) }
+    DispatchQueue.main.async {
+      MainActor.assumeIsolated { self.unregister() }
+    }
+  }
+
   /// Deletes every staged file, and the system's copies of picked files that a
   /// killed app left. Any thread. During a run only an interruption or a lock
   /// calls it, so it never takes a copy that is still needed.
@@ -125,6 +144,51 @@ final class MediaIngest: @unchecked Sendable {
     }
   }
 
+  /// Takes the camera's movie out of plain `tmp`, where the system leaves it. Call
+  /// at once. When that fails there is no file at the URL it returns, so the run
+  /// fails and the user hears of it.
+  static func stageCapture(_ movie: URL) -> URL {
+    let fileManager = FileManager.default
+    let file = captureRoot.appendingPathComponent(UUID().uuidString).appendingPathExtension("mov")
+    do {
+      try fileManager.createDirectory(
+        at: captureRoot, withIntermediateDirectories: true, attributes: protection)
+      try fileManager.moveItem(at: movie, to: file)
+      // A moved file keeps the class it had.
+      try fileManager.setAttributes(protection, ofItemAtPath: file.path)
+    } catch {
+      NSLog("[MediaIngest] a filmed video was not staged (%@)", errorCode(error))
+      // Left nowhere without our protection, moved or not.
+      try? fileManager.removeItem(at: movie)
+      try? fileManager.removeItem(at: file)
+    }
+    return file
+  }
+
+  /// Deletes every filmed video. Any thread, but never at the end of a run: the
+  /// camera may be filming again.
+  static func wipeCapture() {
+    wipeCameraLeftovers()
+    guard FileManager.default.fileExists(atPath: captureRoot.path) else { return }
+    do {
+      try FileManager.default.removeItem(at: captureRoot)
+    } catch {
+      NSLog("[MediaIngest] the capture folder was not wiped (%@)", errorCode(error))
+    }
+  }
+
+  /// Deletes the movies the camera itself left in `tmp`: takes the user did again or
+  /// did not use. Never the system's copy of a picked video: a run may need it.
+  static func wipeCameraLeftovers() {
+    let fileManager = FileManager.default
+    let temporary = fileManager.temporaryDirectory
+    let names = (try? fileManager.contentsOfDirectory(atPath: temporary.path)) ?? []
+    for name in names
+    where name.lowercased().hasSuffix(".mov") && !name.hasPrefix(providerCopyPrefix) {
+      try? fileManager.removeItem(at: temporary.appendingPathComponent(name))
+    }
+  }
+
   // MARK: - Interruption
 
   /// `DeviceSecurity`'s dismissal.
@@ -137,7 +201,9 @@ final class MediaIngest: @unchecked Sendable {
       return state.cancel
     }
     cancel?()
-    // Now, not only when the run ends: the app may be suspended before that.
+    // Now, not only when the run ends: the app may be suspended before that. In this
+    // order: the run moves a filmed video from the first folder to the second.
+    Self.wipeCapture()
     Self.wipeStaging()
   }
 
@@ -188,6 +254,11 @@ final class MediaIngest: @unchecked Sendable {
       try Self.writeCapture(image, orientation, metadata, to: file)
       // Always baked: this file is close to lossless, so far too large.
       prepared = try Self.bakePhoto(file, in: folder, policy: policy)
+    case .cameraVideo(let capture):
+      let file = folder.appendingPathComponent("original.mov")
+      try FileManager.default.moveItem(at: capture, to: file)
+      let video = try prepareVideo(file, in: folder, policy: policy)
+      prepared = try shrinkIfTooLarge(video, original: file, in: folder, policy: policy)
     }
     try checkInterrupted()
     return try engine.attachMediaFile(
@@ -386,12 +457,7 @@ final class MediaIngest: @unchecked Sendable {
   private func prepareVideo(
     _ file: URL, in folder: URL, policy: MediaIngestPolicyFfi
   ) throws -> Prepared {
-    // A crafted movie can point at other files or the network for its media.
-    let asset = AVURLAsset(
-      url: file,
-      options: [
-        AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue
-      ])
+    let asset = Self.videoAsset(file)
     var prepared = Prepared(file: file, fileExtension: file.pathExtension.lowercased())
     // Not a WebM: AVFoundation cannot read one, so it is attached as it is.
     if prepared.fileExtension != "webm", try !hasVideoTrack(asset) {
@@ -413,6 +479,32 @@ final class MediaIngest: @unchecked Sendable {
         durationSeconds: prepared.durationSeconds)
     }
     return prepared
+  }
+
+  /// A filmed video that `prepareVideo` left over the size limit, exported once more
+  /// from `original` at a smaller preset: a refusal would lose it. The engine checks
+  /// the result.
+  private func shrinkIfTooLarge(
+    _ video: Prepared, original: URL, in folder: URL, policy: MediaIngestPolicyFfi
+  ) throws -> Prepared {
+    guard try Self.fileSize(video.file) > policy.maxVideoBytes,
+      // The first export was as small already.
+      !Self.smallPresets.contains(policy.videoPreset ?? ""),
+      let export = try export(
+        Self.videoAsset(original), preset: Self.smallPreset, in: folder, name: "small.mp4")
+    else { return video }
+    return Prepared(
+      file: export, fileExtension: "mp4", poster: video.poster,
+      durationSeconds: video.durationSeconds)
+  }
+
+  /// A crafted movie can point at other files or the network for its media.
+  private static func videoAsset(_ file: URL) -> AVURLAsset {
+    AVURLAsset(
+      url: file,
+      options: [
+        AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue
+      ])
   }
 
   /// False also when AVFoundation cannot read the file.
@@ -463,10 +555,13 @@ final class MediaIngest: @unchecked Sendable {
     }
   }
 
-  /// Nil when the video cannot be exported: the original is used.
-  private func export(_ asset: AVURLAsset, preset: String, in folder: URL) throws -> URL? {
+  /// Nil when the video cannot be exported: the original is used. `name` must be new
+  /// in `folder`.
+  private func export(
+    _ asset: AVURLAsset, preset: String, in folder: URL, name: String = "export.mp4"
+  ) throws -> URL? {
     guard let session = AVAssetExportSession(asset: asset, presetName: preset) else { return nil }
-    let file = folder.appendingPathComponent("export.mp4")
+    let file = folder.appendingPathComponent(name)
     session.outputURL = file
     session.outputFileType = .mp4
     session.shouldOptimizeForNetworkUse = true

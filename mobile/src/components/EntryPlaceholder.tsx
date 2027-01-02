@@ -30,7 +30,8 @@ export function placeholderBody(text: string): string {
  * metrics (mobile/editor/editorCss.ts: its padding, its font, 1em between
  * paragraphs), so the editor can replace it without a jump. Its inline media
  * are empty boxes of the shape the editor gives them (mediaNodeView.ts), so the
- * text under them stays where it is too. Not scrollable: the text is clipped.
+ * text under them stays where it is too. Not scrollable: the text is clipped. An empty
+ * entry shows the editor's hint in the place of its first line.
  * `style` lets a screen lay it over the editor (`StyleSheet.absoluteFill`);
  * `onPress` gets a tap on it (the screen focuses the editor once it is ready).
  */
@@ -40,6 +41,8 @@ export function EntryPlaceholder(props: {
   media?: InlineMedia[];
   /** `body` is only the start of the entry's text (`placeholderBody` cut it). */
   cut?: boolean;
+  /** The entry was read, has nothing in it and can be written in: the hint shows. */
+  empty?: boolean;
   style?: StyleProp<ViewStyle>;
   onPress?: () => void;
 }) {
@@ -57,6 +60,11 @@ export function EntryPlaceholder(props: {
       style={[styles.root, props.style]}
     >
       <View style={styles.page}>
+        {props.empty ? (
+          <Text maxFontSizeMultiplier={cap} style={[styles.text, styles.hint]}>
+            {t('editor:placeholder')}
+          </Text>
+        ) : null}
         {blocksOf(props.body ?? '', props.media ?? [], props.cut ?? false).map((block, index) => {
           const first = index === 0;
           if (typeof block === 'string') {
@@ -145,6 +153,10 @@ const styles = StyleSheet.create((theme) => ({
     // The editor has them off (TipTap's base style).
     fontVariant: ['no-common-ligatures'],
     color: theme.colors.fg,
+  },
+  // `--editor-muted`.
+  hint: {
+    color: theme.colors.fgMuted,
   },
   // An empty line 1em high.
   gap: {

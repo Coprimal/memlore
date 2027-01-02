@@ -3,7 +3,7 @@ import PhotosUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// The system photo picker, or the camera for one photo, over whatever is on
+/// The system photo picker, or the camera for one photo or video, over whatever is on
 /// screen. `DeviceSecurity` closes it on a lock, when a reveal or the open
 /// invisible vault ends and on every trip to the background, and nothing is
 /// picked then. Resigning active does not close it: the camera's permission
@@ -14,13 +14,17 @@ final class MediaPicker: NSObject {
   enum Kind {
     /// Photos and videos, at most `limit` (kept within 1 to `maxItems`).
     case library(limit: Int)
-    /// One photo; needs `isCameraAvailable`.
-    case camera
+    /// One photo, or one video of at most `maxSeconds`; needs `isCameraAvailable`.
+    /// It films with sound: the caller sees to it that the microphone is free.
+    case camera(maxSeconds: TimeInterval)
   }
 
   static var isCameraAvailable: Bool {
     UIImagePickerController.isSourceTypeAvailable(.camera)
   }
+
+  /// From `present` until the camera is done or closed.
+  static var isCameraOpen: Bool { current?.isCamera == true }
 
   private static let maxItems = 10
   /// How long a picker waits for the screen below it to settle.
@@ -36,6 +40,7 @@ final class MediaPicker: NSObject {
   private static var current: MediaPicker?
 
   private let controller: UIViewController
+  private var isCamera: Bool { controller is UIImagePickerController }
   /// Called once, with nothing when the picker was cancelled or closed.
   private var onPicked: (([MediaSource]) -> Void)?
   private var dismissal: UUID?
@@ -84,14 +89,20 @@ final class MediaPicker: NSObject {
       let controller = PHPickerViewController(configuration: configuration)
       picker = MediaPicker(controller, onPicked: onPicked)
       controller.delegate = picker
-    case .camera:
+    case .camera(let maxSeconds):
       // UIKit raises an exception for a source type the device lacks.
       guard isCameraAvailable else {
         throw MemloreError.Io(msg: "This device has no camera")
       }
+      MediaIngest.wipeCapture()
       let controller = UIImagePickerController()
       controller.sourceType = .camera
-      controller.mediaTypes = [UTType.image.identifier]
+      // UIKit raises for a type the camera lacks, too.
+      let available = UIImagePickerController.availableMediaTypes(for: .camera) ?? []
+      controller.mediaTypes = [UTType.image, .movie].map(\.identifier)
+        .filter { available.contains($0) }
+      controller.videoQuality = .typeHigh
+      controller.videoMaximumDuration = maxSeconds
       controller.modalPresentationStyle = .fullScreen
       picker = MediaPicker(controller, onPicked: onPicked)
       controller.delegate = picker
@@ -174,14 +185,24 @@ final class MediaPicker: NSObject {
     finish(sources)
   }
 
-  /// A pick from before a lock or the end of a reveal is dropped.
+  /// A pick from before a lock or the end of a reveal is dropped, and a video with it.
   private func finish(_ sources: [MediaSource]) {
     if let dismissal { DeviceSecurity.unregisterDismissal(dismissal) }
     dismissal = nil
     if Self.current === self { Self.current = nil }
     let onPicked = onPicked
     self.onPicked = nil
-    onPicked?(DeviceSecurity.dismissalCount == dismissals ? sources : [])
+    let given =
+      onPicked != nil && DeviceSecurity.dismissalCount == dismissals ? sources : []
+    // Nothing when it was over before: the video it gave may not be attached yet.
+    if isCamera, onPicked != nil || !sources.isEmpty {
+      if case .cameraVideo? = given.first {
+        MediaIngest.wipeCameraLeftovers()
+      } else {
+        MediaIngest.wipeCapture()
+      }
+    }
+    onPicked?(given)
   }
 }
 
@@ -197,6 +218,14 @@ extension MediaPicker: UIImagePickerControllerDelegate, UINavigationControllerDe
     _ picker: UIImagePickerController,
     didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
   ) {
+    if info[.mediaType] as? String == UTType.movie.identifier {
+      if let movie = info[.mediaURL] as? URL {
+        picked([.cameraVideo(MediaIngest.stageCapture(movie))])
+      } else {
+        picked([])
+      }
+      return
+    }
     guard let photo = info[.originalImage] as? UIImage, let image = photo.cgImage else {
       picked([])
       return

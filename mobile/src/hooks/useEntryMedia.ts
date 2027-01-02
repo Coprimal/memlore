@@ -6,11 +6,17 @@ import MemloreCore, {
   type MemloreErrorCode,
 } from '@/modules/memlore-core';
 import { useEntryListsDirty, useEntryListsLocked } from '@/src/hooks/useEntries';
-import { useLockSession } from '@/src/hooks/useLockSession';
+import { noteActivity, useLockSession } from '@/src/hooks/useLockSession';
+import { useReduceMotion } from '@/src/hooks/useReduceMotion';
 import { errorCode, useVault } from '@/src/hooks/useVault';
+import { closeGap } from '@/src/theme/motion';
 
 /** The most one pick can take (native allows no more either). */
 const PICK_LIMIT = 10;
+/** How often an open camera counts as activity; the shortest idle interval is a minute. */
+const CAPTURE_ACTIVITY_MS = 10_000;
+/** Until then: the longest take is 300 s, plus its conversion. A camera left open still re-locks. */
+const CAPTURE_ACTIVITY_MAX_MS = 10 * 60_000;
 
 /**
  * What an attach added (nothing after a cancel), or why nothing was; `limitMb`
@@ -36,12 +42,13 @@ export type AddMediaResult =
  * when the engine refuses the entry or one of the pictures, which are asked about
  * while they stay on screen.
  *
- * `loadPreview` rejects with the module's error; `open`, `pick`, `capture` and
- * `removeUnreferenced` never reject. The last three also work after the screen
- * is gone: an attach can outlast it.
+ * `loadPreview` rejects with the module's error; `open`, `pick`, `capture`,
+ * `removeUnreferenced` and `deleteMemo` never reject. `pick`, `capture` and
+ * `removeUnreferenced` also work after the screen is gone: an attach can outlast it.
  */
 export function useEntryMedia(entryId: string) {
   const vault = useVault();
+  const reduceMotion = useReduceMotion();
   const { generation: lockGeneration } = useLockSession();
   // Both only grow, so their sum changes with each.
   const lockEpoch = lockGeneration + useEntryListsLocked();
@@ -199,12 +206,26 @@ export function useEntryMedia(entryId: string) {
     [add, entryId],
   );
 
-  /** Takes one photo and attaches it, like `pick`; only when `cameraAvailable`. */
+  /**
+   * Takes one photo or video and attaches it, like `pick`; only when `cameraAvailable`. The camera
+   * and the conversion after it count as activity: nothing is touched here meanwhile, and a re-lock
+   * would close the camera and delete the take. Not once the screen is gone.
+   */
   const capture = useCallback(
     () =>
       add(async () => {
-        const photo = await MemloreCore.captureMedia(entryId);
-        return photo ? [photo] : [];
+        const start = Date.now();
+        noteActivity();
+        const timer = setInterval(() => {
+          if (mounted.current && Date.now() - start < CAPTURE_ACTIVITY_MAX_MS) noteActivity();
+          else clearInterval(timer);
+        }, CAPTURE_ACTIVITY_MS);
+        try {
+          const taken = await MemloreCore.captureMedia(entryId);
+          return taken ? [taken] : [];
+        } finally {
+          clearInterval(timer);
+        }
       }),
     [add, entryId],
   );
@@ -226,6 +247,30 @@ export function useEntryMedia(entryId: string) {
     [entryId],
   );
 
+  /**
+   * Deletes one voice memo of this entry, on every device that syncs; it leaves the list once it
+   * is gone. Resolves null, also when another device had deleted it before, or the failure's code
+   * (ERR_IO when unknown; ERR_LOCKED already shows the lock screen). Call `reload` after it: a read
+   * that began before could bring it back.
+   */
+  const deleteMemo = useCallback(
+    async (mediaId: string): Promise<MemloreErrorCode | null> => {
+      try {
+        await MemloreCore.deleteAudioMemo(entryId, mediaId);
+      } catch (e) {
+        const code = errorCode(e) ?? 'ERR_IO';
+        // Not once the screen is gone: the lock that refused this may be over.
+        if (code === 'ERR_LOCKED' && mounted.current) vault.markLocked();
+        if (code !== 'ERR_NOT_FOUND') return code;
+      }
+      if (!mounted.current) return null;
+      closeGap(reduceMotion);
+      setRead((last) => ({ ...last, media: last.media.filter((item) => item.id !== mediaId) }));
+      return null;
+    },
+    [entryId, reduceMotion],
+  );
+
   return {
     // Read for another entry, or before the last reveal or re-lock: never shown.
     media: read.key === key ? read.media : NO_MEDIA,
@@ -239,6 +284,7 @@ export function useEntryMedia(entryId: string) {
     cameraAvailable,
     adding,
     removeUnreferenced,
+    deleteMemo,
     pictureEpoch: lockEpoch + refusals,
   };
 }

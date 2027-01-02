@@ -85,6 +85,8 @@ const FLUSH_CAP_MS = 3000;
  * back to its top opens them again, until the text leaves the top or the keyboard goes.
  */
 const WRITING_ROOM = 480;
+/** How many lines a title takes before it scrolls; with large text, as many as there is room for. */
+const TITLE_LINES = 3;
 /** The DOM side only reports these; checked again before handing a URL to iOS. */
 const EXTERNAL_URL = /^(https?:|mailto:)/i;
 /** The engine's refusal to lock an entry in Trash (desktop `trashedEntryError.ts`). */
@@ -94,6 +96,7 @@ const TRASHED_ENTRY_MESSAGE = 'entry is in Trash; restore it to edit';
 const EDITOR_LABELS: EditorLabels = {
   body: t('mobile.entry.body_label'),
   readOnly: t('mobile.entry.read_only'),
+  hint: t('editor:placeholder'),
 };
 
 /** What a successful reveal retries: both reads, or the lock change or media open refused. */
@@ -166,7 +169,8 @@ function insertItems(added: EntryMedia[]): InsertMediaItem[] {
  * (`attachMedia`): their nodes are saved at once, and what the saved entry does
  * not show in the end is deleted when the screen leaves. It also records a voice
  * memo (`startMemo`), which native attaches by itself: it is only in the strip,
- * never in the text. Dictation (`toggleDictation`) writes into the text. It goes on
+ * never in the text, and a long press there offers to delete it (`openMemoMenu`).
+ * Dictation (`toggleDictation`) writes into the text. It goes on
  * without the keyboard. The date, mood, journal and tags sheets and the alert that opens a
  * link stop it, and its last words still come. The menus (attach too), the password sheets,
  * the link prompt, the media viewer, a voice memo, version history and its restore, Move to
@@ -192,6 +196,8 @@ export default function EntryScreen() {
   const id = params.id;
   // A repeated param arrives as an array: only a single id names a template.
   const templateId = typeof params.template === 'string' ? params.template : undefined;
+  // It opened with one: no hint to write before the template's body comes.
+  const [fromTemplate] = useState(templateId !== undefined);
   // Timing build only (openTiming.ts), and only the first read: not again after a reveal.
   const [timing] = useState(() => {
     if (!OPEN_TIMING) return null;
@@ -251,6 +257,11 @@ export default function EntryScreen() {
   const refusedMedia = useRef<string | null>(null);
   // An item is opening: another tap is ignored.
   const openingItem = useRef(false);
+  // The same for an attach, from its call to its answer: `media.adding` comes a render later.
+  // Says where from: what the camera took is in no library, so a leave asks before it is lost.
+  const attaching = useRef<'library' | 'camera' | null>(null);
+  // The voice memo being deleted: a tap does not open it any more.
+  const deletingMemo = useRef<string | null>(null);
   // The voice memo being recorded, and its sheet.
   const memo = useVoiceMemo(id);
   const { phase: memoPhase, reason: memoReason, error: memoError } = memo.view;
@@ -540,6 +551,34 @@ export default function EntryScreen() {
       return;
     }
     if (flushing.current) return;
+    unlessTaking(() => leave(repeat));
+  });
+
+  /**
+   * Runs `go`, which closes the entry, at once; while a take of the camera is converted and added,
+   * only after the user agreed to lose it: its answer would come to a closed entry, which deletes
+   * it. A lock, a re-lock and a vault close never get here (see above).
+   */
+  function unlessTaking(go: () => void) {
+    if (attaching.current !== 'camera') {
+      go();
+      return;
+    }
+    Alert.alert(t('mobile.media.leave_title'), t('mobile.media.leave_body'), [
+      { text: t('mobile.media.leave_stay'), style: 'cancel' },
+      {
+        text: t('editor:voice_memo.discard_confirm'),
+        style: 'destructive',
+        onPress: () => {
+          // A lock or a re-lock can have taken the screen away under the alert.
+          if (mounted.current && !gone.current && !flushing.current) go();
+        },
+      },
+    ]);
+  }
+
+  /** Saves, then goes: `repeat` is the navigation that was held back. */
+  function leave(repeat: () => void) {
     flushing.current = true;
     cancelDictation();
     void flushEntry().then((flushed) => {
@@ -554,7 +593,7 @@ export default function EntryScreen() {
       setLeaving(true);
       repeat();
     });
-  });
+  }
 
   const onFlushed = useCallback(async () => {
     for (const done of [...flushWaiters.current]) done();
@@ -688,7 +727,7 @@ export default function EntryScreen() {
    */
   const openItem = useCallback(
     async (mediaId: string, retried = false): Promise<boolean> => {
-      if (openingItem.current) return false;
+      if (openingItem.current || deletingMemo.current === mediaId) return false;
       openingItem.current = true;
       // The viewer covers the bar, and plays no sound while the microphone is open.
       cancelDictation();
@@ -704,8 +743,6 @@ export default function EntryScreen() {
       if (code === 'ERR_SECOND_LOCK_REQUIRED' && !retried) {
         refusedMedia.current = mediaId;
         revealed.current = false;
-        // Again: it can have started while the item was being opened.
-        cancelDictation();
         setRevealFor('media');
         return false;
       }
@@ -727,16 +764,18 @@ export default function EntryScreen() {
    * Attaches what `add` brings: the nodes go in and are saved at once (a lock
    * deletes media the stored entry does not show), then the strip reads again.
    * When the entry is no longer open for editing (the user left, or is
-   * leaving), the new media is deleted instead; after a lock that call is
+   * leaving, which a take `from` the camera asks about first), the new media is deleted instead; after a lock that call is
    * refused, and the lock already deleted it.
    */
   const attachMedia = useCallback(
-    async (add: () => Promise<AddMediaResult>) => {
+    async (from: 'library' | 'camera', add: () => Promise<AddMediaResult>) => {
       const closed = () => !mounted.current || flushing.current || trashed.current || gone.current;
-      if (closed()) return;
+      if (closed() || attaching.current) return;
+      attaching.current = from;
       cancelDictation();
       setMediaError(null);
       const result = await add();
+      attaching.current = null;
       if ('error' in result) {
         if (mounted.current) setMediaError(addMediaErrorText(result.error, result.limitMb));
         return;
@@ -768,20 +807,21 @@ export default function EntryScreen() {
   }
 
   function toggleDictation() {
-    tapLight();
     if (dictation.running) {
+      tapLight();
       dictation.stop();
       return;
     }
     // Until the viewer is up: it would hide the open microphone. So would a picker, and an
-    // attach inserts at the caret.
-    if (openingItem.current || media.adding) return;
+    // attach inserts at the caret. The key is disabled then, but only from the next render on.
+    if (openingItem.current || attaching.current) return;
+    tapLight();
     dictation.start();
   }
 
   /** The bar's language chip, which starts too: it can still be there with a notice. */
   function switchDictation(language: DictationLanguage) {
-    if (openingItem.current || media.adding) return;
+    if (openingItem.current || attaching.current) return;
     dictation.switchLanguage(language);
   }
 
@@ -795,14 +835,15 @@ export default function EntryScreen() {
           symbol: 'photo.on.rectangle',
           label: t('mobile.media.photo_library'),
           // The menu has gone by now; one frame more to be sure, then the picker.
-          onPress: () => void requestAnimationFrame(() => void attachMedia(media.pick)),
+          onPress: () => void requestAnimationFrame(() => void attachMedia('library', media.pick)),
         },
         ...(media.cameraAvailable
           ? [
               {
                 symbol: 'camera' as const,
                 label: t('mobile.media.camera'),
-                onPress: () => void requestAnimationFrame(() => void attachMedia(media.capture)),
+                onPress: () =>
+                  void requestAnimationFrame(() => void attachMedia('camera', media.capture)),
               },
             ]
           : []),
@@ -810,6 +851,50 @@ export default function EntryScreen() {
         { symbol: 'mic', label: t('mobile.voice.record'), onPress: startMemo },
       ],
     });
+  }
+
+  /** A voice memo's menu in the strip. `name` is its tile's. */
+  function openMemoMenu(mediaId: string, name: string) {
+    // The viewer would come up over the menu, and play what is being deleted.
+    if (openingItem.current || deletingMemo.current !== null) return;
+    tapLight();
+    cancelDictation();
+    setMenu({
+      title: name,
+      items: [
+        {
+          symbol: 'trash',
+          hue: 'danger',
+          label: t('mobile.voice.delete'),
+          onPress: () => confirmDeleteMemo(mediaId),
+        },
+      ],
+    });
+  }
+
+  function confirmDeleteMemo(mediaId: string) {
+    Alert.alert(t('mobile.voice.delete_title'), t('mobile.voice.delete_body'), [
+      { text: t('common:confirm_dialog.cancel'), style: 'cancel' },
+      {
+        text: t('nav:tag_editor.delete'),
+        style: 'destructive',
+        onPress: () => void deleteMemo(mediaId),
+      },
+    ]);
+  }
+
+  /** Its tile goes once it is deleted; a failure shows above the strip. */
+  async function deleteMemo(mediaId: string) {
+    // The alert can outlast the screen, or a re-lock that hides the entry.
+    if (!mounted.current || gone.current || deletingMemo.current !== null) return;
+    deletingMemo.current = mediaId;
+    setMediaError(null);
+    const code = await media.deleteMemo(mediaId);
+    deletingMemo.current = null;
+    if (!mounted.current) return;
+    if (code === null) void reloadMedia.current();
+    // The lock screen already says so.
+    else if (code !== 'ERR_LOCKED') setMediaError(t('mobile.error'));
   }
 
   /** `actions.trash()` saves the open edits first; on success the screen goes back. */
@@ -1031,7 +1116,8 @@ export default function EntryScreen() {
   /**
    * The header menu: Version history; Lock entry / Unlock entry when
    * `canLock`; Add to invisible vault / Remove from invisible once the entry
-   * is read; Move to Trash, then its confirmation (decision 7).
+   * is read; Move to Trash, then its confirmation (decision 7), after the one
+   * for a take that is still being added.
    */
   function openMenu() {
     cancelDictation();
@@ -1069,7 +1155,7 @@ export default function EntryScreen() {
         {
           symbol: 'trash',
           label: t('editor:entry_card.delete_title'),
-          onPress: confirmTrash,
+          onPress: () => unlessTaking(confirmTrash),
         },
       ],
     });
@@ -1079,7 +1165,7 @@ export default function EntryScreen() {
     // Keys are not touches: typing the title keeps the second lock's reveal.
     noteActivity();
     // The field of several lines keeps the line breaks of a pasted text; a title has none.
-    const value = large ? typed.replace(/\r\n|[\n\r\u2028\u2029]/g, ' ') : typed;
+    const value = typed.replace(/\r\n|[\n\r\u2028\u2029]/g, ' ');
     titleRef.current = value;
     setTitle(value);
     if (titleTimer.current) clearTimeout(titleTimer.current);
@@ -1150,6 +1236,8 @@ export default function EntryScreen() {
   // Once the entry is read, its own text (even empty) replaces the preview.
   const text = entry.detail ? (entry.detail.contentText ?? '') : null;
   const body = text === null ? (row?.previewText ?? null) : placeholderBody(text);
+  // Its media have no text. Not before it is read: the hint would flash in a full entry.
+  const empty = text === '' && inlineMedia?.length === 0 && editable !== false && !fromTemplate;
 
   // Also during an attach: the picker can take the editor's focus. And with the dictation's bar,
   // which needs no focus and whose texts can ask for the microphone key.
@@ -1201,13 +1289,16 @@ export default function EntryScreen() {
               accessibilityLabel={t('mobile.entry.title_label')}
               style={[
                 styles.title,
-                // A very long title scrolls in what the others leave, and never under one line.
-                large && { flexShrink: 1, minHeight: titleLine + theme.space(4) },
+                // A very long title scrolls in what the others leave, and never under one line. At
+                // the usual sizes it scrolls after three lines. 4 is its padding, 3 and 1.
+                large
+                  ? { flexShrink: 1, minHeight: titleLine + theme.space(4) }
+                  : { maxHeight: TITLE_LINES * titleLine + theme.space(4) },
                 large && cramped && !titleFocused && styles.folded,
               ]}
               maxFontSizeMultiplier={titleCap}
               // A long title wraps; Return still leaves the field and adds no line.
-              multiline={large}
+              multiline
               submitBehavior="blurAndSubmit"
               value={shownTitle}
               onChangeText={onChangeTitle}
@@ -1274,6 +1365,7 @@ export default function EntryScreen() {
                   body={body}
                   media={inlineMedia}
                   cut={text !== null && body !== text}
+                  empty={empty}
                   style={StyleSheet.absoluteFill}
                   onPress={() => {
                     // Ready already, and only waiting to paint: `onReady` will not come again.
@@ -1295,6 +1387,7 @@ export default function EntryScreen() {
               }
               loadPreview={media.loadPreview}
               onOpen={(mediaId) => void openItem(mediaId)}
+              onMemoMenu={openMemoMenu}
               atBottom={!toolbar && !dictation.shown && !keyboardUp}
               compact={keyboardUp}
             />
@@ -1311,6 +1404,7 @@ export default function EntryScreen() {
                 adding={media.adding}
                 onAttach={openAttach}
                 dictating={dictation.running}
+                dictateDisabled={!dictation.running && (media.openingId !== null || media.adding)}
                 onDictate={toggleDictation}
                 onEditLink={cancelDictation}
                 keyboardUp={keyboardUp}

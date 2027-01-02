@@ -55,6 +55,7 @@ private final class EngineHolder: @unchecked Sendable {
     }
     // What a killed app left there.
     MediaIngest.wipeStaging()
+    MediaIngest.wipeCapture()
     TransferStaging.wipe()
     VoiceRecorder.wipeStaging()
     let vault = try Self.vaultFolder()
@@ -280,9 +281,10 @@ private func withEngine<T>(_ body: (MemloreEngine) throws -> T) throws -> T {
 
 /// Runs `body` with the shared engine on `queue` (`previewQueue`, `openQueue`
 /// or `ingestQueue`); it settles `promise` itself unless it throws. Like
-/// `syncTickVault`, only the engine reference is taken on `engineQueue`.
+/// `syncTickVault`, only the engine reference is taken on `engineQueue`. `onError`
+/// runs on `queue` before the rejection, also when `body` never ran.
 private func onMediaQueue(
-  _ queue: OperationQueue, _ promise: Promise,
+  _ queue: OperationQueue, _ promise: Promise, onError: (() -> Void)? = nil,
   _ body: @escaping (MemloreEngine) throws -> Void
 ) {
   queue.addOperation {
@@ -290,6 +292,7 @@ private func onMediaQueue(
       do {
         try body(engineQueue.sync { try EngineHolder.shared.get() })
       } catch {
+        onError?()
         promise.reject(toException(error))
       }
     }
@@ -419,6 +422,7 @@ private func markVault(unlocked: Bool) {
     (try? EngineHolder.shared.get())?.syncKick()
   } else {
     MediaIngest.wipeStaging()
+    MediaIngest.wipeCapture()
     StagedFiles.shared.wipe()
     VoiceRecorder.shared.drop()
   }
@@ -436,6 +440,7 @@ private func markVault(unlocked: Bool) {
 /// (`DeviceSecurity.engineFoundLocked`).
 private func markEngineLocked() {
   MediaIngest.wipeStaging()
+  MediaIngest.wipeCapture()
   StagedFiles.shared.wipe()
   VoiceRecorder.shared.drop()
   DispatchQueue.main.async {
@@ -469,6 +474,7 @@ private func lockEngine(_ engine: MemloreEngine) throws {
     try engine.lock()
   } catch {
     MediaIngest.wipeStaging()
+    MediaIngest.wipeCapture()
     StagedFiles.shared.wipe()
     throw error
   }
@@ -513,12 +519,7 @@ private func attachPicked(
   _ promise: Promise, resolve: @escaping ([EntryMediaRecord]) -> Void
 ) {
   do {
-    // The lock that would close the picker is over.
-    guard DeviceSecurity.vaultUnlocked else { throw MemloreError.Locked }
-    // The picker would sit above the privacy shield.
-    guard UIApplication.shared.applicationState == .active else {
-      throw MemloreError.MediaUnavailable
-    }
+    try checkMayPick()
     try MediaPicker.present(kind, from: presenter) { sources in
       guard !sources.isEmpty else {
         resolve([])
@@ -527,12 +528,84 @@ private func attachPicked(
       // Registered here, on the main thread: no lock gets in between the
       // picker and the ingest.
       let ingest = MediaIngest(sources)
-      onMediaQueue(ingestQueue, promise) { engine in
+      onMediaQueue(ingestQueue, promise, onError: { ingest.end() }) { engine in
         resolve(try ingest.run(entryId: entryId, engine: engine).map { EntryMediaRecord($0) })
       }
     }
   } catch {
     promise.reject(toException(error))
+  }
+}
+
+@MainActor
+private func checkMayPick() throws {
+  // The lock that would close the picker is over.
+  guard DeviceSecurity.vaultUnlocked else { throw MemloreError.Locked }
+  // The picker would sit above the privacy shield.
+  guard UIApplication.shared.applicationState == .active else {
+    throw MemloreError.MediaUnavailable
+  }
+}
+
+/// What a second of video takes at most in the entry, in bytes: how long the camera
+/// may film follows from the size limit. An estimate, to be corrected on an iPhone.
+private let filmedBytesPerSecond: Int64 = 700_000
+private let filmedSeconds: ClosedRange<Int64> = 10...300
+
+/// Opens the camera for `captureMedia`. First the dictation gives the microphone back,
+/// and the size limit is read on `engineQueue`; main waits for neither. `presenter`
+/// is asked for right before the camera comes up. Resolves with nothing when a lock
+/// or the end of a reveal came in between, as when it closes the camera.
+@MainActor
+private func captureMedia(
+  to entryId: String, from presenter: @escaping @MainActor () -> UIViewController?,
+  _ promise: Promise
+) {
+  do {
+    try checkMayPick()
+    // Before a dictation ends for it.
+    guard MediaPicker.isCameraAvailable else {
+      throw MemloreError.Io(msg: "This device has no camera")
+    }
+  } catch {
+    promise.reject(toException(error))
+    return
+  }
+  let dismissals = DeviceSecurity.dismissalCount
+  MicrophoneUse.startCamera { refusal in
+    if let refusal {
+      MicrophoneUse.endCameraStart()
+      promise.reject(toException(refusal))
+      return
+    }
+    engineQueue.async {
+      let policy = Result { try EngineHolder.shared.get().mediaIngestPolicy() }
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+          // `attachPicked` has presented the camera by then, or nothing.
+          defer { MicrophoneUse.endCameraStart() }
+          guard DeviceSecurity.dismissalCount == dismissals else {
+            promise.resolve()
+            return
+          }
+          do {
+            let limit = try policy.get().maxVideoBytes / filmedBytesPerSecond
+            let seconds = min(max(limit, filmedSeconds.lowerBound), filmedSeconds.upperBound)
+            attachPicked(
+              .camera(maxSeconds: TimeInterval(seconds)), to: entryId, from: presenter(), promise
+            ) { added in
+              if let item = added.first {
+                promise.resolve(item)
+              } else {
+                promise.resolve()
+              }
+            }
+          } catch {
+            promise.reject(toException(error))
+          }
+        }
+      }
+    }
   }
 }
 
@@ -1533,7 +1606,8 @@ private func dictationLanguage(_ code: String) throws -> DictationLanguage {
   return language
 }
 
-/// Who has the microphone: the voice memo or the dictation. Process-wide, like both.
+/// Who has the microphone: the voice memo, the dictation or the camera, which films
+/// with sound. Process-wide, like all three.
 @MainActor
 private enum MicrophoneUse {
   /// Memo starts that are not settled: the recorder still counts as idle while it
@@ -1542,10 +1616,19 @@ private enum MicrophoneUse {
   /// How often JS asked to stop or discard the memo: a start that still waits for
   /// the dictation's microphone then is over.
   private static var memoEnds = 0
+  /// Cameras that are about to open: `MediaPicker` does not know of them yet.
+  private static var cameraStarts = 0
+
+  private static var isCameraUp: Bool { cameraStarts > 0 || MediaPicker.isCameraOpen }
 
   /// Ends the dictation first. The recorder starts only once the dictation has closed
-  /// its audio session: that would end the recorder's own.
+  /// its audio session: that would end the recorder's own. Refused while the camera
+  /// is up.
   static func startMemo(entryId: String, _ done: @escaping VoiceRecorder.Done) {
+    guard !isCameraUp else {
+      done(VoiceError.micUnavailable)
+      return
+    }
     memoStarts += 1
     let ends = memoEnds
     let settled: VoiceRecorder.Done = { error in
@@ -1571,8 +1654,27 @@ private enum MicrophoneUse {
     memoEnds += 1
   }
 
-  /// For a dictation. A memo that starts after the answer ends the dictation.
+  /// Ends the dictation first. `then` comes once that has closed its audio session,
+  /// with an error while there is a memo. Call `endCameraStart` once after it, when
+  /// the camera is up or does not open: until then no memo and no dictation starts.
+  static func startCamera(_ then: @escaping @MainActor (_ refusal: Error?) -> Void) {
+    cameraStarts += 1
+    Dictation.shared.giveUpMicrophone {
+      Task { then(await hasNoMemo() ? nil : VoiceError.micUnavailable) }
+    }
+  }
+
+  static func endCameraStart() {
+    cameraStarts -= 1
+  }
+
+  /// For a dictation. A memo or a camera that starts after the answer ends the
+  /// dictation.
   static func isFree() async -> Bool {
+    await hasNoMemo() && !isCameraUp
+  }
+
+  private static func hasNoMemo() async -> Bool {
     let status = await withCheckedContinuation { continuation in
       VoiceRecorder.shared.status { continuation.resume(returning: $0) }
     }
@@ -1728,6 +1830,16 @@ public class MemloreCoreModule: Module {
           Dictation.shared.cancel()
           self.deviceSecurity?.stop()
           self.deviceSecurity = nil
+        }
+      }
+    }
+
+    // A background closes the camera, and iOS can finish its movie after the wipe. On
+    // main, where a take is moved away before its camera counts as closed.
+    OnAppBecomesActive {
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+          if !MediaPicker.isCameraOpen { MediaIngest.wipeCameraLeftovers() }
         }
       }
     }
@@ -2075,15 +2187,9 @@ public class MemloreCoreModule: Module {
     }.runOnQueue(.main)
 
     AsyncFunction("captureMedia") { (entryId: String, promise: Promise) in
-      let presenter = self.appContext?.utilities?.currentViewController()
       MainActor.assumeIsolated {
-        attachPicked(.camera, to: entryId, from: presenter, promise) { added in
-          if let photo = added.first {
-            promise.resolve(photo)
-          } else {
-            promise.resolve()
-          }
-        }
+        captureMedia(
+          to: entryId, from: { self.appContext?.utilities?.currentViewController() }, promise)
       }
     }.runOnQueue(.main)
 
@@ -2095,6 +2201,12 @@ public class MemloreCoreModule: Module {
       (entryId: String, mediaIds: [String]) throws -> Int in
       try withEngine { engine in
         try Int(engine.removeUnreferencedMedia(entryId: entryId, mediaIds: mediaIds))
+      }
+    }.runOnQueue(engineQueue)
+
+    AsyncFunction("deleteAudioMemo") { (entryId: String, mediaId: String) throws in
+      try withEngine { engine in
+        try engine.deleteAudioMemo(entryId: entryId, mediaId: mediaId)
       }
     }.runOnQueue(engineQueue)
 

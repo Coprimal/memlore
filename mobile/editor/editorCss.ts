@@ -8,6 +8,7 @@
  * line scroll clear of the fade above the attachment strip.
  * A heading grows with the phone's text size up to 58 px, the ceiling of the native titles
  * (`typeCap`), and is never smaller than the body.
+ * `is-empty` is on the element around `.ProseMirror` while an editable document has nothing in it.
  */
 export const EDITOR_CSS = `
 /* What the browser draws itself is dark too, whatever the phone's appearance. */
@@ -25,6 +26,11 @@ body { margin: 0 }
 .ProseMirror ::selection { background-color: var(--editor-selection) }
 .ProseMirror :where(p, h1, h2, h3, h4, h5, h6, ul, ol, blockquote, pre) { margin: 0 }
 .ProseMirror > * + * { margin-top: 1em }
+/* What to write here: drawn, never in the document. No height, so the caret stays where it is. Only
+   in a lone paragraph: a new list or heading is as empty. */
+.is-empty .ProseMirror > p:only-child::before {
+  content: var(--editor-hint); float: left; height: 0; color: var(--editor-muted); pointer-events: none;
+}
 
 .ProseMirror :is(h1, h2, h3, h4, h5, h6) {
   font-family: var(--editor-heading-font), system-ui, sans-serif; font-weight: 700;

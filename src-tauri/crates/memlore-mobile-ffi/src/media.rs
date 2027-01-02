@@ -57,6 +57,8 @@ const ATTACH_MODE: &str = "inline";
 
 /// The insertion mode of a voice memo, as on desktop.
 const MEMO_MODE: &str = "attached";
+/// The file type of a voice memo, the phone's and the desktop's.
+const MEMO_TYPE: &str = "audio/wav";
 const MEMO_SAMPLE_RATE: u32 = 24_000;
 const MEMO_MAX_SECONDS: u32 = 30 * 60;
 /// 16-bit mono, one second of overshoot, room for the header's chunks.
@@ -625,6 +627,32 @@ impl MemloreEngine {
         self.with_scope(|conn, scope| {
             require_listed_entry(conn, scope, &entry_id)?;
             delete_unreferenced(conn, &mut session_media, &entry_id, &media_ids)
+        })
+    }
+
+    /// Delete a saved voice memo of a listed entry (refused like
+    /// [`Self::get_entry`]), on every device that syncs: a tombstone goes out
+    /// with the entry. `NotFound` unless `media_id` is an attached WAV of this
+    /// very entry, so neither a photo nor an item of another entry can go this
+    /// way, and the answer says nothing about that other entry.
+    pub fn delete_audio_memo(
+        &self,
+        entry_id: String,
+        media_id: String,
+    ) -> Result<(), MemloreError> {
+        self.with_scope(|conn, scope| {
+            require_listed_entry(conn, scope, &entry_id)?;
+            db::get_media(conn, &media_id)
+                .map_err(|e| io(e.to_string()))?
+                .filter(|m| {
+                    m.entry_id == entry_id
+                        && m.insertion_mode == MEMO_MODE
+                        && m.file_type == MEMO_TYPE
+                })
+                .ok_or(MemloreError::NotFound)?;
+            delete_media_inner(conn, &media_id).map_err(io)?;
+            reset_session_own_cloud_reconciled();
+            Ok(())
         })
     }
 }
@@ -1883,6 +1911,81 @@ pub(crate) mod tests {
         assert_eq!(db::count_media(&engine.state.lock().unwrap()).unwrap(), 0);
         let files = std::fs::read_dir(dir.path().join("media")).map_or(0, Iterator::count);
         assert_eq!(files, 0, "a refused memo left a file");
+    }
+
+    /// A deleted memo leaves a tombstone and a pending entry, so that it goes on
+    /// every device. Nothing else can be deleted this way: not an attached photo,
+    /// not another entry's memo, and not one of a locked entry, which is refused
+    /// with the entry read's own error.
+    #[test]
+    fn delete_audio_memo_deletes_a_memo_of_this_entry_and_nothing_else() {
+        let (dir, engine) = unlocked_engine();
+        let new_entry = |title: &str| engine.create_entry(title.to_string(), None).unwrap();
+        let (entry, other, locked) = (new_entry("one"), new_entry("two"), new_entry("three"));
+        let source = dir.path().join("recording");
+        write_ios_wav(&source, 96_000, 96_000);
+        let record = |entry: &str| {
+            let path = source.to_string_lossy().into_owned();
+            engine
+                .attach_audio_memo(entry.to_string(), path)
+                .unwrap()
+                .id
+        };
+        let (memo, others, lockeds) = (record(&entry), record(&other), record(&locked));
+        let photo = attach_photo(&engine, dir.path(), &entry);
+        engine
+            .set_second_lock_password(SECOND_LOCK_PASSWORD.to_string())
+            .unwrap();
+        engine.set_entry_locked(locked.clone(), true).unwrap();
+        engine.lock_second_lock();
+        {
+            let conn = engine.state.lock().unwrap();
+            db::update_media_insertion_mode_db(&conn, &photo, "attached").unwrap();
+            db::mark_entry_synced(&conn, &entry, 1).unwrap();
+        }
+        let delete = |entry: &str, media: &str| {
+            let deleted = engine.delete_audio_memo(entry.to_string(), media.to_string());
+            format!("{deleted:?}")
+        };
+        // The stored file, and whether the item left a tombstone.
+        let stored = |id: &str| {
+            let conn = engine.state.lock().unwrap();
+            let file = db::get_media(&conn, id).unwrap().map(|m| m.storage_path);
+            (file, db::media_tombstone_exists(&conn, id).unwrap())
+        };
+        let not_found = format!("{:?}", Err::<(), _>(MemloreError::NotFound));
+
+        for (id, what) in [
+            (&photo, "a photo"),
+            (&others, "another entry's memo"),
+            (&lockeds, "a locked entry's memo under this entry"),
+        ] {
+            assert_eq!(delete(&entry, id), not_found, "{what}");
+        }
+        for show_existence in ["false", "true"] {
+            db::set_setting(
+                &engine.state.lock().unwrap(),
+                crate::SHOW_EXISTENCE_SETTING,
+                show_existence,
+            )
+            .unwrap();
+            let entry_read = engine.get_entry(locked.clone()).map(drop);
+            assert!(entry_read.is_err());
+            assert_eq!(delete(&locked, &lockeds), format!("{entry_read:?}"));
+        }
+        for id in [&memo, &photo, &others, &lockeds] {
+            let (file, tombstone) = stored(id);
+            assert!(Path::new(&file.expect("the row is gone")).is_file());
+            assert!(!tombstone, "a refused delete left a tombstone");
+        }
+
+        let file = stored(&memo).0.unwrap();
+        assert_eq!(delete(&entry, &memo), "Ok(())");
+        assert_eq!(stored(&memo), (None, true));
+        assert!(!Path::new(&file).exists(), "the file stayed");
+        let pending = db::list_pending_entry_ids(&engine.state.lock().unwrap()).unwrap();
+        assert!(pending.contains(&entry), "no sync carries the tombstone");
+        assert_eq!(delete(&entry, &memo), not_found, "deleted twice");
     }
 
     /// Video compression "off" must reach the phone, which still gets
