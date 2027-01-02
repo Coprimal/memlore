@@ -211,6 +211,7 @@ function App() {
     // seconds later.
     void useSyncStore.getState().refresh()
     void useSyncStore.getState().refreshSettings()
+    void useSyncStore.getState().refreshDeviceId()
     emitDbReady()
   }, [dbReady])
 

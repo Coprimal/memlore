@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { useForceRePairStore } from '../../hooks/useForceRePair'
 import { useIcloudAvailability } from '../../hooks/useIcloudAvailability'
 import { usePickFolder } from '../../hooks/usePickFolder'
-import { reconnectCloud, type CloudPlace } from '../../lib/cloudReconnect'
+import { reconnectCloud, reconnectFailureKey, type CloudPlace } from '../../lib/cloudReconnect'
 import { errMsg } from '../../lib/errMsg'
 import { capabilities, isWeb } from '../../lib/platform'
 import { pickerIcloudAvailable, providerLabel } from '../../lib/providerLabel'
@@ -160,11 +160,8 @@ export function DriveReconnectForm({
       if (result.kind === 'failed') {
         // The backend's own text goes to the console.
         console.error('Cloud reconnect failed:', result.error)
-        setError(
-          result.disconnected
-            ? t('force_re_pair.reconnect.disconnected', i18nProvider)
-            : t(errorKeyForMessage(errMsg(result.error)), i18nProvider),
-        )
+        const reason = errorKeyForMessage(errMsg(result.error))
+        setError(t(reconnectFailureKey(result.left, reason), i18nProvider))
         return
       }
       // Connected and the fingerprint check passed inside the connect flow —

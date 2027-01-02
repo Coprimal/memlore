@@ -1537,9 +1537,10 @@ export const getForceRePairStatus = (): Promise<string | null> => invoke('get_fo
  */
 export const recheckForceRePair = (): Promise<boolean> => invoke('recheck_force_re_pair')
 
-/** `onlyWithoutJournal`: do nothing when this device has a journal. */
-export const gdriveDisconnect = (onlyWithoutJournal = false): Promise<void> =>
-  invoke('gdrive_disconnect', { onlyWithoutJournal })
+export const gdriveDisconnect = (): Promise<void> => invoke('gdrive_disconnect')
+/** Like `gdriveDisconnect`, but does nothing when this device has a journal. */
+export const gdriveDisconnectAbandonedJoin = (): Promise<void> =>
+  invoke('gdrive_disconnect_abandoned_join')
 /**
  * Wipe the cloud Application Data folder (cascade-delete every file under
  * the Memlore root). The `disconnect` flag controls the local side:
