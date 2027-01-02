@@ -222,6 +222,7 @@ impl KeyringV2Io for LocalSyncProvider {
                 "list_files prefix not in allow-list: {prefix}"
             )));
         }
+        self.ensure_vault_present().await?;
         let dir = join_under_root(self.root(), prefix);
         let mut rd = match fs::read_dir(&dir).await {
             Ok(rd) => rd,

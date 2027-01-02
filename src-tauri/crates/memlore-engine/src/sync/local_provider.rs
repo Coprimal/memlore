@@ -35,6 +35,11 @@ use super::provider::{ConditionalRead, FileKind, SyncError, SyncProvider};
 /// the cache.
 const REV_LOCAL_PREFIX: &str = "local:";
 
+/// Starts the error a connected folder vault gives while its folder is away
+/// (unplugged, renamed, iCloud signed out) or holds no vault. Stable: the
+/// frontend matches it (`syncStore.ts`).
+pub const SYNC_FOLDER_MISSING: &str = "SYNC_FOLDER_MISSING";
+
 /// Minimum length for any id used as a path component. UUIDs are 36,
 /// nanoid is typically 10–21. A length of 4 is deliberately generous so
 /// tests can use short ids like `"dev-a"` while still rejecting
@@ -173,6 +178,7 @@ struct FenceState {
 pub struct LocalSyncProvider {
     root: PathBuf,
     fence: Arc<FenceState>,
+    connected: bool,
 }
 
 impl LocalSyncProvider {
@@ -188,6 +194,40 @@ impl LocalSyncProvider {
                 expected_generation: AtomicU64::new(u64::MAX),
                 permit: RwLock::new(None),
             }),
+            connected: false,
+        }
+    }
+
+    /// Mark the folder as the one a vault is already connected to: from then on
+    /// it is listed and written only while the vault is there, and its root is
+    /// never created. Connect itself does not set this.
+    pub fn of_connected_vault(mut self) -> Self {
+        self.connected = true;
+        self
+    }
+
+    /// [`SYNC_FOLDER_MISSING`] unless the folder holds the `control.json` every
+    /// connect has written since v0.1.0. Always `Ok` before the vault is
+    /// connected (see [`Self::of_connected_vault`]).
+    pub async fn ensure_vault_present(&self) -> Result<(), SyncError> {
+        if !self.connected {
+            return Ok(());
+        }
+        let meta = self.root.join(".meta");
+        match fs::metadata(meta.join("control.json")).await {
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Err(map_io(e)),
+            // macOS 13 leaves this stub for a file iCloud has evicted.
+            Err(_)
+                if fs::metadata(meta.join(".control.json.icloud"))
+                    .await
+                    .is_ok() =>
+            {
+                Ok(())
+            }
+            // Not only `NotFound`: an unplugged drive or a network share that is
+            // away has other error kinds.
+            Err(e) => Err(SyncError::Io(format!("{SYNC_FOLDER_MISSING}: {e}"))),
         }
     }
 
@@ -312,6 +352,7 @@ impl LocalSyncProvider {
         &self,
         path: &str,
     ) -> Result<(), SyncError> {
+        self.ensure_vault_present().await?;
         if is_recovery_authority_path(path) || !self.fence.enabled.load(Ordering::Acquire) {
             return Ok(());
         }
@@ -452,6 +493,7 @@ impl LocalSyncProvider {
 #[async_trait]
 impl SyncProvider for LocalSyncProvider {
     async fn list_devices(&self) -> Result<Vec<String>, SyncError> {
+        self.ensure_vault_present().await?;
         let mut out = Vec::new();
         let mut rd = match fs::read_dir(&self.device_root()).await {
             Ok(rd) => rd,
@@ -479,6 +521,7 @@ impl SyncProvider for LocalSyncProvider {
     }
 
     async fn list_files(&self, device_id: &str, kind: FileKind) -> Result<Vec<String>, SyncError> {
+        self.ensure_vault_present().await?;
         if !is_safe_component(device_id) {
             return Err(SyncError::Io(format!("invalid device_id: {device_id:?}")));
         }

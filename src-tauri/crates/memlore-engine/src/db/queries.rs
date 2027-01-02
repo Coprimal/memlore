@@ -4635,6 +4635,38 @@ pub fn clear_all_surface_push_hashes(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// [`clear_all_surface_push_hashes`], but keep the hash of `metadata.json`: the
+/// own-cloud reconcile compares it with the manifest that is really there.
+pub fn clear_surface_push_hashes_but_manifest(conn: &Connection) -> Result<()> {
+    conn.execute("DELETE FROM sync_push_state WHERE surface != 'metadata'", [])?;
+    Ok(())
+}
+
+/// Queue these entries and journals again and forget every surface hash, in
+/// one transaction. For a cloud folder that does not hold what this device
+/// recorded as pushed (an older copy of it came back).
+pub fn requeue_unpublished(
+    conn: &Connection,
+    entry_ids: &[String],
+    journal_ids: &[String],
+) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    for id in entry_ids {
+        tx.execute(
+            "UPDATE sync_state SET sync_status = 'pending' WHERE entry_id = ?1",
+            [id],
+        )?;
+    }
+    for id in journal_ids {
+        tx.execute(
+            "UPDATE journal_sync_state SET sync_status = 'pending' WHERE journal_id = ?1",
+            [id],
+        )?;
+    }
+    clear_all_surface_push_hashes(&tx)?;
+    tx.commit()
+}
+
 /// Every `(surface, content_hash)` whose surface starts with `prefix` (e.g.
 /// the month index keys `index:<YYYY-MM>`). Exact prefix match, no `LIKE`
 /// wildcards.
@@ -4720,6 +4752,9 @@ pub fn clear_all_pull_revisions(conn: &Connection) -> Result<()> {
 pub const SYNC_PROVIDER_KEY: &str = "sync_provider";
 pub const SYNC_CONFIG_JSON_KEY: &str = "sync_config_json";
 pub const LAST_SYNC_AT_KEY: &str = "last_sync_at";
+/// Device-local: set while the folder of a `local` / `icloud` vault was there at
+/// the last cycle. Not in `SYNCABLE_SETTING_KEYS`.
+pub const SYNC_FOLDER_CHECKED_KEY: &str = "sync_folder_checked";
 
 pub fn get_sync_provider(conn: &Connection) -> Result<Option<String>> {
     get_setting(conn, SYNC_PROVIDER_KEY)

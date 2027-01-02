@@ -786,6 +786,19 @@ impl SyncEngine {
             .into_iter()
             .collect::<std::collections::HashSet<_>>();
 
+        // What this device last published, as it is in the cloud now. `None`:
+        // not there, or not readable as a manifest.
+        let metadata_path = format!("{}/metadata.json", self.device_id);
+        let cloud_manifest: Option<DeviceMetadata> = if device_root_paths.contains(&metadata_path) {
+            match self.provider.read_file(&metadata_path).await {
+                Ok(bytes) => serde_json::from_slice(&bytes).ok(),
+                Err(SyncError::NotFound(_)) => None,
+                Err(e) => return Err(e),
+            }
+        } else {
+            None
+        };
+
         // One-time prune of the orphaned Ask Journal singleton. The surface
         // was removed from `SINGLETON_BLOB_NAMES` and no longer has a push/
         // pull path, so a leftover `{device_id}/ask_journal.bin` on a dev
@@ -881,6 +894,7 @@ impl SyncEngine {
                 db::set_setting(conn, db::ORPHAN_ADOPTION_DONE_KEY, "1").map_err(sync_io)?;
                 log::info!("reconcile: adopted orphan entries={entries} journals={journals}");
             }
+            self.requeue_if_manifest_regressed(conn, cloud_manifest)?;
             db::requeue_missing_owned_sync_content(
                 conn,
                 &self.device_id,
@@ -928,7 +942,6 @@ impl SyncEngine {
             }
             // Plaintext metadata.json uses surface key `"metadata"` (not a .bin).
             // Same silent-no-upload class if the file is deleted out-of-band.
-            let metadata_path = format!("{}/metadata.json", self.device_id);
             if !device_root_paths.contains(&metadata_path) {
                 db::clear_surface_push_hash(conn, "metadata").map_err(sync_io)?;
             }
@@ -937,6 +950,53 @@ impl SyncEngine {
         // Returned so `reconcile_own_media_files` can prune orphans without a
         // second `list_files(Media)` in the same push.
         Ok(media_paths.into_iter().collect())
+    }
+
+    /// A cloud folder can go back in time: another copy of it is put in place,
+    /// or an older build recorded its pushes into a folder it had made anew.
+    /// Every file is there then, so a listing shows nothing. When the manifest
+    /// is not the one this device wrote last, queue the rows it does not list
+    /// as they are here and forget all surface hashes (index included).
+    ///
+    /// No recorded manifest means a first push that was cut short: what it did
+    /// push counts, or it would start over at every launch.
+    fn requeue_if_manifest_regressed(
+        &self,
+        conn: &Connection,
+        cloud: Option<DeviceMetadata>,
+    ) -> Result<(), SyncError> {
+        let Some(pushed) = db::get_surface_push_hash(conn, "metadata").map_err(sync_io)? else {
+            return Ok(());
+        };
+        if let Some(cloud) = &cloud {
+            let bytes =
+                metadata_hash_bytes(cloud).map_err(|e| SyncError::Serialization(e.to_string()))?;
+            if Self::surface_content_hash(&bytes) == pushed {
+                return Ok(());
+            }
+        }
+        let cloud = cloud.unwrap_or_default();
+        let local = build_local_manifest(conn, &self.device_id, false, false).map_err(sync_io)?;
+        let listed: HashMap<_, _> = cloud.entries.iter().map(|e| (&e.entry_id, e)).collect();
+        let entries: Vec<String> = local
+            .entries
+            .iter()
+            .filter(|e| listed.get(&e.entry_id) != Some(e))
+            .map(|e| e.entry_id.clone())
+            .collect();
+        let listed: HashMap<_, _> = cloud.journals.iter().map(|j| (&j.journal_id, j)).collect();
+        let journals: Vec<String> = local
+            .journals
+            .iter()
+            .filter(|j| listed.get(&j.journal_id) != Some(j))
+            .map(|j| j.journal_id.clone())
+            .collect();
+        log::warn!(
+            "reconcile: the cloud manifest is not the last one pushed; queued entries={} journals={}",
+            entries.len(),
+            journals.len()
+        );
+        db::requeue_unpublished(conn, &entries, &journals).map_err(sync_io)
     }
 
     /// A row pointing at another device's folder. It was only queued for
