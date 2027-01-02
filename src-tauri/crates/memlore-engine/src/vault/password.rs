@@ -34,7 +34,9 @@ pub const OLD_PASSWORD_INCORRECT_ERROR: &str = "Old password is incorrect";
 ///
 /// The Tauri-free body of the desktop `change_password` command. The caller
 /// checks the length of `new_password` first, runs this off the async executor
-/// (three Argon2 derivations) and re-uploads the keyring afterwards.
+/// (three Argon2 derivations) and re-uploads the keyring afterwards. It also keeps
+/// every flow that replaces the vault's keys (rotation, re-pair) out meanwhile:
+/// the wraps are made from a copy of the keys.
 pub fn change_password(
     db_path: &Path,
     state: &AppState,
@@ -44,6 +46,11 @@ pub fn change_password(
     hooks: &dyn VaultPlatformHooks,
 ) -> Result<(), String> {
     let boot_path = boot_file::boot_path(db_path);
+
+    // Copied before the connection is taken, and never asked for under it: most
+    // commands take the key lock first, and the two orders deadlock. Not
+    // `snapshot_for_engine`, whose master and db_key are dummies.
+    let keys = key_state.content_key_list()?;
 
     // All DB work in a single block so `conn` (a non-Send MutexGuard) is
     // provably dropped before we leave the blocking closure.
@@ -68,17 +75,12 @@ pub fn change_password(
             .unwrap_or(KdfParams::FAST);
 
         // Stage the new wrapped key + KEK salt BEFORE touching the password_hash.
-        // If wrap_key fails (e.g. key_state is locked), we bail with zero DB
-        // mutations. The in-memory entry key is unchanged — only the on-disk
-        // wrapping material changes.
+        // If wrap_key fails, we bail with zero DB mutations. The in-memory entry
+        // key is unchanged — only the on-disk wrapping material changes.
         //
-        // NOTE: must wrap the MASTER key (not the content key). With_master()
-        // gives the master stored in ContentKeyList; with_key() gives the latest
-        // content key, which is different in Phase 3.
+        // NOTE: must wrap the MASTER key, not a content key.
         let new_kek_salt = generate_encryption_salt();
-        let new_wrapped = key_state.with_master(|master| {
-            wrap_key_with(master, new_password, &new_kek_salt, current_params)
-        })?;
+        let new_wrapped = wrap_key_with(&keys.master, new_password, &new_kek_salt, current_params)?;
         let new_kek_salt_hex = encode_hex(&new_kek_salt);
 
         // Phase 3: re-wrap db_key under new password KEK.
@@ -86,20 +88,17 @@ pub fn change_password(
         // password the new KEK won't be able to unwrap the old blob, causing
         // a lockout on the next unlock. Re-wrap using the raw db_key from
         // in-memory state.
-        //
-        // With a real key state, with_db_key always succeeds. An error here
-        // means the app is locked — a programming error at this point, so we
-        // propagate rather than silently dropping
-        // the db_key (a silent drop would lock out the next unlock).
         let new_kek = crate::utils::encryption::derive_encryption_key_with(
             new_password,
             &new_kek_salt,
             current_params,
         )?;
-        let new_wrapped_db_key_hex = key_state.with_db_key(|db_key| {
-            let blob = wrap_content_key(&new_kek, db_key)?;
-            Ok(hex::encode(&blob))
-        })?;
+        let new_wrapped_db_key_hex = hex::encode(wrap_content_key(&new_kek, &keys.db_key)?);
+
+        // Locked meanwhile: nothing is written. This does not wait for the keys.
+        if !key_state.is_initialized()? {
+            return Err("Encryption key not initialized — app is locked".to_string());
+        }
 
         // Atomically update all three settings (password_hash, wrapped_key,
         // kek_salt) in a single SQLite transaction. If any write fails, the

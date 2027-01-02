@@ -380,6 +380,9 @@ pub async fn change_password<R: tauri::Runtime>(
     // (same pattern as `initialize_encryption`), so nothing non-Send crosses an
     // `.await`.
     let app_for_blocking = app.clone();
+    // A key rotation or re-pair in the middle would leave the new password with
+    // the old master key.
+    let turn = vault_keys_turn().await;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app_for_blocking.state::<AppState>();
         let key_state = app_for_blocking.state::<EncryptionKeyState>();
@@ -395,6 +398,8 @@ pub async fn change_password<R: tauri::Runtime>(
     })
     .await
     .map_err(|e| e.to_string())??;
+    // An unlock does not wait for the network.
+    drop(turn);
 
     {
         let state = app.state::<AppState>();
@@ -646,8 +651,9 @@ static RE_PAIRS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 /// Matched in `LockScreen.tsx`.
 const INVALID_PASSWORD_AFTER_RE_PAIR: &str = "INVALID_PASSWORD_AFTER_RE_PAIR";
 
-/// Held by a running re-pair or key rotation and by every unlock. An unlock in the
-/// middle could load the old keys over the new ones. A lock never waits for it.
+/// Held by a running re-pair, key rotation or password change and by every unlock.
+/// An unlock in the middle could load the old keys over the new ones. A lock never
+/// waits for it.
 pub(crate) async fn vault_keys_turn() -> tokio::sync::MutexGuard<'static, ()> {
     static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     TURN.lock().await

@@ -9,6 +9,7 @@
     "choose_folder": "Choose folder…",
     "no_destination": "No folder chosen",
     "export_button": "Export",
+    "export_again_button": "Export again",
     "cancel_button": "Cancel",
     "exporting": "Exporting…",
     "catchup_incomplete": "Export is unavailable until sync finishes ({{pulled}} / {{total}} entries synced).",
