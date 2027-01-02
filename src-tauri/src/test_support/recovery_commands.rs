@@ -1104,6 +1104,21 @@ async fn a_restore_whose_download_failed_can_be_resumed_to_its_end() {
     vault.sync().await;
 }
 
+/// Builds up to v0.3.0 moved the media after the database. One of them died in
+/// between: the restored rows name files that are still in the staging folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_of_an_older_build_finds_its_media_at_the_end() {
+    let vault = Vault::with_two_epochs().await;
+    vault.replace_the_cloud().await;
+    let (_, photo) = vault.photo_of_a_peer().await;
+    vault.stop_in_the_swap(2).await;
+    std::fs::remove_dir_all(vault.media_dir()).unwrap();
+
+    vault.resume_to_the_end().await;
+
+    vault.assert_restored(&photo);
+}
+
 /// Until the last sync is done, the new journal is in use already.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restore_keeps_a_photo_that_was_added_before_its_end() {

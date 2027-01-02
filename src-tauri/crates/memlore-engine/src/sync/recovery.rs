@@ -6618,7 +6618,15 @@ where
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| opts.staging_path.clone());
     let _ = std::fs::remove_file(work_dir.join(COMMIT_MARKER_FILE));
-    discard_cloud_authoritative_staging(&opts.staging_path);
+    // A swap of a build up to v0.3.0 that stopped before its media left them here.
+    // What cannot be kept stays until the next restore: the cloud has it too.
+    match access.with_conn(|conn| {
+        let staged = opts.staging_path.join(STAGING_MEDIA_DIR);
+        adopt_staged_media(conn, &staged, &opts.active_media_path).map_err(SyncError::Io)
+    }) {
+        Ok(_) => discard_cloud_authoritative_staging(&opts.staging_path),
+        Err(e) => log::warn!("recovery: restored media stay in the staging folder: {e}"),
+    }
 
     Ok(CloudAuthoritativeCommitResult {
         job_id,
