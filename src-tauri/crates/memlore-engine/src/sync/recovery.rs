@@ -946,7 +946,11 @@ fn finish_file(part: &std::path::Path, path: &std::path::Path) -> std::io::Resul
     std::fs::rename(part, path)
 }
 
-/// Download the original of `row` into the staging folder as `<id>`.
+/// A whole original in the staging folder is `<id>.original`. Builds up to v0.3.0
+/// downloaded to `<id>` directly, so a file with that name can be half of one.
+const STAGED_ORIGINAL_SUFFIX: &str = ".original";
+
+/// Download the original of `row` into the staging folder.
 async fn stage_original(
     provider: &dyn crate::sync::provider::SyncProvider,
     engine_keys: &memlore_core::key_state::EncryptionKeyState,
@@ -955,7 +959,7 @@ async fn stage_original(
     staging_media_dir: &std::path::Path,
 ) -> Result<std::path::PathBuf, SyncError> {
     let part = staging_media_dir.join(format!("{}.part", row.id));
-    let staged = staging_media_dir.join(&row.id);
+    let staged = staging_media_dir.join(format!("{}{STAGED_ORIGINAL_SUFFIX}", row.id));
     crate::sync::media_sync::fetch_media(provider, engine_keys, &row.id, owner_device_id, &part)
         .await?;
     finish_file(&part, &staged).map_err(|e| SyncError::Io(e.to_string()))?;
@@ -1048,15 +1052,14 @@ fn copy_into_media_dir(
 /// once the cloud is wiped. Returns how many originals it took.
 ///
 /// For each row whose original lies in `staging_media_dir`, and for each row
-/// without a readable original that has one there as `<id>`: copy it into
+/// without a readable original that has one there: copy it into
 /// `media_dir`, then store the new path. The staged file stays, so a crash in
 /// between loses nothing and the next run does it again.
 ///
 /// A file in `media_dir` is never taken for an original by its name alone:
 /// `resolve_media` downloads in place there, and a crash leaves half of one.
-/// With `may_be_cut` the same is true of the staging folder (a build up to
-/// v0.3.0 stopped in the middle of a download): a file without the
-/// recorded size is left out then.
+/// The same is true of `<id>` in the staging folder (see
+/// [`STAGED_ORIGINAL_SUFFIX`]): without the recorded size it is left out.
 ///
 /// An original that could not be copied is an error. The caller must stop
 /// before it deletes anything.
@@ -1064,7 +1067,6 @@ pub fn adopt_staged_media(
     conn: &Connection,
     staging_media_dir: &std::path::Path,
     media_dir: &std::path::Path,
-    may_be_cut: bool,
 ) -> Result<usize, String> {
     let has_other_size = |path: &std::path::Path, size: Option<i64>| {
         size.and_then(|size| u64::try_from(size).ok())
@@ -1086,10 +1088,15 @@ pub fn adopt_staged_media(
                 .starts_with(staging_media_dir)
                 .then(|| stored.to_path_buf())
         } else {
-            let staged = staging_media_dir.join(&row.id);
-            (local_media_file_readable(&staged.to_string_lossy())
-                && !(may_be_cut && has_other_size(&staged, row.file_size)))
-            .then_some(staged)
+            let whole = staging_media_dir.join(format!("{}{STAGED_ORIGINAL_SUFFIX}", row.id));
+            let older = staging_media_dir.join(&row.id);
+            if local_media_file_readable(&whole.to_string_lossy()) {
+                Some(whole)
+            } else {
+                (local_media_file_readable(&older.to_string_lossy())
+                    && !has_other_size(&older, row.file_size))
+                .then_some(older)
+            }
         };
         if let Some(source) = source {
             let suffix = std::path::Path::new(&row.file_name)
@@ -1233,7 +1240,7 @@ where
     let staging_path = opts.work_dir.join("staging");
     let staging_media = staging_path.join("media");
     with_preflight_conn(access, |conn| {
-        adopt_staged_media(conn, &staging_media, &opts.media_dir, true)
+        adopt_staged_media(conn, &staging_media, &opts.media_dir)
             .map_err(|e| preflight_err(LocalAuthoritativePreflightErrorKind::JobFailed, e))
     })?;
 
@@ -1910,7 +1917,8 @@ where
 
 /// Bring back the originals a build up to v0.3.0 let "Clear cache" take in the
 /// middle of a rebuild: it had uploaded them already, and without them no
-/// resume can go on. What cannot be had is left to
+/// resume can go on. Or it stopped in the middle of their download. What cannot
+/// be had is left to
 /// [`db::prepare_local_authoritative_rebuild`], which refuses by name.
 async fn stage_evicted_originals<C: crate::sync::engine::ConnAccess>(
     access: &C,
@@ -1924,10 +1932,7 @@ async fn stage_evicted_originals<C: crate::sync::engine::ConnAccess>(
         return;
     };
     for row in rows {
-        if local_media_file_readable(&row.storage_path)
-            || !is_safe_entity_id(&row.id)
-            || staging_media_dir.join(&row.id).exists()
-        {
+        if local_media_file_readable(&row.storage_path) || !is_safe_entity_id(&row.id) {
             continue;
         }
         let Some(Ok(owner)) = row
@@ -2075,19 +2080,17 @@ where
         .map(|staging| std::path::Path::new(staging).join("media"));
     let mut media_paths_bound = 0;
     if let Some(staging_media) = staging_media.as_deref() {
-        if job.phase == "fenced" {
-            stage_evicted_originals(access, sync_provider.as_ref(), key_state, staging_media).await;
-        }
-        match with_rebuild_conn(access, |conn| {
-            adopt_staged_media(conn, staging_media, &opts.media_dir, false)
-                .map_err(|e| rebuild_err(LocalAuthoritativeRebuildErrorKind::PrepareFailed, e))
-        }) {
-            Ok(adopted) => media_paths_bound = adopted,
-            Err(e) => {
-                fail_job(access, job.id, &e);
-                return Err(e);
-            }
-        }
+        let adopt = || {
+            with_rebuild_conn(access, |conn| {
+                adopt_staged_media(conn, staging_media, &opts.media_dir)
+                    .map_err(|e| rebuild_err(LocalAuthoritativeRebuildErrorKind::PrepareFailed, e))
+            })
+            .inspect_err(|e| fail_job(access, job.id, e))
+        };
+        // First what is there: only what is still missing is downloaded.
+        media_paths_bound = adopt()?;
+        stage_evicted_originals(access, sync_provider.as_ref(), key_state, staging_media).await;
+        media_paths_bound += adopt()?;
     }
 
     // ── Fence ────────────────────────────────────────────────────────────
@@ -7447,7 +7450,10 @@ mod tests {
         assert_eq!(result.media_total, 1);
         assert_eq!(result.media_local, 0);
         assert_eq!(result.media_downloaded, 1);
-        let staged = result.staging_path.join("media").join(media_id);
+        let staged = result
+            .staging_path
+            .join("media")
+            .join(format!("{media_id}{STAGED_ORIGINAL_SUFFIX}"));
         assert_eq!(std::fs::read(&staged).unwrap(), plaintext);
         assert!(result.backup_path.is_file());
         assert_eq!(provider.delete_count(), 0);

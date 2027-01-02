@@ -908,6 +908,28 @@ async fn replace_this_device_works_with_a_photo_that_is_only_in_the_cloud() {
 
 // ── Leftovers of other recoveries ────────────────────────────────────────────
 
+/// Builds up to v0.3.0 downloaded to the final name: a crash left half a file
+/// that looks whole.
+#[tokio::test]
+async fn half_a_download_of_an_older_build_is_never_uploaded() {
+    let vault = Vault::with_two_epochs().await;
+    let (entry, photo) = vault.add_photo(PHOTO);
+    vault.sync().await;
+    vault.evict(&[&photo]);
+    vault.preflight().await.unwrap();
+    let staging = PathBuf::from(vault.active_job().unwrap().staging_path.unwrap()).join("media");
+    std::fs::remove_dir_all(&staging).unwrap();
+    std::fs::create_dir_all(&staging).unwrap();
+    std::fs::write(staging.join(&photo), &PHOTO[..PHOTO.len() / 2]).unwrap();
+
+    vault.rebuild().await.unwrap();
+    vault.finalize().await.unwrap();
+
+    SecondDevice::of(&vault)
+        .assert_opens(&vault, &entry, &photo, PHOTO)
+        .await;
+}
+
 /// It can never go on, and after the fence there is no cancel.
 #[tokio::test]
 async fn an_unfinished_rebuild_ends_when_another_device_finished_its_own() {

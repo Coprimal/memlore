@@ -1960,7 +1960,6 @@ pub fn gdrive_cancel_sync_recovery<R: Runtime>(
                     &conn,
                     &std::path::Path::new(staging).join("media"),
                     &data_dir.join("media"),
-                    true,
                 )
                 .map_err(|e| format!("recovery not cancelled, nothing was deleted: {e}"))?;
             }
