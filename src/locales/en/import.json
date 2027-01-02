@@ -96,7 +96,7 @@
   "confirm": {
     "replace_title": "Replace all entries?",
     "replace_body": "This permanently deletes every entry, tag and media attachment currently in your journal. Type DELETE to confirm.",
-    "replace_disconnects": "A full backup also disconnects sync on this device. Your sync folder stays as it is. When you connect again in Settings → Sync, whatever is newer there, deletions included, comes back to this device.",
+    "replace_disconnects": "A full backup also disconnects sync on this device. Your sync folder stays as it is. When you connect again in Settings → Sync, everything newer there is applied to this device again, deletions too.",
     "input_label": "Confirmation",
     "input_placeholder": "Type DELETE",
     "cancel": "Cancel",
