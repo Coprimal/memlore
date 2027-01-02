@@ -188,7 +188,7 @@ fn next_export_path<R: Runtime>(
     format: &ExportFormat,
 ) -> Result<String, String> {
     key_state.with_key(|_key| Ok(()))?;
-    let date = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let date = chrono::Local::now().format("%Y-%m-%d").to_string();
     export_file_path(current_folder(app, folder)?.as_deref(), format, &date)
 }
 
