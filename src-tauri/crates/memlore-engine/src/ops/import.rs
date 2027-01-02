@@ -1833,6 +1833,9 @@ impl<R: Read> EntryLines<R> {
     }
 }
 
+/// The import dialog has its own text for it (`ImportModal.tsx`).
+const IMPORT_RECOVERY_OPEN: &str = "IMPORT_RECOVERY_OPEN";
+
 fn import_full_snapshot_zip(
     env: ImportEnv<'_>,
     limits: &TransferLimits,
@@ -1842,6 +1845,11 @@ fn import_full_snapshot_zip(
 ) -> Result<ImportSummary, String> {
     env.control.report(20, "writing");
     let summary = with_vault(vault, |conn| {
+        // Resumed afterwards, it would push the restored vault to the cloud, or
+        // put another one in its place.
+        if db::has_active_sync_recovery_job(conn).map_err(|e| e.to_string())? {
+            return Err(IMPORT_RECOVERY_OPEN.to_string());
+        }
         restore_snapshot(env, limits, conn, archive, snapshot)
     })?;
     env.control.report(100, "done");
@@ -6698,6 +6706,53 @@ mod tests {
         let conn = dst.lock().unwrap();
         let rows = db::list_all_entries(&conn).unwrap();
         assert_eq!(rows.len(), 1, "only imported entry remains");
+    }
+
+    /// A recovery that goes on later would push what was just restored, or take
+    /// it away again.
+    #[test]
+    fn replace_all_with_a_full_backup_waits_for_the_end_of_a_recovery() {
+        let (src, keys) = (make_state(), make_key_state());
+        let tmp = tempfile::tempdir().unwrap();
+        let zip_path = tmp.path().join("full.memlore.zip");
+        export_data_inner(
+            None,
+            &src,
+            &keys,
+            zip_path.to_string_lossy().to_string(),
+            ExportFormat::MemloreJson,
+            ExportScope::All,
+            TEST_APP_VERSION,
+        )
+        .unwrap();
+        for operation in ["local_to_cloud", "cloud_to_local"] {
+            let state = make_state();
+            let job = {
+                let conn = state.lock().unwrap();
+                db::set_setting(&conn, "theme", "ours").unwrap();
+                db::create_sync_recovery_job(&conn, operation, 1, None, None).unwrap()
+            };
+            let import = || {
+                import_data_inner(
+                    None,
+                    &state,
+                    &keys,
+                    zip_path.to_string_lossy().to_string(),
+                    ImportFormat::MemloreZip,
+                    ImportMode::ReplaceAll,
+                    None,
+                )
+            };
+            assert_eq!(import().unwrap_err(), "IMPORT_RECOVERY_OPEN", "{operation}");
+            {
+                let conn = state.lock().unwrap();
+                let theme = db::get_setting(&conn, "theme").unwrap();
+                assert_eq!(theme.as_deref(), Some("ours"), "{operation}");
+                assert!(!db::reads_own_folder_first(&conn).unwrap(), "{operation}");
+                db::cancel_sync_recovery_job(&conn, job).unwrap();
+            }
+            import().unwrap();
+        }
     }
 
     /// An archive as v0.1.0 wrote it: its members, and the columns its tables

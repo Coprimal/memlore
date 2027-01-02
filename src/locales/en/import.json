@@ -19,6 +19,7 @@
     "skipped_count": "{{count}} skipped (duplicates)",
     "errors_count": "{{count}} errors",
     "sync_busy": "Sync kept running for over 10 minutes, so nothing was imported. Try again once it has finished.",
+    "recovery_open": "A sync recovery on this device is not finished, so nothing was imported. Finish or cancel it in Settings → Sync, then import again.",
     "sync_off": "Sync is off on this device. To sync again, connect it in Settings → Sync."
   },
   "format": {

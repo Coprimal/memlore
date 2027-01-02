@@ -251,7 +251,9 @@ export function ImportModal() {
         setPhase('idle')
         return
       }
-      setError(message === 'IMPORT_SYNC_BUSY' ? t('modal.sync_busy') : message)
+      if (message === 'IMPORT_SYNC_BUSY') setError(t('modal.sync_busy'))
+      else if (message === 'IMPORT_RECOVERY_OPEN') setError(t('modal.recovery_open'))
+      else setError(message)
       setPhase('error')
     } finally {
       setWaitingForSync(false)
