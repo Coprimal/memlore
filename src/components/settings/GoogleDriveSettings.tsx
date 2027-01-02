@@ -782,7 +782,7 @@ export function GoogleDriveSettings() {
         </div>
       )}
 
-      {!recoveryActive && cancelledRecovery?.backupPath && (
+      {!recoveryActive && (cancelledRecovery?.backupPath || cancelledRecovery?.keptMediaPath) && (
         <Callout
           tone="info"
           className="mb-4 break-all"
@@ -792,14 +792,18 @@ export function GoogleDriveSettings() {
             </Button>
           }
         >
-          {t(
-            cancelledRecovery.undoesRestore
-              ? 'gdrive.help.recovery.undone_backup'
-              : 'gdrive.help.recovery.cancelled_backup',
-            { path: cancelledRecovery.backupPath },
+          {cancelledRecovery.backupPath && (
+            <p>
+              {t(
+                cancelledRecovery.undoesRestore
+                  ? 'gdrive.help.recovery.undone_backup'
+                  : 'gdrive.help.recovery.cancelled_backup',
+                { path: cancelledRecovery.backupPath },
+              )}
+            </p>
           )}
           {cancelledRecovery.keptMediaPath && (
-            <p className="mt-2">
+            <p className="not-first:mt-2">
               {t('gdrive.help.recovery.kept_media', { path: cancelledRecovery.keptMediaPath })}
             </p>
           )}
