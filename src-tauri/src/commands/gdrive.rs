@@ -1076,9 +1076,9 @@ pub async fn gdrive_preflight_local_authoritative_recovery(
 fn load_rebuild_keyring_material(
     conn: &rusqlite::Connection,
     device_id: &str,
-    key_state: &EncryptionKeyState,
+    keys: &crate::ContentKeyList,
 ) -> Result<crate::sync::recovery::LocalAuthoritativeKeyringMaterial, String> {
-    use crate::utils::encryption::key_fingerprint;
+    use crate::utils::encryption::{derive_sync_key, key_fingerprint};
 
     let recovery_wrapped = db::get_setting(conn, db::RECOVERY_WRAPPED_MASTER_KEY)
         .map_err(|e| e.to_string())?
@@ -1130,11 +1130,12 @@ fn load_rebuild_keyring_material(
             epoch_bytes[3],
         ]);
         let wrapped_content = slot[EPOCH_HEX..].to_owned();
-        let content_fingerprint = key_state
-            .with_sync_key_for_epoch(epoch, |k| Ok(hex::encode(key_fingerprint(k))))
-            .map_err(|e| {
-                format!("rebuild keyring: cannot compute fingerprint for epoch {epoch}: {e}")
-            })?;
+        let content_key = keys.keys.get(&epoch).ok_or_else(|| {
+            format!(
+                "rebuild keyring: cannot compute fingerprint for epoch {epoch}: no such key here"
+            )
+        })?;
+        let content_fingerprint = hex::encode(key_fingerprint(&*derive_sync_key(content_key)));
         content_entries.push(crate::sync::recovery::LocalAuthoritativeContentEntry {
             epoch,
             wrapped_content,
@@ -1187,7 +1188,11 @@ pub async fn gdrive_rebuild_cloud_from_local(
 ) -> Result<crate::sync::recovery::LocalAuthoritativeRebuildResult, String> {
     let provider = std::sync::Arc::new(acquire_cloud_provider(&state, Some(&session_state))?);
 
-    let (job_id, device_id, keyring_material, sync_key) = {
+    // The keys before the connection, as everywhere: the other order can wait
+    // for an entry command for good.
+    let keys = key_state.content_key_list()?;
+    let sync_key = key_state.with_sync_key(|k| Ok(*k))?;
+    let (job_id, device_id, keyring_material) = {
         let conn = state.lock()?;
         let job = db::find_active_sync_recovery_job(&conn)
             .map_err(|e| e.to_string())?
@@ -1199,13 +1204,8 @@ pub async fn gdrive_rebuild_cloud_from_local(
         }
         let device_id = db::get_or_create_device_id(&conn).map_err(|e| e.to_string())?;
         // Material must reconstruct a valid multi-epoch content list.
-        let keyring = Some(load_rebuild_keyring_material(
-            &conn, &device_id, &key_state,
-        )?);
-        let sync_key = key_state
-            .with_sync_key(|k| Ok(*k))
-            .map_err(|e| format!("sync key unavailable: {e}"))?;
-        (job.id, device_id, keyring, sync_key)
+        let keyring = Some(load_rebuild_keyring_material(&conn, &device_id, &keys)?);
+        (job.id, device_id, keyring)
     };
 
     let provider_for_clear = provider.clone();
@@ -1241,7 +1241,14 @@ pub async fn gdrive_finalize_local_authoritative_recovery(
 ) -> Result<crate::sync::recovery::LocalAuthoritativeVerifyResult, String> {
     let provider = std::sync::Arc::new(acquire_cloud_provider(&state, Some(&session_state))?);
 
-    let (job_id, device_id, expect_keyring, sync_key) = {
+    // Before the connection: see `gdrive_rebuild_cloud_from_local`.
+    let sync_key = key_state
+        .with_sync_key(|k| Ok(*k))
+        .map_err(|e| format!("sync key unavailable: {e}"))?;
+    // The sync at the end reads peers' entries under the connection: it gets a
+    // copy, as every normal sync does.
+    let engine_keys = key_state.snapshot_for_engine()?;
+    let (job_id, device_id, expect_keyring) = {
         let conn = state.lock()?;
         let job = db::find_active_sync_recovery_job(&conn)
             .map_err(|e| e.to_string())?
@@ -1255,10 +1262,7 @@ pub async fn gdrive_finalize_local_authoritative_recovery(
         let expect_keyring = db::get_setting(&conn, db::RECOVERY_WRAPPED_MASTER_KEY)
             .map_err(|e| e.to_string())?
             .is_some();
-        let sync_key = key_state
-            .with_sync_key(|k| Ok(*k))
-            .map_err(|e| format!("sync key unavailable: {e}"))?;
-        (job.id, device_id, expect_keyring, sync_key)
+        (job.id, device_id, expect_keyring)
     };
 
     let result = crate::sync::recovery::local_authoritative_verify_and_finalize(
@@ -1267,7 +1271,7 @@ pub async fn gdrive_finalize_local_authoritative_recovery(
         provider.as_ref(),
         &device_id,
         &sync_key,
-        &key_state,
+        &engine_keys,
         crate::sync::recovery::LocalAuthoritativeVerifyOpts {
             job_id,
             expect_keyring,
@@ -1354,7 +1358,11 @@ pub async fn gdrive_materialize_cloud_authoritative_staging(
     let provider = std::sync::Arc::new(acquire_cloud_provider(&state, Some(&session_state))?);
 
     // Short lock: validate job + build opts, then release before long I/O.
-    let (staging, device_id, content_key) = {
+    // The keys before it: see `gdrive_rebuild_cloud_from_local`.
+    let content_key = key_state
+        .with_sync_key(|k| Ok(*k))
+        .map_err(|e| format!("content/sync key unavailable: {e}"))?;
+    let (staging, device_id) = {
         let conn = state.lock()?;
         let job = db::find_active_sync_recovery_job(&conn)
             .map_err(|e| e.to_string())?
@@ -1369,10 +1377,7 @@ pub async fn gdrive_materialize_cloud_authoritative_staging(
         let cloud_gen = crate::sync::recovery::cloud_recovery_generation_from_job(&job);
         let staging = crate::sync::recovery::staging_result_from_job(&job, cloud_gen)?;
         let device_id = db::get_or_create_device_id(&conn).map_err(|e| e.to_string())?;
-        let content_key = key_state
-            .with_sync_key(|k| Ok(*k))
-            .map_err(|e| format!("content/sync key unavailable: {e}"))?;
-        (staging, device_id, content_key)
+        (staging, device_id)
     };
 
     let keyring = provider.clone();
@@ -1421,6 +1426,10 @@ pub async fn gdrive_commit_cloud_authoritative_restore(
         .map_err(|e| format!("Failed to resolve app data dir: {e}"))?;
     let active_db_path = data_dir.join("memlore.db");
     let active_media_path = data_dir.join("media");
+
+    // For the sync at the end (see `gdrive_finalize_local_authoritative_recovery`).
+    // Here, so that a lock cannot stop this between the swap and that sync.
+    let engine_keys = key_state.snapshot_for_engine()?;
 
     let (staging, device_id, content_key, active_conn) = {
         // Take the live connection out of AppState so we can checkpoint+close
@@ -1525,7 +1534,7 @@ pub async fn gdrive_commit_cloud_authoritative_restore(
     let finalize_result = crate::sync::recovery::cloud_authoritative_finalize_after_swap(
         &*state,
         provider,
-        &key_state,
+        &engine_keys,
         crate::sync::recovery::CloudAuthoritativeFinalizeOpts {
             job_id: swap_result.job_id,
             device_id,
