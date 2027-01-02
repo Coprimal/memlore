@@ -792,6 +792,32 @@ async fn a_restore_that_found_nothing_is_never_swapped_in() {
     assert_eq!(vault.titles(), [ENTRY_TITLE]);
 }
 
+/// A job that was begun again after the swap has a new staging database: whether
+/// the vault in use is the empty one cannot be told from the files.
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_keeps_a_job_that_may_have_replaced_the_journal_with_nothing() {
+    let vault = Vault::with_two_epochs().await;
+    vault.replace_the_cloud().await;
+    vault.restore_without_the_last_sync().await;
+    vault.say_the_restore_found_nothing();
+    let job = vault.active_job().unwrap();
+    let staging = PathBuf::from(job.staging_path.unwrap());
+    std::fs::create_dir_all(&staging).unwrap();
+    std::fs::write(staging.join("staging.db"), b"begun again").unwrap();
+    vault
+        .state()
+        .lock()
+        .unwrap()
+        .execute_batch("UPDATE sync_recovery_jobs SET phase = 'commit' WHERE status = 'failed'")
+        .unwrap();
+
+    let cancelled = vault.cancel();
+
+    let refused = cancelled.map(|_| ()).unwrap_err();
+    assert!(refused.contains("recovery not cancelled"), "{refused}");
+    assert!(vault.active_job().is_some(), "the empty vault would sync");
+}
+
 // ── A Drive session in memory, and a cloud that was rebuilt before ───────────
 
 #[tokio::test]

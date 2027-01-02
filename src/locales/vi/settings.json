@@ -990,6 +990,7 @@
         "failed_cloud_media_incomplete": "Một số tệp media không tải được từ {{provider}} ({{missing}} thiếu, {{corrupt}} hỏng). Dữ liệu trên thiết bị này chưa bị thay thế.",
         "failed_upload_incomplete": "Một số mục không tải lên được {{provider}}. Hãy kiểm tra kết nối mạng rồi tiếp tục khôi phục.",
         "failed_cancel_keeps_media": "Chưa hủy được khôi phục vì Memlore không chuyển được các tệp media đã tải về vào thư mục media. Chưa có gì bị xóa. Hãy giải phóng bớt dung lượng rồi hủy lại.",
+        "failed_cancel_unproven": "Chưa hủy được khôi phục vì Memlore không xác định được dữ liệu trên thiết bị này đã bị thay thế hay chưa. Chưa có gì bị thay đổi. Nhật ký trước lần khôi phục có thể nằm trong tệp memlore.db.cloud-restore-rollback ở thư mục dữ liệu của Memlore. Đừng xóa tệp đó và hãy giữ lại bản sao lưu.",
         "failed_fence_release": "Việc chuyển dữ liệu đã xong, nhưng Memlore không gỡ được khóa khôi phục trên {{provider}}. Hãy đóng Memlore trên các thiết bị khác rồi tiếp tục.",
         "failed_lease_unconfirmed": "Memlore không xác nhận được trạng thái khóa khôi phục trên {{provider}}. Hãy thử tiếp tục lại.",
         "failed_recovery_superseded": "Thao tác khôi phục này đã kết thúc — một lượt khôi phục khác đã tiếp quản bản đám mây trong lúc nó đang hoàn tất. Bạn có thể bắt đầu lại nếu vẫn cần."

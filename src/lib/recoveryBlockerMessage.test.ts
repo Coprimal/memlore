@@ -126,6 +126,14 @@ describe('recoveryBlockerMessage', () => {
     ).toEqual({ key: `${K}failed_cancel_keeps_media` })
   })
 
+  it('keeps a cancel apart that could not tell what the restore had done', () => {
+    expect(
+      recoveryFailureMessage(
+        'recovery not cancelled: whether the restore replaced this vault is unknown',
+      ),
+    ).toEqual({ key: `${K}failed_cancel_unproven` })
+  })
+
   it('says that there is nothing in the cloud to restore from', () => {
     expect(
       recoveryBlockerMessage('the cloud holds no data of any device; nothing was replaced'),

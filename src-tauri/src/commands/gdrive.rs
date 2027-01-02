@@ -1987,7 +1987,7 @@ pub fn gdrive_cancel_sync_recovery<R: Runtime>(
 }
 
 /// `None` when the active job is not a restore that replaced the vault with
-/// nothing.
+/// nothing. An error when that cannot be told.
 fn undo_empty_restore(
     state: &State<'_, AppState>,
     key_state: &State<'_, EncryptionKeyState>,
@@ -2006,6 +2006,14 @@ fn undo_empty_restore(
         }
         let plan = recovery::swap_plan_from_job(&job, &active_db_path, &data_dir.join("media"))?;
         if !recovery::restore_is_swapped_in(&job, &plan) {
+            // A vault from before lies aside, and there is a staging database as
+            // well: the restore was begun again after the swap, or never got to
+            // it. Without the job an empty vault would sync.
+            if job.phase == "commit" && plan.rollback_db_path.is_file() {
+                return Err("recovery not cancelled: whether the restore replaced \
+                            this vault is unknown"
+                    .to_string());
+            }
             return Ok(None);
         }
         (job, plan)
