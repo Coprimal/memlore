@@ -151,6 +151,8 @@
     "view_error_details": "View sync error details in Settings",
     "timeout": "Sync timed out",
     "network_error": "Couldn't reach the cloud",
+    "folder_missing": "Memlore can't find your sync folder: it was moved or renamed, its drive is not connected, or another folder is in its place. Put it back (first rename a folder of the same name that is in its place), or disconnect and choose it again in Settings > Sync. What you write meanwhile is kept on this device.",
+    "icloud_missing": "Memlore can't find its folder in iCloud Drive. Check that you are signed in to iCloud, that iCloud Drive is on and that it has finished downloading. Sync continues once the folder is there. What you write meanwhile is kept on this device.",
     "busy": "Another sync task is still running. Try again in a moment.",
     "retry_in": "Retrying in {{count}} min",
     "retry_soon": "Retrying soon",
