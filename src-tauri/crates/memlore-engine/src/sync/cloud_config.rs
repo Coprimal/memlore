@@ -96,7 +96,9 @@ pub fn configured_cloud_provider(
             let cfg: LocalConfig = serde_json::from_str(&json).map_err(|e| e.to_string())?;
             let generation = db::get_sync_recovery_generation(conn).map_err(|e| e.to_string())?;
             Ok(Some(CloudProvider::Folder(
-                LocalSyncProvider::new(cfg.root_path).with_recovery_fence(generation, None),
+                LocalSyncProvider::new(cfg.root_path)
+                    .with_recovery_fence(generation, None)
+                    .of_connected_vault(),
             )))
         }
         "gdrive" => {

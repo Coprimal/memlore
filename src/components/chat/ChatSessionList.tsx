@@ -15,6 +15,7 @@ import { TextInput } from '../common/TextInput'
 import { Tooltip } from '../common/Tooltip'
 import { formatFriendlyRelativeTime } from '../../lib/dates'
 import { cn } from '../../lib/cn'
+import { proseAutoCorrect } from '../../lib/platform'
 import ChatSessionListSkeleton from './ChatSessionListSkeleton'
 import { ChatSessionMenu } from './ChatSessionMenu'
 import { SecondPanel } from '../layout/SecondPanel'
@@ -308,6 +309,7 @@ export function ChatSessionList({
                       <input
                         type="text"
                         value={editValue}
+                        autoCorrect={proseAutoCorrect()}
                         onChange={(e) => setEditValue(e.target.value)}
                         onClick={(e) => e.stopPropagation()}
                         onKeyDown={(e) => {

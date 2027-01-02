@@ -892,7 +892,7 @@
       "keyring_mismatch": "The encryption key on {{provider}} was created with a different password. Enter the password you used when you first set up Memlore on your other device.",
       "keyring_corrupted": "The encryption key file on {{provider}} is corrupted. Disconnect, manually delete .meta/keyring.json from the Memlore folder, then reconnect.",
       "invalid_password": "Incorrect password. Please try again.",
-      "v1_wiped_reconnect": "An older keyring format was found and removed. Please reconnect Google Drive to complete the upgrade.",
+      "v1_wiped_reconnect": "An older key format was found and removed. Please connect again to complete the upgrade.",
       "connect_failed": "Failed to connect {{provider}}: {{message}}"
     },
     "help": {

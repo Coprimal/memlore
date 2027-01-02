@@ -5,6 +5,7 @@ import { Modal } from '../common/Modal'
 import { TextInput } from '../common/TextInput'
 import { useSetJournalAside } from '../../hooks/useSetJournalAside'
 import { osTraits, unlockLabelKeys } from '../../lib/platform'
+import { scrollToAlert } from '../../lib/scrollToAlert'
 
 /** Typed to arm the button, as in `UninstallModal`. Not localized, as there. */
 const CONFIRM_TOKEN = 'Memlore'
@@ -53,11 +54,6 @@ export function StartAgainModal({ onClose }: Props) {
       <Modal.Header>{t('boot_file_corrupt.start_again_title')}</Modal.Header>
 
       <Modal.Body className="space-y-4">
-        {errorKey != null && (
-          <p className="text-danger-text text-sm" role="alert">
-            {t(errorKey)}
-          </p>
-        )}
         <p className="text-fg text-sm leading-relaxed">
           {t('boot_file_corrupt.start_again_moved')}
         </p>
@@ -101,6 +97,11 @@ export function StartAgainModal({ onClose }: Props) {
             placeholder={CONFIRM_TOKEN}
           />
         </div>
+        {errorKey != null && (
+          <p ref={scrollToAlert} className="text-danger-text text-sm" role="alert">
+            {t(errorKey)}
+          </p>
+        )}
       </Modal.Body>
 
       <Modal.Footer>

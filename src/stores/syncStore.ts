@@ -226,6 +226,25 @@ function networkErrorKey(errors: string[]): string | null {
   return errors.join(' ').includes('error sending request for url') ? NETWORK_TRANSIENT_KEY : null
 }
 
+/**
+ * The folder of a connected local / iCloud vault is not there (`SYNC_FOLDER_MISSING`
+ * in the engine's `local_provider.rs`): nothing is synced until it is back.
+ */
+const FOLDER_MISSING_KEYS = { local: 'nav:sync.folder_missing', icloud: 'nav:sync.icloud_missing' }
+
+export function isSyncFolderMissing(lastErrorKey: string | null): boolean {
+  return lastErrorKey !== null && Object.values(FOLDER_MISSING_KEYS).includes(lastErrorKey)
+}
+
+/** i18n key for a backend error the user should not read raw, else `null`. */
+function translatedErrorKey(errors: string[], provider: string | null | undefined): string | null {
+  if (errors.join(' ').includes('SYNC_FOLDER_MISSING')) {
+    return provider === 'icloud' ? FOLDER_MISSING_KEYS.icloud : FOLDER_MISSING_KEYS.local
+  }
+  if (errors.join(' ').includes('SYNC_FOLDER_UNREACHABLE')) return 'nav:sync.folder_unreachable'
+  return networkErrorKey(errors)
+}
+
 const initialSnapshot = {
   deviceId: null,
   status: null,
@@ -462,7 +481,7 @@ export const useSyncStore = create<SyncStoreState>()((set, get) => ({
               : null
             // Transient transport failures get a friendly localized message
             // instead of the raw `network: error sending request for url (...)`.
-            nextErrorKey = networkErrorKey([payload.error])
+            nextErrorKey = translatedErrorKey([payload.error], payload.provider)
           } else {
             nextErrorKey = get().lastErrorKey
           }
@@ -688,7 +707,7 @@ export const useSyncStore = create<SyncStoreState>()((set, get) => ({
       if (summary.errors.length > 0) {
         set({
           lastError: summary.errors.join('; '),
-          lastErrorKey: networkErrorKey(summary.errors),
+          lastErrorKey: translatedErrorKey(summary.errors, get().status?.provider),
           lastErrorAction: detectActionableError(summary.errors),
         })
       }
@@ -725,7 +744,7 @@ export const useSyncStore = create<SyncStoreState>()((set, get) => ({
       if (msg === VAULT_LOCKED) throw err
       set({
         lastError: msg,
-        lastErrorKey: null,
+        lastErrorKey: translatedErrorKey([msg], get().status?.provider),
         lastErrorAction: detectActionableError([msg]),
       })
       throw err
