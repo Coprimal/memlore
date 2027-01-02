@@ -210,7 +210,10 @@ function classify(lower: string, direction: RecoveryDirection | null): Match | n
   // Covers `db_key unavailable for {backup,staging,materialize,commit}` and
   // the `sync key` / `content/sync key` siblings alike: every one of them can
   // only come from the same locked-key-state guard, so the remedy is shared.
-  if (lower.includes('key unavailable')) return { suffix: 'failed_key_unavailable' }
+  // The second text is that guard's own, as steps that copy the keys first send it.
+  if (lower.includes('key unavailable') || lower.includes('encryption key not initialized')) {
+    return { suffix: 'failed_key_unavailable' }
+  }
 
   return null
 }

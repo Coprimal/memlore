@@ -232,9 +232,10 @@ impl EncryptionKeyState {
 
     /// Execute a closure with the raw per-device `db_key` bytes.
     ///
-    /// Used by `change_password` to re-wrap `db_key` under a new password KEK
-    /// without going through the HKDF-derived SQLCipher sub-key. The raw `db_key`
-    /// is never exposed outside the closure.
+    /// For callers that need the raw key and not the HKDF-derived SQLCipher
+    /// sub-key: backups, the database swap of a cloud restore, and key changes
+    /// that keep it. `change_password` does not use it: it works on
+    /// [`Self::content_key_list`].
     ///
     /// Returns an error if the key state is not set (app is locked).
     pub fn with_db_key<R>(

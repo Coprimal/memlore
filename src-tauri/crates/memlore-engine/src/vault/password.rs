@@ -7,6 +7,7 @@ use zeroize::Zeroizing;
 
 use crate::db;
 use crate::db::EncryptionMode;
+use crate::sync::rotation::ROTATION_ALREADY_ACTIVE_ERROR;
 use crate::utils::encryption::{
     generate_encryption_salt, parse_kek_params, wrap_content_key, wrap_key_with, KdfParams,
 };
@@ -37,6 +38,10 @@ pub const OLD_PASSWORD_INCORRECT_ERROR: &str = "Old password is incorrect";
 /// (three Argon2 derivations) and re-uploads the keyring afterwards. It also keeps
 /// every flow that replaces the vault's keys (rotation, re-pair) out meanwhile:
 /// the wraps are made from a copy of the keys.
+///
+/// Refused with [`ROTATION_ALREADY_ACTIVE_ERROR`] while a key rotation is
+/// unfinished: its stash is wrapped under the current password, so no other one
+/// could finish it, and the keys in memory may still be the old ones.
 pub fn change_password(
     db_path: &Path,
     state: &AppState,
@@ -56,6 +61,10 @@ pub fn change_password(
     // provably dropped before we leave the blocking closure.
     {
         let conn = state.lock()?;
+
+        if db::has_active_rotation_job(&conn).map_err(|e| e.to_string())? {
+            return Err(ROTATION_ALREADY_ACTIVE_ERROR.to_string());
+        }
 
         let is_valid = db::verify_password_hash(&conn, old_password).map_err(|e| e.to_string())?;
         if !is_valid {

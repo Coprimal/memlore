@@ -261,6 +261,8 @@ describe('recoveryFailureMessage', () => {
     // Same locked-key guard, different wording in the command wrappers.
     'sync key unavailable: Encryption key not initialized',
     'content/sync key unavailable: Encryption key not initialized',
+    'snapshot_for_engine: encryption key not initialized — app is locked',
+    'Encryption key not initialized — app is locked',
   ])('maps %s to the key-unavailable message', (raw) => {
     expect(recoveryFailureMessage(raw)).toEqual({ key: `${K}failed_key_unavailable` })
   })

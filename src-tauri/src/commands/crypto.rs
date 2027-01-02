@@ -1450,6 +1450,8 @@ pub async fn revoke_device<R: tauri::Runtime>(
     let provider = acquire_drive_provider(&app, &state)?;
 
     change_keys_then_lock_if_asked(&app, &key_state, async {
+        // Again: a password change may have run while this waited for its turn.
+        verify_rotation_password(&state, &current_password)?;
         revoke_device_inner(
             &provider,
             &state,
@@ -1557,6 +1559,8 @@ pub async fn rotate_master_key<R: tauri::Runtime>(
     let provider = acquire_drive_provider(&app, &state)?;
 
     change_keys_then_lock_if_asked(&app, &key_state, async {
+        // Again: see `revoke_device`.
+        verify_rotation_password(&state, &current_password)?;
         rotate_master_key_inner(
             &provider,
             &state,
@@ -1613,6 +1617,8 @@ pub async fn reset_recovery_phrase<R: tauri::Runtime>(
     let provider = acquire_drive_provider(&app, &state)?;
 
     change_keys_then_lock_if_asked(&app, &key_state, async {
+        // Again: see `revoke_device`.
+        verify_rotation_password(&state, &current_password)?;
         reset_recovery_phrase_inner(
             &provider,
             &state,
