@@ -244,15 +244,19 @@ impl Recorder {
     }
 
     /// Ends the memo being recorded or started, if any, and throws it away: for a
-    /// page that is gone, and the session id with it. The microphone is free after
-    /// that, or once the device of a memo being started has opened.
+    /// page that is gone, and the session id with it, and for a lock. Returns at
+    /// once: it runs on the thread of the window, and a device can hang while it
+    /// closes. The microphone is free when it is closed, or once the device of a
+    /// memo being started has opened.
     pub(crate) fn discard(&self) {
         let memo = {
             let mut recording = self.lock();
             recording.lost_pages += 1;
             recording.memo.take()
         };
-        drop(memo);
+        if memo.is_some() {
+            std::thread::spawn(move || drop(memo));
+        }
     }
 }
 
@@ -783,6 +787,42 @@ mod tests {
         assert!(slot.reserve().is_some());
     }
 
+    fn becomes_free(slot: &MicrophoneSlot) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if slot.reserve().is_some() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        false
+    }
+
+    /// A lock discards the memo on the thread of the window.
+    #[test]
+    fn discard_does_not_wait_for_the_device_to_close() {
+        struct SlowToClose(mpsc::Receiver<()>);
+        impl Drop for SlowToClose {
+            fn drop(&mut self) {
+                let _ = self.0.recv_timeout(std::time::Duration::from_secs(10));
+            }
+        }
+        let slot = MicrophoneSlot::default();
+        let recorder = Recorder::default();
+        let (close, closing) = mpsc::channel();
+        let capture = Capture::start_with(slot.reserve().unwrap(), move |_| {
+            Ok((SlowToClose(closing), 48_000))
+        })
+        .unwrap();
+        recorder.keep(capture, recorder.lost_pages()).unwrap();
+
+        recorder.discard();
+
+        assert!(slot.reserve().is_none(), "discard waited for the device");
+        close.send(()).unwrap();
+        assert!(becomes_free(&slot));
+    }
+
     #[test]
     fn discarded_memo_frees_the_microphone() {
         let slot = MicrophoneSlot::default();
@@ -794,7 +834,7 @@ mod tests {
 
         recorder.discard();
         assert!(recorder.lock().memo.is_none());
-        assert!(slot.reserve().is_some());
+        assert!(becomes_free(&slot));
     }
 
     #[test]
