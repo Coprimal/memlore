@@ -6217,15 +6217,6 @@ where
             ),
         ));
     }
-    if !opts.staging.preserved_settings_path.is_file() {
-        return Err(commit_err(
-            CloudAuthoritativeCommitErrorKind::PreconditionFailed,
-            format!(
-                "preserved settings missing: {}",
-                opts.staging.preserved_settings_path.display()
-            ),
-        ));
-    }
 
     let verified_counts = job.verified_counts.clone();
     let job_id = job.id;
@@ -6255,10 +6246,9 @@ where
         open_cloud_authoritative_staging_db(&opts.staging.staging_db_path, &db_key_owned)
             .map_err(|e| commit_err(CloudAuthoritativeCommitErrorKind::PrepareFailed, e))?;
 
-    let mut preserved = match read_preserved_device_local_state(
-        &opts.staging.preserved_settings_path,
-        &db_key_owned,
-    ) {
+    // From the vault in use, not from the file that was written when the restore
+    // began: the password can have changed since, and the keys with it.
+    let mut preserved = match collect_preserved_device_local_state(&active_conn) {
         Ok(p) => p,
         Err(e) => {
             drop(staging_conn);

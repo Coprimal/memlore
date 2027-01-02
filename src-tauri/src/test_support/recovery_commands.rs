@@ -434,6 +434,22 @@ impl Vault {
         assert_eq!(changed.unwrap(), 1);
     }
 
+    fn change_password(&self, new_password: &str) {
+        change_password(
+            &self.db_path,
+            &self.state(),
+            &self.key_state(),
+            &PASSWORD.to_string().into(),
+            &new_password.to_string().into(),
+            &DesktopVaultHooks,
+        )
+        .unwrap();
+    }
+
+    fn password_fits(&self, password: &str) -> bool {
+        db::verify_password_hash(&self.state().lock().unwrap(), password).unwrap()
+    }
+
     fn titles(&self) -> Vec<String> {
         let state = self.state();
         let conn = state.lock().unwrap();
@@ -1056,6 +1072,38 @@ async fn a_restore_that_is_ready_is_never_begun_again() {
     }
 }
 
+/// The password is a setting of this device. The copy made when the restore began
+/// has the old one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_keeps_a_password_that_was_changed_before_its_resume() {
+    let vault = Vault::with_two_epochs().await;
+    vault.sync().await;
+    vault.stage_the_restore().await.unwrap();
+    vault.change_password("new-password-34");
+
+    vault.resume_to_the_end().await;
+
+    assert!(vault.password_fits("new-password-34"));
+    assert!(!vault.password_fits(PASSWORD));
+}
+
+/// A download that fails takes the staging folder with it, and the copy of the
+/// settings in there. "Resume" begins the download again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_whose_download_failed_can_be_resumed_to_its_end() {
+    let vault = Vault::with_two_epochs().await;
+    vault.sync().await;
+    let (_, photo) = vault.photo_of_a_peer().await;
+    vault.stage_the_restore().await.unwrap();
+    vault.stop_at_phase("fenced");
+    std::fs::remove_dir_all(vault.staging()).unwrap();
+
+    vault.resume_to_the_end().await;
+
+    vault.assert_restored(&photo);
+    vault.sync().await;
+}
+
 /// Until the last sync is done, the new journal is in use already.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restore_keeps_a_photo_that_was_added_before_its_end() {
@@ -1085,16 +1133,7 @@ async fn cancel_brings_the_journal_back_that_was_replaced_with_nothing() {
         .unwrap();
     vault.say_the_restore_found_nothing();
     let (_, since) = vault.add_photo(b"written in the empty vault");
-    let new_password = "new-password-34".to_string();
-    change_password(
-        &vault.db_path,
-        &vault.state(),
-        &vault.key_state(),
-        &PASSWORD.to_string().into(),
-        &new_password.clone().into(),
-        &DesktopVaultHooks,
-    )
-    .unwrap();
+    vault.change_password("new-password-34");
 
     let resumed = vault.resume_recovery().await;
     let cancelled = vault.cancel();
@@ -1106,8 +1145,8 @@ async fn cancel_brings_the_journal_back_that_was_replaced_with_nothing() {
     let kept = zip_member(Path::new(&backup), &format!("media/{since}.jpg"));
     assert!(kept == b"written in the empty vault");
     assert!(vault.active_job().is_none());
-    let password_fits = db::verify_password_hash(&vault.state().lock().unwrap(), &new_password);
-    assert!(password_fits.unwrap(), "the next unlock would fail");
+    let fits = vault.password_fits("new-password-34");
+    assert!(fits, "the next unlock would fail");
     vault.sync().await;
 }
 
