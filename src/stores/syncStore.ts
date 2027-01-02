@@ -33,6 +33,7 @@ import {
 import { hydrateLayoutPreset } from '../hooks/useLayoutPreset'
 import { hydrateDashboardCards } from '../hooks/useDashboardCards'
 import { useAiSettingsStore } from './aiSettingsStore'
+import { VAULT_LOCKED } from '../lib/invoke'
 
 /**
  * Watchdog timeout in milliseconds. MUST be longer than the backend's own
@@ -720,6 +721,8 @@ export const useSyncStore = create<SyncStoreState>()((set, get) => ({
         }
         return get().lastSummary ?? emptySummary
       }
+      // The menu's "Sync Now" on the lock screen: nothing to show after the unlock.
+      if (msg === VAULT_LOCKED) throw err
       set({
         lastError: msg,
         lastErrorKey: null,

@@ -6,6 +6,7 @@ import { useSettingsStore } from '../stores/settingsStore'
 import { useSyncStore } from '../stores/syncStore'
 import * as tauri from '../lib/tauri'
 import { parseBiometricError } from '../lib/biometricErrors'
+import { REFUSED_WHILE_LOCKED_EVENT } from '../lib/invoke'
 import { resetMapSourceSnapshot } from './useMapSourceSettings'
 
 // `isWeb` is a module-level const; a getter lets each test pick the platform.
@@ -725,6 +726,28 @@ describe('useAuth (password-only model)', () => {
 
     act(() => eventHandlers['app:locked']({ payload: undefined }))
 
+    expect(result.current.isLocked).toBe(true)
+  })
+
+  it('asks the backend after a call refused while locked, and locks only when it is locked', async () => {
+    vi.mocked(tauri.getEncryptionMode).mockResolvedValue('password')
+    vi.mocked(tauri.isEncryptionInitialized).mockResolvedValue(true)
+    const { result } = renderHook(() => useAuth())
+    await waitFor(() => expect(result.current.encryptionMode).toBe('password'))
+    const refuse = async () => {
+      vi.mocked(tauri.isEncryptionInitialized).mockClear()
+      await act(async () => {
+        window.dispatchEvent(new Event(REFUSED_WHILE_LOCKED_EVENT))
+      })
+      expect(tauri.isEncryptionInitialized).toHaveBeenCalledTimes(1)
+    }
+
+    // The refusal is from just before an unlock.
+    await refuse()
+    expect(result.current.isLocked).toBe(false)
+
+    vi.mocked(tauri.isEncryptionInitialized).mockResolvedValue(false)
+    await refuse()
     expect(result.current.isLocked).toBe(true)
   })
 })

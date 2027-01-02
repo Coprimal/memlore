@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../lib/invoke'
 import { useUiStore } from '../stores/uiStore'
 import { titlebarRowHeight } from '../lib/windowChrome'
 
