@@ -4,6 +4,7 @@ import { useDeviceList } from '../../../../hooks/useDeviceList'
 import { useWizardRemove } from '../../../../hooks/useWizardRemove'
 import { useWizardRevoke, type WizardRevokeArgs } from '../../../../hooks/useWizardRevoke'
 import { INVALID_PASSWORD_KEY, needsResumeDialog } from '../../../../lib/rotationErrorKey'
+import { scrollToAlert } from '../../../../lib/scrollToAlert'
 import { useSecureWizardStore } from '../../../../stores/secureWizardStore'
 import { useSyncStore } from '../../../../stores/syncStore'
 import { useUiStore } from '../../../../stores/uiStore'
@@ -332,7 +333,11 @@ export function DeviceBranchSteps({ render }: SecureWizardStepProps) {
               focusPassword={errorKey === INVALID_PASSWORD_KEY}
             />
             {errorKey && (
-              <p role="alert" className="text-danger-text text-sm leading-relaxed">
+              <p
+                ref={scrollToAlert}
+                role="alert"
+                className="text-danger-text text-sm leading-relaxed"
+              >
                 {t(errorKey)}
               </p>
             )}
