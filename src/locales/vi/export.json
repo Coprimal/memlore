@@ -9,6 +9,7 @@
     "choose_folder": "Chọn thư mục…",
     "no_destination": "Chưa chọn thư mục",
     "export_button": "Xuất",
+    "export_again_button": "Xuất lần nữa",
     "cancel_button": "Hủy",
     "exporting": "Đang xuất…",
     "catchup_incomplete": "Chưa thể xuất cho đến khi đồng bộ hoàn tất (đã đồng bộ {{pulled}} / {{total}} mục).",

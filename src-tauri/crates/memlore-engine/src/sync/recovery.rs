@@ -727,6 +727,8 @@ pub struct LocalAuthoritativePreflightOpts {
     pub free_bytes_override: Option<u64>,
     /// Resume an existing job when re-running preflight after failure.
     pub existing_job_id: Option<i64>,
+    /// The app's media folder: see [`adopt_staged_media`].
+    pub media_dir: std::path::PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -934,6 +936,207 @@ fn cleanup_incomplete_staging(staging_path: &std::path::Path) {
     remove_dir_if_exists(staging_path);
 }
 
+/// Give a finished download its name. Until then it has another one, so that a
+/// crash in the middle never leaves a part of a file that looks whole.
+fn finish_file(part: &std::path::Path, path: &std::path::Path) -> std::io::Result<()> {
+    std::fs::File::options()
+        .write(true)
+        .open(part)?
+        .sync_all()?;
+    std::fs::rename(part, path)
+}
+
+/// A whole original in the staging folder is `<id>.original`. Builds up to v0.3.0
+/// downloaded to `<id>` directly, so a file with that name can be half of one.
+const STAGED_ORIGINAL_SUFFIX: &str = ".original";
+
+/// Download the original of `row` into the staging folder.
+async fn stage_original(
+    provider: &dyn crate::sync::provider::SyncProvider,
+    engine_keys: &memlore_core::key_state::EncryptionKeyState,
+    row: &db::MediaRecoveryRow,
+    owner_device_id: &str,
+    staging_media_dir: &std::path::Path,
+) -> Result<std::path::PathBuf, SyncError> {
+    let part = staging_media_dir.join(format!("{}.part", row.id));
+    let staged = staging_media_dir.join(format!("{}{STAGED_ORIGINAL_SUFFIX}", row.id));
+    crate::sync::media_sync::fetch_media(provider, engine_keys, &row.id, owner_device_id, &part)
+        .await?;
+    finish_file(&part, &staged).map_err(|e| SyncError::Io(e.to_string()))?;
+    Ok(staged)
+}
+
+/// The same for the thumbnails that are missing here: the rebuild deletes them
+/// in the cloud, and the gallery of every other device would lose them. A
+/// failure costs the thumbnail, nothing else.
+async fn stage_missing_thumbnails(
+    provider: &dyn crate::sync::provider::SyncProvider,
+    engine_keys: &memlore_core::key_state::EncryptionKeyState,
+    rows: &[db::MediaRecoveryRow],
+    staging_media_dir: &std::path::Path,
+) {
+    for row in rows {
+        let has_one = row
+            .thumbnail_path
+            .as_deref()
+            .is_some_and(local_media_file_readable);
+        // Nothing else ever gets a thumbnail.
+        let can_have_one =
+            row.file_type.starts_with("image/") || row.file_type.starts_with("video/");
+        if has_one || !can_have_one || !is_safe_entity_id(&row.id) {
+            continue;
+        }
+        let Some(Ok(owner)) = row
+            .cloud_path
+            .as_deref()
+            .map(|path| crate::ops::media::validate_cloud_path(path, &row.id))
+        else {
+            continue;
+        };
+        let part = staging_media_dir.join(format!("{}.thumb.part", row.id));
+        let staged = staging_media_dir.join(format!("{}{THUMBNAIL_SUFFIX}", row.id));
+        let fetched = crate::sync::media_sync::fetch_media_thumbnail(
+            provider,
+            engine_keys,
+            &row.id,
+            owner,
+            &part,
+        )
+        .await
+        .and_then(|_| finish_file(&part, &staged).map_err(|e| SyncError::Io(e.to_string())));
+        match fetched {
+            Ok(()) | Err(SyncError::NotFound(_)) => {}
+            Err(e) => log::warn!("recovery: a thumbnail could not be downloaded: {e}"),
+        }
+    }
+}
+
+const THUMBNAIL_SUFFIX: &str = ".thumb.jpg";
+
+/// Put `source` into the media folder as `<id><suffix>`, or as
+/// `<id>-1<suffix>` and so on when that name is taken, and return where it is.
+/// `source` stays. By the id, because `file_name` can be the user's own name,
+/// which two media rows can share.
+fn copy_into_media_dir(
+    source: &std::path::Path,
+    media_dir: &std::path::Path,
+    id: &str,
+    suffix: &str,
+) -> std::io::Result<std::path::PathBuf> {
+    std::fs::create_dir_all(media_dir)?;
+    let mut path = media_dir.join(format!("{id}{suffix}"));
+    let mut number = 0u32;
+    loop {
+        // Never replaces a file, unlike a rename.
+        match std::fs::hard_link(source, &path) {
+            Ok(()) => return Ok(path),
+            Err(_) if path.symlink_metadata().is_ok() => {
+                number += 1;
+                path = media_dir.join(format!("{id}-{number}{suffix}"));
+            }
+            // This volume has no hard links.
+            Err(_) => break,
+        }
+    }
+    let part = media_dir.join(format!("{id}{suffix}.part"));
+    let copied = std::fs::copy(source, &part).and_then(|_| finish_file(&part, &path));
+    if let Err(e) = copied {
+        remove_if_exists(&part);
+        return Err(e);
+    }
+    Ok(path)
+}
+
+/// Move the media a recovery downloaded out of its staging folder, which the
+/// next recovery and a cancel delete: an original there can be the last copy
+/// once the cloud is wiped. Returns how many originals it took.
+///
+/// For each row whose original lies in `staging_media_dir`, and for each row
+/// without a readable original that has one there: copy it into
+/// `media_dir`, then store the new path. The staged file stays, so a crash in
+/// between loses nothing and the next run does it again.
+///
+/// A file in `media_dir` is never taken for an original by its name alone:
+/// `resolve_media` downloads in place there, and a crash leaves half of one.
+/// The same is true of `<id>` in the staging folder (see
+/// [`STAGED_ORIGINAL_SUFFIX`]): it counts only when the size is on record and
+/// the file has it.
+///
+/// An original that could not be copied is an error. The caller must stop
+/// before it deletes anything.
+pub fn adopt_staged_media(
+    conn: &Connection,
+    staging_media_dir: &std::path::Path,
+    media_dir: &std::path::Path,
+) -> Result<usize, String> {
+    let has_recorded_size = |path: &std::path::Path, size: Option<i64>| {
+        size.and_then(|size| u64::try_from(size).ok())
+            .filter(|size| *size > 0)
+            .is_some_and(|size| path.metadata().is_ok_and(|m| m.len() == size))
+    };
+    let mut adopted = 0;
+    for row in db::list_media_for_recovery(conn).map_err(|e| e.to_string())? {
+        let stored = std::path::Path::new(row.storage_path.trim());
+        let bound = local_media_file_readable(&row.storage_path);
+        if !is_safe_entity_id(&row.id) {
+            if bound && stored.starts_with(staging_media_dir) {
+                return Err(format!("staged media has an unsafe id: {:?}", row.id));
+            }
+            continue;
+        }
+        let source = if bound {
+            stored
+                .starts_with(staging_media_dir)
+                .then(|| stored.to_path_buf())
+        } else {
+            let whole = staging_media_dir.join(format!("{}{STAGED_ORIGINAL_SUFFIX}", row.id));
+            let older = staging_media_dir.join(&row.id);
+            if local_media_file_readable(&whole.to_string_lossy()) {
+                Some(whole)
+            } else {
+                (local_media_file_readable(&older.to_string_lossy())
+                    && has_recorded_size(&older, row.file_size))
+                .then_some(older)
+            }
+        };
+        if let Some(source) = source {
+            let suffix = std::path::Path::new(&row.file_name)
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .filter(|ext| ext.len() <= 10 && ext.chars().all(|c| c.is_ascii_alphanumeric()))
+                .map(|ext| format!(".{ext}"))
+                .unwrap_or_default();
+            let failed = |e: String| format!("keep downloaded original {}: {e}", row.id);
+            let path = copy_into_media_dir(&source, media_dir, &row.id, &suffix)
+                .map_err(|e| failed(e.to_string()))?;
+            let path = path
+                .to_str()
+                .ok_or_else(|| failed("non-UTF-8 media path".to_string()))?;
+            db::update_media_storage_path(conn, &row.id, path)
+                .map_err(|e| failed(e.to_string()))?;
+            adopted += 1;
+        }
+
+        let thumbnail = staging_media_dir.join(format!("{}{THUMBNAIL_SUFFIX}", row.id));
+        let has_thumbnail = row
+            .thumbnail_path
+            .as_deref()
+            .is_some_and(local_media_file_readable);
+        if !has_thumbnail && local_media_file_readable(&thumbnail.to_string_lossy()) {
+            let kept = copy_into_media_dir(&thumbnail, media_dir, &row.id, THUMBNAIL_SUFFIX)
+                .map_err(|e| e.to_string())
+                .and_then(|path| {
+                    db::update_media_thumbnail_path(conn, &row.id, path.to_str())
+                        .map_err(|e| e.to_string())
+                });
+            if let Err(e) = kept {
+                log::warn!("recovery: a downloaded thumbnail could not be kept: {e}");
+            }
+        }
+    }
+    Ok(adopted)
+}
+
 fn with_preflight_conn<A, T, F>(access: &A, f: F) -> Result<T, LocalAuthoritativePreflightError>
 where
     A: crate::sync::engine::ConnAccess + ?Sized,
@@ -964,13 +1167,20 @@ where
 ///
 /// Guarantees:
 /// - never deletes cloud objects
-/// - does not mutate media rows or other user data
-/// - downloads cloud-only originals into the job staging directory only
+/// - does not mutate user data. Of the media rows it changes only the path, and
+///   only of originals and thumbnails that an earlier recovery left in the
+///   staging folder (see [`adopt_staged_media`]), before it empties that folder
+/// - downloads cloud-only originals and thumbnails into the job staging
+///   directory only
 /// - on failure, removes incomplete staging; retains any finished backup
 ///
 /// Active-vault access is via [`crate::sync::engine::ConnAccess`]: the lock is
 /// held only for short DB calls, never across cloud/keyring probes or media
 /// staging downloads.
+///
+/// `key_state` is the app's own: the backup needs the real database key. The
+/// snapshot that opens cloud files is made inside, and its database key is 32
+/// zero bytes: with a snapshot here the backup would be readable by anyone.
 pub async fn local_authoritative_preflight<P, K, A>(
     access: &A,
     media_provider: &P,
@@ -983,6 +1193,13 @@ where
     K: KeyringV2Io + ?Sized,
     A: crate::sync::engine::ConnAccess + ?Sized,
 {
+    let engine_keys = key_state.snapshot_for_engine().map_err(|e| {
+        preflight_err(
+            LocalAuthoritativePreflightErrorKind::JobFailed,
+            format!("sync key unavailable: {e}"),
+        )
+    })?;
+
     // ── Gates: rotation / force re-pair ──────────────────────────────────
     with_preflight_conn(access, |conn| {
         if db::get_setting(conn, db::FORCE_RE_PAIR_REQUIRED)
@@ -1020,6 +1237,14 @@ where
     // ── Cloud / keyring readability (read-only) ──────────────────────────
     probe_cloud_and_keyring_readable(keyring).await?;
 
+    // ── Keep what an earlier recovery left in the staging folder ─────────
+    let staging_path = opts.work_dir.join("staging");
+    let staging_media = staging_path.join("media");
+    with_preflight_conn(access, |conn| {
+        adopt_staged_media(conn, &staging_media, &opts.media_dir)
+            .map_err(|e| preflight_err(LocalAuthoritativePreflightErrorKind::JobFailed, e))
+    })?;
+
     let media_rows = with_preflight_conn(access, |conn| {
         db::list_media_for_recovery(conn).map_err(|e| {
             preflight_err(
@@ -1053,8 +1278,6 @@ where
     }
 
     // ── Job + staging ────────────────────────────────────────────────────
-    let staging_path = opts.work_dir.join("staging");
-    let staging_media = staging_path.join("media");
     // Fresh staging for this attempt; prior incomplete downloads are discarded.
     cleanup_incomplete_staging(&staging_path);
     std::fs::create_dir_all(&staging_media).map_err(|e| {
@@ -1193,17 +1416,16 @@ where
             }
         };
 
-        let staged = staging_media.join(&row.id);
-        match crate::sync::media_sync::fetch_media(
+        match stage_original(
             media_provider,
-            key_state,
-            &row.id,
+            &engine_keys,
+            row,
             &device_id,
-            &staged,
+            &staging_media,
         )
         .await
         {
-            Ok(_) => {
+            Ok(staged) => {
                 if !local_media_file_readable(staged.to_string_lossy().as_ref()) {
                     missing.push(row.id.clone());
                     let _ = std::fs::remove_file(&staged);
@@ -1223,7 +1445,6 @@ where
                     // Treat other download failures as missing for itemized abort.
                     missing.push(row.id.clone());
                 }
-                let _ = std::fs::remove_file(&staged);
             }
         }
     }
@@ -1242,6 +1463,8 @@ where
         fail_job(access, job_id, &err);
         return Err(err);
     }
+
+    stage_missing_thumbnails(media_provider, &engine_keys, &media_rows, &staging_media).await;
 
     // ── Automatic timestamped recovery backup ────────────────────────────
     let stamp = {
@@ -1419,6 +1642,8 @@ pub struct LocalAuthoritativeRebuildOpts {
     pub job_id: i64,
     /// Keyring republish material. `None` skips control-plane keyring files.
     pub keyring: Option<LocalAuthoritativeKeyringMaterial>,
+    /// The app's media folder: see [`adopt_staged_media`].
+    pub media_dir: std::path::PathBuf,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -1514,6 +1739,9 @@ pub async fn clear_cloud_preserving_control_io<P: KeyringV2Io + ?Sized>(
     Ok(())
 }
 
+/// The cloud is at the generation of the job or past it, without its lease.
+const FENCE_OVERTAKEN: &str = "recovery generation mismatch for fence, the cloud moved on";
+
 async fn acquire_or_resume_local_to_cloud_lease<P: KeyringV2Io + ?Sized>(
     provider: &P,
     job: &db::SyncRecoveryJobRow,
@@ -1549,8 +1777,14 @@ async fn acquire_or_resume_local_to_cloud_lease<P: KeyringV2Io + ?Sized>(
             ));
         }
         if generation != control.recovery_generation.saturating_add(1) {
+            // A lower one is no other recovery: the control file was lost.
+            let what = if control.recovery_generation >= generation {
+                FENCE_OVERTAKEN
+            } else {
+                "recovery generation mismatch for fence"
+            };
             return Err(SyncError::Auth(format!(
-                "recovery generation mismatch for fence: job={generation}, cloud={}",
+                "{what}: job={generation}, cloud={}",
                 control.recovery_generation
             )));
         }
@@ -1689,17 +1923,62 @@ where
     }
 }
 
+/// Bring back the originals a build up to v0.3.0 let "Clear cache" take in the
+/// middle of a rebuild: it had uploaded them already, and without them no
+/// resume can go on. Or it stopped in the middle of their download. What cannot
+/// be had is left to
+/// [`db::prepare_local_authoritative_rebuild`], which refuses by name.
+async fn stage_evicted_originals<C: crate::sync::engine::ConnAccess>(
+    access: &C,
+    provider: &dyn crate::sync::provider::SyncProvider,
+    engine_keys: &memlore_core::key_state::EncryptionKeyState,
+    staging_media_dir: &std::path::Path,
+) {
+    let Ok(rows) = access.with_conn(|conn| {
+        db::list_media_for_recovery(conn).map_err(|e| SyncError::Io(e.to_string()))
+    }) else {
+        return;
+    };
+    for row in rows {
+        if local_media_file_readable(&row.storage_path) || !is_safe_entity_id(&row.id) {
+            continue;
+        }
+        let Some(Ok(owner)) = row
+            .cloud_path
+            .as_deref()
+            .map(|path| crate::ops::media::validate_cloud_path(path, &row.id))
+        else {
+            continue;
+        };
+        if let Err(e) = stage_original(provider, engine_keys, &row, owner, staging_media_dir).await
+        {
+            log::warn!("recovery: an original could not be fetched again: {e}");
+        }
+    }
+}
+
 /// Rebuild every cloud channel from the local vault after preflight/backup.
 ///
 /// Phases (adjacent, resumable):
-/// - `backup` → acquire fence, clear cloud payloads, prepare local ledgers → `fenced`
-/// - `fenced` → keyring + push every channel (manifest last) → `transfer`
+/// - `backup` → keep the downloaded originals, acquire fence, prepare local
+///   ledgers → `fenced`
+/// - `fenced` → clear cloud payloads, keyring + push every channel (manifest
+///   last) → `transfer`
+///
+/// Nothing in the cloud is deleted before `fenced`, from where cancel is
+/// refused, and before every original is on this device outside the staging
+/// folder. A resume from `fenced` does all of it again.
 /// - `transfer` → already uploaded; returns success for Task 2 (Task 3 verifies)
 ///
 /// Acquires [`crate::sync::guard::SyncInProgressGuard`] for the duration
 /// of the rebuild so concurrent normal sync cannot interleave. Rejects with
 /// `SyncInProgress` when another sync already holds the single-flight slot.
 /// Does not release the recovery fence (Task 3).
+///
+/// `key_state` is the snapshot of [`snapshot_for_engine`], as for a normal
+/// sync, and `sync_key` the app's `with_sync_key`.
+///
+/// [`snapshot_for_engine`]: memlore_core::key_state::EncryptionKeyState::snapshot_for_engine
 pub async fn local_authoritative_rebuild<C, SP, KR, F, Fut>(
     access: &C,
     sync_provider: std::sync::Arc<SP>,
@@ -1802,6 +2081,26 @@ where
         return Err(err);
     }
 
+    // ── Originals leave the staging folder ───────────────────────────────
+    let staging_media = job
+        .staging_path
+        .as_deref()
+        .map(|staging| std::path::Path::new(staging).join("media"));
+    let mut media_paths_bound = 0;
+    if let Some(staging_media) = staging_media.as_deref() {
+        let adopt = || {
+            with_rebuild_conn(access, |conn| {
+                adopt_staged_media(conn, staging_media, &opts.media_dir)
+                    .map_err(|e| rebuild_err(LocalAuthoritativeRebuildErrorKind::PrepareFailed, e))
+            })
+            .inspect_err(|e| fail_job(access, job.id, e))
+        };
+        // First what is there: only what is still missing is downloaded.
+        media_paths_bound = adopt()?;
+        stage_evicted_originals(access, sync_provider.as_ref(), key_state, staging_media).await;
+        media_paths_bound += adopt()?;
+    }
+
     // ── Fence ────────────────────────────────────────────────────────────
     let permit = match acquire_or_resume_local_to_cloud_lease(keyring, &job, device_id).await {
         Ok(p) => p,
@@ -1809,6 +2108,19 @@ where
             let err = rebuild_err(LocalAuthoritativeRebuildErrorKind::CompetingRecovery, msg);
             fail_job(access, job.id, &err);
             return Err(err);
+        }
+        // Our lease is gone and the cloud moved on: another device finished a
+        // recovery of its own. This one can never go on, and from `fenced` on
+        // there is no cancel, so it ends here, as in the finalize step. Before
+        // `fenced` nothing was wiped, and the user can cancel.
+        Err(SyncError::Auth(msg)) if job.phase == "fenced" && msg.contains(FENCE_OVERTAKEN) => {
+            let _ = access.with_conn(|conn| {
+                db::cancel_sync_recovery_job(conn, job.id).map_err(|e| SyncError::Io(e.to_string()))
+            });
+            return Err(rebuild_err(
+                LocalAuthoritativeRebuildErrorKind::FenceFailed,
+                format!("the cloud generation does not match job {}: {msg}", job.id),
+            ));
         }
         Err(e) => {
             let err = rebuild_err(
@@ -1839,21 +2151,10 @@ where
         return Err(e);
     }
 
-    // ── Cloud payload wipe (preserve fence) ──────────────────────────────
-    // Re-run on fenced resume: deletes are idempotent; lease stays live.
-    if let Err(e) = clear_cloud().await {
-        let err = rebuild_err(
-            LocalAuthoritativeRebuildErrorKind::CloudClearFailed,
-            e.to_string(),
-        );
-        fail_job(access, job.id, &err);
-        return Err(err);
-    }
-
     // ── Local adoption + upload prep (single transaction) ────────────────
     let prepared = match with_rebuild_conn(access, |conn| {
         map_db_err(
-            db::prepare_local_authoritative_rebuild(conn, job.staging_path.as_deref()),
+            db::prepare_local_authoritative_rebuild(conn),
             LocalAuthoritativeRebuildErrorKind::PrepareFailed,
         )
     }) {
@@ -1864,18 +2165,11 @@ where
         }
     };
 
-    // Drop peer device rows whose cloud slots are gone; force keyring dirty.
-    let _ = with_rebuild_conn(access, |conn| {
-        let _ = db::delete_non_current_devices(conn);
-        let _ = db::set_setting(conn, db::KEYRING_DIRTY_KEY, "1");
-        Ok(())
-    });
-
     let fence_counts = serde_json::json!({
         "recovery_generation": permit.recovery_generation,
         "entries_adopted": prepared.entries,
         "journals_adopted": prepared.journals,
-        "media_paths_bound": prepared.media_paths_bound,
+        "media_paths_bound": media_paths_bound,
         "media_reset": prepared.media_reset,
         "versions_reset": prepared.versions_reset,
     })
@@ -1891,6 +2185,24 @@ where
         fail_job(access, job.id, &e);
         return Err(e);
     }
+
+    // ── Cloud payload wipe (preserve fence) ──────────────────────────────
+    // Re-run on fenced resume: deletes are idempotent; lease stays live.
+    if let Err(e) = clear_cloud().await {
+        let err = rebuild_err(
+            LocalAuthoritativeRebuildErrorKind::CloudClearFailed,
+            e.to_string(),
+        );
+        fail_job(access, job.id, &err);
+        return Err(err);
+    }
+
+    // Drop peer device rows whose cloud slots are gone; force keyring dirty.
+    let _ = with_rebuild_conn(access, |conn| {
+        let _ = db::delete_non_current_devices(conn);
+        let _ = db::set_setting(conn, db::KEYRING_DIRTY_KEY, "1");
+        Ok(())
+    });
 
     // ── Control-plane: password keyring ───────────────────────────────────
     // No keyring material would leave a wiped keyring — fail closed.
@@ -1952,7 +2264,7 @@ where
         "recovery_generation": permit.recovery_generation,
         "entries_adopted": prepared.entries,
         "journals_adopted": prepared.journals,
-        "media_paths_bound": prepared.media_paths_bound,
+        "media_paths_bound": media_paths_bound,
         "media_reset": prepared.media_reset,
         "versions_reset": prepared.versions_reset,
         "pushed_entries": push_stats.pushed,
@@ -1972,6 +2284,11 @@ where
         fail_job(access, job.id, &e);
         return Err(e);
     }
+    // Every row points into the media folder now. A staged file is a second
+    // link to the same bytes, which would keep them after an eviction.
+    if let Some(staging_path) = job.staging_path.as_deref() {
+        cleanup_incomplete_staging(std::path::Path::new(staging_path));
+    }
 
     Ok(LocalAuthoritativeRebuildResult {
         job_id: job.id,
@@ -1979,7 +2296,7 @@ where
         recovery_generation: permit.recovery_generation,
         entries_adopted: prepared.entries,
         journals_adopted: prepared.journals,
-        media_paths_bound: prepared.media_paths_bound,
+        media_paths_bound,
         media_reset: prepared.media_reset,
         versions_reset: prepared.versions_reset,
         pushed_entries: push_stats.pushed,
@@ -2773,6 +3090,16 @@ async fn resume_or_synthesize_permit<P: KeyringV2Io + ?Sized>(
                     nonce: "released".to_string(),
                 });
             }
+            // A lower one is no other recovery: the control file was lost.
+            if control.recovery_generation < generation {
+                return Err(verify_err(
+                    LocalAuthoritativeVerifyErrorKind::FenceFailed,
+                    format!(
+                        "recovery generation mismatch for fence: job={generation}, cloud={}",
+                        control.recovery_generation
+                    ),
+                ));
+            }
             // Lease is gone (the `Some` arm above returned) and the generation
             // moved on: this recovery was superseded, not merely interrupted.
             Err(verify_err(
@@ -2873,6 +3200,8 @@ fn advance_verify_phases(
 ///
 /// On verification failure the fence stays held and the job is marked
 /// failed so peers cannot treat a partial cloud as healthy.
+///
+/// `sync_key` and `key_state` (a snapshot) as in [`local_authoritative_rebuild`].
 pub async fn local_authoritative_verify_and_finalize<C, SP, KR>(
     access: &C,
     sync_provider: std::sync::Arc<SP>,
@@ -3658,19 +3987,24 @@ where
         .join(format!("memlore-recovery-{stamp}.memlore.zip"));
 
     if let Err(error) = with_staging_conn(access, |conn| {
-        crate::ops::backup::write_complete_memlore_backup(
-            conn,
-            &backup_path,
-            &std::collections::HashMap::new(),
-            Some(&db_key_owned),
-            crate::ops::app_info::app_version(),
-        )
-        .map_err(|error| {
-            staging_err(
-                CloudAuthoritativeStagingErrorKind::BackupFailed,
-                format!("recovery backup failed: {error}"),
-            )
-        })
+        // "Clear cache" and the cache limit leave originals only in the cloud.
+        // The restore does not change the cloud, and it downloads them next.
+        originals_only_in_cloud(conn)
+            .and_then(|only_in_cloud| {
+                crate::ops::backup::write_memlore_backup_of_this_device(
+                    conn,
+                    &backup_path,
+                    &only_in_cloud,
+                    &db_key_owned,
+                    crate::ops::app_info::app_version(),
+                )
+            })
+            .map_err(|error| {
+                staging_err(
+                    CloudAuthoritativeStagingErrorKind::BackupFailed,
+                    format!("recovery backup failed: {error}"),
+                )
+            })
     }) {
         discard_cloud_authoritative_staging(&staging_path);
         let _ = std::fs::remove_file(&backup_path);
@@ -4163,6 +4497,22 @@ fn verify_recovery_manifest_coverage(
     missing
 }
 
+/// The ids of the media without an original on this device and with a path in
+/// the cloud.
+fn originals_only_in_cloud(conn: &Connection) -> Result<Vec<String>, String> {
+    let rows = db::list_media_for_recovery(conn).map_err(|e| format!("list media: {e}"))?;
+    Ok(rows
+        .into_iter()
+        .filter(|row| {
+            !local_media_file_readable(&row.storage_path)
+                && row.cloud_path.as_deref().is_some_and(|path| {
+                    crate::ops::media::validate_cloud_path(path, &row.id).is_ok()
+                })
+        })
+        .map(|row| row.id)
+        .collect())
+}
+
 fn ensure_free_disk_for_media_download(
     staging_media_dir: &std::path::Path,
 ) -> Result<(), CloudAuthoritativeMaterializeError> {
@@ -4193,7 +4543,8 @@ fn ensure_free_disk_for_media_download(
 /// (best-effort when present) into `staging_media_dir`, then bind local paths.
 ///
 /// `provider` must be read-only (typically [`ReadOnlySyncProvider`]) so cloud-
-/// authoritative restore cannot push/delete while caching media.
+/// authoritative restore cannot push/delete while caching media. `key_state` is
+/// a snapshot for the engine.
 async fn download_staging_media(
     staging: &Connection,
     provider: &dyn crate::sync::provider::SyncProvider,
@@ -4349,6 +4700,13 @@ async fn download_staging_media(
 ///
 /// On any failure: discards the staging tree, records diagnostics on the job
 /// row, and leaves the active local vault untouched.
+///
+/// `key_state` is the app's own: the staging database is opened with the real
+/// database key, which a snapshot does not have. The snapshot that opens cloud
+/// files is made inside.
+///
+/// `keyring` and `content_provider` must be the same provider: the generation
+/// of the cloud is set through the one and read through the other.
 pub async fn cloud_authoritative_materialize<P, K, A>(
     access: &A,
     content_provider: std::sync::Arc<P>,
@@ -4365,6 +4723,13 @@ where
         materialize_err(
             CloudAuthoritativeMaterializeErrorKind::SyncInProgress,
             crate::sync::guard::SYNC_IN_PROGRESS_ERR,
+        )
+    })?;
+
+    let engine_keys = key_state.snapshot_for_engine().map_err(|e| {
+        materialize_err(
+            CloudAuthoritativeMaterializeErrorKind::JobFailed,
+            format!("sync key unavailable: {e}"),
         )
     })?;
 
@@ -4406,7 +4771,11 @@ where
 
     // Control-plane revalidation (no remote fence write for cloud→local; no DB lock).
     match validate_cloud_authoritative_control_plane(keyring, local_generation).await {
-        Ok(_) => {}
+        // The files of the devices are in the folder of the cloud's own
+        // generation. The provider comes with the generation of this device,
+        // which can be one rebuild behind, and a folder that is not there
+        // reads as a cloud without entries.
+        Ok(cloud_generation) => keyring.configure_recovery_fence(cloud_generation, None),
         Err(e) => {
             let kind = match e.kind {
                 CloudAuthoritativeStagingErrorKind::GenerationInvalid => {
@@ -4566,7 +4935,7 @@ where
     // Active vault lock is NOT held during this I/O.
     let engine = cloud_authoritative_pull_engine(readonly_provider.clone(), opts.device_id.clone());
     let pull_summary = match engine
-        .pull_only_for_recovery(&staging_conn, &opts.content_key, key_state)
+        .pull_only_for_recovery(&staging_conn, &opts.content_key, &engine_keys)
         .await
     {
         Ok(s) => s,
@@ -4660,7 +5029,7 @@ where
     let (media_downloaded, media_thumbnails_downloaded) = match download_staging_media(
         &staging_conn,
         readonly_provider.as_ref(),
-        key_state,
+        &engine_keys,
         &opts.staging.staging_media_path,
     )
     .await
@@ -4698,6 +5067,22 @@ where
             ));
         }
     };
+    // Without a manifest the check below has nothing to compare, and an empty
+    // vault would replace this one. Every device that ever synced has written
+    // its manifest, with zero entries too, so a journal that is really empty
+    // does not stop here: only a cloud nobody synced to, or a wrong folder.
+    if recovery_manifests.is_empty() {
+        drop(staging_conn);
+        return Err(fail_and_discard(
+            access,
+            job_id,
+            &opts.staging.staging_path,
+            materialize_err(
+                CloudAuthoritativeMaterializeErrorKind::VerificationFailed,
+                "the cloud holds no data of any device; nothing was replaced",
+            ),
+        ));
+    }
     let missing_from_manifests =
         verify_recovery_manifest_coverage(&staging_conn, &recovery_manifests);
     if !missing_from_manifests.is_empty() {
@@ -4821,6 +5206,8 @@ where
         "media_downloaded": media_downloaded,
         "media_thumbnails_downloaded": media_thumbnails_downloaded,
         "cloud_recovery_generation": opts.staging.cloud_recovery_generation,
+        // See `restore_found_nothing`.
+        "cloud_devices": recovery_manifests.len(),
         "channels": channels,
     })
     .to_string();
@@ -4891,6 +5278,8 @@ where
         "media_thumbnails_downloaded": media_thumbnails_downloaded,
         "media_total": media_rows.len() as u64,
         "cloud_recovery_generation": opts.staging.cloud_recovery_generation,
+        // See `restore_found_nothing`.
+        "cloud_devices": recovery_manifests.len(),
         "channels": channels,
     })
     .to_string();
@@ -5209,6 +5598,20 @@ pub fn perform_cloud_authoritative_swap(
 pub fn rollback_cloud_authoritative_swap(
     plan: &CloudAuthoritativeSwapPlan,
 ) -> Result<(), CloudAuthoritativeCommitError> {
+    roll_back_swap(
+        plan,
+        &plan.active_media_path.with_file_name("media.failed-commit"),
+    )
+}
+
+/// The media folder first, when the swap had come that far, and the database
+/// last, in one rename over the one in use. So there is a database at every
+/// moment, and until the last step it is the one with the open job. The media in
+/// use go to `parked_media`.
+fn roll_back_swap(
+    plan: &CloudAuthoritativeSwapPlan,
+    parked_media: &std::path::Path,
+) -> Result<(), CloudAuthoritativeCommitError> {
     if !plan.rollback_db_path.is_file() {
         return Err(commit_err(
             CloudAuthoritativeCommitErrorKind::RollbackFailed,
@@ -5219,35 +5622,34 @@ pub fn rollback_cloud_authoritative_swap(
         ));
     }
 
-    // Park the failed staging promote (current active) back toward staging if present.
-    if plan.active_db_path.exists() {
-        // Prefer not to clobber an existing staging path; use a temp sibling.
-        let failed = plan.staging_db_path.with_extension("db.failed-commit");
-        let _ = std::fs::rename(&plan.active_db_path, &failed);
+    // Without it the swap never reached the media: the folder in use is the
+    // real one.
+    if plan.rollback_media_path.exists() {
+        let failed = |e: std::io::Error| {
+            commit_err(
+                CloudAuthoritativeCommitErrorKind::RollbackFailed,
+                format!("restore active media from rollback: {e}"),
+            )
+        };
+        if plan.active_media_path.exists() {
+            remove_dir_if_exists(parked_media);
+            std::fs::rename(&plan.active_media_path, parked_media).map_err(failed)?;
+        }
+        if let Err(e) = std::fs::rename(&plan.rollback_media_path, &plan.active_media_path) {
+            let _ = std::fs::rename(parked_media, &plan.active_media_path);
+            return Err(failed(e));
+        }
     }
+
+    // Before the rename: a `-wal` left here would be read as part of the other
+    // database. The one in use was closed after a checkpoint, or is thrown away.
+    remove_sqlite_sidecars(&plan.active_db_path);
     std::fs::rename(&plan.rollback_db_path, &plan.active_db_path).map_err(|e| {
         commit_err(
             CloudAuthoritativeCommitErrorKind::RollbackFailed,
             format!("restore active db from rollback: {e}"),
         )
-    })?;
-
-    if plan.active_media_path.exists() {
-        let failed_media = plan.active_media_path.with_file_name("media.failed-commit");
-        remove_dir_if_exists(&failed_media);
-        let _ = std::fs::rename(&plan.active_media_path, &failed_media);
-    }
-    if plan.rollback_media_path.exists() {
-        std::fs::rename(&plan.rollback_media_path, &plan.active_media_path).map_err(|e| {
-            commit_err(
-                CloudAuthoritativeCommitErrorKind::RollbackFailed,
-                format!("restore active media from rollback: {e}"),
-            )
-        })?;
-    }
-
-    remove_sqlite_sidecars(&plan.active_db_path);
-    Ok(())
+    })
 }
 
 /// Re-apply device-local settings/secrets that were side-filed during begin.
@@ -5484,6 +5886,8 @@ fn open_active_after_swap(path: &std::path::Path, db_key: &[u8; 32]) -> Result<C
 /// `active_conn` is consumed (closed) before the filesystem swap. On success
 /// the returned connection is the reopened active vault. On failure the
 /// previous active pair is restored when possible and reopened.
+///
+/// `key_state` is the app's own, as in [`cloud_authoritative_materialize`].
 pub async fn cloud_authoritative_commit<P>(
     active_conn: Connection,
     content_provider: std::sync::Arc<P>,
@@ -5565,6 +5969,18 @@ where
             format!("db_key unavailable for commit: {e}"),
         )
     })?;
+
+    // For the sync at the end. Before the swap: a lock cannot stop it then.
+    let engine_keys = opts
+        .run_post_commit_sync
+        .then(|| key_state.snapshot_for_engine())
+        .transpose()
+        .map_err(|e| {
+            commit_err(
+                CloudAuthoritativeCommitErrorKind::PrepareFailed,
+                format!("sync key unavailable: {e}"),
+            )
+        })?;
 
     // ── Prepare staging while active is still open (job still queryable) ─
     let staging_conn =
@@ -5724,7 +6140,7 @@ where
         }
     }
 
-    if opts.run_post_commit_sync {
+    if let Some(engine_keys) = engine_keys {
         // ConnAccess for SyncEngine: wrap the temporary connection via a
         // mutex so sync can interleave short DB calls with I/O.
         struct OneShotConn {
@@ -5748,7 +6164,7 @@ where
         let finalize = cloud_authoritative_finalize_after_swap(
             &access,
             content_provider,
-            key_state,
+            &engine_keys,
             CloudAuthoritativeFinalizeOpts {
                 job_id: seeded_job_id,
                 device_id: opts.device_id.clone(),
@@ -5803,7 +6219,8 @@ where
 /// cannot treat them as success. Rollback files stay on disk for recovery.
 ///
 /// `access` is typically AppState after the promoted vault was installed, or
-/// a one-shot wrapper around the reopened connection.
+/// a one-shot wrapper around the reopened connection. `key_state` is a snapshot
+/// for the engine.
 pub async fn cloud_authoritative_finalize_after_swap<P, A>(
     access: &A,
     content_provider: std::sync::Arc<P>,
@@ -5928,6 +6345,136 @@ where
         rollback_retained: false,
         post_commit_sync_ran: true,
     })
+}
+
+/// Whether the restore `job` read a cloud without entries and did not notice.
+/// A build up to v0.3.0 could look in the folder of another generation, find no
+/// device there and go on. This build stops then, and counts the devices.
+pub fn restore_found_nothing(job: &db::SyncRecoveryJobRow) -> bool {
+    let counts: serde_json::Value = serde_json::from_str(&job.verified_counts).unwrap_or_default();
+    let entries = counts["channels"]
+        .as_array()
+        .and_then(|channels| channels.iter().find(|c| c["name"] == "entries"))
+        .and_then(|channel| channel["records"].as_u64());
+    job.operation == CLOUD_TO_LOCAL_OPERATION
+        && entries == Some(0)
+        && counts.get("cloud_devices").is_none()
+}
+
+/// The rename pair of the restore `job`, from its row and the files in use.
+pub fn swap_plan_from_job(
+    job: &db::SyncRecoveryJobRow,
+    active_db_path: &std::path::Path,
+    active_media_path: &std::path::Path,
+) -> Result<CloudAuthoritativeSwapPlan, String> {
+    let staging = staging_result_from_job(job, 0)?;
+    Ok(cloud_authoritative_swap_plan(
+        active_db_path,
+        &staging.staging_db_path,
+        active_media_path,
+        &staging.staging_media_path,
+    ))
+}
+
+/// Whether the vault in use is the restored one. The app can stop between the
+/// renames and the phase `finalize`.
+pub fn restore_is_swapped_in(
+    job: &db::SyncRecoveryJobRow,
+    plan: &CloudAuthoritativeSwapPlan,
+) -> bool {
+    job.operation == CLOUD_TO_LOCAL_OPERATION
+        && (job.phase == "finalize"
+            || (job.phase == "commit"
+                && !plan.staging_db_path.is_file()
+                && plan.rollback_db_path.is_file()))
+}
+
+/// Where [`undo_empty_cloud_restore`] puts the media folder of the empty vault.
+/// After an undo that was cut short it is still there.
+const UNDO_MEDIA_DIR: &str = "media.cloud-restore-undo";
+
+/// An undo that was cut short had moved the media of the empty vault to
+/// `parked`: back to `media`, where its database looks for them.
+fn take_back_parked_media(
+    parked: &std::path::Path,
+    media: &std::path::Path,
+) -> std::io::Result<()> {
+    if !parked.is_dir() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(media)?;
+    for file in std::fs::read_dir(parked)? {
+        let file = file?;
+        let target = media.join(file.file_name());
+        if !target.exists() {
+            std::fs::rename(file.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Bring back the vault that the restore `job` replaced with nothing (see
+/// [`restore_found_nothing`]). Nothing of `empty`, the vault in use, was ever
+/// synced, and a sync of it would take this device's entries out of the cloud.
+///
+/// What was written in it since goes into a backup, whose path is returned.
+/// The settings of this device (the password, the keys, the sign-in to the
+/// cloud) come along: the vault from before may have older ones.
+///
+/// After an error the caller opens what is at the path of the vault again. That
+/// is the empty one until the last rename, with its job open: cancel again runs
+/// all of this again. The job in the vault from before is closed while that
+/// vault still lies aside, so it is never in use with an open job.
+pub fn undo_empty_cloud_restore(
+    empty: Connection,
+    job: &db::SyncRecoveryJobRow,
+    plan: &CloudAuthoritativeSwapPlan,
+    db_key: &[u8; 32],
+) -> Result<(Connection, std::path::PathBuf), String> {
+    if !plan.rollback_db_path.is_file() {
+        return Err("the vault from before the restore is not on this device".to_string());
+    }
+    // The settings that come along would hold keys of a change half done.
+    if db::has_active_rotation_job(&empty).map_err(|e| e.to_string())? {
+        return Err("an active key rotation blocks undoing the restore".to_string());
+    }
+    let parked_media = plan.active_media_path.with_file_name(UNDO_MEDIA_DIR);
+    take_back_parked_media(&parked_media, &plan.active_media_path)
+        .map_err(|e| format!("media of the vault in use: {e}"))?;
+    let staging = staging_result_from_job(job, 0)?;
+    let backup_path = staging.backup_path.with_file_name(format!(
+        "memlore-before-undo-{}.memlore.zip",
+        now_unix_secs()
+    ));
+    crate::ops::backup::write_memlore_backup_of_this_device(
+        &empty,
+        &backup_path,
+        &originals_only_in_cloud(&empty)?,
+        db_key,
+        crate::ops::app_info::app_version(),
+    )?;
+
+    let mut device = collect_preserved_device_local_state(&empty)?;
+    // That one belongs to the content: which rebuild of the cloud it has seen.
+    device.settings.remove(db::SYNC_RECOVERY_GENERATION_KEY);
+    let previous = open_cloud_authoritative_staging_db(&plan.rollback_db_path, db_key)?;
+    apply_preserved_device_local_state(&previous, &device)?;
+    if let Some(job) = db::find_active_sync_recovery_job(&previous).map_err(|e| e.to_string())? {
+        db::cancel_sync_recovery_job(&previous, job.id).map_err(|e| e.to_string())?;
+    }
+    checkpoint_sqlite_for_swap(&previous)?;
+    drop(previous);
+    checkpoint_sqlite_for_swap(&empty)?;
+    drop(empty);
+
+    roll_back_swap(plan, &parked_media).map_err(|e| e.to_string())?;
+    discard_cloud_authoritative_staging(&staging.staging_path);
+    remove_dir_if_exists(&parked_media);
+    if let Some(work_dir) = staging.staging_path.parent() {
+        remove_if_exists(&work_dir.join(COMMIT_MARKER_FILE));
+    }
+    let vault = open_active_after_swap(&plan.active_db_path, db_key)?;
+    Ok((vault, backup_path))
 }
 
 /// Reconstruct staging result paths from an active recovery job + work tree.
@@ -6634,11 +7181,27 @@ mod tests {
     use std::sync::Mutex;
     use tempfile::TempDir;
 
-    fn make_key_state() -> memlore_core::key_state::EncryptionKeyState {
-        let ks = memlore_core::key_state::EncryptionKeyState::new();
-        ks.set_key(zeroize::Zeroizing::new([7u8; KEY_SIZE]))
-            .expect("set_key");
-        ks
+    /// The keys as the desktop holds them and hands them on. All of them
+    /// differ, so a test with the wrong one fails.
+    struct TestKeys {
+        /// The app's own state: two content keys, a database key, a master.
+        app: memlore_core::key_state::EncryptionKeyState,
+        /// `key` of the engine.
+        sync_key: [u8; KEY_SIZE],
+        /// `key_state` of the engine.
+        engine: memlore_core::key_state::EncryptionKeyState,
+    }
+
+    fn test_keys() -> TestKeys {
+        let key = |byte| zeroize::Zeroizing::new([byte; KEY_SIZE]);
+        let app = memlore_core::key_state::EncryptionKeyState::new();
+        app.set_content_state([(1, key(1)), (2, key(2))].into(), 2, key(3), key(4))
+            .expect("set_content_state");
+        TestKeys {
+            sync_key: app.with_sync_key(|key| Ok(*key)).unwrap(),
+            engine: app.snapshot_for_engine().unwrap(),
+            app,
+        }
     }
 
     fn seed_entry(conn: &Connection) -> String {
@@ -6894,6 +7457,7 @@ mod tests {
             work_dir: work.path().to_path_buf(),
             free_bytes_override: Some(u64::MAX / 4),
             existing_job_id: None,
+            media_dir: work.path().join("app-media"),
         }
     }
 
@@ -6925,9 +7489,9 @@ mod tests {
         )
         .unwrap();
 
-        let key_state = make_key_state();
+        let keys = test_keys();
         let plaintext = b"cloud-only-bytes";
-        let ciphertext = encrypt_media_bytes(&key_state, plaintext).unwrap();
+        let ciphertext = encrypt_media_bytes(&keys.engine, plaintext).unwrap();
         let provider = CountingProvider::new();
         SyncProvider::write_file(&provider, &cloud_path, &ciphertext)
             .await
@@ -6938,7 +7502,7 @@ mod tests {
             &conn,
             &provider,
             &provider,
-            &key_state,
+            &keys.app,
             default_opts(&work),
         )
         .await
@@ -6947,7 +7511,10 @@ mod tests {
         assert_eq!(result.media_total, 1);
         assert_eq!(result.media_local, 0);
         assert_eq!(result.media_downloaded, 1);
-        let staged = result.staging_path.join("media").join(media_id);
+        let staged = result
+            .staging_path
+            .join("media")
+            .join(format!("{media_id}{STAGED_ORIGINAL_SUFFIX}"));
         assert_eq!(std::fs::read(&staged).unwrap(), plaintext);
         assert!(result.backup_path.is_file());
         assert_eq!(provider.delete_count(), 0);
@@ -6997,13 +7564,13 @@ mod tests {
         .unwrap();
 
         let provider = CountingProvider::new();
-        let key_state = make_key_state();
+        let keys = test_keys();
         let work = TempDir::new().unwrap();
         let err = local_authoritative_preflight(
             &conn,
             &provider,
             &provider,
-            &key_state,
+            &keys.app,
             default_opts(&work),
         )
         .await
@@ -7048,7 +7615,7 @@ mod tests {
         )
         .unwrap();
 
-        let key_state = make_key_state();
+        let keys = test_keys();
         let other = memlore_core::key_state::EncryptionKeyState::new();
         other
             .set_key(zeroize::Zeroizing::new([9u8; KEY_SIZE]))
@@ -7064,7 +7631,7 @@ mod tests {
             &conn,
             &provider,
             &provider,
-            &key_state,
+            &keys.app,
             default_opts(&work),
         )
         .await
@@ -7106,12 +7673,12 @@ mod tests {
         .unwrap();
 
         let provider = CountingProvider::new();
-        let key_state = make_key_state();
+        let keys = test_keys();
         let work = TempDir::new().unwrap();
         let mut opts = default_opts(&work);
         opts.free_bytes_override = Some(1024); // far below estimate + margin
 
-        let err = local_authoritative_preflight(&conn, &provider, &provider, &key_state, opts)
+        let err = local_authoritative_preflight(&conn, &provider, &provider, &keys.app, opts)
             .await
             .expect_err("must abort when free disk is insufficient");
 
@@ -7153,13 +7720,13 @@ mod tests {
         db::set_setting(&conn, "ui_language", "vi").unwrap();
 
         let provider = CountingProvider::new();
-        let key_state = make_key_state();
+        let keys = test_keys();
         let work = TempDir::new().unwrap();
         let result = local_authoritative_preflight(
             &conn,
             &provider,
             &provider,
-            &key_state,
+            &keys.app,
             default_opts(&work),
         )
         .await
@@ -7201,7 +7768,7 @@ mod tests {
             .unwrap()
             .read_to_end(&mut enc_bytes)
             .unwrap();
-        let db_key = key_state.with_db_key(|k| Ok(*k)).unwrap();
+        let db_key = keys.app.with_db_key(|k| Ok(*k)).unwrap();
         let snap_bytes = crate::utils::encryption::decrypt_data(&db_key, &enc_bytes).unwrap();
         let snapshot: db::FullBackupSnapshot = serde_json::from_slice(&snap_bytes).unwrap();
         assert_eq!(snapshot.snapshot_version, 1);
@@ -7216,13 +7783,13 @@ mod tests {
         SyncProvider::write_file(&provider, "peer/entries/e.bin", b"do-not-delete")
             .await
             .unwrap();
-        let key_state = make_key_state();
+        let keys = test_keys();
         let work = TempDir::new().unwrap();
         let _ = local_authoritative_preflight(
             &conn,
             &provider,
             &provider,
-            &key_state,
+            &keys.app,
             default_opts(&work),
         )
         .await
@@ -7246,13 +7813,13 @@ mod tests {
         let conn = setup();
         db::insert_rotation_job(&conn, "old-fp", "new-fp", 1, 2, None).unwrap();
         let provider = CountingProvider::new();
-        let key_state = make_key_state();
+        let keys = test_keys();
         let work = TempDir::new().unwrap();
         let err = local_authoritative_preflight(
             &conn,
             &provider,
             &provider,
-            &key_state,
+            &keys.app,
             default_opts(&work),
         )
         .await
@@ -7269,13 +7836,13 @@ mod tests {
         let conn = setup();
         db::set_setting(&conn, db::FORCE_RE_PAIR_REQUIRED, "1").unwrap();
         let provider = CountingProvider::new();
-        let key_state = make_key_state();
+        let keys = test_keys();
         let work = TempDir::new().unwrap();
         let err = local_authoritative_preflight(
             &conn,
             &provider,
             &provider,
-            &key_state,
+            &keys.app,
             default_opts(&work),
         )
         .await
@@ -7468,10 +8035,6 @@ mod tests {
     /// UUID-shaped device id (recovery marker validates hex + '-').
     const REBUILD_DEVICE: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 
-    fn make_sync_key() -> [u8; 32] {
-        [7u8; 32]
-    }
-
     /// Dummy but well-formed keyring material for rebuild tests that don't
     /// care about its exact content — just that rebuild has *some* valid
     /// material to publish (always-encrypted rebuild requires keyring
@@ -7492,6 +8055,13 @@ mod tests {
             content_epoch: 1,
             master_epoch: 1,
         }
+    }
+
+    /// The media folder [`default_opts`] named, in the active job's work dir.
+    fn media_dir_beside_staging(conn: &Connection) -> std::path::PathBuf {
+        let job = db::find_active_sync_recovery_job(conn).unwrap();
+        let staging = job.and_then(|job| job.staging_path).unwrap_or_default();
+        std::path::Path::new(&staging).with_file_name("app-media")
     }
 
     fn seed_yjs_entry(conn: &Connection, title: &str) -> String {
@@ -7530,7 +8100,7 @@ mod tests {
         conn: &Connection,
         provider: &CountingProvider,
     ) -> LocalAuthoritativePreflightResult {
-        let key_state = make_key_state();
+        let keys = test_keys();
         let work = TempDir::new().unwrap();
         // Keep work dir alive by leaking into job paths stored on the job row —
         // TempDir drop would delete staging; rebuild only needs the job phase.
@@ -7538,8 +8108,9 @@ mod tests {
             work_dir: work.path().to_path_buf(),
             free_bytes_override: Some(u64::MAX / 4),
             existing_job_id: None,
+            media_dir: work.path().join("app-media"),
         };
-        let result = local_authoritative_preflight(conn, provider, provider, &key_state, opts)
+        let result = local_authoritative_preflight(conn, provider, provider, &keys.app, opts)
             .await
             .expect("preflight");
         // Persist TempDir by forgetting drop so backup/staging paths remain valid.
@@ -7587,8 +8158,7 @@ mod tests {
             .unwrap();
 
         let pre = run_preflight_for_rebuild(&conn, &provider).await;
-        let key_state = make_key_state();
-        let key = make_sync_key();
+        let keys = test_keys();
         let provider = std::sync::Arc::new(provider);
         let clear_p = provider.clone();
 
@@ -7597,10 +8167,11 @@ mod tests {
             provider.clone(),
             provider.as_ref(),
             &device_id,
-            &key,
-            &key_state,
+            &keys.sync_key,
+            &keys.engine,
             LocalAuthoritativeRebuildOpts {
                 job_id: pre.job_id,
+                media_dir: media_dir_beside_staging(&conn),
                 keyring: Some(dummy_rebuild_keyring_material("Device")),
             },
             move || async move { clear_cloud_preserving_control_io(clear_p.as_ref()).await },
@@ -7718,8 +8289,7 @@ mod tests {
             .unwrap();
 
         let pre = run_preflight_for_rebuild(&conn, &provider).await;
-        let key_state = make_key_state();
-        let key = make_sync_key();
+        let keys = test_keys();
         let provider = std::sync::Arc::new(provider);
         let clear_p = provider.clone();
 
@@ -7728,10 +8298,11 @@ mod tests {
             provider.clone(),
             provider.as_ref(),
             &device_id,
-            &key,
-            &key_state,
+            &keys.sync_key,
+            &keys.engine,
             LocalAuthoritativeRebuildOpts {
                 job_id: pre.job_id,
+                media_dir: media_dir_beside_staging(&conn),
                 keyring: Some(dummy_rebuild_keyring_material("Device")),
             },
             move || async move { clear_cloud_preserving_control_io(clear_p.as_ref()).await },
@@ -7819,9 +8390,9 @@ mod tests {
         )
         .unwrap();
 
-        let key_state = make_key_state();
+        let keys = test_keys();
         let plaintext = b"staged-bytes!!";
-        let ciphertext = encrypt_media_bytes(&key_state, plaintext).unwrap();
+        let ciphertext = encrypt_media_bytes(&keys.engine, plaintext).unwrap();
         let provider = CountingProvider::new();
         SyncProvider::write_file(&provider, &cloud_path, &ciphertext)
             .await
@@ -7832,15 +8403,13 @@ mod tests {
             &conn,
             &provider,
             &provider,
-            &key_state,
+            &keys.app,
             default_opts(&work),
         )
         .await
         .expect("preflight stages media");
         assert_eq!(pre.media_downloaded, 1);
         std::mem::forget(work);
-
-        let key = make_sync_key();
         let provider = std::sync::Arc::new(provider);
         let clear_p = provider.clone();
         let result = local_authoritative_rebuild(
@@ -7848,10 +8417,11 @@ mod tests {
             provider.clone(),
             provider.as_ref(),
             &device_id,
-            &key,
-            &key_state,
+            &keys.sync_key,
+            &keys.engine,
             LocalAuthoritativeRebuildOpts {
                 job_id: pre.job_id,
+                media_dir: media_dir_beside_staging(&conn),
                 // Staged media path bind is not keyring-specific, but rebuild
                 // requires keyring material unconditionally now (always
                 // encrypted — no none-mode shortcut anymore).
@@ -7880,8 +8450,7 @@ mod tests {
         seed_yjs_entry(&conn, "keyring-entry");
         let provider = CountingProvider::new();
         let pre = run_preflight_for_rebuild(&conn, &provider).await;
-        let key_state = make_key_state();
-        let key = make_sync_key();
+        let keys = test_keys();
         let provider = std::sync::Arc::new(provider);
         let clear_p = provider.clone();
 
@@ -7906,10 +8475,11 @@ mod tests {
             provider.clone(),
             provider.as_ref(),
             &device_id,
-            &key,
-            &key_state,
+            &keys.sync_key,
+            &keys.engine,
             LocalAuthoritativeRebuildOpts {
                 job_id: pre.job_id,
+                media_dir: media_dir_beside_staging(&conn),
                 keyring: Some(material),
             },
             move || async move { clear_cloud_preserving_control_io(clear_p.as_ref()).await },
@@ -7950,8 +8520,7 @@ mod tests {
         seed_yjs_entry(&conn, "multi-epoch");
         let provider = CountingProvider::new();
         let pre = run_preflight_for_rebuild(&conn, &provider).await;
-        let key_state = make_key_state();
-        let key = make_sync_key();
+        let keys = test_keys();
         let provider = std::sync::Arc::new(provider);
         let clear_p = provider.clone();
 
@@ -7983,10 +8552,11 @@ mod tests {
             provider.clone(),
             provider.as_ref(),
             &device_id,
-            &key,
-            &key_state,
+            &keys.sync_key,
+            &keys.engine,
             LocalAuthoritativeRebuildOpts {
                 job_id: pre.job_id,
+                media_dir: media_dir_beside_staging(&conn),
                 keyring: Some(material),
             },
             move || async move { clear_cloud_preserving_control_io(clear_p.as_ref()).await },
@@ -8018,8 +8588,7 @@ mod tests {
         seed_yjs_entry(&conn, "no-keyring");
         let provider = CountingProvider::new();
         let pre = run_preflight_for_rebuild(&conn, &provider).await;
-        let key_state = make_key_state();
-        let key = make_sync_key();
+        let keys = test_keys();
         let provider = std::sync::Arc::new(provider);
         let clear_p = provider.clone();
 
@@ -8028,10 +8597,11 @@ mod tests {
             provider.clone(),
             provider.as_ref(),
             REBUILD_DEVICE,
-            &key,
-            &key_state,
+            &keys.sync_key,
+            &keys.engine,
             LocalAuthoritativeRebuildOpts {
                 job_id: pre.job_id,
+                media_dir: media_dir_beside_staging(&conn),
                 keyring: None,
             },
             move || async move { clear_cloud_preserving_control_io(clear_p.as_ref()).await },
@@ -8084,7 +8654,7 @@ mod tests {
         )
         .unwrap();
         // Empty local path, no staging dir → must fail before clearing cloud_path.
-        let err = db::prepare_local_authoritative_rebuild(&conn, None).unwrap_err();
+        let err = db::prepare_local_authoritative_rebuild(&conn).unwrap_err();
         let msg = err.to_string();
         assert!(
             msg.contains(media_id),
@@ -8111,8 +8681,7 @@ mod tests {
         seed_entry(&conn);
         let provider = CountingProvider::new();
         let pre = run_preflight_for_rebuild(&conn, &provider).await;
-        let key_state = make_key_state();
-        let key = make_sync_key();
+        let keys = test_keys();
         let provider = std::sync::Arc::new(provider);
         let clear_p = provider.clone();
 
@@ -8124,10 +8693,11 @@ mod tests {
             provider.clone(),
             provider.as_ref(),
             REBUILD_DEVICE,
-            &key,
-            &key_state,
+            &keys.sync_key,
+            &keys.engine,
             LocalAuthoritativeRebuildOpts {
                 job_id: pre.job_id,
+                media_dir: media_dir_beside_staging(&conn),
                 keyring: None,
             },
             move || async move { clear_cloud_preserving_control_io(clear_p.as_ref()).await },
@@ -8152,8 +8722,7 @@ mod tests {
 
         let provider = CountingProvider::new();
         let pre = run_preflight_for_rebuild(&conn, &provider).await;
-        let key_state = make_key_state();
-        let key = make_sync_key();
+        let keys = test_keys();
         let provider = std::sync::Arc::new(provider);
 
         let clear_p = provider.clone();
@@ -8162,10 +8731,11 @@ mod tests {
             provider.clone(),
             provider.as_ref(),
             &device_id,
-            &key,
-            &key_state,
+            &keys.sync_key,
+            &keys.engine,
             LocalAuthoritativeRebuildOpts {
                 job_id: pre.job_id,
+                media_dir: media_dir_beside_staging(&conn),
                 keyring: Some(dummy_rebuild_keyring_material("Device")),
             },
             move || async move { clear_cloud_preserving_control_io(clear_p.as_ref()).await },
@@ -8180,10 +8750,11 @@ mod tests {
             provider.clone(),
             provider.as_ref(),
             &device_id,
-            &key,
-            &key_state,
+            &keys.sync_key,
+            &keys.engine,
             LocalAuthoritativeRebuildOpts {
                 job_id: pre.job_id,
+                media_dir: media_dir_beside_staging(&conn),
                 keyring: Some(dummy_rebuild_keyring_material("Device")),
             },
             move || async move { clear_cloud_preserving_control_io(clear_p2.as_ref()).await },
@@ -8220,7 +8791,7 @@ mod tests {
         clear_cloud_preserving_control_io(&provider)
             .await
             .expect("clear");
-        db::prepare_local_authoritative_rebuild(&conn, job.staging_path.as_deref()).unwrap();
+        db::prepare_local_authoritative_rebuild(&conn).unwrap();
         db::advance_sync_recovery_job(
             &conn,
             pre.job_id,
@@ -8229,8 +8800,7 @@ mod tests {
         )
         .unwrap();
 
-        let key_state = make_key_state();
-        let key = make_sync_key();
+        let keys = test_keys();
         let provider = std::sync::Arc::new(provider);
         let clear_p = provider.clone();
         let result = local_authoritative_rebuild(
@@ -8238,10 +8808,11 @@ mod tests {
             provider.clone(),
             provider.as_ref(),
             &device_id,
-            &key,
-            &key_state,
+            &keys.sync_key,
+            &keys.engine,
             LocalAuthoritativeRebuildOpts {
                 job_id: pre.job_id,
+                media_dir: media_dir_beside_staging(&conn),
                 keyring: Some(dummy_rebuild_keyring_material("Device")),
             },
             move || async move { clear_cloud_preserving_control_io(clear_p.as_ref()).await },
@@ -8279,10 +8850,11 @@ mod tests {
                 folder.clone(),
                 folder.as_ref(),
                 REBUILD_DEVICE,
-                &make_sync_key(),
-                &make_key_state(),
+                &test_keys().sync_key,
+                &test_keys().engine,
                 LocalAuthoritativeRebuildOpts {
                     job_id,
+                    media_dir: media_dir_beside_staging(&conn),
                     keyring: Some(dummy_rebuild_keyring_material("Device")),
                 },
                 || async { Ok(()) },
@@ -8307,18 +8879,18 @@ mod tests {
         keyring: Option<LocalAuthoritativeKeyringMaterial>,
     ) -> LocalAuthoritativeRebuildResult {
         let pre = run_preflight_for_rebuild(conn, provider.as_ref()).await;
-        let key_state = make_key_state();
-        let key = make_sync_key();
+        let keys = test_keys();
         let clear_p = provider.clone();
         local_authoritative_rebuild(
             conn,
             provider.clone(),
             provider.as_ref(),
             device_id,
-            &key,
-            &key_state,
+            &keys.sync_key,
+            &keys.engine,
             LocalAuthoritativeRebuildOpts {
                 job_id: pre.job_id,
+                media_dir: media_dir_beside_staging(&conn),
                 keyring,
             },
             move || async move { clear_cloud_preserving_control_io(clear_p.as_ref()).await },
@@ -8358,15 +8930,14 @@ mod tests {
             "fence held after transfer"
         );
 
-        let key_state = make_key_state();
-        let key = make_sync_key();
+        let keys = test_keys();
         let result = local_authoritative_verify_and_finalize(
             &conn,
             provider.clone(),
             provider.as_ref(),
             &device_id,
-            &key,
-            &key_state,
+            &keys.sync_key,
+            &keys.engine,
             LocalAuthoritativeVerifyOpts {
                 job_id: rebuilt.job_id,
                 expect_keyring: false,
@@ -8457,15 +9028,14 @@ mod tests {
         .await
         .unwrap();
 
-        let key_state = make_key_state();
-        let key = make_sync_key();
+        let keys = test_keys();
         let err = local_authoritative_verify_and_finalize(
             &conn,
             provider.clone(),
             provider.as_ref(),
             &device_id,
-            &key,
-            &key_state,
+            &keys.sync_key,
+            &keys.engine,
             LocalAuthoritativeVerifyOpts {
                 job_id: rebuilt.job_id,
                 expect_keyring: false,
@@ -8530,8 +9100,8 @@ mod tests {
             provider.clone(),
             provider.as_ref(),
             &device_id,
-            &make_sync_key(),
-            &make_key_state(),
+            &test_keys().sync_key,
+            &test_keys().engine,
             LocalAuthoritativeVerifyOpts {
                 job_id: rebuilt.job_id,
                 expect_keyring: false,
@@ -8571,15 +9141,14 @@ mod tests {
             .len();
         provider.fail_next_list();
 
-        let key_state = make_key_state();
-        let key = make_sync_key();
+        let keys = test_keys();
         let err = local_authoritative_verify_and_finalize(
             &conn,
             provider.clone(),
             provider.as_ref(),
             &device_id,
-            &key,
-            &key_state,
+            &keys.sync_key,
+            &keys.engine,
             LocalAuthoritativeVerifyOpts {
                 job_id: rebuilt.job_id,
                 expect_keyring: false,
@@ -8604,8 +9173,8 @@ mod tests {
             provider.clone(),
             provider.as_ref(),
             &device_id,
-            &key,
-            &key_state,
+            &keys.sync_key,
+            &keys.engine,
             LocalAuthoritativeVerifyOpts {
                 job_id: rebuilt.job_id,
                 expect_keyring: false,
@@ -8623,6 +9192,22 @@ mod tests {
             paths_after <= paths_before,
             "verification must not create duplicate cloud files (before={paths_before}, after={paths_after})"
         );
+    }
+
+    /// The cloud without a lease, at `generation`.
+    async fn move_cloud_generation(provider: &CountingProvider, generation: u64) {
+        let versioned = provider
+            .read_versioned_file(SYNC_CONTROL_DRIVE_PATH)
+            .await
+            .unwrap();
+        let mut control = parse_control(&versioned.bytes).unwrap();
+        control.recovery_lease = None;
+        control.recovery_generation = generation;
+        let bytes = serde_json::to_vec_pretty(&control).unwrap();
+        provider
+            .compare_and_swap_file(SYNC_CONTROL_DRIVE_PATH, &versioned.revision, &bytes)
+            .await
+            .unwrap();
     }
 
     /// A recovery whose cloud lease is gone and whose generation has been
@@ -8666,36 +9251,33 @@ mod tests {
         .expect("evidence");
         advance_verify_phases(&conn, rebuilt.job_id, "transfer", &evidence).unwrap();
 
-        // Another device released our lease and moved the generation past ours.
-        let versioned = provider
-            .read_versioned_file(SYNC_CONTROL_DRIVE_PATH)
-            .await
-            .unwrap();
-        let mut control = parse_control(&versioned.bytes).unwrap();
-        control.recovery_lease = None;
-        control.recovery_generation = rebuilt.recovery_generation + 1;
-        let bytes = serde_json::to_vec_pretty(&control).unwrap();
-        provider
-            .compare_and_swap_file(SYNC_CONTROL_DRIVE_PATH, &versioned.revision, &bytes)
-            .await
-            .unwrap();
+        move_cloud_generation(provider.as_ref(), rebuilt.recovery_generation - 1).await;
+        let keys = test_keys();
+        let finalize = || {
+            local_authoritative_verify_and_finalize(
+                &conn,
+                provider.clone(),
+                provider.as_ref(),
+                &device_id,
+                &keys.sync_key,
+                &keys.engine,
+                LocalAuthoritativeVerifyOpts {
+                    job_id: rebuilt.job_id,
+                    expect_keyring: false,
+                },
+            )
+        };
+        // The control file was lost and made again: no other recovery did that.
+        let err = finalize().await.expect_err("the cloud is not ours");
+        assert_eq!(err.kind, LocalAuthoritativeVerifyErrorKind::FenceFailed);
+        assert!(!err.message.contains("does not match job"), "{err}");
+        assert!(db::find_active_sync_recovery_job(&conn).unwrap().is_some());
 
-        let key_state = make_key_state();
-        let key = make_sync_key();
-        let err = local_authoritative_verify_and_finalize(
-            &conn,
-            provider.clone(),
-            provider.as_ref(),
-            &device_id,
-            &key,
-            &key_state,
-            LocalAuthoritativeVerifyOpts {
-                job_id: rebuilt.job_id,
-                expect_keyring: false,
-            },
-        )
-        .await
-        .expect_err("a superseded recovery cannot finalize");
+        // Another device released our lease and moved the generation past ours.
+        move_cloud_generation(provider.as_ref(), rebuilt.recovery_generation + 1).await;
+        let err = finalize()
+            .await
+            .expect_err("a superseded recovery cannot finalize");
         assert_eq!(
             err.kind,
             LocalAuthoritativeVerifyErrorKind::RecoverySuperseded
@@ -8749,15 +9331,14 @@ mod tests {
         advance_verify_phases(&conn, rebuilt.job_id, "transfer", &evidence).unwrap();
         provider.fail_next_conditional_delete();
 
-        let key_state = make_key_state();
-        let key = make_sync_key();
+        let keys = test_keys();
         let err = local_authoritative_verify_and_finalize(
             &conn,
             provider.clone(),
             provider.as_ref(),
             &device_id,
-            &key,
-            &key_state,
+            &keys.sync_key,
+            &keys.engine,
             LocalAuthoritativeVerifyOpts {
                 job_id: rebuilt.job_id,
                 expect_keyring: false,
@@ -8779,8 +9360,8 @@ mod tests {
             provider.clone(),
             provider.as_ref(),
             &device_id,
-            &key,
-            &key_state,
+            &keys.sync_key,
+            &keys.engine,
             LocalAuthoritativeVerifyOpts {
                 job_id: rebuilt.job_id,
                 expect_keyring: false,
@@ -8824,15 +9405,14 @@ mod tests {
                 .is_err()
         );
 
-        let key_state = make_key_state();
-        let key = make_sync_key();
+        let keys = test_keys();
         local_authoritative_verify_and_finalize(
             &conn,
             provider.clone(),
             provider.as_ref(),
             &device_id,
-            &key,
-            &key_state,
+            &keys.sync_key,
+            &keys.engine,
             LocalAuthoritativeVerifyOpts {
                 job_id: rebuilt.job_id,
                 expect_keyring: false,
@@ -8863,15 +9443,6 @@ mod tests {
         }
     }
 
-    fn staging_key_state() -> memlore_core::key_state::EncryptionKeyState {
-        let ks = memlore_core::key_state::EncryptionKeyState::new();
-        // Distinct db_key from a pure master-only shim when needed; set_key
-        // seeds db_key = master which is correct for Phase-1 vaults.
-        ks.set_key(zeroize::Zeroizing::new([0x51u8; KEY_SIZE]))
-            .expect("set_key");
-        ks
-    }
-
     fn seed_control(provider: &CountingProvider, generation: u64) {
         let control = crate::sync::sync_control::SyncControlV1 {
             version: 1,
@@ -8891,18 +9462,18 @@ mod tests {
         seed_entry(&conn);
         let provider = CountingProvider::new();
         seed_control(&provider, 0);
-        let key_state = staging_key_state();
+        let keys = test_keys();
         let work = TempDir::new().unwrap();
 
         let result =
-            cloud_authoritative_begin_staging(&conn, &provider, &key_state, staging_opts(&work))
+            cloud_authoritative_begin_staging(&conn, &provider, &keys.app, staging_opts(&work))
                 .await
                 .expect("begin staging");
 
         assert!(result.staging_db_path.is_file());
 
         // Reopen with the same derived SQLCipher key.
-        let db_key = key_state.with_db_key(|k| Ok(*k)).unwrap();
+        let db_key = keys.app.with_db_key(|k| Ok(*k)).unwrap();
         let reopened = open_cloud_authoritative_staging_db(&result.staging_db_path, &db_key)
             .expect("reopen staging with db_key");
         // Migrated schema is present.
@@ -8932,11 +9503,11 @@ mod tests {
         db::set_setting(&conn, "ui_language", "vi").unwrap();
         let provider = CountingProvider::new();
         seed_control(&provider, 0);
-        let key_state = staging_key_state();
+        let keys = test_keys();
         let work = TempDir::new().unwrap();
 
         let result =
-            cloud_authoritative_begin_staging(&conn, &provider, &key_state, staging_opts(&work))
+            cloud_authoritative_begin_staging(&conn, &provider, &keys.app, staging_opts(&work))
                 .await
                 .expect("begin staging");
 
@@ -8971,7 +9542,7 @@ mod tests {
             .unwrap()
             .read_to_end(&mut enc)
             .unwrap();
-        let db_key = key_state.with_db_key(|k| Ok(*k)).unwrap();
+        let db_key = keys.app.with_db_key(|k| Ok(*k)).unwrap();
         let snap = crate::utils::encryption::decrypt_data(&db_key, &enc).unwrap();
         let snapshot: db::FullBackupSnapshot = serde_json::from_slice(&snap).unwrap();
         assert_eq!(snapshot.snapshot_version, 1);
@@ -8989,13 +9560,12 @@ mod tests {
             .await
             .unwrap();
         let writes_before = provider.files.lock().unwrap().len();
-        let key_state = staging_key_state();
+        let keys = test_keys();
         let work = TempDir::new().unwrap();
 
-        let _ =
-            cloud_authoritative_begin_staging(&conn, &provider, &key_state, staging_opts(&work))
-                .await
-                .expect("begin staging");
+        let _ = cloud_authoritative_begin_staging(&conn, &provider, &keys.app, staging_opts(&work))
+            .await
+            .expect("begin staging");
 
         assert_eq!(provider.delete_count(), 0);
         assert_eq!(
@@ -9020,11 +9590,11 @@ mod tests {
         db::set_setting(&conn, "gdrive_refresh_token", "secret-token").unwrap();
         let provider = CountingProvider::new();
         seed_control(&provider, 0);
-        let key_state = staging_key_state();
+        let keys = test_keys();
         let work = TempDir::new().unwrap();
 
         let result =
-            cloud_authoritative_begin_staging(&conn, &provider, &key_state, staging_opts(&work))
+            cloud_authoritative_begin_staging(&conn, &provider, &keys.app, staging_opts(&work))
                 .await
                 .expect("begin staging");
 
@@ -9045,7 +9615,7 @@ mod tests {
             ":memory:"
         );
         // Staging starts empty of user entries (materialize is Task 2).
-        let db_key = key_state.with_db_key(|k| Ok(*k)).unwrap();
+        let db_key = keys.app.with_db_key(|k| Ok(*k)).unwrap();
         let staging =
             open_cloud_authoritative_staging_db(&result.staging_db_path, &db_key).unwrap();
         assert!(db::get_entry(&staging, &entry_id).unwrap().is_none());
@@ -9063,11 +9633,11 @@ mod tests {
         db::set_setting(&conn, "theme", "light").unwrap(); // syncable — not preserved here
         let provider = CountingProvider::new();
         seed_control(&provider, 0);
-        let key_state = staging_key_state();
+        let keys = test_keys();
         let work = TempDir::new().unwrap();
 
         let result =
-            cloud_authoritative_begin_staging(&conn, &provider, &key_state, staging_opts(&work))
+            cloud_authoritative_begin_staging(&conn, &provider, &keys.app, staging_opts(&work))
                 .await
                 .expect("begin staging");
 
@@ -9078,7 +9648,7 @@ mod tests {
             serde_json::from_slice::<PreservedDeviceLocalState>(&raw).is_err(),
             "preserved side-file must not be plaintext JSON"
         );
-        let db_key = key_state.with_db_key(|k| Ok(*k)).unwrap();
+        let db_key = keys.app.with_db_key(|k| Ok(*k)).unwrap();
         let preserved = read_preserved_device_local_state(&result.preserved_settings_path, &db_key)
             .expect("decrypt preserved");
         assert_eq!(preserved.device_id.as_deref(), Some(device_id.as_str()));
@@ -9106,7 +9676,7 @@ mod tests {
         );
 
         // Staging DB itself must not carry those secrets yet (empty migrated DB).
-        let db_key = key_state.with_db_key(|k| Ok(*k)).unwrap();
+        let db_key = keys.app.with_db_key(|k| Ok(*k)).unwrap();
         let staging =
             open_cloud_authoritative_staging_db(&result.staging_db_path, &db_key).unwrap();
         assert!(db::get_setting(&staging, "gdrive_refresh_token")
@@ -9189,11 +9759,11 @@ mod tests {
         let conn = setup();
         seed_entry(&conn);
         let keyring = BrokenKeyring { control_ok: true };
-        let key_state = staging_key_state();
+        let keys = test_keys();
         let work = TempDir::new().unwrap();
 
         let err =
-            cloud_authoritative_begin_staging(&conn, &keyring, &key_state, staging_opts(&work))
+            cloud_authoritative_begin_staging(&conn, &keyring, &keys.app, staging_opts(&work))
                 .await
                 .expect_err("keyring meta failure must abort");
         assert_eq!(
@@ -9216,11 +9786,11 @@ mod tests {
         db::set_sync_recovery_generation(&conn, 5).unwrap();
         let provider = CountingProvider::new();
         seed_control(&provider, 2);
-        let key_state = staging_key_state();
+        let keys = test_keys();
         let work = TempDir::new().unwrap();
 
         let err =
-            cloud_authoritative_begin_staging(&conn, &provider, &key_state, staging_opts(&work))
+            cloud_authoritative_begin_staging(&conn, &provider, &keys.app, staging_opts(&work))
                 .await
                 .expect_err("generation rollback must abort");
         assert_eq!(
@@ -9256,11 +9826,11 @@ mod tests {
             META_PATH.to_string(),
             (serde_json::to_vec(&meta).unwrap(), 1),
         );
-        let key_state = staging_key_state();
+        let keys = test_keys();
         let work = TempDir::new().unwrap();
 
         let err =
-            cloud_authoritative_begin_staging(&conn, &provider, &key_state, staging_opts(&work))
+            cloud_authoritative_begin_staging(&conn, &provider, &keys.app, staging_opts(&work))
                 .await
                 .expect_err("meta/control generation mismatch must abort");
         assert_eq!(
@@ -9277,13 +9847,13 @@ mod tests {
         seed_entry(&conn);
         let provider = CountingProvider::new();
         seed_control(&provider, 0);
-        let key_state = staging_key_state();
+        let keys = test_keys();
         let work = TempDir::new().unwrap();
         let _held = crate::sync::guard::SyncInProgressGuard::try_acquire()
             .expect("guard free at test start");
 
         let err =
-            cloud_authoritative_begin_staging(&conn, &provider, &key_state, staging_opts(&work))
+            cloud_authoritative_begin_staging(&conn, &provider, &keys.app, staging_opts(&work))
                 .await
                 .expect_err("must reject when sync is in progress");
         assert_eq!(err.kind, CloudAuthoritativeStagingErrorKind::SyncInProgress);
@@ -9328,7 +9898,7 @@ mod tests {
         seed_entry(&conn);
         let provider = CountingProvider::new();
         seed_control(&provider, 0);
-        let key_state = staging_key_state();
+        let keys = test_keys();
         let work = TempDir::new().unwrap();
         let access = CancelAfterBackup {
             conn: &conn,
@@ -9337,7 +9907,7 @@ mod tests {
         };
 
         let err =
-            cloud_authoritative_begin_staging(&access, &provider, &key_state, staging_opts(&work))
+            cloud_authoritative_begin_staging(&access, &provider, &keys.app, staging_opts(&work))
                 .await
                 .expect_err("a cancelled job must not finish staging");
 
@@ -9360,12 +9930,7 @@ mod tests {
         use std::sync::Arc;
 
         let _sync_lock = lock_sync_guard_for_test();
-        let key = [0x51u8; KEY_SIZE];
-        let key_state = {
-            let ks = memlore_core::key_state::EncryptionKeyState::new();
-            ks.set_key(zeroize::Zeroizing::new(key)).unwrap();
-            ks
-        };
+        let keys = test_keys();
         let cloud_dir = TempDir::new().unwrap();
         let author_conn = setup();
         let device_id = "dev-current".to_string();
@@ -9374,7 +9939,12 @@ mod tests {
         let entry_id = seed_yjs_entry(&author_conn, "self-authored cloud copy");
         db::mark_entry_pending(&author_conn, &entry_id).unwrap();
         author_engine
-            .push_local(&author_conn, &key, &key_state, SyncTrigger::Manual)
+            .push_local(
+                &author_conn,
+                &keys.sync_key,
+                &keys.engine,
+                SyncTrigger::Manual,
+            )
             .await
             .unwrap();
 
@@ -9393,20 +9963,20 @@ mod tests {
         let result = cloud_authoritative_begin_staging(
             &active,
             &control_provider,
-            &key_state,
+            &keys.app,
             staging_opts(&work),
         )
         .await
         .expect("begin staging");
 
-        let db_key = key_state.with_db_key(|k| Ok(*k)).unwrap();
+        let db_key = keys.app.with_db_key(|k| Ok(*k)).unwrap();
         let staging =
             open_cloud_authoritative_staging_db(&result.staging_db_path, &db_key).unwrap();
 
         // ReadOnly-wrapped engine: any accidental write would fail the pull.
         let engine = cloud_authoritative_pull_engine(author_provider, device_id);
         engine
-            .pull_only_for_recovery(&staging, &key, &key_state)
+            .pull_only_for_recovery(&staging, &keys.sync_key, &keys.engine)
             .await
             .expect("recovery pull into staging");
 
@@ -9442,11 +10012,11 @@ mod tests {
         let entry_id = seed_entry(&conn);
         let provider = CountingProvider::new();
         seed_control(&provider, 0);
-        let key_state = staging_key_state();
+        let keys = test_keys();
         let work = TempDir::new().unwrap();
 
         let result =
-            cloud_authoritative_begin_staging(&conn, &provider, &key_state, staging_opts(&work))
+            cloud_authoritative_begin_staging(&conn, &provider, &keys.app, staging_opts(&work))
                 .await
                 .expect("begin staging");
 
@@ -9473,17 +10043,6 @@ mod tests {
     const MATERIALIZE_DEVICE: &str = "dev-current";
     const MATERIALIZE_PEER: &str = "dev-peer-b";
 
-    fn materialize_key() -> [u8; KEY_SIZE] {
-        [0x51u8; KEY_SIZE]
-    }
-
-    fn materialize_key_state() -> memlore_core::key_state::EncryptionKeyState {
-        let ks = memlore_core::key_state::EncryptionKeyState::new();
-        ks.set_key(zeroize::Zeroizing::new(materialize_key()))
-            .expect("set_key");
-        ks
-    }
-
     fn cloud_provider(dir: &TempDir) -> Arc<LocalSyncProvider> {
         Arc::new(LocalSyncProvider::new(dir.path().to_path_buf()))
     }
@@ -9499,14 +10058,9 @@ mod tests {
     ) -> CloudAuthoritativeStagingResult {
         let control = CountingProvider::new();
         seed_control(&control, generation);
-        cloud_authoritative_begin_staging(
-            active,
-            &control,
-            &materialize_key_state(),
-            staging_opts(work),
-        )
-        .await
-        .expect("begin staging")
+        cloud_authoritative_begin_staging(active, &control, &test_keys().app, staging_opts(work))
+            .await
+            .expect("begin staging")
     }
 
     async fn run_materialize(
@@ -9521,11 +10075,11 @@ mod tests {
             active,
             cloud,
             &control,
-            &materialize_key_state(),
+            &test_keys().app,
             CloudAuthoritativeMaterializeOpts {
                 staging,
                 device_id: device_id.to_string(),
-                content_key: materialize_key(),
+                content_key: test_keys().sync_key,
             },
         )
         .await
@@ -9759,8 +10313,7 @@ mod tests {
     #[tokio::test]
     async fn cloud_authoritative_materialize_self_only_cloud_and_channel_counts() {
         let _sync_lock = lock_sync_guard_for_test();
-        let key = materialize_key();
-        let ks = materialize_key_state();
+        let keys = test_keys();
         let cloud_dir = TempDir::new().unwrap();
         let author = setup();
         let engine = make_push_engine(&cloud_dir, MATERIALIZE_DEVICE);
@@ -9811,7 +10364,7 @@ mod tests {
         db::mark_entry_pending(&author, &entry_id).unwrap();
         db::set_setting(&author, "theme", "dark").unwrap();
         engine
-            .push_local(&author, &key, &ks, SyncTrigger::Manual)
+            .push_local(&author, &keys.sync_key, &keys.engine, SyncTrigger::Manual)
             .await
             .unwrap();
 
@@ -9846,7 +10399,7 @@ mod tests {
         assert_eq!(job.phase, "verify");
         assert_eq!(job.status, "running");
 
-        let db_key = ks.with_db_key(|k| Ok(*k)).unwrap();
+        let db_key = keys.app.with_db_key(|k| Ok(*k)).unwrap();
         let staged =
             open_cloud_authoritative_staging_db(&staging.staging_db_path, &db_key).unwrap();
         assert!(db::get_entry(&staged, &entry_id).unwrap().is_some());
@@ -9901,8 +10454,7 @@ mod tests {
     #[tokio::test]
     async fn cloud_authoritative_materialize_lww_yjs_tombstone_and_peer_ownership() {
         let _sync_lock = lock_sync_guard_for_test();
-        let key = materialize_key();
-        let ks = materialize_key_state();
+        let keys = test_keys();
         let cloud_dir = TempDir::new().unwrap();
 
         // Peer B publishes first.
@@ -9911,14 +10463,17 @@ mod tests {
         let shared_id = seed_yjs_entry(&conn_b, "peer-old");
         db::mark_entry_pending(&conn_b, &shared_id).unwrap();
         engine_b
-            .push_local(&conn_b, &key, &ks, SyncTrigger::Manual)
+            .push_local(&conn_b, &keys.sync_key, &keys.engine, SyncTrigger::Manual)
             .await
             .unwrap();
 
         // Current device A pulls B, then writes a newer LWW title + body.
         let conn_a = setup();
         let engine_a = make_push_engine(&cloud_dir, MATERIALIZE_DEVICE);
-        engine_a.pull_remote(&conn_a, &key, &ks).await.unwrap();
+        engine_a
+            .pull_remote(&conn_a, &keys.sync_key, &keys.engine)
+            .await
+            .unwrap();
         let now = db::get_entry(&conn_a, &shared_id)
             .unwrap()
             .unwrap()
@@ -9957,11 +10512,11 @@ mod tests {
         db::mark_entry_pending(&conn_b, &peer_only).unwrap();
 
         engine_a
-            .push_local(&conn_a, &key, &ks, SyncTrigger::Manual)
+            .push_local(&conn_a, &keys.sync_key, &keys.engine, SyncTrigger::Manual)
             .await
             .unwrap();
         engine_b
-            .push_local(&conn_b, &key, &ks, SyncTrigger::Manual)
+            .push_local(&conn_b, &keys.sync_key, &keys.engine, SyncTrigger::Manual)
             .await
             .unwrap();
 
@@ -9977,7 +10532,7 @@ mod tests {
         .await
         .expect("materialize multi-device");
 
-        let db_key = ks.with_db_key(|k| Ok(*k)).unwrap();
+        let db_key = keys.app.with_db_key(|k| Ok(*k)).unwrap();
         let staged =
             open_cloud_authoritative_staging_db(&staging.staging_db_path, &db_key).unwrap();
 
@@ -10024,8 +10579,7 @@ mod tests {
     #[tokio::test]
     async fn cloud_authoritative_materialize_rejects_corrupt_peer_entry_blob() {
         let _sync_lock = lock_sync_guard_for_test();
-        let key = materialize_key();
-        let ks = materialize_key_state();
+        let keys = test_keys();
         let cloud_dir = TempDir::new().unwrap();
 
         let conn_b = setup();
@@ -10033,7 +10587,7 @@ mod tests {
         let peer_entry = seed_yjs_entry(&conn_b, "peer live entry");
         db::mark_entry_pending(&conn_b, &peer_entry).unwrap();
         engine_b
-            .push_local(&conn_b, &key, &ks, SyncTrigger::Manual)
+            .push_local(&conn_b, &keys.sync_key, &keys.engine, SyncTrigger::Manual)
             .await
             .unwrap();
 
@@ -10072,8 +10626,7 @@ mod tests {
     #[tokio::test]
     async fn cloud_authoritative_materialize_rejects_missing_peer_entry_blob() {
         let _sync_lock = lock_sync_guard_for_test();
-        let key = materialize_key();
-        let ks = materialize_key_state();
+        let keys = test_keys();
         let cloud_dir = TempDir::new().unwrap();
 
         let conn_b = setup();
@@ -10081,7 +10634,7 @@ mod tests {
         let peer_entry = seed_yjs_entry(&conn_b, "peer live entry");
         db::mark_entry_pending(&conn_b, &peer_entry).unwrap();
         engine_b
-            .push_local(&conn_b, &key, &ks, SyncTrigger::Manual)
+            .push_local(&conn_b, &keys.sync_key, &keys.engine, SyncTrigger::Manual)
             .await
             .unwrap();
 
@@ -10120,8 +10673,7 @@ mod tests {
     #[tokio::test]
     async fn cloud_authoritative_materialize_allows_legit_newer_tombstone_despite_stale_manifest() {
         let _sync_lock = lock_sync_guard_for_test();
-        let key = materialize_key();
-        let ks = materialize_key_state();
+        let keys = test_keys();
         let cloud_dir = TempDir::new().unwrap();
         const PEER_B: &str = "dev-peer-b-stale";
         const PEER_C: &str = "dev-peer-c-newer";
@@ -10133,14 +10685,17 @@ mod tests {
         let shared_id = seed_yjs_entry(&conn_b, "peer-b-live");
         db::mark_entry_pending(&conn_b, &shared_id).unwrap();
         engine_b
-            .push_local(&conn_b, &key, &ks, SyncTrigger::Manual)
+            .push_local(&conn_b, &keys.sync_key, &keys.engine, SyncTrigger::Manual)
             .await
             .unwrap();
 
         // Peer C pulls B's entry, then issues a strictly newer tombstone.
         let conn_c = setup();
         let engine_c = make_push_engine(&cloud_dir, PEER_C);
-        engine_c.pull_remote(&conn_c, &key, &ks).await.unwrap();
+        engine_c
+            .pull_remote(&conn_c, &keys.sync_key, &keys.engine)
+            .await
+            .unwrap();
         let tomb_ts = db::get_entry(&conn_c, &shared_id)
             .unwrap()
             .unwrap()
@@ -10154,7 +10709,7 @@ mod tests {
             .unwrap();
         db::mark_entry_pending(&conn_c, &shared_id).unwrap();
         engine_c
-            .push_local(&conn_c, &key, &ks, SyncTrigger::Manual)
+            .push_local(&conn_c, &keys.sync_key, &keys.engine, SyncTrigger::Manual)
             .await
             .unwrap();
 
@@ -10173,7 +10728,7 @@ mod tests {
         );
         let _ = result;
 
-        let db_key = ks.with_db_key(|k| Ok(*k)).unwrap();
+        let db_key = keys.app.with_db_key(|k| Ok(*k)).unwrap();
         let staged =
             open_cloud_authoritative_staging_db(&staging.staging_db_path, &db_key).unwrap();
         let row = db::get_entry_raw(&staged, &shared_id).unwrap().unwrap();
@@ -10196,12 +10751,17 @@ mod tests {
 
         let cloud_dir = TempDir::new().unwrap();
         let provider = cloud_provider(&cloud_dir);
-        let ks = materialize_key_state();
+        let keys = test_keys();
         let work = TempDir::new().unwrap();
         let staging_media_dir = work.path().join("media");
 
-        let result =
-            download_staging_media(&staging, provider.as_ref(), &ks, &staging_media_dir).await;
+        let result = download_staging_media(
+            &staging,
+            provider.as_ref(),
+            &keys.engine,
+            &staging_media_dir,
+        )
+        .await;
 
         match result {
             Err(e) => {
@@ -10222,8 +10782,7 @@ mod tests {
     #[tokio::test]
     async fn cloud_authoritative_materialize_eager_media_versions_embeddings() {
         let _sync_lock = lock_sync_guard_for_test();
-        let key = materialize_key();
-        let ks = materialize_key_state();
+        let keys = test_keys();
         let cloud_dir = TempDir::new().unwrap();
         let author = setup();
         let engine = make_push_engine(&cloud_dir, MATERIALIZE_DEVICE);
@@ -10309,7 +10868,7 @@ mod tests {
         .unwrap();
 
         engine
-            .push_local(&author, &key, &ks, SyncTrigger::Manual)
+            .push_local(&author, &keys.sync_key, &keys.engine, SyncTrigger::Manual)
             .await
             .unwrap();
 
@@ -10328,7 +10887,7 @@ mod tests {
         assert!(result.media_downloaded >= 1);
         assert!(result.media_thumbnails_downloaded >= 1);
 
-        let db_key = ks.with_db_key(|k| Ok(*k)).unwrap();
+        let db_key = keys.app.with_db_key(|k| Ok(*k)).unwrap();
         let staged =
             open_cloud_authoritative_staging_db(&staging.staging_db_path, &db_key).unwrap();
         let media_row = db::get_media(&staged, &media.id).unwrap().unwrap();
@@ -10367,15 +10926,14 @@ mod tests {
     #[tokio::test]
     async fn cloud_authoritative_materialize_rejects_missing_blob_and_discards_staging() {
         let _sync_lock = lock_sync_guard_for_test();
-        let key = materialize_key();
-        let ks = materialize_key_state();
+        let keys = test_keys();
         let cloud_dir = TempDir::new().unwrap();
         let author = setup();
         let engine = make_push_engine(&cloud_dir, MATERIALIZE_DEVICE);
         let entry_id = seed_yjs_entry(&author, "will-lose-blob");
         db::mark_entry_pending(&author, &entry_id).unwrap();
         engine
-            .push_local(&author, &key, &ks, SyncTrigger::Manual)
+            .push_local(&author, &keys.sync_key, &keys.engine, SyncTrigger::Manual)
             .await
             .unwrap();
 
@@ -10426,8 +10984,7 @@ mod tests {
     #[tokio::test]
     async fn cloud_authoritative_materialize_rejects_corrupt_media_ciphertext() {
         let _sync_lock = lock_sync_guard_for_test();
-        let key = materialize_key();
-        let ks = materialize_key_state();
+        let keys = test_keys();
         let cloud_dir = TempDir::new().unwrap();
         let author = setup();
         let engine = make_push_engine(&cloud_dir, MATERIALIZE_DEVICE);
@@ -10455,7 +11012,7 @@ mod tests {
         .unwrap();
         db::mark_entry_pending(&author, &entry_id).unwrap();
         engine
-            .push_local(&author, &key, &ks, SyncTrigger::Manual)
+            .push_local(&author, &keys.sync_key, &keys.engine, SyncTrigger::Manual)
             .await
             .unwrap();
 
@@ -10496,8 +11053,7 @@ mod tests {
     #[tokio::test]
     async fn cloud_authoritative_materialize_handles_paginated_volume() {
         let _sync_lock = lock_sync_guard_for_test();
-        let key = materialize_key();
-        let ks = materialize_key_state();
+        let keys = test_keys();
         let cloud_dir = TempDir::new().unwrap();
         let author = setup();
         let engine = make_push_engine(&cloud_dir, MATERIALIZE_DEVICE);
@@ -10511,7 +11067,7 @@ mod tests {
             ids.push(id);
         }
         engine
-            .push_local(&author, &key, &ks, SyncTrigger::Manual)
+            .push_local(&author, &keys.sync_key, &keys.engine, SyncTrigger::Manual)
             .await
             .unwrap();
 
@@ -10530,7 +11086,7 @@ mod tests {
         assert!(channel_records(&result, "entries") >= n as u64);
         assert_eq!(result.self_owned_entries, n as u64);
 
-        let db_key = ks.with_db_key(|k| Ok(*k)).unwrap();
+        let db_key = keys.app.with_db_key(|k| Ok(*k)).unwrap();
         let staged =
             open_cloud_authoritative_staging_db(&staging.staging_db_path, &db_key).unwrap();
         for id in &ids {
@@ -10545,15 +11101,14 @@ mod tests {
     #[tokio::test]
     async fn cloud_authoritative_materialize_zero_provider_writes() {
         let _sync_lock = lock_sync_guard_for_test();
-        let key = materialize_key();
-        let ks = materialize_key_state();
+        let keys = test_keys();
         let cloud_dir = TempDir::new().unwrap();
         let author = setup();
         let engine = make_push_engine(&cloud_dir, MATERIALIZE_DEVICE);
         let entry_id = seed_yjs_entry(&author, "ro-check");
         db::mark_entry_pending(&author, &entry_id).unwrap();
         engine
-            .push_local(&author, &key, &ks, SyncTrigger::Manual)
+            .push_local(&author, &keys.sync_key, &keys.engine, SyncTrigger::Manual)
             .await
             .unwrap();
 
@@ -10764,20 +11319,19 @@ mod tests {
     #[tokio::test]
     async fn cloud_authoritative_commit_failure_before_swap_leaves_active_intact() {
         let _sync_lock = lock_sync_guard_for_test();
-        let key = materialize_key();
-        let ks = materialize_key_state();
+        let keys = test_keys();
         let cloud_dir = TempDir::new().unwrap();
         let author = setup();
         let engine = make_push_engine(&cloud_dir, MATERIALIZE_DEVICE);
         let cloud_entry = seed_yjs_entry(&author, "cloud-body");
         db::mark_entry_pending(&author, &cloud_entry).unwrap();
         engine
-            .push_local(&author, &key, &ks, SyncTrigger::Manual)
+            .push_local(&author, &keys.sync_key, &keys.engine, SyncTrigger::Manual)
             .await
             .unwrap();
 
         let vault = TempDir::new().unwrap();
-        let (active, db_path, media_path) = open_on_disk_vault(&vault, &ks);
+        let (active, db_path, media_path) = open_on_disk_vault(&vault, &keys.app);
         let local_only = seed_entry(&active);
         db::set_setting(&active, "gdrive_refresh_token", "secret-oauth").unwrap();
         db::set_setting(&active, db::DEVICE_ID_KEY, MATERIALIZE_DEVICE).unwrap();
@@ -10798,13 +11352,13 @@ mod tests {
         let err = cloud_authoritative_commit(
             active,
             cloud_provider(&cloud_dir),
-            &ks,
+            &keys.app,
             CloudAuthoritativeCommitOpts {
                 staging,
                 active_db_path: db_path.clone(),
                 active_media_path: media_path.clone(),
                 device_id: MATERIALIZE_DEVICE.to_string(),
-                content_key: key,
+                content_key: keys.sync_key,
                 run_post_commit_sync: false,
             },
         )
@@ -10816,9 +11370,11 @@ mod tests {
                 | CloudAuthoritativeCommitErrorKind::PrepareFailed
         ));
 
-        let reopened =
-            open_cloud_authoritative_staging_db(&db_path, &ks.with_db_key(|k| Ok(*k)).unwrap())
-                .unwrap();
+        let reopened = open_cloud_authoritative_staging_db(
+            &db_path,
+            &keys.app.with_db_key(|k| Ok(*k)).unwrap(),
+        )
+        .unwrap();
         assert!(
             db::get_entry(&reopened, &local_only).unwrap().is_some(),
             "local-only entry must survive failed pre-swap commit"
@@ -10835,20 +11391,19 @@ mod tests {
     #[tokio::test]
     async fn cloud_authoritative_commit_gen0_keeps_vault_generation_zero() {
         let _sync_lock = lock_sync_guard_for_test();
-        let key = materialize_key();
-        let ks = materialize_key_state();
+        let keys = test_keys();
         let cloud_dir = TempDir::new().unwrap();
         let author = setup();
         let engine = make_push_engine(&cloud_dir, MATERIALIZE_DEVICE);
         let cloud_entry = seed_yjs_entry(&author, "gen0-body");
         db::mark_entry_pending(&author, &cloud_entry).unwrap();
         engine
-            .push_local(&author, &key, &ks, SyncTrigger::Manual)
+            .push_local(&author, &keys.sync_key, &keys.engine, SyncTrigger::Manual)
             .await
             .unwrap();
 
         let vault = TempDir::new().unwrap();
-        let (active, db_path, media_path) = open_on_disk_vault(&vault, &ks);
+        let (active, db_path, media_path) = open_on_disk_vault(&vault, &keys.app);
         db::set_setting(&active, db::DEVICE_ID_KEY, MATERIALIZE_DEVICE).unwrap();
         db::set_setting(&active, "gdrive_refresh_token", "tok").unwrap();
 
@@ -10879,13 +11434,13 @@ mod tests {
         let (new_conn, result) = cloud_authoritative_commit(
             active,
             cloud_provider(&cloud_dir),
-            &ks,
+            &keys.app,
             CloudAuthoritativeCommitOpts {
                 staging,
                 active_db_path: db_path,
                 active_media_path: media_path,
                 device_id: MATERIALIZE_DEVICE.to_string(),
-                content_key: key,
+                content_key: keys.sync_key,
                 run_post_commit_sync: false,
             },
         )
@@ -10912,8 +11467,7 @@ mod tests {
     #[tokio::test]
     async fn cloud_authoritative_commit_preserves_oauth_device_and_swaps_content() {
         let _sync_lock = lock_sync_guard_for_test();
-        let key = materialize_key();
-        let ks = materialize_key_state();
+        let keys = test_keys();
         let cloud_dir = TempDir::new().unwrap();
         let author = setup();
         let engine = make_push_engine(&cloud_dir, MATERIALIZE_DEVICE);
@@ -10921,12 +11475,12 @@ mod tests {
         db::mark_entry_pending(&author, &cloud_entry).unwrap();
         db::set_setting(&author, "theme", "dark").unwrap();
         engine
-            .push_local(&author, &key, &ks, SyncTrigger::Manual)
+            .push_local(&author, &keys.sync_key, &keys.engine, SyncTrigger::Manual)
             .await
             .unwrap();
 
         let vault = TempDir::new().unwrap();
-        let (active, db_path, media_path) = open_on_disk_vault(&vault, &ks);
+        let (active, db_path, media_path) = open_on_disk_vault(&vault, &keys.app);
         let local_only = seed_entry(&active);
         db::set_setting(&active, "gdrive_refresh_token", "oauth-secret").unwrap();
         db::set_setting(&active, "gdrive_access_token", "access-secret").unwrap();
@@ -10948,13 +11502,13 @@ mod tests {
         let (new_conn, result) = cloud_authoritative_commit(
             active,
             cloud_provider(&cloud_dir),
-            &ks,
+            &keys.app,
             CloudAuthoritativeCommitOpts {
                 staging,
                 active_db_path: db_path.clone(),
                 active_media_path: media_path.clone(),
                 device_id: MATERIALIZE_DEVICE.to_string(),
-                content_key: key,
+                content_key: keys.sync_key,
                 run_post_commit_sync: false,
             },
         )
@@ -11008,9 +11562,11 @@ mod tests {
 
         // App restart: reopen from disk after drop.
         drop(new_conn);
-        let restarted =
-            open_cloud_authoritative_staging_db(&db_path, &ks.with_db_key(|k| Ok(*k)).unwrap())
-                .unwrap();
+        let restarted = open_cloud_authoritative_staging_db(
+            &db_path,
+            &keys.app.with_db_key(|k| Ok(*k)).unwrap(),
+        )
+        .unwrap();
         assert!(db::get_entry(&restarted, &cloud_entry).unwrap().is_some());
         assert_eq!(
             db::get_setting(&restarted, "gdrive_refresh_token")
@@ -11023,15 +11579,14 @@ mod tests {
     #[tokio::test]
     async fn cloud_authoritative_commit_no_empty_push_then_bidirectional_sync() {
         let _sync_lock = lock_sync_guard_for_test();
-        let key = materialize_key();
-        let ks = materialize_key_state();
+        let keys = test_keys();
         let cloud_dir = TempDir::new().unwrap();
         let author = setup();
         let engine = make_push_engine(&cloud_dir, MATERIALIZE_DEVICE);
         let cloud_entry = seed_yjs_entry(&author, "sync-me");
         db::mark_entry_pending(&author, &cloud_entry).unwrap();
         engine
-            .push_local(&author, &key, &ks, SyncTrigger::Manual)
+            .push_local(&author, &keys.sync_key, &keys.engine, SyncTrigger::Manual)
             .await
             .unwrap();
 
@@ -11056,7 +11611,7 @@ mod tests {
         let files_before = count_files(cloud_dir.path());
 
         let vault = TempDir::new().unwrap();
-        let (active, db_path, media_path) = open_on_disk_vault(&vault, &ks);
+        let (active, db_path, media_path) = open_on_disk_vault(&vault, &keys.app);
         db::set_setting(&active, db::DEVICE_ID_KEY, MATERIALIZE_DEVICE).unwrap();
         db::set_setting(&active, "gdrive_refresh_token", "tok").unwrap();
 
@@ -11073,13 +11628,13 @@ mod tests {
         let (new_conn, result) = cloud_authoritative_commit(
             active,
             cloud_provider(&cloud_dir),
-            &ks,
+            &keys.app,
             CloudAuthoritativeCommitOpts {
                 staging,
                 active_db_path: db_path.clone(),
                 active_media_path: media_path,
                 device_id: MATERIALIZE_DEVICE.to_string(),
-                content_key: key,
+                content_key: keys.sync_key,
                 run_post_commit_sync: true,
             },
         )
@@ -11115,7 +11670,7 @@ mod tests {
         db::mark_entry_pending(&new_conn, &cloud_entry).unwrap();
         let engine = SyncEngine::new(cloud_provider(&cloud_dir), MATERIALIZE_DEVICE.to_string());
         engine
-            .sync_now(&new_conn, &key, &ks, SyncTrigger::Manual)
+            .sync_now(&new_conn, &keys.sync_key, &keys.engine, SyncTrigger::Manual)
             .await
             .expect("post-restore edit sync");
         assert_eq!(db::count_pending_entries(&new_conn).unwrap(), 0);
@@ -11123,7 +11678,10 @@ mod tests {
         // Peer pull sees the edit.
         let peer = setup();
         let peer_engine = make_push_engine(&cloud_dir, MATERIALIZE_PEER);
-        peer_engine.pull_remote(&peer, &key, &ks).await.unwrap();
+        peer_engine
+            .pull_remote(&peer, &keys.sync_key, &keys.engine)
+            .await
+            .unwrap();
         let pulled = db::get_entry(&peer, &cloud_entry).unwrap().unwrap();
         assert_eq!(pulled.title.as_deref(), Some("edited-after-restore"));
     }
@@ -11133,20 +11691,19 @@ mod tests {
         use std::io::Read as _;
 
         let _sync_lock = lock_sync_guard_for_test();
-        let key = materialize_key();
-        let ks = materialize_key_state();
+        let keys = test_keys();
         let cloud_dir = TempDir::new().unwrap();
         let author = setup();
         let engine = make_push_engine(&cloud_dir, MATERIALIZE_DEVICE);
         let cloud_entry = seed_yjs_entry(&author, "cloud");
         db::mark_entry_pending(&author, &cloud_entry).unwrap();
         engine
-            .push_local(&author, &key, &ks, SyncTrigger::Manual)
+            .push_local(&author, &keys.sync_key, &keys.engine, SyncTrigger::Manual)
             .await
             .unwrap();
 
         let vault = TempDir::new().unwrap();
-        let (active, db_path, media_path) = open_on_disk_vault(&vault, &ks);
+        let (active, db_path, media_path) = open_on_disk_vault(&vault, &keys.app);
         let local_only = seed_entry(&active);
         db::set_setting(&active, db::DEVICE_ID_KEY, MATERIALIZE_DEVICE).unwrap();
         db::set_setting(&active, "gdrive_refresh_token", "tok").unwrap();
@@ -11165,13 +11722,13 @@ mod tests {
         let (_conn, result) = cloud_authoritative_commit(
             active,
             cloud_provider(&cloud_dir),
-            &ks,
+            &keys.app,
             CloudAuthoritativeCommitOpts {
                 staging,
                 active_db_path: db_path,
                 active_media_path: media_path,
                 device_id: MATERIALIZE_DEVICE.to_string(),
-                content_key: key,
+                content_key: keys.sync_key,
                 run_post_commit_sync: true,
             },
         )
@@ -11190,7 +11747,7 @@ mod tests {
             .unwrap()
             .read_to_end(&mut enc)
             .unwrap();
-        let db_key = ks.with_db_key(|k| Ok(*k)).unwrap();
+        let db_key = keys.app.with_db_key(|k| Ok(*k)).unwrap();
         let snap = crate::utils::encryption::decrypt_data(&db_key, &enc).unwrap();
         let snapshot: db::FullBackupSnapshot = serde_json::from_slice(&snap).unwrap();
         let restore_conn = setup();
@@ -11232,8 +11789,8 @@ mod tests {
         assert_eq!(std::fs::read(&active_db).unwrap(), b"staging-plain");
 
         // Reopen with SQLCipher key must fail on plaintext file.
-        let ks = materialize_key_state();
-        let db_key = ks.with_db_key(|k| Ok(*k)).unwrap();
+        let keys = test_keys();
+        let db_key = keys.app.with_db_key(|k| Ok(*k)).unwrap();
         assert!(
             open_cloud_authoritative_staging_db(&active_db, &db_key).is_err(),
             "plaintext promote must fail SQLCipher reopen"
@@ -11241,6 +11798,202 @@ mod tests {
         rollback_cloud_authoritative_swap(&plan).unwrap();
         assert_eq!(std::fs::read(&active_db).unwrap(), b"active-plain");
         assert!(active_media.join("a.bin").is_file());
+    }
+
+    // ── The way back from a restore that replaced the vault with nothing ─────
+
+    const UNDO_KEY: [u8; 32] = [7; 32];
+
+    /// A journal with a photo, and the empty vault that a build up to v0.3.0 put
+    /// in its place. A photo was added to the empty one since.
+    struct EmptiedVault {
+        root: TempDir,
+        plan: CloudAuthoritativeSwapPlan,
+        since: String,
+    }
+
+    impl EmptiedVault {
+        /// Without `media_too` the app died between the two halves of the swap.
+        fn new(media_too: bool) -> Self {
+            let root = TempDir::new().unwrap();
+            let dir = root.path();
+            let staging = dir.join("work").join("staging");
+            let plan = cloud_authoritative_swap_plan(
+                &dir.join("memlore.db"),
+                &staging.join(STAGING_DB_FILE),
+                &dir.join("media"),
+                &staging.join(STAGING_MEDIA_DIR),
+            );
+            std::fs::create_dir_all(&plan.active_media_path).unwrap();
+            std::fs::create_dir_all(&plan.staging_media_path).unwrap();
+            let before = Self::open(&plan.active_db_path);
+            add_photo_file(&before, &plan.active_media_path, "before.jpg");
+            let empty = Self::open(&plan.staging_db_path);
+            for conn in [&before, &empty] {
+                let job = db::create_sync_recovery_job(
+                    conn,
+                    CLOUD_TO_LOCAL_OPERATION,
+                    1,
+                    dir.join("work").join("backup.memlore.zip").to_str(),
+                    staging.to_str(),
+                )
+                .unwrap();
+                conn.execute(
+                    "UPDATE sync_recovery_jobs
+                     SET phase = ?1, status = 'failed', verified_counts = ?2 WHERE id = ?3",
+                    rusqlite::params![
+                        if media_too { "finalize" } else { "commit" },
+                        r#"{"channels":[{"name":"entries","records":0}]}"#,
+                        job
+                    ],
+                )
+                .unwrap();
+                checkpoint_sqlite_for_swap(conn).unwrap();
+            }
+            drop((before, empty));
+            if media_too {
+                perform_cloud_authoritative_swap(&plan).unwrap();
+            } else {
+                std::fs::rename(&plan.active_db_path, &plan.rollback_db_path).unwrap();
+                std::fs::rename(&plan.staging_db_path, &plan.active_db_path).unwrap();
+            }
+            let empty = Self::open(&plan.active_db_path);
+            let since = add_photo_file(&empty, &plan.active_media_path, "since.jpg");
+            Self { root, plan, since }
+        }
+
+        fn open(path: &std::path::Path) -> Connection {
+            let conn = open_cloud_authoritative_staging_db(path, &UNDO_KEY).unwrap();
+            migrate(&conn).unwrap();
+            conn
+        }
+
+        fn undo(
+            &self,
+            plan: &CloudAuthoritativeSwapPlan,
+        ) -> Result<(Connection, std::path::PathBuf), String> {
+            let empty = Self::open(&self.plan.active_db_path);
+            let job = db::find_active_sync_recovery_job(&empty)
+                .unwrap()
+                .expect("cancel is still possible");
+            assert!(restore_found_nothing(&job) && restore_is_swapped_in(&job, &self.plan));
+            undo_empty_cloud_restore(empty, &job, plan, &UNDO_KEY)
+        }
+
+        /// The journal and its photo are back, and the backup has the other one.
+        fn assert_undone(&self, undone: Result<(Connection, std::path::PathBuf), String>) {
+            let (vault, backup) = undone.unwrap();
+            assert_eq!(Self::photos(&vault), ["before.jpg"]);
+            assert!(db::find_active_sync_recovery_job(&vault).unwrap().is_none());
+            let photo = std::fs::read(self.plan.active_media_path.join("before.jpg"));
+            assert_eq!(photo.expect("the photo is lost"), b"before.jpg");
+            let mut zip = zip::ZipArchive::new(std::fs::File::open(backup).unwrap()).unwrap();
+            assert!(zip.by_name(&format!("media/{}.jpg", self.since)).is_ok());
+            let left: Vec<_> = std::fs::read_dir(self.root.path())
+                .unwrap()
+                .map(|file| file.unwrap().file_name().into_string().unwrap())
+                .filter(|name| name.starts_with("media") && name != "media")
+                .collect();
+            assert!(left.is_empty(), "{left:?}");
+        }
+
+        fn photos(conn: &Connection) -> Vec<String> {
+            let rows = db::list_media_for_recovery(conn).unwrap();
+            rows.into_iter().map(|row| row.file_name).collect()
+        }
+    }
+
+    fn add_photo_file(conn: &Connection, media_dir: &std::path::Path, name: &str) -> String {
+        let path = media_dir.join(name);
+        std::fs::write(&path, name).unwrap();
+        add_media_row(conn, name, path.to_str().unwrap(), Some(name.len() as i64))
+    }
+
+    fn add_media_row(conn: &Connection, name: &str, path: &str, size: Option<i64>) -> String {
+        let entry_id = seed_entry(conn);
+        let media = db::create_media(
+            conn,
+            db::CreateMediaParams {
+                entry_id: &entry_id,
+                file_name: name,
+                file_type: "image/jpeg",
+                storage_path: path,
+                file_size: size,
+                sort_order: 0,
+                insertion_mode: "attached",
+                exif_date: None,
+                exif_latitude: None,
+                exif_longitude: None,
+                width: None,
+                height: None,
+            },
+        );
+        media.unwrap().id
+    }
+
+    #[test]
+    fn undo_keeps_a_media_folder_the_swap_never_reached() {
+        let vault = EmptiedVault::new(false);
+        vault.assert_undone(vault.undo(&vault.plan));
+    }
+
+    /// The database step fails: a folder is in the way of it.
+    #[test]
+    fn undo_that_stopped_before_the_database_can_run_again() {
+        let vault = EmptiedVault::new(true);
+        let in_the_way = vault.root.path().join("in-the-way");
+        std::fs::create_dir(&in_the_way).unwrap();
+        let stopped = vault.undo(&CloudAuthoritativeSwapPlan {
+            active_db_path: in_the_way,
+            ..vault.plan.clone()
+        });
+        stopped.expect_err("the undo did not stop");
+        assert!(vault.plan.active_media_path.join("before.jpg").is_file());
+
+        vault.assert_undone(vault.undo(&vault.plan));
+    }
+
+    /// The app died between the two media steps and made an empty folder at its
+    /// next start.
+    #[test]
+    fn undo_that_stopped_between_the_media_folders_can_run_again() {
+        let vault = EmptiedVault::new(true);
+        let media = &vault.plan.active_media_path;
+        std::fs::rename(media, media.with_file_name("media.cloud-restore-undo")).unwrap();
+        std::fs::create_dir(media).unwrap();
+
+        vault.assert_undone(vault.undo(&vault.plan));
+    }
+
+    /// The settings that come along hold keys which a rotation is changing.
+    #[test]
+    fn undo_waits_for_a_key_rotation() {
+        let vault = EmptiedVault::new(true);
+        let empty = EmptiedVault::open(&vault.plan.active_db_path);
+        db::insert_rotation_job(&empty, "old", "new", 1, 2, None).unwrap();
+        drop(empty);
+
+        let refused = vault.undo(&vault.plan).map(|_| ()).unwrap_err();
+
+        assert!(refused.contains("active key rotation"), "{refused}");
+        let empty = EmptiedVault::open(&vault.plan.active_db_path);
+        assert_eq!(EmptiedVault::photos(&empty), ["since.jpg"]);
+        assert!(vault.plan.rollback_db_path.is_file());
+    }
+
+    /// Builds up to v0.3.0 downloaded to `<id>` directly.
+    #[test]
+    fn a_staged_file_of_an_older_build_counts_only_with_its_recorded_size() {
+        let conn = setup();
+        let dir = TempDir::new().unwrap();
+        let (staging, media) = (dir.path().join("staging"), dir.path().join("media"));
+        std::fs::create_dir_all(&staging).unwrap();
+        for (size, adopted) in [(None, 0), (Some(0), 0), (Some(100), 0), (Some(4), 1)] {
+            let id = add_media_row(&conn, "photo.jpg", "", size);
+            std::fs::write(staging.join(&id), b"half").unwrap();
+            let taken = adopt_staged_media(&conn, &staging, &media);
+            assert_eq!(taken, Ok(adopted), "recorded size {size:?}");
+        }
     }
 
     /// The memlore-core copy of `authorize_recovery_push` must agree with the

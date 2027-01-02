@@ -24,7 +24,10 @@
 //! full content-key list and can decrypt any epoch.
 
 use crate::sync::provider::{SyncError, SyncProvider};
-use crate::utils::encryption::{decrypt_data_with_state, encrypt_data_with_state_epoch};
+use crate::utils::encryption::{
+    decrypt_data, decrypt_data_with_state, encrypt_data_with_state_epoch, NONCE_SIZE, TAG_SIZE,
+    VERSION_AES_GCM_V2_EPOCH,
+};
 
 /// Encrypt raw media bytes for upload.
 ///
@@ -44,7 +47,18 @@ pub fn encrypt_media_bytes(
         .map_err(|e| SyncError::Io(format!("encrypt_media: {e}")))
 }
 
-/// Decrypt media bytes received from cloud.
+/// Which key a media file of the cloud was sealed with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaDepth {
+    /// The one every sync uses.
+    Normal,
+    /// The one "Replace the cloud from this device" used up to v0.3.0, one
+    /// derivation short. Nothing else ever wrote it, and only to media and
+    /// thumbnails.
+    OldRebuild,
+}
+
+/// Decrypt media bytes received from cloud, and say how they were sealed.
 ///
 /// Handles all version-byte prefixes:
 /// - `0x01` — legacy AES-256-GCM v1 (selects the latest sync key, matching
@@ -53,13 +67,52 @@ pub fn encrypt_media_bytes(
 ///   the epoch stamped in the envelope, enabling multi-epoch key selection
 ///   after a content-key rotation).
 ///
+/// A `0x02` file whose tag does not fit is tried once more as
+/// [`MediaDepth::OldRebuild`]. If that fails too, the error is the first one.
+///
 /// Never panics on truncated or malformed envelopes — returns `Err`.
+pub fn open_media_bytes(
+    keys: &memlore_core::key_state::EncryptionKeyState,
+    sealed: &[u8],
+) -> Result<(Vec<u8>, MediaDepth), SyncError> {
+    let error = match decrypt_data_with_state(sealed, keys) {
+        Ok(plaintext) => return Ok((plaintext, MediaDepth::Normal)),
+        Err(e) => SyncError::Io(format!("decrypt_media: {e}")),
+    };
+    match open_old_rebuild_media(keys, sealed) {
+        Some(plaintext) => {
+            log::warn!("media: opened a file that an older cloud rebuild sealed");
+            Ok((plaintext, MediaDepth::OldRebuild))
+        }
+        None => Err(error),
+    }
+}
+
+/// The second try of [`open_media_bytes`]: the same epoch, one derivation less.
+/// `None` when the file has another shape or an epoch this device does not
+/// hold, and when its tag does not fit this key either.
+fn open_old_rebuild_media(
+    keys: &memlore_core::key_state::EncryptionKeyState,
+    sealed: &[u8],
+) -> Option<Vec<u8>> {
+    const HEADER: usize = 1 + std::mem::size_of::<u32>();
+    if sealed.first() != Some(&VERSION_AES_GCM_V2_EPOCH)
+        || sealed.len() < HEADER + NONCE_SIZE + TAG_SIZE
+    {
+        return None;
+    }
+    let (header, inner) = sealed.split_at(HEADER);
+    let epoch = u32::from_le_bytes(header[1..].try_into().ok()?);
+    keys.with_stored_key_for_epoch(epoch, |key| decrypt_data(key, inner))
+        .ok()
+}
+
+/// [`open_media_bytes`] for a reader that does not care how it was sealed.
 pub fn decrypt_media_bytes(
     key_state: &memlore_core::key_state::EncryptionKeyState,
     ciphertext: &[u8],
 ) -> Result<Vec<u8>, SyncError> {
-    decrypt_data_with_state(ciphertext, key_state)
-        .map_err(|e| SyncError::Io(format!("decrypt_media: {e}")))
+    open_media_bytes(key_state, ciphertext).map(|(plaintext, _)| plaintext)
 }
 
 /// Download a single media file from the provider, decrypt it, write to
@@ -216,6 +269,90 @@ mod tests {
             decrypt_media_bytes(&raw_state, &ct).is_err(),
             "snapshot-encrypted ciphertext must fail to decrypt with un-pre-derived state"
         );
+    }
+
+    /// The app's keys with two epochs, and the snapshot a sync reads with.
+    fn app_and_snapshot(
+        seed: u8,
+        latest: u32,
+    ) -> (
+        memlore_core::key_state::EncryptionKeyState,
+        memlore_core::key_state::EncryptionKeyState,
+    ) {
+        let key = |byte| zeroize::Zeroizing::new([byte; KEY_SIZE]);
+        let app = memlore_core::key_state::EncryptionKeyState::new();
+        app.set_content_state(
+            [(1, key(seed)), (2, key(seed + 1))].into(),
+            latest,
+            key(seed + 2),
+            key(seed + 3),
+        )
+        .unwrap();
+        let snapshot = app.snapshot_for_engine().unwrap();
+        (app, snapshot)
+    }
+
+    /// Up to v0.3.0 a cloud rebuild sealed media with the app's own keys.
+    #[test]
+    fn media_of_an_old_rebuild_opens_and_says_so() {
+        for epoch in [1, 2] {
+            let (app, snapshot) = app_and_snapshot(0x10, epoch);
+            let old = encrypt_media_bytes(&app, b"photo").unwrap();
+            assert_eq!(
+                open_media_bytes(&snapshot, &old).unwrap(),
+                (b"photo".to_vec(), MediaDepth::OldRebuild),
+                "epoch {epoch}"
+            );
+            let normal = encrypt_media_bytes(&snapshot, b"photo").unwrap();
+            assert_eq!(
+                open_media_bytes(&snapshot, &normal).unwrap(),
+                (b"photo".to_vec(), MediaDepth::Normal),
+                "epoch {epoch}"
+            );
+        }
+    }
+
+    #[test]
+    fn media_of_an_old_rebuild_with_a_changed_byte_does_not_open() {
+        let (app, snapshot) = app_and_snapshot(0x10, 1);
+        let old = encrypt_media_bytes(&app, b"photo").unwrap();
+        let (nonce, text, tag) = (5, 5 + NONCE_SIZE, old.len() - 1);
+        for (what, at) in [("nonce", nonce), ("ciphertext", text), ("tag", tag)] {
+            let mut changed = old.clone();
+            changed[at] ^= 1;
+            assert!(open_media_bytes(&snapshot, &changed).is_err(), "{what}");
+        }
+        // Another epoch: one this device holds, and one it does not.
+        for epoch in [2u32, 3] {
+            let mut changed = old.clone();
+            changed[1..5].copy_from_slice(&epoch.to_le_bytes());
+            assert!(open_media_bytes(&snapshot, &changed).is_err(), "{epoch}");
+        }
+        assert!(open_media_bytes(&snapshot, &old[..1 + 4 + 12 + 15]).is_err());
+    }
+
+    /// The rebuild never wrote `0x01`, so nothing is tried twice there.
+    #[test]
+    fn a_v1_file_at_the_old_depth_does_not_open() {
+        let (app, snapshot) = app_and_snapshot(0x10, 1);
+        let old = crate::utils::encryption::encrypt_data_with_state(b"photo", &app).unwrap();
+        assert_eq!(old[0], 0x01);
+        assert!(open_media_bytes(&snapshot, &old).is_err());
+    }
+
+    #[test]
+    fn media_of_another_vault_fails_with_the_first_error() {
+        let (other, other_snapshot) = app_and_snapshot(0x20, 1);
+        let (_, snapshot) = app_and_snapshot(0x10, 1);
+        for keys in [&other, &other_snapshot] {
+            let foreign = encrypt_media_bytes(keys, b"photo").unwrap();
+            let first = decrypt_data_with_state(&foreign, &snapshot).unwrap_err();
+            let error = open_media_bytes(&snapshot, &foreign).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                SyncError::Io(format!("decrypt_media: {first}")).to_string()
+            );
+        }
     }
 
     #[test]

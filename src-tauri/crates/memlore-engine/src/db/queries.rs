@@ -9313,13 +9313,15 @@ pub fn list_media_local_paths(conn: &Connection) -> Result<Vec<MediaLocalPathRow
     rows.collect()
 }
 
-/// Media inventory for local-authoritative recovery preflight: local path,
+/// Media inventory for local-authoritative recovery preflight: local paths,
 /// optional cloud reference, and declared size for disk-budget estimation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaRecoveryRow {
     pub id: String,
     pub file_name: String,
+    pub file_type: String,
     pub storage_path: String,
+    pub thumbnail_path: Option<String>,
     pub cloud_path: Option<String>,
     pub file_size: Option<i64>,
 }
@@ -9328,7 +9330,7 @@ pub struct MediaRecoveryRow {
 /// local-to-cloud rebuild. Includes cloud-only rows (`storage_path` empty).
 pub fn list_media_for_recovery(conn: &Connection) -> Result<Vec<MediaRecoveryRow>> {
     let mut stmt = conn.prepare(
-        "SELECT id, file_name, storage_path, cloud_path, file_size
+        "SELECT id, file_name, storage_path, cloud_path, file_size, file_type, thumbnail_path
          FROM media
          ORDER BY id ASC",
     )?;
@@ -9339,6 +9341,8 @@ pub fn list_media_for_recovery(conn: &Connection) -> Result<Vec<MediaRecoveryRow
             storage_path: row.get(2)?,
             cloud_path: row.get(3)?,
             file_size: row.get(4)?,
+            file_type: row.get(5)?,
+            thumbnail_path: row.get(6)?,
         })
     })?;
     rows.collect()
@@ -9493,14 +9497,12 @@ pub fn requeue_failed_media_by_ids(conn: &Connection, ids: &[String]) -> Result<
 pub struct LocalAuthoritativePrepareCounts {
     pub entries: usize,
     pub journals: usize,
-    pub media_paths_bound: usize,
     pub media_reset: usize,
     pub versions_reset: usize,
 }
 
 /// Atomically prepare every ownership/upload ledger for a local-authoritative
 /// cloud rebuild:
-/// - bind staged cloud-only media originals onto `storage_path` when present
 /// - hard-fail with itemized media ids if any original is still unreadable
 /// - adopt every entry + journal (including tombstones)
 /// - reset media + version upload state and clear stale cloud paths
@@ -9508,15 +9510,9 @@ pub struct LocalAuthoritativePrepareCounts {
 /// Does not touch device-local job tables, key material, or recovery generation.
 pub fn prepare_local_authoritative_rebuild(
     conn: &Connection,
-    staging_path: Option<&str>,
 ) -> Result<LocalAuthoritativePrepareCounts> {
     let tx = conn.unchecked_transaction()?;
     let mut counts = LocalAuthoritativePrepareCounts::default();
-
-    let media_dir = staging_path
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|staging| std::path::Path::new(staging).join("media"));
 
     let rows = {
         let mut stmt = tx.prepare("SELECT id, storage_path FROM media ORDER BY id ASC")?;
@@ -9534,23 +9530,9 @@ pub fn prepare_local_authoritative_rebuild(
                 .map(|m| m.is_file())
                 .unwrap_or(false)
             && std::fs::File::open(path).is_ok();
-        if already_readable {
-            continue;
+        if !already_readable {
+            missing_media_ids.push(id);
         }
-        if let Some(ref media_dir) = media_dir {
-            let staged = media_dir.join(&id);
-            let staged_str = staged.to_string_lossy();
-            let staged_ok = staged.is_file() && std::fs::File::open(&staged).is_ok();
-            if staged_ok {
-                let changed = tx.execute(
-                    "UPDATE media SET storage_path = ?1 WHERE id = ?2",
-                    rusqlite::params![staged_str.as_ref(), id],
-                )?;
-                counts.media_paths_bound += changed;
-                continue;
-            }
-        }
-        missing_media_ids.push(id);
     }
 
     if !missing_media_ids.is_empty() {
@@ -10240,20 +10222,32 @@ pub fn bump_media_accessed(conn: &Connection, id: &str, now: i64) -> Result<()> 
     Ok(())
 }
 
+/// "Replace the cloud from this device" is between its check and its end. It
+/// wipes the cloud again when it is resumed, so an original that it uploaded
+/// already is still the only copy, and without it no resume can go on.
+const NO_UNFINISHED_CLOUD_REBUILD: &str = "NOT EXISTS ( \
+     SELECT 1 FROM sync_recovery_jobs \
+     WHERE operation = 'local_to_cloud' AND status != 'completed' \
+       AND phase NOT IN ('created', 'preflight'))";
+
 /// Sum the `file_size` of all media that have been uploaded to the cloud
 /// AND still have a local file (the LRU-evictable set).
 ///
 /// Pending uploads and error rows are excluded: pending rows are the source
 /// of truth on this device (never evict them), and error rows are incomplete.
+/// Zero while a cloud rebuild is unfinished.
 pub fn sum_evictable_cache_bytes(conn: &Connection) -> Result<i64> {
     let total: Option<i64> = conn
         .query_row(
-            "SELECT COALESCE(SUM(file_size), 0) FROM media \
-             WHERE upload_status = 'uploaded' \
-               AND cloud_path IS NOT NULL \
-               AND storage_path IS NOT NULL \
-               AND storage_path != '' \
-               AND file_size IS NOT NULL",
+            &format!(
+                "SELECT COALESCE(SUM(file_size), 0) FROM media \
+                 WHERE upload_status = 'uploaded' \
+                   AND cloud_path IS NOT NULL \
+                   AND storage_path IS NOT NULL \
+                   AND storage_path != '' \
+                   AND file_size IS NOT NULL \
+                   AND {NO_UNFINISHED_CLOUD_REBUILD}"
+            ),
             [],
             |r| r.get(0),
         )
@@ -10267,6 +10261,7 @@ pub fn sum_evictable_cache_bytes(conn: &Connection) -> Result<i64> {
 /// - `upload_status = 'uploaded'` (cloud has a copy)
 /// - `cloud_path IS NOT NULL` (we know where to re-fetch from)
 /// - `storage_path` points to a non-empty string (there's a local file to delete)
+/// - no cloud rebuild is unfinished
 ///
 /// Rows with `last_accessed_at = NULL` (never touched since creation) come first.
 pub fn list_evictable_media(conn: &Connection) -> Result<Vec<Media>> {
@@ -10276,6 +10271,7 @@ pub fn list_evictable_media(conn: &Connection) -> Result<Vec<Media>> {
            AND cloud_path IS NOT NULL \
            AND storage_path IS NOT NULL \
            AND storage_path != '' \
+           AND {NO_UNFINISHED_CLOUD_REBUILD} \
          ORDER BY COALESCE(last_accessed_at, 0) ASC, created_at ASC"
     ))?;
     let rows = stmt.query_map([], row_to_media)?;
@@ -20018,7 +20014,7 @@ mod crypto_tests {
         }
         set_pull_revision(&conn, "peer-a", "metadata", "revision-a").unwrap();
 
-        prepare_local_authoritative_rebuild(&conn, None).unwrap();
+        prepare_local_authoritative_rebuild(&conn).unwrap();
 
         let count: i64 = conn
             .query_row("SELECT COUNT(*) FROM sync_push_state", [], |r| r.get(0))

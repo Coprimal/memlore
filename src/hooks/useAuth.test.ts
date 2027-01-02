@@ -259,6 +259,18 @@ describe('useAuth (password-only model)', () => {
     expect(tauri.initializeEncryption).not.toHaveBeenCalled()
   })
 
+  // Tauri rejects with the command's text, not with an Error.
+  it('passes on why a password change was refused', async () => {
+    vi.mocked(tauri.getEncryptionMode).mockResolvedValue('password')
+    vi.mocked(tauri.changePassword).mockRejectedValue('Old password is incorrect')
+
+    const { result } = renderHook(() => useAuth())
+    await waitFor(() => expect(result.current.encryptionMode).toBe('password'))
+
+    const refused = await result.current.changePassword('oldpass12', 'newpass12')
+    expect(refused).toEqual({ success: false, error: 'Old password is incorrect' })
+  })
+
   it('clears biometric-enabled flag after a successful password change', async () => {
     vi.mocked(tauri.getEncryptionMode).mockResolvedValue('password')
     vi.mocked(tauri.isBiometricAvailable).mockResolvedValue(true)

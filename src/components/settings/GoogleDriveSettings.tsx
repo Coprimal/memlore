@@ -7,7 +7,12 @@ import { useForceRePairStore } from '../../hooks/useForceRePair'
 import { useIcloudAvailability } from '../../hooks/useIcloudAvailability'
 import { usePickFolder } from '../../hooks/usePickFolder'
 import { useScopeUpgradeBanner } from '../../hooks/useScopeUpgradeBanner'
-import type { CloudProviderKind, GDriveStatus, GdriveConnectOutcome } from '../../lib/tauri'
+import type {
+  CloudProviderKind,
+  GDriveStatus,
+  GdriveConnectOutcome,
+  SyncRecoveryStatus,
+} from '../../lib/tauri'
 import {
   gdriveBeginConnect,
   gdriveCancelConnect,
@@ -118,6 +123,14 @@ function recoveryPhaseLabelKey(phase: string): string {
   }
 }
 
+/** Cancel in these phases undoes a restore that had replaced the vault already. */
+function afterVaultSwap(recovery: SyncRecoveryStatus): boolean {
+  return (
+    recovery.operation === 'cloud_to_local' &&
+    (recovery.phase === 'commit' || recovery.phase === 'finalize')
+  )
+}
+
 function recoveryStatusLabelKey(status: string): string {
   if (status === 'failed') return 'gdrive.help.recovery.status_failed'
   if (status === 'running') return 'gdrive.help.recovery.status_running'
@@ -169,6 +182,8 @@ export function GoogleDriveSettings() {
   )
   const resumeRecovery = useSyncStore((s) => s.resumeRecovery)
   const cancelRecovery = useSyncStore((s) => s.cancelRecovery)
+  const cancelledRecovery = useSyncStore((s) => s.cancelledRecovery)
+  const dismissCancelledRecovery = useSyncStore((s) => s.dismissCancelledRecovery)
   const refreshRecovery = useSyncStore((s) => s.refreshRecovery)
   const setSettingsCategory = (category: 'security' | 'media') =>
     useTabStore.getState().updateActiveTab({ settingsCategory: category })
@@ -254,10 +269,9 @@ export function GoogleDriveSettings() {
   const recoveryActive = recovery?.isActive === true
   const recoveryBlocksActions = recoveryActive || recoveryActionBusy
   const recoveryConfirmOpen = recoveryActive && recovery && !wizardReplaceConfirmOpen
-  // Resume only for retryable / no-error (backend canResume already gates;
-  // keep a UI-side check so Terminal/PreflightBlocker never show Resume).
-  const showRecoveryResume =
-    !!recovery?.canResume && (recovery.errorClass === null || recovery.errorClass === 'retryable')
+  // The backend decides, error included: after the fence of a rebuild there is
+  // no cancel, so Resume stays whatever the error class is.
+  const showRecoveryResume = !!recovery?.canResume
   // Recovery errors arrive as raw engineer-facing strings — translate them
   // into copy the user can act on.
   const translateRecoveryFailure = (raw: string, operation: string | null | undefined) => {
@@ -736,6 +750,9 @@ export function GoogleDriveSettings() {
               {t('gdrive.help.recovery.backup_path', { path: recovery.backupPath })}
             </p>
           )}
+          {recovery.canCancelSafely && afterVaultSwap(recovery) && (
+            <p className="text-fg text-xs">{t('gdrive.help.recovery.undo_hint', i18nProvider)}</p>
+          )}
           {(recovery.lastError || recoveryBannerError) && (
             <p className="text-danger-text text-xs" role="alert">
               {recoveryBannerError ??
@@ -776,6 +793,25 @@ export function GoogleDriveSettings() {
             )}
           </div>
         </div>
+      )}
+
+      {!recoveryActive && cancelledRecovery?.backupPath && (
+        <Callout
+          tone="info"
+          className="mb-4 break-all"
+          action={
+            <Button variant="ghost" size="sm" onClick={dismissCancelledRecovery}>
+              {t('gdrive.help.delete_and_disconnect.dismiss_success')}
+            </Button>
+          }
+        >
+          {t(
+            afterVaultSwap(cancelledRecovery)
+              ? 'gdrive.help.recovery.undone_backup'
+              : 'gdrive.help.recovery.cancelled_backup',
+            { path: cancelledRecovery.backupPath },
+          )}
+        </Callout>
       )}
 
       {!recoveryActive && recoveryBannerError && (

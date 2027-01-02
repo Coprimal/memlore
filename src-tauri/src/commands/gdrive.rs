@@ -1024,8 +1024,8 @@ fn acquire_recovery_preflight_guard() -> Result<crate::commands::sync::SyncInPro
 /// local-authoritative cloud rebuild. Work dir is under app data; the session
 /// provider is reconstructed from the live GDrive session.
 #[tauri::command]
-pub async fn gdrive_preflight_local_authoritative_recovery(
-    app: AppHandle,
+pub async fn gdrive_preflight_local_authoritative_recovery<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     session_state: State<'_, GDriveSessionState>,
     key_state: State<'_, EncryptionKeyState>,
@@ -1035,18 +1035,18 @@ pub async fn gdrive_preflight_local_authoritative_recovery(
     let provider = acquire_cloud_provider(&state, Some(&session_state))?;
     let _sync_guard = acquire_recovery_preflight_guard()?;
 
-    let work_dir = app
+    let data_dir = app
         .path()
         .app_data_dir()
-        .map_err(|e| format!("Failed to resolve app data dir: {e}"))?
-        .join("sync_recovery")
-        .join("local_to_cloud");
+        .map_err(|e| format!("Failed to resolve app data dir: {e}"))?;
+    let work_dir = data_dir.join("sync_recovery").join("local_to_cloud");
     std::fs::create_dir_all(&work_dir)
         .map_err(|e| format!("Failed to create recovery work dir: {e}"))?;
     let opts = crate::sync::recovery::LocalAuthoritativePreflightOpts {
         work_dir,
         free_bytes_override: None,
         existing_job_id: None,
+        media_dir: data_dir.join("media"),
     };
 
     // ConnAccess short-locks AppState per DB call so cloud/keyring I/O and
@@ -1073,12 +1073,12 @@ pub async fn gdrive_preflight_local_authoritative_recovery(
 /// (per-slot wrapped blobs) plus fingerprints from `key_state` — mirroring
 /// [`publish_v2_keyring_with_provider`]. Never places the raw compact list into
 /// `ContentEntryV2.wrapped_content` or leaves fingerprints empty.
-fn load_rebuild_keyring_material(
+pub(crate) fn load_rebuild_keyring_material(
     conn: &rusqlite::Connection,
     device_id: &str,
-    key_state: &EncryptionKeyState,
+    keys: &crate::ContentKeyList,
 ) -> Result<crate::sync::recovery::LocalAuthoritativeKeyringMaterial, String> {
-    use crate::utils::encryption::key_fingerprint;
+    use crate::utils::encryption::{derive_sync_key, key_fingerprint};
 
     let recovery_wrapped = db::get_setting(conn, db::RECOVERY_WRAPPED_MASTER_KEY)
         .map_err(|e| e.to_string())?
@@ -1130,11 +1130,12 @@ fn load_rebuild_keyring_material(
             epoch_bytes[3],
         ]);
         let wrapped_content = slot[EPOCH_HEX..].to_owned();
-        let content_fingerprint = key_state
-            .with_sync_key_for_epoch(epoch, |k| Ok(hex::encode(key_fingerprint(k))))
-            .map_err(|e| {
-                format!("rebuild keyring: cannot compute fingerprint for epoch {epoch}: {e}")
-            })?;
+        let content_key = keys.keys.get(&epoch).ok_or_else(|| {
+            format!(
+                "rebuild keyring: cannot compute fingerprint for epoch {epoch}: no such key here"
+            )
+        })?;
+        let content_fingerprint = hex::encode(key_fingerprint(&*derive_sync_key(content_key)));
         content_entries.push(crate::sync::recovery::LocalAuthoritativeContentEntry {
             epoch,
             wrapped_content,
@@ -1179,15 +1180,25 @@ fn load_rebuild_keyring_material(
 /// preserving control authority, adopts all local content, uploads every
 /// channel, and advances the job to `transfer` for Task 3 verification.
 #[tauri::command]
-pub async fn gdrive_rebuild_cloud_from_local(
-    app: AppHandle,
+pub async fn gdrive_rebuild_cloud_from_local<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     session_state: State<'_, GDriveSessionState>,
     key_state: State<'_, EncryptionKeyState>,
 ) -> Result<crate::sync::recovery::LocalAuthoritativeRebuildResult, String> {
+    use tauri::Manager;
+
     let provider = std::sync::Arc::new(acquire_cloud_provider(&state, Some(&session_state))?);
 
-    let (job_id, device_id, keyring_material, sync_key) = {
+    // The keys before the connection, as everywhere: the other order can wait
+    // for an entry command for good.
+    let sync_key = key_state.with_sync_key(|k| Ok(*k))?;
+    // The upload seals media with this copy. The app's own keys would seal it
+    // one derivation short, and no reader of a sync could open it.
+    let engine_keys = key_state.snapshot_for_engine()?;
+    let (job_id, device_id, keyring_material) = {
+        // With the raw master and database key: only for this block.
+        let keys = key_state.content_key_list()?;
         let conn = state.lock()?;
         let job = db::find_active_sync_recovery_job(&conn)
             .map_err(|e| e.to_string())?
@@ -1199,15 +1210,15 @@ pub async fn gdrive_rebuild_cloud_from_local(
         }
         let device_id = db::get_or_create_device_id(&conn).map_err(|e| e.to_string())?;
         // Material must reconstruct a valid multi-epoch content list.
-        let keyring = Some(load_rebuild_keyring_material(
-            &conn, &device_id, &key_state,
-        )?);
-        let sync_key = key_state
-            .with_sync_key(|k| Ok(*k))
-            .map_err(|e| format!("sync key unavailable: {e}"))?;
-        (job.id, device_id, keyring, sync_key)
+        let keyring = Some(load_rebuild_keyring_material(&conn, &device_id, &keys)?);
+        (job.id, device_id, keyring)
     };
 
+    let media_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to resolve app data dir: {e}"))?
+        .join("media");
     let provider_for_clear = provider.clone();
 
     let result = crate::sync::recovery::local_authoritative_rebuild(
@@ -1216,10 +1227,11 @@ pub async fn gdrive_rebuild_cloud_from_local(
         provider.as_ref(),
         &device_id,
         &sync_key,
-        &key_state,
+        &engine_keys,
         crate::sync::recovery::LocalAuthoritativeRebuildOpts {
             job_id,
             keyring: keyring_material,
+            media_dir,
         },
         move || async move { provider_for_clear.clear_cloud_preserving_control().await },
     )
@@ -1233,15 +1245,22 @@ pub async fn gdrive_rebuild_cloud_from_local(
 /// and complete the local-to-cloud recovery job. Resumable from `transfer`
 /// through `fence_release_pending`.
 #[tauri::command]
-pub async fn gdrive_finalize_local_authoritative_recovery(
-    app: AppHandle,
+pub async fn gdrive_finalize_local_authoritative_recovery<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     session_state: State<'_, GDriveSessionState>,
     key_state: State<'_, EncryptionKeyState>,
 ) -> Result<crate::sync::recovery::LocalAuthoritativeVerifyResult, String> {
     let provider = std::sync::Arc::new(acquire_cloud_provider(&state, Some(&session_state))?);
 
-    let (job_id, device_id, expect_keyring, sync_key) = {
+    // Before the connection: see `gdrive_rebuild_cloud_from_local`.
+    let sync_key = key_state
+        .with_sync_key(|k| Ok(*k))
+        .map_err(|e| format!("sync key unavailable: {e}"))?;
+    // The sync at the end reads peers' entries under the connection: it gets a
+    // copy, as every normal sync does.
+    let engine_keys = key_state.snapshot_for_engine()?;
+    let (job_id, device_id, expect_keyring) = {
         let conn = state.lock()?;
         let job = db::find_active_sync_recovery_job(&conn)
             .map_err(|e| e.to_string())?
@@ -1255,10 +1274,7 @@ pub async fn gdrive_finalize_local_authoritative_recovery(
         let expect_keyring = db::get_setting(&conn, db::RECOVERY_WRAPPED_MASTER_KEY)
             .map_err(|e| e.to_string())?
             .is_some();
-        let sync_key = key_state
-            .with_sync_key(|k| Ok(*k))
-            .map_err(|e| format!("sync key unavailable: {e}"))?;
-        (job.id, device_id, expect_keyring, sync_key)
+        (job.id, device_id, expect_keyring)
     };
 
     let result = crate::sync::recovery::local_authoritative_verify_and_finalize(
@@ -1267,7 +1283,7 @@ pub async fn gdrive_finalize_local_authoritative_recovery(
         provider.as_ref(),
         &device_id,
         &sync_key,
-        &key_state,
+        &engine_keys,
         crate::sync::recovery::LocalAuthoritativeVerifyOpts {
             job_id,
             expect_keyring,
@@ -1288,8 +1304,8 @@ pub async fn gdrive_finalize_local_authoritative_recovery(
 /// atomic commit step. Materialize (Task 2) starts from the resulting
 /// job phase `backup`.
 #[tauri::command]
-pub async fn gdrive_begin_cloud_authoritative_staging(
-    app: AppHandle,
+pub async fn gdrive_begin_cloud_authoritative_staging<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     session_state: State<'_, GDriveSessionState>,
     key_state: State<'_, EncryptionKeyState>,
@@ -1314,7 +1330,11 @@ pub async fn gdrive_begin_cloud_authoritative_staging(
     std::fs::create_dir_all(&work_dir)
         .map_err(|e| format!("Failed to create recovery work dir: {e}"))?;
     // Prefer cloud inventory for disk preflight so empty local vaults do not
-    // under-budget a large cloud restore.
+    // under-budget a large cloud restore. It lies in the folder of the cloud's
+    // generation, which can be ahead of this device.
+    if let Ok(Some(control)) = crate::sync::recovery::read_sync_control(&provider).await {
+        provider.configure_recovery_fence_authority(control.recovery_generation, None);
+    }
     let cloud_media_bytes_estimate =
         crate::sync::recovery::estimate_cloud_media_bytes_for_preflight(&provider)
             .await
@@ -1345,8 +1365,8 @@ pub async fn gdrive_begin_cloud_authoritative_staging(
 /// Requires an active `cloud_to_local` job at phase `backup` (or resumable
 /// materialize phases). Never writes to Drive; never mutates the active vault.
 #[tauri::command]
-pub async fn gdrive_materialize_cloud_authoritative_staging(
-    app: AppHandle,
+pub async fn gdrive_materialize_cloud_authoritative_staging<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     session_state: State<'_, GDriveSessionState>,
     key_state: State<'_, EncryptionKeyState>,
@@ -1354,7 +1374,11 @@ pub async fn gdrive_materialize_cloud_authoritative_staging(
     let provider = std::sync::Arc::new(acquire_cloud_provider(&state, Some(&session_state))?);
 
     // Short lock: validate job + build opts, then release before long I/O.
-    let (staging, device_id, content_key) = {
+    // The keys before it: see `gdrive_rebuild_cloud_from_local`.
+    let content_key = key_state
+        .with_sync_key(|k| Ok(*k))
+        .map_err(|e| format!("content/sync key unavailable: {e}"))?;
+    let (staging, device_id) = {
         let conn = state.lock()?;
         let job = db::find_active_sync_recovery_job(&conn)
             .map_err(|e| e.to_string())?
@@ -1369,10 +1393,7 @@ pub async fn gdrive_materialize_cloud_authoritative_staging(
         let cloud_gen = crate::sync::recovery::cloud_recovery_generation_from_job(&job);
         let staging = crate::sync::recovery::staging_result_from_job(&job, cloud_gen)?;
         let device_id = db::get_or_create_device_id(&conn).map_err(|e| e.to_string())?;
-        let content_key = key_state
-            .with_sync_key(|k| Ok(*k))
-            .map_err(|e| format!("content/sync key unavailable: {e}"))?;
-        (staging, device_id, content_key)
+        (staging, device_id)
     };
 
     let keyring = provider.clone();
@@ -1405,8 +1426,8 @@ pub async fn gdrive_materialize_cloud_authoritative_staging(
 /// restore preserved device-local settings, reopen through `AppState`, emit a
 /// refresh event, run one normal sync, and delete rollback files only on success.
 #[tauri::command]
-pub async fn gdrive_commit_cloud_authoritative_restore(
-    app: AppHandle,
+pub async fn gdrive_commit_cloud_authoritative_restore<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     session_state: State<'_, GDriveSessionState>,
     key_state: State<'_, EncryptionKeyState>,
@@ -1421,6 +1442,59 @@ pub async fn gdrive_commit_cloud_authoritative_restore(
         .map_err(|e| format!("Failed to resolve app data dir: {e}"))?;
     let active_db_path = data_dir.join("memlore.db");
     let active_media_path = data_dir.join("media");
+
+    // For the sync at the end (see `gdrive_finalize_local_authoritative_recovery`).
+    // Here, so that a lock cannot stop this between the swap and that sync.
+    let engine_keys = key_state.snapshot_for_engine()?;
+
+    // An earlier run may have replaced the vault already and stopped in the
+    // sync at the end: then only that is left to do.
+    let after_swap = {
+        let sync_key = key_state.with_sync_key(|k| Ok(*k))?;
+        let conn = state.lock()?;
+        let job = db::find_active_sync_recovery_job(&conn).map_err(|e| e.to_string())?;
+        match job {
+            Some(job) if crate::sync::recovery::restore_found_nothing(&job) => {
+                return Err("this restore found no data of any device in the cloud; \
+                            cancel it and start again"
+                    .to_string());
+            }
+            Some(job) => {
+                let plan = crate::sync::recovery::swap_plan_from_job(
+                    &job,
+                    &active_db_path,
+                    &active_media_path,
+                );
+                match plan {
+                    Ok(plan) if crate::sync::recovery::restore_is_swapped_in(&job, &plan) => {
+                        let generation =
+                            crate::sync::recovery::cloud_recovery_generation_from_job(&job);
+                        let staging =
+                            crate::sync::recovery::staging_result_from_job(&job, generation)?;
+                        provider.configure_recovery_fence_authority(generation, None);
+                        Some(crate::sync::recovery::CloudAuthoritativeFinalizeOpts {
+                            job_id: job.id,
+                            device_id: db::get_or_create_device_id(&conn)
+                                .map_err(|e| e.to_string())?,
+                            content_key: sync_key,
+                            verified_counts: String::new(),
+                            active_db_path: plan.active_db_path,
+                            active_media_path: plan.active_media_path,
+                            rollback_db_path: plan.rollback_db_path,
+                            rollback_media_path: plan.rollback_media_path,
+                            backup_path: staging.backup_path,
+                            staging_path: staging.staging_path,
+                        })
+                    }
+                    _ => None,
+                }
+            }
+            None => None,
+        }
+    };
+    if let Some(opts) = after_swap {
+        return finish_cloud_restore(&app, &state, provider, &engine_keys, opts).await;
+    }
 
     let (staging, device_id, content_key, active_conn) = {
         // Take the live connection out of AppState so we can checkpoint+close
@@ -1487,6 +1561,10 @@ pub async fn gdrive_commit_cloud_authoritative_restore(
         (staging, device_id, content_key, active_conn)
     };
 
+    // The restored vault has the generation of the cloud, not the one this
+    // provider was made with. The sync at the end must use the same.
+    provider.configure_recovery_fence_authority(staging.cloud_recovery_generation, None);
+
     // Swap + reopen only first so AppState is not left on an empty placeholder
     // during the long post-commit normal sync.
     let commit_result = crate::sync::recovery::cloud_authoritative_commit(
@@ -1517,27 +1595,46 @@ pub async fn gdrive_commit_cloud_authoritative_restore(
     // never remains on the empty in-memory placeholder during post-sync.
     state.set_connection(new_conn)?;
 
+    finish_cloud_restore(
+        &app,
+        &state,
+        provider,
+        &engine_keys,
+        crate::sync::recovery::CloudAuthoritativeFinalizeOpts {
+            job_id: swap_result.job_id,
+            device_id,
+            content_key,
+            verified_counts: String::new(), // filled from job row inside finalize
+            active_db_path: swap_result.active_db_path,
+            active_media_path: swap_result.active_media_path,
+            rollback_db_path: swap_result.rollback_db_path,
+            rollback_media_path: swap_result.rollback_media_path,
+            backup_path: swap_result.backup_path,
+            staging_path: staging.staging_path,
+        },
+    )
+    .await
+}
+
+/// The last step of a restore, with the restored vault in use: one normal sync,
+/// then the job is done and the files for the way back go.
+async fn finish_cloud_restore<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &State<'_, AppState>,
+    provider: std::sync::Arc<CloudProvider>,
+    engine_keys: &EncryptionKeyState,
+    opts: crate::sync::recovery::CloudAuthoritativeFinalizeOpts,
+) -> Result<crate::sync::recovery::CloudAuthoritativeCommitResult, String> {
     // Re-acquire single-flight while finalize runs (commit guard already dropped).
     let _sync_guard = crate::commands::sync::SyncInProgressGuard::try_acquire()
         .ok_or_else(|| crate::commands::sync::SYNC_IN_PROGRESS_ERR.to_string())?;
 
     // Post-commit normal sync with the real AppState connection (short locks).
     let finalize_result = crate::sync::recovery::cloud_authoritative_finalize_after_swap(
-        &*state,
+        state.inner(),
         provider,
-        &key_state,
-        crate::sync::recovery::CloudAuthoritativeFinalizeOpts {
-            job_id: swap_result.job_id,
-            device_id,
-            content_key,
-            verified_counts: String::new(), // filled from job row inside finalize
-            active_db_path: swap_result.active_db_path.clone(),
-            active_media_path: swap_result.active_media_path.clone(),
-            rollback_db_path: swap_result.rollback_db_path.clone(),
-            rollback_media_path: swap_result.rollback_media_path.clone(),
-            backup_path: swap_result.backup_path.clone(),
-            staging_path: staging.staging_path.clone(),
-        },
+        engine_keys,
+        opts,
     )
     .await;
 
@@ -1552,13 +1649,13 @@ pub async fn gdrive_commit_cloud_authoritative_restore(
                 }),
             );
             // Job should be completed — emit null / inactive so FE clears chrome.
-            emit_current_sync_recovery_status(&app, &state);
+            emit_current_sync_recovery_status(app, state);
             Ok(result)
         }
         Err(e) => {
             // Vault already swapped and installed; surface Err so FE does not
             // treat a failed post-commit as success. Rollback files retained.
-            emit_current_sync_recovery_status(&app, &state);
+            emit_current_sync_recovery_status(app, state);
             Err(e.to_string())
         }
     }
@@ -1707,8 +1804,8 @@ fn next_recovery_step(operation: &str, phase: &str) -> Option<SyncRecoveryStep> 
 fn can_cancel_recovery_safely(operation: &str, phase: &str) -> bool {
     let rank = recovery_phase_rank(phase);
     match operation {
-        // Fence is acquired at `fenced`; cloud wipe follows. Abandon only
-        // before that rank so we never leave a live marker ownerless.
+        // The cloud is wiped from `fenced` on. Abandon only before that, or
+        // half of it stays gone.
         crate::sync::recovery::LOCAL_TO_CLOUD_OPERATION => rank < recovery_phase_rank("fenced"),
         // Staging discard is safe until atomic local swap (`commit`).
         crate::sync::recovery::CLOUD_TO_LOCAL_OPERATION => rank < recovery_phase_rank("commit"),
@@ -1723,7 +1820,10 @@ pub(crate) fn sync_recovery_status_from_job(job: &db::SyncRecoveryJobRow) -> Syn
     } else {
         None
     };
-    let can_cancel_safely = is_active && can_cancel_recovery_safely(&job.operation, &job.phase);
+    // Then cancel brings back the vault from before, also after the swap.
+    let found_nothing = crate::sync::recovery::restore_found_nothing(job);
+    let can_cancel_safely =
+        is_active && (found_nothing || can_cancel_recovery_safely(&job.operation, &job.phase));
     let error_class = job
         .last_error
         .as_deref()
@@ -1731,13 +1831,28 @@ pub(crate) fn sync_recovery_status_from_job(job: &db::SyncRecoveryJobRow) -> Syn
         .map(classify_recovery_error);
     // Resume only for in-flight or retryable failures. Terminal / preflight
     // blockers require the user to fix the underlying issue (or re-run a
-    // fresh preflight), not hammer Resume.
+    // fresh preflight), not hammer Resume. After the fence of a rebuild there
+    // is no fresh preflight and no cancel, and half of the cloud may be gone:
+    // only another recovery that took over ends it.
+    let past_fence = job.operation == crate::sync::recovery::LOCAL_TO_CLOUD_OPERATION
+        && recovery_phase_rank(&job.phase) >= recovery_phase_rank("fenced");
+    let taken_over = job
+        .last_error
+        .as_deref()
+        .is_some_and(|e| e.to_ascii_lowercase().contains("competing"));
+    // The same after a restore replaced the vault. An empty one must not go on:
+    // its sync would take this device's entries out of the cloud.
+    let past_swap = job.operation == crate::sync::recovery::CLOUD_TO_LOCAL_OPERATION
+        && recovery_phase_rank(&job.phase) >= recovery_phase_rank("commit");
     let can_resume = is_active
         && next_step.is_some()
-        && !matches!(
-            error_class,
-            Some(SyncRecoveryErrorClass::Terminal | SyncRecoveryErrorClass::PreflightBlocker)
-        );
+        && !(found_nothing && next_step == Some(SyncRecoveryStep::CloudCommit))
+        && ((past_fence && !taken_over)
+            || past_swap
+            || !matches!(
+                error_class,
+                Some(SyncRecoveryErrorClass::Terminal | SyncRecoveryErrorClass::PreflightBlocker)
+            ));
     let verified_counts =
         serde_json::from_str(&job.verified_counts).unwrap_or_else(|_| serde_json::json!({}));
 
@@ -1769,7 +1884,7 @@ fn read_sync_recovery_status(
     Ok(job.map(|j| sync_recovery_status_from_job(&j)))
 }
 
-fn emit_sync_recovery_status(app: &AppHandle, status: Option<&SyncRecoveryStatus>) {
+fn emit_sync_recovery_status<R: Runtime>(app: &AppHandle<R>, status: Option<&SyncRecoveryStatus>) {
     if let Err(e) = app.emit(SYNC_RECOVERY_STATUS_EVENT, status) {
         log::warn!("emit_sync_recovery_status: failed to emit {SYNC_RECOVERY_STATUS_EVENT}: {e}");
     }
@@ -1777,7 +1892,7 @@ fn emit_sync_recovery_status(app: &AppHandle, status: Option<&SyncRecoveryStatus
 
 /// Read the active job (if any) and emit `sync:recovery-status-changed`.
 /// Best-effort: lock / read failures are logged and never fail the caller.
-fn emit_current_sync_recovery_status(app: &AppHandle, state: &AppState) {
+fn emit_current_sync_recovery_status<R: Runtime>(app: &AppHandle<R>, state: &AppState) {
     match state.lock() {
         Ok(conn) => match read_sync_recovery_status(&conn) {
             Ok(status) => emit_sync_recovery_status(app, status.as_ref()),
@@ -1802,11 +1917,30 @@ pub fn get_sync_recovery_status(
 /// Only succeeds when [`SyncRecoveryStatus::can_cancel_safely`] is true —
 /// before a live remote fence (local→cloud) or before local vault swap
 /// (cloud→local). Discards local staging when present; never mutates Drive.
-#[tauri::command]
-pub fn gdrive_cancel_sync_recovery(
-    app: AppHandle,
+///
+/// After a swap it succeeds for one case only: an older build replaced the
+/// vault with an empty one ([`crate::sync::recovery::restore_found_nothing`]).
+/// The vault from before comes back, and the returned `backup_path` is the
+/// backup of what was written in the empty one.
+///
+/// `async`: it can copy media and write that backup, which would freeze the
+/// window on the main thread.
+#[tauri::command(async)]
+pub fn gdrive_cancel_sync_recovery<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
+    key_state: State<'_, EncryptionKeyState>,
 ) -> Result<SyncRecoveryStatus, String> {
+    use tauri::Manager;
+
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to resolve app data dir: {e}"))?;
+    if let Some(status) = undo_empty_restore(&state, &key_state, &data_dir)? {
+        emit_sync_recovery_status(&app, None);
+        return Ok(status);
+    }
     let status = {
         let conn = state.lock()?;
         let job = db::find_active_sync_recovery_job(&conn)
@@ -1818,6 +1952,20 @@ pub fn gdrive_cancel_sync_recovery(
                 "recovery cancel is not safe at phase {} (operation {}); resume instead",
                 status.phase, status.operation
             ));
+        }
+        // A build up to v0.3.0 could wipe the cloud before it reached `fenced`,
+        // and a check can stop because a download could not be kept: an original
+        // in the staging folder may be the last copy. What cannot be kept stays,
+        // with the job, so that the user can try again.
+        if job.operation == crate::sync::recovery::LOCAL_TO_CLOUD_OPERATION {
+            if let Some(staging) = job.staging_path.as_deref() {
+                crate::sync::recovery::adopt_staged_media(
+                    &conn,
+                    &std::path::Path::new(staging).join("media"),
+                    &data_dir.join("media"),
+                )
+                .map_err(|e| format!("recovery not cancelled, nothing was deleted: {e}"))?;
+            }
         }
         // Best-effort discard of local staging / incomplete media downloads.
         if let Some(staging) = job.staging_path.as_deref() {
@@ -1839,6 +1987,64 @@ pub fn gdrive_cancel_sync_recovery(
     // Active job is gone — emit null so FE clears recovery chrome.
     emit_sync_recovery_status(&app, None);
     Ok(status)
+}
+
+/// `None` when the active job is not a restore that replaced the vault with
+/// nothing. An error when that cannot be told.
+fn undo_empty_restore(
+    state: &State<'_, AppState>,
+    key_state: &State<'_, EncryptionKeyState>,
+    data_dir: &std::path::Path,
+) -> Result<Option<SyncRecoveryStatus>, String> {
+    use crate::sync::recovery;
+
+    let active_db_path = data_dir.join("memlore.db");
+    let (job, plan) = {
+        let conn = state.lock()?;
+        let Some(job) = db::find_active_sync_recovery_job(&conn).map_err(|e| e.to_string())? else {
+            return Ok(None);
+        };
+        if !recovery::restore_found_nothing(&job) {
+            return Ok(None);
+        }
+        let plan = recovery::swap_plan_from_job(&job, &active_db_path, &data_dir.join("media"))?;
+        if !recovery::restore_is_swapped_in(&job, &plan) {
+            // A vault from before lies aside, and there is a staging database as
+            // well: the restore was begun again after the swap, or never got to
+            // it. Without the job an empty vault would sync.
+            if job.phase == "commit" && plan.rollback_db_path.is_file() {
+                return Err("recovery not cancelled: whether the restore replaced \
+                            this vault is unknown"
+                    .to_string());
+            }
+            return Ok(None);
+        }
+        (job, plan)
+    };
+    let _sync_guard = crate::commands::sync::SyncInProgressGuard::try_acquire()
+        .ok_or_else(|| crate::commands::sync::SYNC_IN_PROGRESS_ERR.to_string())?;
+    let db_key = key_state.with_db_key(|k| Ok(*k))?;
+    let empty = {
+        let placeholder =
+            rusqlite::Connection::open_in_memory().map_err(|e| format!("placeholder conn: {e}"))?;
+        std::mem::replace(&mut *state.lock()?, placeholder)
+    };
+    match recovery::undo_empty_cloud_restore(empty, &job, &plan, &db_key) {
+        Ok((conn, backup_path)) => {
+            state.set_connection(conn)?;
+            let mut status = sync_recovery_status_from_job(&db::SyncRecoveryJobRow {
+                status: "completed".to_string(),
+                last_error: Some("cancelled".to_string()),
+                ..job
+            });
+            status.backup_path = Some(backup_path.to_string_lossy().into_owned());
+            Ok(Some(status))
+        }
+        Err(e) => {
+            reopen_active_vault_into_state(state, key_state, &active_db_path)?;
+            Err(e)
+        }
+    }
 }
 
 /// Resume-level single-flight. Distinct from `SyncInProgressGuard` so a
@@ -1888,8 +2094,8 @@ static RESUME_GUARD_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// idempotent and re-read the persisted job row. Returns the post-step
 /// status snapshot (may still be active when more steps remain).
 #[tauri::command]
-pub async fn gdrive_resume_sync_recovery(
-    app: AppHandle,
+pub async fn gdrive_resume_sync_recovery<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     session_state: State<'_, GDriveSessionState>,
     key_state: State<'_, EncryptionKeyState>,
@@ -2303,6 +2509,40 @@ pub fn reconstruct_session(state: &AppState) -> Result<Option<GDriveSession>, St
     }))
 }
 
+/// A provider for a Drive session in memory, at the recovery generation of this
+/// vault, as `configured_cloud_provider` makes one from the settings. A new
+/// provider is at generation 0, and in a cloud that was rebuilt once the folder
+/// of that generation is empty: every file there would look as if it were gone.
+pub(crate) fn session_provider(
+    state: &AppState,
+    session: GDriveSession,
+) -> Result<CloudProvider, String> {
+    let generation = {
+        let conn = state.lock()?;
+        db::get_sync_recovery_generation(&conn).map_err(|e| e.to_string())?
+    };
+    new_session_provider(session).map(|provider| provider.with_recovery_fence(generation, None))
+}
+
+fn new_session_provider(session: GDriveSession) -> Result<CloudProvider, String> {
+    #[cfg(test)]
+    if let Some(folder) = SESSION_STAND_IN.with_borrow(Clone::clone) {
+        use crate::sync::local_provider::LocalSyncProvider;
+        return Ok(CloudProvider::Folder(
+            LocalSyncProvider::new(folder).with_recovery_fence(0, None),
+        ));
+    }
+    GDriveProvider::new_live(session).map(CloudProvider::GDrive)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A folder that stands in for Google Drive, for the commands this thread
+    /// runs with a session in memory.
+    pub(crate) static SESSION_STAND_IN: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Warm in-memory Drive session, else the configured cloud provider
 /// (`gdrive` / `icloud` / `local`).
 pub(crate) fn acquire_cloud_provider(
@@ -2310,9 +2550,7 @@ pub(crate) fn acquire_cloud_provider(
     session_state: Option<&GDriveSessionState>,
 ) -> Result<CloudProvider, String> {
     if let Some(session) = session_state.and_then(|s| s.get_clone()) {
-        return GDriveProvider::new_live(session)
-            .map(CloudProvider::GDrive)
-            .map_err(|e| e.to_string());
+        return session_provider(state, session);
     }
     let conn = state.lock()?;
     crate::commands::sync::configured_cloud_provider(&conn)?
@@ -2765,6 +3003,33 @@ mod tests {
             finalize_phase.next_step,
             Some(SyncRecoveryStep::LocalFinalize)
         );
+    }
+
+    /// From the fence on, half of the cloud may be gone and cancel is refused:
+    /// no word of an error may take "Resume" away as well.
+    #[test]
+    fn recovery_status_local_to_cloud_can_always_resume_after_the_fence() {
+        let can_resume = |phase, error| {
+            sync_recovery_status_from_job(&make_job_row(
+                "local_to_cloud",
+                phase,
+                "failed",
+                Some(error),
+            ))
+            .can_resume
+        };
+        for error in [
+            "io error: the disk is full",
+            "media original unreadable",
+            "recovery generation mismatch for fence",
+        ] {
+            assert!(can_resume("fenced", error), "{error}");
+            assert!(can_resume("transfer", error), "{error}");
+            // Cancel is still possible here.
+            assert!(!can_resume("backup", error), "{error}");
+        }
+        let taken_over = "a competing authoritative recovery already owns the cloud lease";
+        assert!(!can_resume("fenced", taken_over));
     }
 
     #[test]
