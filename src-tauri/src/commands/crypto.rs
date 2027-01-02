@@ -1089,24 +1089,19 @@ fn acquire_drive_provider_with_pending<R: tauri::Runtime>(
     state: &AppState,
     session_id: Option<&str>,
 ) -> Result<crate::sync::CloudProvider, String> {
-    use crate::sync::gdrive_provider::GDriveProvider;
     use crate::sync::CloudProvider;
     use tauri::Manager;
 
     let session_state = app.state::<crate::GDriveSessionState>();
     if let Some(session) = session_state.get_clone() {
-        return GDriveProvider::new_live(session)
-            .map(CloudProvider::GDrive)
-            .map_err(|e| e.to_string());
+        return crate::commands::gdrive::session_provider(state, session);
     }
 
     if let Some(pending) = session_id.and_then(crate::commands::pending_drive_session::peek) {
         return match pending {
             crate::commands::pending_drive_session::PendingCloudSession::GDrive {
                 session, ..
-            } => GDriveProvider::new_live(session)
-                .map(CloudProvider::GDrive)
-                .map_err(|e| e.to_string()),
+            } => crate::commands::gdrive::session_provider(state, session),
             crate::commands::pending_drive_session::PendingCloudSession::Folder {
                 root_path,
                 ..

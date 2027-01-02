@@ -2341,9 +2341,22 @@ pub fn reconstruct_session(state: &AppState) -> Result<Option<GDriveSession>, St
     }))
 }
 
-/// A provider for a Drive session in memory. It reads and writes at recovery
-/// generation 0, whatever the vault is at.
-fn session_provider(session: GDriveSession) -> Result<CloudProvider, String> {
+/// A provider for a Drive session in memory, at the recovery generation of this
+/// vault, as `configured_cloud_provider` makes one from the settings. A new
+/// provider is at generation 0, and in a cloud that was rebuilt once the folder
+/// of that generation is empty: every file there would look as if it were gone.
+pub(crate) fn session_provider(
+    state: &AppState,
+    session: GDriveSession,
+) -> Result<CloudProvider, String> {
+    let generation = {
+        let conn = state.lock()?;
+        db::get_sync_recovery_generation(&conn).map_err(|e| e.to_string())?
+    };
+    new_session_provider(session).map(|provider| provider.with_recovery_fence(generation, None))
+}
+
+fn new_session_provider(session: GDriveSession) -> Result<CloudProvider, String> {
     #[cfg(test)]
     if let Some(folder) = SESSION_STAND_IN.with_borrow(Clone::clone) {
         use crate::sync::local_provider::LocalSyncProvider;
@@ -2369,7 +2382,7 @@ pub(crate) fn acquire_cloud_provider(
     session_state: Option<&GDriveSessionState>,
 ) -> Result<CloudProvider, String> {
     if let Some(session) = session_state.and_then(|s| s.get_clone()) {
-        return session_provider(session);
+        return session_provider(state, session);
     }
     let conn = state.lock()?;
     crate::commands::sync::configured_cloud_provider(&conn)?

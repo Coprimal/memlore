@@ -664,3 +664,40 @@ async fn clear_cache_during_an_unfinished_rebuild_keeps_everything() {
         .assert_opens(&vault, &second.0, &second.1, b"another photo")
         .await;
 }
+
+// ── A Drive session in memory, and a cloud that was rebuilt before ───────────
+
+#[tokio::test]
+async fn replace_the_cloud_finds_evicted_photos_through_a_drive_session() {
+    let vault = Vault::with_two_epochs().await;
+    let (entry, photo) = vault.add_photo(PHOTO);
+    vault.replace_the_cloud().await;
+    vault.evict(&[&photo]);
+    vault.forget_thumbnail(&photo);
+    vault.use_a_drive_session();
+
+    vault.replace_the_cloud().await;
+
+    SecondDevice::of(&vault)
+        .assert_opens(&vault, &entry, &photo, PHOTO)
+        .await;
+}
+
+/// Builds up to v0.3.0 let "Clear cache" take the originals that an unfinished
+/// rebuild had uploaded.
+#[tokio::test]
+async fn an_unfinished_rebuild_fetches_evicted_photos_through_a_drive_session() {
+    let vault = Vault::with_two_epochs().await;
+    let (entry, photo) = vault.add_photo(PHOTO);
+    let (_, other) = vault.add_photo(b"another photo");
+    stop_after_the_first_photo(&vault, &photo, &other).await;
+    std::fs::remove_file(vault.media(&photo).storage_path).unwrap();
+    db::update_media_storage_path(&vault.state().lock().unwrap(), &photo, "").unwrap();
+    vault.use_a_drive_session();
+
+    vault.resume_to_the_end().await;
+
+    SecondDevice::of(&vault)
+        .assert_opens(&vault, &entry, &photo, PHOTO)
+        .await;
+}
