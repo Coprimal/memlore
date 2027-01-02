@@ -758,6 +758,7 @@ pub fn run() {
             commands::crypto::change_password,
             commands::crypto::recover_with_passphrase,
             commands::set_aside::set_journal_aside,
+            commands::set_aside::is_boot_file_missing,
             commands::crypto::initialize_encryption,
             commands::crypto::lock_encryption,
             commands::crypto::is_encryption_initialized,

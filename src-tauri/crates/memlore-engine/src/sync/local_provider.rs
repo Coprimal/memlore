@@ -245,29 +245,6 @@ impl LocalSyncProvider {
         }
     }
 
-    /// Whether `.meta` and `generations` hold nothing that a folder made anew
-    /// cannot hold: a placeholder or a conflict copy of the control file (a sync
-    /// client is still loading the real folder), a recovery marker, a generation
-    /// above 0.
-    pub(crate) async fn holds_only_remade_files(&self) -> bool {
-        let keyring = ["devices", "_meta.json", "_recovery.json", "_content.json"];
-        for (dir, known) in [
-            (".meta", &["keyring"][..]),
-            (".meta/keyring", &keyring[..]),
-            ("generations", &["g-0"][..]),
-        ] {
-            let children = Self::list_child_entries(&self.root.join(dir)).await;
-            let is_known = |name: &str| {
-                known.contains(&name)
-                    || (is_ignored_root_listing(name) && !name.ends_with(".icloud"))
-            };
-            if !children.is_ok_and(|all| all.iter().all(|(_, name, _)| is_known(name))) {
-                return false;
-            }
-        }
-        true
-    }
-
     /// When `relative` was last written in the folder, if it is there.
     pub(crate) async fn written_at(&self, relative: &str) -> Option<std::time::SystemTime> {
         let path = self.device_root().join(relative);

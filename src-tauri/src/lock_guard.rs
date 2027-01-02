@@ -24,6 +24,7 @@ const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "is_biometric_available",
     "is_biometric_unlock_enabled",
     "windows_hello_in_other_install",
+    "is_boot_file_missing",
     // The ways out of the lock.
     "initialize_encryption",
     "unlock_with_biometric",
