@@ -1059,7 +1059,8 @@ fn copy_into_media_dir(
 /// A file in `media_dir` is never taken for an original by its name alone:
 /// `resolve_media` downloads in place there, and a crash leaves half of one.
 /// The same is true of `<id>` in the staging folder (see
-/// [`STAGED_ORIGINAL_SUFFIX`]): without the recorded size it is left out.
+/// [`STAGED_ORIGINAL_SUFFIX`]): it counts only when the size is on record and
+/// the file has it.
 ///
 /// An original that could not be copied is an error. The caller must stop
 /// before it deletes anything.
@@ -1068,10 +1069,10 @@ pub fn adopt_staged_media(
     staging_media_dir: &std::path::Path,
     media_dir: &std::path::Path,
 ) -> Result<usize, String> {
-    let has_other_size = |path: &std::path::Path, size: Option<i64>| {
+    let has_recorded_size = |path: &std::path::Path, size: Option<i64>| {
         size.and_then(|size| u64::try_from(size).ok())
             .filter(|size| *size > 0)
-            .is_some_and(|size| path.metadata().map(|m| m.len() != size).unwrap_or(true))
+            .is_some_and(|size| path.metadata().is_ok_and(|m| m.len() == size))
     };
     let mut adopted = 0;
     for row in db::list_media_for_recovery(conn).map_err(|e| e.to_string())? {
@@ -1094,7 +1095,7 @@ pub fn adopt_staged_media(
                 Some(whole)
             } else {
                 (local_media_file_readable(&older.to_string_lossy())
-                    && !has_other_size(&older, row.file_size))
+                    && has_recorded_size(&older, row.file_size))
                 .then_some(older)
             }
         };
@@ -11949,6 +11950,21 @@ mod tests {
         let empty = EmptiedVault::open(&vault.plan.active_db_path);
         assert_eq!(EmptiedVault::photos(&empty), ["since.jpg"]);
         assert!(vault.plan.rollback_db_path.is_file());
+    }
+
+    /// Builds up to v0.3.0 downloaded to `<id>` directly.
+    #[test]
+    fn a_staged_file_of_an_older_build_counts_only_with_its_recorded_size() {
+        let conn = setup();
+        let dir = TempDir::new().unwrap();
+        let (staging, media) = (dir.path().join("staging"), dir.path().join("media"));
+        std::fs::create_dir_all(&staging).unwrap();
+        for (size, adopted) in [(None, 0), (Some(0), 0), (Some(100), 0), (Some(4), 1)] {
+            let id = add_media_row(&conn, "photo.jpg", "", size);
+            std::fs::write(staging.join(&id), b"half").unwrap();
+            let taken = adopt_staged_media(&conn, &staging, &media);
+            assert_eq!(taken, Ok(adopted), "recorded size {size:?}");
+        }
     }
 
     /// The memlore-core copy of `authorize_recovery_push` must agree with the
