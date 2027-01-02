@@ -6700,6 +6700,158 @@ mod tests {
         assert_eq!(rows.len(), 1, "only imported entry remains");
     }
 
+    /// An archive as v0.1.0 wrote it: its members, and the columns its tables
+    /// had then in the order they stood in a new vault. Written out here, so that
+    /// it stays what it was when the schema grows.
+    #[test]
+    fn replace_all_takes_an_archive_of_v0_1_0() {
+        use serde_json::{json, Value};
+        use std::io::Write as _;
+        let cell = |value: &Value| match value {
+            Value::Null => json!({ "type": "null" }),
+            Value::String(text) => match text.strip_prefix("blob:") {
+                Some(base64) => json!({ "type": "blob", "value": base64 }),
+                None => json!({ "type": "text", "value": text }),
+            },
+            number => json!({ "type": "integer", "value": number }),
+        };
+        let table = |name: &str, columns: &str, rows: Value| {
+            let columns: Vec<&str> = columns.split_whitespace().collect();
+            let rows: Vec<Vec<Value>> = rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row.as_array().unwrap().iter().map(cell).collect())
+                .collect();
+            assert!(rows.iter().all(|row| row.len() == columns.len()), "{name}");
+            json!({ "name": name, "columns": columns, "rows": rows })
+        };
+        let snapshot = json!({ "snapshot_version": 1, "tables": [
+            table("settings", "key value updated_at", json!([
+                ["device_id", "device-of-the-archive", 5],
+                ["kek_salt", "salt-of-the-archive", 5],
+                ["sync_provider", "gdrive", 5],
+                ["theme", "dark", 5],
+            ])),
+            table(
+                "journals",
+                "id name color created_at updated_at sort_order is_locked is_invisible
+                 vault_id is_initial_placeholder is_deleted",
+                json!([["j1", "Travel", "#aabbcc", 10, 20, 0, 0, 0, null, 0, 0]]),
+            ),
+            table(
+                "tags",
+                "id name color updated_at is_deleted",
+                json!([["t1", "sea", null, 20, 0]]),
+            ),
+            table(
+                "entries",
+                "id journal_id title preview_text content_text entry_date created_at updated_at
+                 latitude longitude location_label location_address weather_summary weather_icon
+                 emotion is_favorite is_deleted is_locked is_invisible vault_id yjs_doc
+                 cover_media_id entry_date_user_edited media_count from_chat content_language
+                 ai_highlights ai_highlights_generated_at ai_highlights_model_id",
+                json!([
+                    ["e1", "j1", "Đà Nẵng", "By the sea", "By the sea", 1000, 10, 20, null, null,
+                     "Beach", null, null, null, "good", 1, 0, 0, 0, null, "blob:AAA=", "m1", 1, 1,
+                     0, "vi", null, null, null],
+                    ["e2", "j1", "Deleted", null, null, 1000, 10, 20, null, null, null, null,
+                     null, null, null, 0, 1, 0, 0, null, null, null, 0, 0, 0, null, null, null,
+                     null],
+                ]),
+            ),
+            table("entry_tags", "entry_id tag_id", json!([["e1", "t1"]])),
+            table(
+                "media",
+                "id entry_id file_name file_type storage_provider storage_path thumbnail_path
+                 width height duration_seconds exif_date exif_latitude exif_longitude sort_order
+                 created_at insertion_mode upload_status uploaded_at file_size cloud_path
+                 awaiting_compression compressed last_accessed_at",
+                json!([["m1", "e1", "beach.jpg", "image/jpeg", "local",
+                    "/Users/somebody/media/m1.jpg", null, 4, 3, null, null, null, null, 0, 10,
+                    "attached", "uploaded", 15, 5, "device-of-the-archive/media/m1", 0, 1, null]]),
+            ),
+            table("journal_auto_tags", "journal_id tag_id", json!([["j1", "t1"]])),
+            table(
+                "sync_state",
+                "entry_id local_version synced_version last_synced_at sync_status",
+                json!([["e1", 3, 3, 30, "synced"], ["e2", 2, 2, 30, "synced"]]),
+            ),
+            table(
+                "entry_versions",
+                "id entry_id yjs_doc preview_text created_at device_id upload_status cloud_path",
+                json!([["v1", "e1", "blob:AAA=", "By the", 12, "device-of-the-archive",
+                    "uploaded", "device-of-the-archive/versions/v1.bin"]]),
+            ),
+        ]});
+        let tmp = tempfile::tempdir().unwrap();
+        let zip_path = tmp.path().join("v0.1.0.memlore.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        for (name, bytes) in [
+            ("journals.json", b"[]".to_vec()),
+            ("tags.json", b"[]".to_vec()),
+            ("entries.jsonl", Vec::new()),
+            ("full_snapshot.json", serde_json::to_vec(&snapshot).unwrap()),
+            ("media/m1.jpg", b"photo".to_vec()),
+            (
+                "manifest.json",
+                br#"{"schema_version":2,"exported_at":"2026-08-30T00:00:00Z",
+                    "app_version":"0.1.0","entry_count":1,"journal_count":1,"tag_count":1,
+                    "media_count":1}"#
+                    .to_vec(),
+            ),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(&bytes).unwrap();
+        }
+        zip.finish().unwrap();
+
+        let (state, keys) = (make_state(), make_key_state());
+        set_media_root(&state, tmp.path());
+        let own_id = {
+            let conn = state.lock().unwrap();
+            db::get_or_create_device_id(&conn).unwrap()
+        };
+        let summary = import_data_inner(
+            None,
+            &state,
+            &keys,
+            zip_path.to_string_lossy().to_string(),
+            ImportFormat::MemloreZip,
+            ImportMode::ReplaceAll,
+            None,
+        )
+        .unwrap();
+        assert!(summary.errors.is_empty(), "{:?}", summary.errors);
+
+        let conn = state.lock().unwrap();
+        let journals = db::list_journals(&conn, None).unwrap();
+        let names: Vec<_> = journals.iter().map(|j| j.name.as_str()).collect();
+        assert_eq!(names, ["Travel"]);
+        let entries = db::list_all_entries(&conn).unwrap();
+        assert_eq!(entries.len(), 1);
+        let entry = &entries[0];
+        assert_eq!(entry.title.as_deref(), Some("Đà Nẵng"));
+        assert_eq!(entry.content_text.as_deref(), Some("By the sea"));
+        assert_eq!(entry.emotion.as_deref(), Some("good"));
+        assert_eq!(entry.cover_media_id.as_deref(), Some("m1"));
+        assert!(entry.is_favorite);
+        let body = db::get_entry_content(&conn, "e1").unwrap();
+        assert_eq!(body.as_deref(), Some(&[0u8, 0][..]));
+        assert_eq!(db::get_tag_ids_for_entry(&conn, "e1").unwrap(), ["t1"]);
+        assert!(db::entry_exists(&conn, "e2").unwrap());
+        assert!(db::version_exists(&conn, "v1").unwrap());
+        let media = db::get_media(&conn, "m1").unwrap().unwrap();
+        assert_eq!(media.entry_id, "e1");
+        assert_eq!(std::fs::read(&media.storage_path).unwrap(), b"photo");
+        let setting = |key: &str| db::get_setting(&conn, key).unwrap();
+        assert_eq!(setting("theme").as_deref(), Some("dark"));
+        assert_eq!(setting("sync_provider"), None);
+        assert_ne!(setting("kek_salt").as_deref(), Some("salt-of-the-archive"));
+        assert_eq!(db::get_or_create_device_id(&conn).unwrap(), own_id);
+    }
+
     #[test]
     fn memlore_zip_replace_all_restores_complete_app_snapshot() {
         let src = make_state();
