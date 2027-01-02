@@ -20,17 +20,19 @@ use rusqlite::Connection;
 use tauri::Manager;
 use zeroize::Zeroizing;
 
-use super::{Vault, PASSWORD};
+use super::{Vault, ENTRY_TITLE, PASSWORD};
 use crate::commands::crypto::rotate_master_key;
 use crate::commands::gdrive::{
     gdrive_begin_cloud_authoritative_staging, gdrive_cancel_sync_recovery,
     gdrive_commit_cloud_authoritative_restore, gdrive_finalize_local_authoritative_recovery,
     gdrive_materialize_cloud_authoritative_staging, gdrive_preflight_local_authoritative_recovery,
     gdrive_rebuild_cloud_from_local, gdrive_resume_sync_recovery, load_rebuild_keyring_material,
+    SyncRecoveryStatus, SESSION_STAND_IN,
 };
 use crate::commands::sync::make_configured_provider;
 use crate::db;
 use crate::sync::engine::SyncEngine;
+use crate::sync::gdrive_provider::GDriveSession;
 use crate::sync::media_cache::clear_all_cache;
 use crate::sync::media_sync::{fetch_media, fetch_media_thumbnail};
 use crate::sync::provider::{SyncError, SyncProvider};
@@ -39,7 +41,7 @@ use crate::sync::recovery::{
 };
 use crate::sync::CloudProvider;
 use crate::utils::encryption::decrypt_data;
-use crate::{AppState, EncryptionKeyState};
+use crate::{AppState, EncryptionKeyState, GDriveSessionState};
 
 const PHOTO: &[u8] = b"the original of a photo, long enough to be cut in half";
 const THUMBNAIL: &[u8] = b"its thumbnail";
@@ -171,25 +173,24 @@ impl Vault {
     }
 
     /// What the dialog does when it is closed.
-    fn cancel(&self) -> Result<(), String> {
-        gdrive_cancel_sync_recovery(self.app.handle().clone(), self.app.state()).map(|_| ())
+    fn cancel(&self) -> Result<SyncRecoveryStatus, String> {
+        gdrive_cancel_sync_recovery(self.app.handle().clone(), self.app.state())
+    }
+
+    /// One click on "Resume".
+    async fn resume_recovery(&self) -> Result<SyncRecoveryStatus, String> {
+        gdrive_resume_sync_recovery(
+            self.app.handle().clone(),
+            self.app.state(),
+            self.app.state(),
+            self.app.state(),
+        )
+        .await
     }
 
     /// "Resume", until the recovery is done.
     async fn resume_to_the_end(&self) {
-        loop {
-            let status = gdrive_resume_sync_recovery(
-                self.app.handle().clone(),
-                self.app.state(),
-                self.app.state(),
-                self.app.state(),
-            )
-            .await
-            .unwrap();
-            if !status.is_active {
-                return;
-            }
-        }
+        while self.resume_recovery().await.unwrap().is_active {}
     }
 
     /// This device never had the thumbnail of a photo from elsewhere.
@@ -208,6 +209,95 @@ impl Vault {
         self.preflight().await.unwrap();
         self.rebuild().await.unwrap();
         self.finalize().await.unwrap();
+    }
+
+    /// "Replace this device from the cloud", without an interruption.
+    async fn replace_this_device(&self) -> Result<(), String> {
+        self.stage_the_restore().await?;
+        self.commit_the_restore().await
+    }
+
+    async fn stage_the_restore(&self) -> Result<(), String> {
+        gdrive_begin_cloud_authoritative_staging(
+            self.app.handle().clone(),
+            self.app.state(),
+            self.app.state(),
+            self.app.state(),
+        )
+        .await?;
+        gdrive_materialize_cloud_authoritative_staging(
+            self.app.handle().clone(),
+            self.app.state(),
+            self.app.state(),
+            self.app.state(),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn commit_the_restore(&self) -> Result<(), String> {
+        gdrive_commit_cloud_authoritative_restore(
+            self.app.handle().clone(),
+            self.app.state(),
+            self.app.state(),
+            self.app.state(),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// The commands reach the cloud through a Drive session in memory from now
+    /// on, as they do after a sign-in to Google. The folder stands in for Drive.
+    fn use_a_drive_session(&self) {
+        SESSION_STAND_IN.set(Some(self.cloud_file("")));
+        self.app.state::<GDriveSessionState>().set(GDriveSession {
+            access_token: String::new(),
+            expires_at: std::time::Instant::now(),
+            refresh_token: Zeroizing::new(String::new()),
+            client_id: String::new(),
+            client_secret: None,
+        });
+    }
+
+    /// This device has not seen the last rebuild of the cloud yet.
+    fn fall_one_generation_behind(&self) {
+        let state = self.state();
+        let conn = state.lock().unwrap();
+        assert_eq!(db::get_sync_recovery_generation(&conn).unwrap(), 1);
+        conn.execute(
+            "DELETE FROM settings WHERE key = ?1",
+            [db::SYNC_RECOVERY_GENERATION_KEY],
+        )
+        .unwrap();
+        assert_eq!(db::get_sync_recovery_generation(&conn).unwrap(), 0);
+    }
+
+    fn titles(&self) -> Vec<String> {
+        let state = self.state();
+        let conn = state.lock().unwrap();
+        let mut statement = conn
+            .prepare("SELECT title FROM entries WHERE is_deleted = 0 ORDER BY title")
+            .unwrap();
+        let titles = statement.query_map([], |row| row.get(0)).unwrap();
+        titles.map(Result::unwrap).collect()
+    }
+
+    /// A photo that another device of the vault wrote and synced.
+    async fn photo_of_a_peer(&self) -> (String, String) {
+        let peer = SecondDevice::of(self);
+        let photo = {
+            let conn = peer.state.lock().unwrap();
+            add_photo(&conn, peer.dir.path(), PHOTO)
+        };
+        self.sync_device(&peer.state, &peer.keys).await;
+        photo
+    }
+
+    fn assert_restored(&self, media_id: &str) {
+        assert_eq!(self.titles(), [ENTRY_TITLE, "Photo"]);
+        assert!(self.original(media_id).as_deref() == Some(PHOTO));
+        let thumbnail = self.media(media_id).thumbnail_path.expect("a thumbnail");
+        assert!(std::fs::read(thumbnail).unwrap() == THUMBNAIL);
     }
 
     /// The engine's rebuild of the active job, with a state of the caller's
@@ -366,43 +456,55 @@ async fn replace_the_cloud_lets_another_device_open_the_photo() {
 #[tokio::test(flavor = "multi_thread")]
 async fn replace_this_device_restores_entries_and_photos() {
     let vault = Vault::with_two_epochs().await;
-    let peer = SecondDevice::of(&vault);
-    let (entry, photo) = {
-        let conn = peer.state.lock().unwrap();
-        add_photo(&conn, peer.dir.path(), PHOTO)
-    };
-    vault.sync_device(&peer.state, &peer.keys).await;
+    vault.sync().await;
+    let (_, photo) = vault.photo_of_a_peer().await;
 
-    gdrive_begin_cloud_authoritative_staging(
-        vault.app.handle().clone(),
-        vault.app.state(),
-        vault.app.state(),
-        vault.app.state(),
-    )
-    .await
-    .unwrap();
-    gdrive_materialize_cloud_authoritative_staging(
-        vault.app.handle().clone(),
-        vault.app.state(),
-        vault.app.state(),
-        vault.app.state(),
-    )
-    .await
-    .unwrap();
-    gdrive_commit_cloud_authoritative_restore(
-        vault.app.handle().clone(),
-        vault.app.state(),
-        vault.app.state(),
-        vault.app.state(),
-    )
-    .await
-    .unwrap();
+    vault.replace_this_device().await.unwrap();
 
-    let restored = db::get_entry(&vault.state().lock().unwrap(), &entry).unwrap();
-    assert_eq!(restored.unwrap().title.as_deref(), Some("Photo"));
-    assert!(vault.original(&photo).as_deref() == Some(PHOTO));
-    let thumbnail = vault.media(&photo).thumbnail_path.expect("a thumbnail");
-    assert!(std::fs::read(thumbnail).unwrap() == THUMBNAIL);
+    vault.assert_restored(&photo);
+}
+
+/// The files of the cloud are in the folder of its own generation, not in the
+/// one of this device.
+#[tokio::test(flavor = "multi_thread")]
+async fn replace_this_device_reads_a_cloud_that_is_one_rebuild_ahead() {
+    let vault = Vault::with_two_epochs().await;
+    vault.replace_the_cloud().await;
+    let (_, photo) = vault.photo_of_a_peer().await;
+    vault.fall_one_generation_behind();
+
+    let restored = vault.replace_this_device().await;
+
+    vault.assert_restored(&photo);
+    restored.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replace_this_device_reads_a_rebuilt_cloud_through_a_drive_session() {
+    let vault = Vault::with_two_epochs().await;
+    vault.replace_the_cloud().await;
+    let (_, photo) = vault.photo_of_a_peer().await;
+    vault.use_a_drive_session();
+
+    let restored = vault.replace_this_device().await;
+
+    vault.assert_restored(&photo);
+    restored.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replace_this_device_refuses_a_cloud_without_any_device() {
+    let vault = Vault::with_two_epochs().await;
+    vault.replace_the_cloud().await;
+    std::fs::remove_dir_all(vault.cloud_generations()).unwrap();
+    let (_, photo) = vault.add_photo(PHOTO);
+
+    let restored = vault.replace_this_device().await;
+
+    vault.assert_restored(&photo);
+    let refused = restored.unwrap_err();
+    assert!(refused.contains("no data of any device"), "{refused}");
+    vault.cancel().unwrap();
 }
 
 #[tokio::test]
@@ -522,32 +624,35 @@ async fn half_a_file_in_the_media_folder_is_not_taken_for_the_original() {
         .await;
 }
 
+/// A rebuild that wiped the cloud, uploaded the photo `first` and stopped at
+/// `second`.
+async fn stop_after_the_first_photo(vault: &Vault, first: &str, second: &str) {
+    vault.preflight().await.unwrap();
+    let engine_keys = vault.key_state().snapshot_for_engine().unwrap();
+    let stopped = vault
+        .rebuild_with(&engine_keys, |cloud| async move {
+            cloud.clear_cloud_preserving_control().await?;
+            // A folder in the place of the second photo: its upload fails.
+            let generation =
+                db::get_sync_recovery_generation(&vault.state().lock().unwrap()).unwrap();
+            let blocked = vault
+                .cloud_generations()
+                .join(format!("g-{generation}"))
+                .join(format!("{}/media/{second}", vault.own_device_id()));
+            std::fs::create_dir_all(blocked).unwrap();
+            Ok(())
+        })
+        .await;
+    assert!(stopped.unwrap_err().contains("upload"));
+    assert_eq!(vault.media(first).upload_status, "uploaded");
+}
+
 #[tokio::test]
 async fn clear_cache_during_an_unfinished_rebuild_keeps_everything() {
     let vault = Vault::with_two_epochs().await;
     let first = vault.add_photo(PHOTO);
     let second = vault.add_photo(b"another photo");
-    vault.preflight().await.unwrap();
-    let engine_keys = vault.key_state().snapshot_for_engine().unwrap();
-    let stopped = vault
-        .rebuild_with(&engine_keys, |cloud| {
-            let (vault, second) = (&vault, &second);
-            async move {
-                cloud.clear_cloud_preserving_control().await?;
-                // A folder in the place of the second photo: its upload fails.
-                let generation =
-                    db::get_sync_recovery_generation(&vault.state().lock().unwrap()).unwrap();
-                let blocked = vault
-                    .cloud_generations()
-                    .join(format!("g-{generation}"))
-                    .join(format!("{}/media/{}", vault.own_device_id(), second.1));
-                std::fs::create_dir_all(blocked).unwrap();
-                Ok(())
-            }
-        })
-        .await;
-    assert!(stopped.unwrap_err().contains("upload"));
-    assert_eq!(vault.media(&first.1).upload_status, "uploaded");
+    stop_after_the_first_photo(&vault, &first.1, &second.1).await;
 
     clear_all_cache(&vault.state().lock().unwrap()).unwrap();
 

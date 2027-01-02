@@ -34,6 +34,7 @@ const SUFFIXES = [
   'blocked_media_incomplete',
   'blocked_cloud_unreadable',
   'blocked_backup_failed',
+  'blocked_cloud_empty',
   'blocked_unknown',
   'failed_lease_lost',
   'failed_cloud_media_incomplete',
@@ -206,6 +207,7 @@ function classify(lower: string, direction: RecoveryDirection | null): Match | n
     return { suffix: 'blocked_cloud_unreadable' }
   }
 
+  if (lower.includes('no data of any device')) return { suffix: 'blocked_cloud_empty' }
   if (lower.includes('recovery backup failed')) return { suffix: 'blocked_backup_failed' }
   // Covers `db_key unavailable for {backup,staging,materialize,commit}` and
   // the `sync key` / `content/sync key` siblings alike: every one of them can

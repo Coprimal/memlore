@@ -118,6 +118,12 @@ describe('recoveryBlockerMessage', () => {
     })
   })
 
+  it('says that there is nothing in the cloud to restore from', () => {
+    expect(
+      recoveryBlockerMessage('the cloud holds no data of any device; nothing was replaced'),
+    ).toEqual({ key: `${K}blocked_cloud_empty` })
+  })
+
   it('falls back to the raw text so unmapped blockers stay diagnosable', () => {
     expect(recoveryBlockerMessage('  create staging media dir: EACCES  ')).toEqual({
       key: `${K}blocked_unknown`,

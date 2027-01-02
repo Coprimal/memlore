@@ -979,6 +979,7 @@
         "blocked_media_incomplete": "Một số tệp media trên thiết bị này bị thiếu hoặc hỏng ({{missing}} thiếu, {{corrupt}} hỏng). Hãy khôi phục hoặc xóa chúng rồi thử lại.",
         "blocked_cloud_unreadable": "Memlore không đọc được bản đám mây. Hãy kiểm tra kết nối mạng rồi thử lại.",
         "blocked_backup_failed": "Memlore không tạo được bản sao lưu khôi phục trên máy nên đã dừng trước khi thay đổi bất cứ thứ gì.",
+        "blocked_cloud_empty": "Trên {{provider}} không có dữ liệu nhật ký nào để khôi phục. Dữ liệu trên thiết bị này chưa bị thay thế.",
         "blocked_unknown": "Chưa thể bắt đầu. Chi tiết: {{message}}",
         "failed_lease_lost": "Thiết bị này đã mất quyền khôi phục — có thể một thiết bị khác đã tiếp quản trên {{provider}}. Hãy đóng Memlore trên các thiết bị khác trước khi tiếp tục.",
         "failed_local_media_unreadable": "Một số tệp media trên thiết bị này không đọc được từ ổ đĩa. Hãy khôi phục hoặc xóa chúng trước khi tiếp tục.",

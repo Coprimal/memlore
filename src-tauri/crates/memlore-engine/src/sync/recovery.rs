@@ -4647,6 +4647,9 @@ async fn download_staging_media(
 /// `key_state` is the app's own: the staging database is opened with the real
 /// database key, which a snapshot does not have. The snapshot that opens cloud
 /// files is made inside.
+///
+/// `keyring` and `content_provider` must be the same provider: the generation
+/// of the cloud is set through the one and read through the other.
 pub async fn cloud_authoritative_materialize<P, K, A>(
     access: &A,
     content_provider: std::sync::Arc<P>,
@@ -4711,7 +4714,11 @@ where
 
     // Control-plane revalidation (no remote fence write for cloud→local; no DB lock).
     match validate_cloud_authoritative_control_plane(keyring, local_generation).await {
-        Ok(_) => {}
+        // The files of the devices are in the folder of the cloud's own
+        // generation. The provider comes with the generation of this device,
+        // which can be one rebuild behind, and a folder that is not there
+        // reads as a cloud without entries.
+        Ok(cloud_generation) => keyring.configure_recovery_fence(cloud_generation, None),
         Err(e) => {
             let kind = match e.kind {
                 CloudAuthoritativeStagingErrorKind::GenerationInvalid => {
@@ -5003,6 +5010,22 @@ where
             ));
         }
     };
+    // Without a manifest the check below has nothing to compare, and an empty
+    // vault would replace this one. Every device that ever synced has written
+    // its manifest, with zero entries too, so a journal that is really empty
+    // does not stop here: only a cloud nobody synced to, or a wrong folder.
+    if recovery_manifests.is_empty() {
+        drop(staging_conn);
+        return Err(fail_and_discard(
+            access,
+            job_id,
+            &opts.staging.staging_path,
+            materialize_err(
+                CloudAuthoritativeMaterializeErrorKind::VerificationFailed,
+                "the cloud holds no data of any device; nothing was replaced",
+            ),
+        ));
+    }
     let missing_from_manifests =
         verify_recovery_manifest_coverage(&staging_conn, &recovery_manifests);
     if !missing_from_manifests.is_empty() {

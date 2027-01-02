@@ -982,6 +982,7 @@
         "blocked_media_incomplete": "Some media files on this device are missing or damaged ({{missing}} missing, {{corrupt}} damaged). Restore or remove them, then try again.",
         "blocked_cloud_unreadable": "Memlore could not read the cloud copy. Check your internet connection, then try again.",
         "blocked_backup_failed": "Memlore could not create the local recovery backup, so it stopped before changing anything.",
+        "blocked_cloud_empty": "There is no journal data on {{provider}} to restore from. Nothing on this device was replaced.",
         "blocked_unknown": "This cannot start yet. Details: {{message}}",
         "failed_lease_lost": "This device lost its claim on the recovery — another device may have taken over on {{provider}}. Close Memlore on your other devices before continuing.",
         "failed_local_media_unreadable": "Some media files on this device could not be read from disk. Restore or remove them before continuing.",

@@ -1330,7 +1330,11 @@ pub async fn gdrive_begin_cloud_authoritative_staging<R: Runtime>(
     std::fs::create_dir_all(&work_dir)
         .map_err(|e| format!("Failed to create recovery work dir: {e}"))?;
     // Prefer cloud inventory for disk preflight so empty local vaults do not
-    // under-budget a large cloud restore.
+    // under-budget a large cloud restore. It lies in the folder of the cloud's
+    // generation, which can be ahead of this device.
+    if let Ok(Some(control)) = crate::sync::recovery::read_sync_control(&provider).await {
+        provider.configure_recovery_fence_authority(control.recovery_generation, None);
+    }
     let cloud_media_bytes_estimate =
         crate::sync::recovery::estimate_cloud_media_bytes_for_preflight(&provider)
             .await
@@ -1507,6 +1511,10 @@ pub async fn gdrive_commit_cloud_authoritative_restore<R: Runtime>(
         };
         (staging, device_id, content_key, active_conn)
     };
+
+    // The restored vault has the generation of the cloud, not the one this
+    // provider was made with. The sync at the end must use the same.
+    provider.configure_recovery_fence_authority(staging.cloud_recovery_generation, None);
 
     // Swap + reopen only first so AppState is not left on an empty placeholder
     // during the long post-commit normal sync.
@@ -2333,6 +2341,27 @@ pub fn reconstruct_session(state: &AppState) -> Result<Option<GDriveSession>, St
     }))
 }
 
+/// A provider for a Drive session in memory. It reads and writes at recovery
+/// generation 0, whatever the vault is at.
+fn session_provider(session: GDriveSession) -> Result<CloudProvider, String> {
+    #[cfg(test)]
+    if let Some(folder) = SESSION_STAND_IN.with_borrow(Clone::clone) {
+        use crate::sync::local_provider::LocalSyncProvider;
+        return Ok(CloudProvider::Folder(
+            LocalSyncProvider::new(folder).with_recovery_fence(0, None),
+        ));
+    }
+    GDriveProvider::new_live(session).map(CloudProvider::GDrive)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A folder that stands in for Google Drive, for the commands this thread
+    /// runs with a session in memory.
+    pub(crate) static SESSION_STAND_IN: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Warm in-memory Drive session, else the configured cloud provider
 /// (`gdrive` / `icloud` / `local`).
 pub(crate) fn acquire_cloud_provider(
@@ -2340,9 +2369,7 @@ pub(crate) fn acquire_cloud_provider(
     session_state: Option<&GDriveSessionState>,
 ) -> Result<CloudProvider, String> {
     if let Some(session) = session_state.and_then(|s| s.get_clone()) {
-        return GDriveProvider::new_live(session)
-            .map(CloudProvider::GDrive)
-            .map_err(|e| e.to_string());
+        return session_provider(session);
     }
     let conn = state.lock()?;
     crate::commands::sync::configured_cloud_provider(&conn)?
