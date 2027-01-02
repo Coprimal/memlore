@@ -2949,7 +2949,8 @@ fn inline_media_ids(e: &ImportedEntry) -> Option<std::collections::BTreeSet<Stri
 }
 
 /// The length of a voice memo, for an archive that does not carry it.
-fn wav_duration_seconds(path: &Path) -> Option<f64> {
+#[doc(hidden)]
+pub fn wav_duration_seconds(path: &Path) -> Option<f64> {
     let reader = hound::WavReader::open(path).ok()?;
     Some(f64::from(reader.duration()) / f64::from(reader.spec().sample_rate))
         .filter(is_usable_duration)

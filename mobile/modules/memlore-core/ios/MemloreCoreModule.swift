@@ -56,6 +56,7 @@ private final class EngineHolder: @unchecked Sendable {
     // What a killed app left there.
     MediaIngest.wipeStaging()
     TransferStaging.wipe()
+    VoiceRecorder.wipeStaging()
     let vault = try Self.vaultFolder()
     protectVaultFolder(vault)
     let appVersion =
@@ -245,6 +246,14 @@ private func toException(_ error: Error) -> Exception {
   case MediaError.noPresenter:
     return Exception(
       name: "MemloreIo", description: "No view controller to present the viewer", code: "ERR_IO")
+  case VoiceError.micDenied:
+    return Exception(
+      name: "MemloreMicDenied", description: "The app may not use the microphone",
+      code: "ERR_MIC_DENIED")
+  case VoiceError.micUnavailable:
+    return Exception(
+      name: "MemloreMicUnavailable", description: "The microphone is not available right now",
+      code: "ERR_MIC_UNAVAILABLE")
   default:
     return Exception(name: "MemloreIo", description: error.localizedDescription, code: "ERR_IO")
   }
@@ -394,16 +403,21 @@ private func refreshAutoLockCache(_ engine: MemloreEngine) {
 /// ends in the engine's state. An unlock (password, Face ID, recovery, create,
 /// onboarding) also kicks the scheduler here, before the timer starts; a lock
 /// or a vault delete wipes the staged media and what was staged for an import, an
-/// export or a recovery sheet: `lock()` has waited for a running one.
+/// export or a recovery sheet: `lock()` has waited for a running one. What is left
+/// of a voice memo goes too.
 private func markVault(unlocked: Bool) {
   if unlocked {
     (try? EngineHolder.shared.get())?.syncKick()
   } else {
     MediaIngest.wipeStaging()
     StagedFiles.shared.wipe()
+    VoiceRecorder.shared.drop()
   }
   DispatchQueue.main.async {
-    MainActor.assumeIsolated { DeviceSecurity.vaultUnlocked = unlocked }
+    MainActor.assumeIsolated {
+      DeviceSecurity.vaultUnlocked = unlocked
+      if !unlocked { VoiceRecorder.shared.drop() }
+    }
   }
 }
 
@@ -414,6 +428,7 @@ private func markVault(unlocked: Bool) {
 private func markEngineLocked() {
   MediaIngest.wipeStaging()
   StagedFiles.shared.wipe()
+  VoiceRecorder.shared.drop()
   DispatchQueue.main.async {
     MainActor.assumeIsolated { DeviceSecurity.engineFoundLocked() }
   }
@@ -437,8 +452,9 @@ private func lockIfEngineLocked(_ engine: MemloreEngine) {
 /// itself stops the running import or export and then the sync. Not
 /// `cancelTransfer` before it: the import would count as stopped by the user, and
 /// `lastInterruptedImport` would not tell of it. The staged files go also when
-/// the lock fails.
+/// the lock fails. An unsaved voice memo is attached first.
 private func lockEngine(_ engine: MemloreEngine) throws {
+  VoiceRecorder.shared.finishBeforeLock(engine)
   StagedFiles.shared.cancelImport()
   do {
     try engine.lock()
@@ -714,7 +730,7 @@ private final class TransferActivity: @unchecked Sendable {
 
   private func begin() {
     MainActor.assumeIsolated {
-      UIApplication.shared.isIdleTimerDisabled = true
+      ScreenAwake.hold()
       guard let onExpiry else { return }
       identifier = UIApplication.shared.beginBackgroundTask(withName: "memlore-import") {
         onExpiry()
@@ -726,7 +742,7 @@ private final class TransferActivity: @unchecked Sendable {
   }
 
   private func end() {
-    MainActor.assumeIsolated { UIApplication.shared.isIdleTimerDisabled = false }
+    MainActor.assumeIsolated { ScreenAwake.release() }
     endBackgroundTask()
   }
 
@@ -906,11 +922,12 @@ private func stagedFile(_ token: String) throws -> (url: URL, isSheet: Bool) {
 /// `DeviceSecurity`'s background re-lock of the second lock and the invisible
 /// vault, after the flush wait. On `engineQueue`, so it runs after the saves
 /// queued before it. Both calls are infallible no-ops while the vault is
-/// locked.
+/// locked. An unsaved voice memo is attached first, while its entry still shows.
 private func endLockSession(done: @escaping @MainActor () -> Void) {
   engineQueue.async {
     do {
       try withEngine { engine in
+        VoiceRecorder.shared.finishBeforeLock(engine)
         engine.lockSecondLock()
         engine.closeInvisibleVault()
       }
@@ -1452,6 +1469,36 @@ struct StagedTokenRecord: Record {
   }
 }
 
+/// `VoiceMemoEvent` in `index.ts`, for `voiceMemoStatus` and the `onVoiceMemo` event.
+struct VoiceMemoRecord: Record {
+  @Field var phase: String = "idle"
+  @Field var seconds: Double = 0
+  @Field var level: Double = 0
+  @Field var position: Double? = nil
+  @Field var reason: String? = nil
+
+  init() {}
+
+  init(_ status: VoiceMemoStatus) {
+    phase = status.phase.rawValue
+    seconds = status.seconds
+    level = status.level
+    position = status.position
+    reason = status.reason?.rawValue
+  }
+}
+
+/// Settles the promise of a voice memo call.
+private func settle(_ promise: Promise) -> VoiceRecorder.Done {
+  { error in
+    if let error {
+      promise.reject(toException(error))
+    } else {
+      promise.resolve()
+    }
+  }
+}
+
 /// What `shareStaged` resolves with.
 struct ShareResultRecord: Record {
   @Field var completed: Bool = false
@@ -1539,7 +1586,8 @@ public class MemloreCoreModule: Module {
 
     Events(
       "onAutoLock", "onScreenCaptureChange", "onFlushRequest", "onLockSessionEnded",
-      "onSyncProgress", "onSyncStatus", "onEntriesChanged", "onTransferProgress")
+      "onSyncProgress", "onSyncStatus", "onEntriesChanged", "onTransferProgress",
+      "onVoiceMemo")
 
     // Both hop to main in order, so a reload's destroy never runs before its
     // create. Destroy holds the module until the observers are gone.
@@ -1571,6 +1619,12 @@ public class MemloreCoreModule: Module {
             endExports: endExportsVault)
           security.start()
           self.deviceSecurity = security
+          // Process-wide too: the newest module hears the recorder.
+          VoiceRecorder.shared.listener = { [weak module = self] status in
+            guard let module else { return }
+            module.sendEvent(
+              "onVoiceMemo", VoiceMemoRecord(status).toDictionary(appContext: module.appContext))
+          }
           // Process-wide; a reload sees no didBecomeActive or unlock, so it
           // is seeded from the live state.
           SyncDriver.shared.configure(
@@ -1956,6 +2010,68 @@ public class MemloreCoreModule: Module {
       }
     }.runOnQueue(engineQueue)
 
+    // Voice memo. All but the save start on main, in the
+    // order JS calls them, and wait for nothing there: the recorder settles the
+    // promise. A start asks the engine for its entry first. Never log the entry's id.
+    AsyncFunction("startVoiceMemo") { (entryId: String, promise: Promise) in
+      MainActor.assumeIsolated {
+        VoiceRecorder.shared.start(
+          entryId: entryId,
+          onEngine: { work in
+            engineQueue.async { work(Result { try EngineHolder.shared.get() }) }
+          },
+          settle(promise))
+      }
+    }.runOnQueue(.main)
+
+    AsyncFunction("pauseVoiceMemo") { (promise: Promise) in
+      VoiceRecorder.shared.pause(settle(promise))
+    }.runOnQueue(.main)
+
+    AsyncFunction("resumeVoiceMemo") { (promise: Promise) in
+      MainActor.assumeIsolated { VoiceRecorder.shared.resume(settle(promise)) }
+    }.runOnQueue(.main)
+
+    AsyncFunction("stopVoiceMemo") { (promise: Promise) in
+      VoiceRecorder.shared.stop(settle(promise))
+    }.runOnQueue(.main)
+
+    AsyncFunction("playVoiceMemo") { (promise: Promise) in
+      MainActor.assumeIsolated { VoiceRecorder.shared.play(settle(promise)) }
+    }.runOnQueue(.main)
+
+    AsyncFunction("pauseVoicePlayback") { (promise: Promise) in
+      VoiceRecorder.shared.pausePlayback(settle(promise))
+    }.runOnQueue(.main)
+
+    // On `engineQueue`, so a lock or a background right after the tap waits.
+    AsyncFunction("saveVoiceMemo") { () throws -> EntryMediaRecord in
+      try withEngine { engine in EntryMediaRecord(try VoiceRecorder.shared.save(engine)) }
+    }.runOnQueue(engineQueue)
+
+    AsyncFunction("discardVoiceMemo") { (promise: Promise) in
+      VoiceRecorder.shared.discard(settle(promise))
+    }.runOnQueue(.main)
+
+    AsyncFunction("voiceMemoStatus") { (promise: Promise) in
+      VoiceRecorder.shared.status { promise.resolve(VoiceMemoRecord($0)) }
+    }.runOnQueue(.main)
+
+    // The entry the memo was started for, for the screen to know its own.
+    AsyncFunction("voiceMemoEntry") { (promise: Promise) in
+      VoiceRecorder.shared.entry { entryId in
+        if let entryId {
+          promise.resolve(entryId)
+        } else {
+          promise.resolve()
+        }
+      }
+    }.runOnQueue(.main)
+
+    AsyncFunction("takeLostVoiceMemo") { (promise: Promise) in
+      MainActor.assumeIsolated { VoiceRecorder.shared.takeLost { promise.resolve($0) } }
+    }.runOnQueue(.main)
+
     AsyncFunction("searchEntries") {
       (query: String, filters: SearchFiltersRecord) throws -> [SearchResultRecord] in
       let ffiFilters = SearchFiltersFfi(
@@ -2023,6 +2139,7 @@ public class MemloreCoreModule: Module {
 
     AsyncFunction("lockSecondLock") { () throws in
       try withEngine { engine in
+        VoiceRecorder.shared.finishBeforeLock(engine)
         engine.lockSecondLock()
         dropExports(engine)
       }
@@ -2038,6 +2155,7 @@ public class MemloreCoreModule: Module {
 
     AsyncFunction("disableSecondLock") { (password: String) throws in
       try withEngine { engine in
+        VoiceRecorder.shared.finishBeforeLock(engine)
         try engine.disableSecondLock(password: password)
         dropExports(engine)
       }
@@ -2061,6 +2179,7 @@ public class MemloreCoreModule: Module {
 
     AsyncFunction("setEntryLocked") { (entryId: String, locked: Bool) throws in
       try withEngine { engine in
+        if locked { VoiceRecorder.shared.finishBeforeLock(engine) }
         try engine.setEntryLocked(entryId: entryId, locked: locked)
         // A finished export can hold what is locked from now on.
         if locked { dropExports(engine) }
@@ -2070,6 +2189,7 @@ public class MemloreCoreModule: Module {
 
     AsyncFunction("setJournalLocked") { (journalId: String, locked: Bool) throws in
       try withEngine { engine in
+        if locked { VoiceRecorder.shared.finishBeforeLock(engine) }
         try engine.setJournalLocked(journalId: journalId, locked: locked)
         if locked { dropExports(engine) }
       }
@@ -2078,6 +2198,8 @@ public class MemloreCoreModule: Module {
 
     AsyncFunction("openInvisibleVault") { (password: String) throws in
       try withEngine { engine in
+        // It closes another one that was open, with the memo's entry.
+        VoiceRecorder.shared.finishBeforeLock(engine)
         try engine.openInvisibleVault(password: password)
         // It closes another one that was open.
         dropExports(engine)
@@ -2086,6 +2208,7 @@ public class MemloreCoreModule: Module {
 
     AsyncFunction("closeInvisibleVault") { () throws in
       try withEngine { engine in
+        VoiceRecorder.shared.finishBeforeLock(engine)
         engine.closeInvisibleVault()
         dropExports(engine)
       }
@@ -2105,6 +2228,7 @@ public class MemloreCoreModule: Module {
 
     AsyncFunction("setEntryInvisible") { (entryId: String, invisible: Bool) throws in
       try withEngine { engine in
+        if invisible { VoiceRecorder.shared.finishBeforeLock(engine) }
         try engine.setEntryInvisible(entryId: entryId, invisible: invisible)
         if invisible { dropExports(engine) }
       }
@@ -2113,6 +2237,7 @@ public class MemloreCoreModule: Module {
 
     AsyncFunction("setJournalInvisible") { (journalId: String, invisible: Bool) throws in
       try withEngine { engine in
+        if invisible { VoiceRecorder.shared.finishBeforeLock(engine) }
         try engine.setJournalInvisible(journalId: journalId, invisible: invisible)
         if invisible { dropExports(engine) }
       }
@@ -2395,6 +2520,8 @@ public class MemloreCoreModule: Module {
           throw error
         }
         markVault(unlocked: false)
+        // No journal is left to tell about.
+        VoiceRecorder.clearMarker()
         cacheAutoLockSeconds(AutoLockCache.defaultSeconds)
       }
     }.runOnQueue(engineQueue)

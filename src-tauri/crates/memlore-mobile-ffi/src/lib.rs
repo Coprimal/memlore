@@ -49,7 +49,8 @@ pub use entries::{EntryDetailFfi, EntryPageFfi, EntryRowFfi, InlineMediaFfi, Tra
 pub use icloud::{FileReadyFfi, FolderAccess, FolderPrepareFfi};
 pub use locks::LockStateFfi;
 pub use media::{
-    EntryMediaFfi, EntryThumbFfi, MediaFileFfi, MediaIngestPolicyFfi, MediaPreviewFfi,
+    voice_memo_limits, EntryMediaFfi, EntryThumbFfi, MediaFileFfi, MediaIngestPolicyFfi,
+    MediaPreviewFfi, VoiceMemoLimitsFfi,
 };
 pub use organize::{JournalFfi, TagFfi};
 pub use recovery_sheet::decode_recovery_sheet;

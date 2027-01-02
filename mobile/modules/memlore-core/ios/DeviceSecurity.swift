@@ -213,10 +213,12 @@ final class DeviceSecurity {
   /// The media viewer closes, not every registered dismissal: a permission
   /// alert resigns active too, and must not close what asked for it. Nor does
   /// `dismissalCount` change: nothing locked.
+  /// A voice memo only pauses: in the background `endLockSession` attaches it.
   private func willResignActive() {
     SyncDriver.shared.setActive(false)
     showShield()
     MediaViewer.closeCurrent()
+    VoiceRecorder.shared.pauseForInactive()
     flushRequest = nil
     if Self.vaultUnlocked { requestFlush() }
   }

@@ -195,6 +195,10 @@ const ERROR_TEXTS: Record<MemloreErrorCode, TKey> = {
   ERR_NO_SPACE: 'mobile.transfer.no_space',
   ERR_SYNC_INCOMPLETE: 'mobile.transfer.sync_first',
   ERR_TRANSFER_CHANGED: 'mobile.transfer.changed',
+  ERR_MIC_DENIED: 'mobile.error',
+  ERR_MIC_UNAVAILABLE: 'mobile.error',
+  ERR_SPEECH_DENIED: 'mobile.error',
+  ERR_SPEECH_UNAVAILABLE: 'mobile.error',
 };
 
 export const ERROR_TEXT_CODES = Object.keys(ERROR_TEXTS) as MemloreErrorCode[];

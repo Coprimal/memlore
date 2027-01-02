@@ -99,6 +99,10 @@ const KNOWN_CODES: Record<MemloreErrorCode, true> = {
   ERR_NO_SPACE: true,
   ERR_SYNC_INCOMPLETE: true,
   ERR_TRANSFER_CHANGED: true,
+  ERR_MIC_DENIED: true,
+  ERR_MIC_UNAVAILABLE: true,
+  ERR_SPEECH_DENIED: true,
+  ERR_SPEECH_UNAVAILABLE: true,
 };
 const ERROR_CODES = Object.keys(KNOWN_CODES) as MemloreErrorCode[];
 

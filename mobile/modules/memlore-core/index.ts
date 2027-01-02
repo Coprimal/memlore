@@ -31,7 +31,8 @@ export type StartupMode = 'first_launch' | 'password_locked' | 'boot_file_corrup
  * ERR_MEDIA_TOO_LARGE: the file is over the media size limit.
  * ERR_MEDIA_UNAVAILABLE: the media cannot be fetched now (offline, not in the
  * cloud, or the app went to the background and the fetch or the attach was
- * aborted); try again later.
+ * aborted); try again later. Also a voice memo started, resumed or played while
+ * the app is not active, and a start ended by a stop, a discard or a lock.
  * ERR_MEDIA_NOT_PREVIEWABLE: `openMedia` refuses a file type the phone does
  * not preview; open it on a computer.
  * ERR_NO_RECOVERY_SLOT: this phone cannot check a recovery phrase now (an
@@ -48,6 +49,12 @@ export type StartupMode = 'first_launch' | 'password_locked' | 'boot_file_corrup
  * ERR_NO_SPACE: an import or export does not fit on this phone.
  * ERR_SYNC_INCOMPLETE: no export before the first full sync has finished.
  * ERR_TRANSFER_CHANGED: the vault changed while the export ran; try again.
+ * ERR_MIC_DENIED: the microphone permission is refused (the user allows it in
+ * the Settings app).
+ * ERR_MIC_UNAVAILABLE: the microphone could not be opened, or another memo is
+ * being started or saved.
+ * ERR_SPEECH_DENIED: the app may not use speech recognition.
+ * ERR_SPEECH_UNAVAILABLE: speech cannot be turned into text on this phone now.
  */
 export type MemloreErrorCode =
   | 'ERR_LOCKED'
@@ -76,7 +83,11 @@ export type MemloreErrorCode =
   | 'ERR_TRANSFER_CANCELLED'
   | 'ERR_NO_SPACE'
   | 'ERR_SYNC_INCOMPLETE'
-  | 'ERR_TRANSFER_CHANGED';
+  | 'ERR_TRANSFER_CHANGED'
+  | 'ERR_MIC_DENIED'
+  | 'ERR_MIC_UNAVAILABLE'
+  | 'ERR_SPEECH_DENIED'
+  | 'ERR_SPEECH_UNAVAILABLE';
 
 /** The device's biometric hardware. */
 export type BiometricKind = 'faceID' | 'touchID' | 'none';
@@ -451,6 +462,20 @@ export interface FlushRequestEvent {
   id: number;
 }
 
+export type VoiceMemoPhase = 'idle' | 'starting' | 'recording' | 'paused' | 'preview' | 'saving';
+
+/** The voice memo as the recorder has it now. */
+export interface VoiceMemoEvent {
+  phase: VoiceMemoPhase;
+  /** Recorded so far; in `preview` the memo's length. */
+  seconds: number;
+  /** 0 to 1, 0 when not recording. */
+  level: number;
+  /** While the preview plays. */
+  position: number | null;
+  reason: 'interrupted' | 'away' | 'capped' | 'saved' | 'lost' | null;
+}
+
 export type MemloreCoreEvents = {
   /**
    * The vault was locked after the auto-lock interval in the background.
@@ -481,6 +506,8 @@ export type MemloreCoreEvents = {
   onEntriesChanged: () => void;
   /** At most ten a second, from the start of an import or export to its end. */
   onTransferProgress: (event: TransferProgressEvent) => void;
+  /** The voice memo changed; about ten a second while recording. */
+  onVoiceMemo: (event: VoiceMemoEvent) => void;
 };
 
 declare class MemloreCoreModule extends NativeModule<MemloreCoreEvents> {
@@ -704,6 +731,42 @@ declare class MemloreCoreModule extends NativeModule<MemloreCoreEvents> {
    * Resolves with how many were deleted; refused like `listEntryMedia`.
    */
   removeUnreferencedMedia(entryId: string, mediaIds: string[]): Promise<number>;
+
+  // Voice memo: one at a time, recorded natively; JS never gets its file.
+  // `onVoiceMemo` reports it.
+  /**
+   * Starts recording for the entry; a memo another screen left open is first
+   * saved into its own entry. Refused like `getEntry` (ERR_LOCKED,
+   * ERR_NOT_FOUND, ERR_SECOND_LOCK_REQUIRED) before anything starts, so
+   * `starting` is reported only after that check. ERR_MIC_DENIED,
+   * ERR_MIC_UNAVAILABLE, ERR_MEDIA_UNAVAILABLE.
+   */
+  startVoiceMemo(entryId: string): Promise<void>;
+  pauseVoiceMemo(): Promise<void>;
+  /** ERR_MEDIA_UNAVAILABLE while the app is not active. */
+  resumeVoiceMemo(): Promise<void>;
+  /** Ends the recording; the memo can then be played, saved or discarded. */
+  stopVoiceMemo(): Promise<void>;
+  /** ERR_MEDIA_UNAVAILABLE while the app is not active, or when it does not play. */
+  playVoiceMemo(): Promise<void>;
+  pauseVoicePlayback(): Promise<void>;
+  /**
+   * Attaches the memo to the entry it was started for, stopping it first while
+   * recording or paused. A failed save keeps it in `preview`, but for
+   * ERR_LOCKED, ERR_NOT_FOUND and ERR_SECOND_LOCK_REQUIRED: the entry is not
+   * listed any more, the memo is deleted and ends with the reason `lost`.
+   */
+  saveVoiceMemo(): Promise<EntryMedia>;
+  discardVoiceMemo(): Promise<void>;
+  voiceMemoStatus(): Promise<VoiceMemoEvent>;
+  /** The entry of the open memo (`starting` to `saving`); null when idle. */
+  voiceMemoEntry(): Promise<string | null>;
+  /**
+   * True once when a memo was lost before it could be saved. False while the
+   * vault is locked; ask again after the unlock.
+   */
+  takeLostVoiceMemo(): Promise<boolean>;
+
   /** Predefined templates first, then user templates. */
   listTemplates(): Promise<Template[]>;
   /** Creates an empty user template; '' is ERR_FORMAT. */

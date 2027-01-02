@@ -27,7 +27,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use memlore_engine::db;
-use memlore_engine::ops::import::{is_vault_on_disk, reap_stale_apple_import_manifests_on_unlock};
+use memlore_engine::ops::import::{
+    is_vault_on_disk, reap_stale_apple_import_manifests_on_unlock, wav_duration_seconds,
+};
 use memlore_engine::ops::media::{
     delete_media_inner, mime_from_ext, resolve_compression_mode, resolve_upload_limits,
     resolve_video_compression_mode, save_media_to_media_dir, validate_cloud_path,
@@ -50,8 +52,15 @@ use tokio::task::{AbortHandle, JoinHandle};
 use crate::icloud::{stored_root_path, FileReadyFfi, ICLOUD};
 use crate::{format_err, io, require_listed_entry, runtime, MemloreEngine, MemloreError, Scope};
 
-/// The insertion mode of everything the phone attaches.
+/// The insertion mode of every photo and video the phone attaches.
 const ATTACH_MODE: &str = "inline";
+
+/// The insertion mode of a voice memo, as on desktop.
+const MEMO_MODE: &str = "attached";
+const MEMO_SAMPLE_RATE: u32 = 24_000;
+const MEMO_MAX_SECONDS: u32 = 30 * 60;
+/// 16-bit mono, one second of overshoot, room for the header's chunks.
+const MEMO_MAX_BYTES: u64 = MEMO_SAMPLE_RATE as u64 * 2 * (MEMO_MAX_SECONDS as u64 + 1) + 64 * 1024;
 
 /// Suffix of the sealed copy `FolderAccess::prepare_file` makes.
 const CLOUD_COPY: &str = ".cloudcopy";
@@ -336,6 +345,23 @@ pub struct MediaIngestPolicyFfi {
     pub max_video_bytes: i64,
 }
 
+/// How the phone records a voice memo (mono, 16-bit PCM) for
+/// [`MemloreEngine::attach_audio_memo`].
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct VoiceMemoLimitsFfi {
+    pub sample_rate: u32,
+    pub max_seconds: u32,
+}
+
+/// The sample rate and the longest length of a voice memo. Needs no vault.
+#[uniffi::export]
+pub fn voice_memo_limits() -> VoiceMemoLimitsFfi {
+    VoiceMemoLimitsFfi {
+        sample_rate: MEMO_SAMPLE_RATE,
+        max_seconds: MEMO_MAX_SECONDS,
+    }
+}
+
 #[uniffi::export]
 impl MemloreEngine {
     /// Every media item of a listed entry, inline and attached, in the
@@ -525,6 +551,63 @@ impl MemloreEngine {
                 .map_err(|e| io(e.to_string()))?
                 .map(EntryMediaFfi::from)
                 .ok_or(MemloreError::NotFound)
+        })
+    }
+
+    /// Attach the voice memo at `source_path` to a listed entry (refused like
+    /// [`Self::get_entry`], before the file is looked at) and mark the entry
+    /// pending, as the desktop does: a WAV of mode `attached`, which no lock
+    /// sweeps. A file over the size of the longest memo is `MediaTooLarge`;
+    /// `Format` when it is no WAV or its header gives no length, as in a
+    /// recording that was never closed. The source file is only read. A failed
+    /// call leaves no row, so a retry never attaches the memo twice.
+    pub fn attach_audio_memo(
+        &self,
+        entry_id: String,
+        source_path: String,
+    ) -> Result<EntryMediaFfi, MemloreError> {
+        self.with_scope(|conn, scope| require_listed_entry(conn, scope, &entry_id))?;
+        let source = Path::new(&source_path);
+        let source_len = std::fs::metadata(source).map_err(|e| source_err(&e))?.len();
+        if source_len > MEMO_MAX_BYTES {
+            return Err(MemloreError::MediaTooLarge {
+                limit_bytes: MEMO_MAX_BYTES as i64,
+            });
+        }
+        let seconds = wav_duration_seconds(source)
+            .ok_or_else(|| format_err("the recording is not a finished WAV file"))?;
+        let bytes = std::fs::read(source).map_err(|e| source_err(&e))?;
+
+        let media_dir = self.media_dir();
+        // Held as in `attach_media_file`, so an attach lands before the lock
+        // clears the keys or is `Locked`. The memo's id stays out of the set:
+        // that is for inline media, which a document must show.
+        let _session_media = self.session_media();
+        self.with_scope(|conn, scope| {
+            require_listed_entry(conn, scope, &entry_id)?;
+            // Dropped before its commit, it takes the row back.
+            let tx = conn
+                .unchecked_transaction()
+                .map_err(|e| io(e.to_string()))?;
+            let saved =
+                save_media_to_media_dir(&tx, &media_dir, &entry_id, &bytes, "wav", MEMO_MODE)
+                    .map_err(io)?;
+            let finish = || -> Result<EntryMediaFfi, MemloreError> {
+                db::mark_entry_media_attached(&tx, &entry_id).map_err(|e| io(e.to_string()))?;
+                if let Err(e) = db::update_media_duration(&tx, &saved.media_id, seconds) {
+                    log::warn!("attach: the length of a voice memo was not stored ({e})");
+                }
+                let memo = db::get_media(&tx, &saved.media_id)
+                    .map_err(|e| io(e.to_string()))?
+                    .ok_or(MemloreError::NotFound)?;
+                tx.commit().map_err(|e| io(e.to_string()))?;
+                Ok(memo.into())
+            };
+            finish().inspect_err(|_| {
+                if let Err(e) = std::fs::remove_file(&saved.local_path) {
+                    log::warn!("attach: the file of a failed memo stays ({})", e.kind());
+                }
+            })
         })
     }
 
@@ -1632,6 +1715,174 @@ pub(crate) mod tests {
         assert_eq!(db::count_media(&engine.state.lock().unwrap()).unwrap(), 0);
         let files = std::fs::read_dir(dir.path().join("media")).map_or(0, Iterator::count);
         assert_eq!(files, 0, "a refused attach left a file");
+    }
+
+    /// Write a WAV laid out as iOS writes one: 24 kHz mono 16-bit, with a
+    /// `JUNK` and a `FLLR` chunk, so that its silent samples start at 4096.
+    /// The header says `data_size`, which iOS leaves at 0 until the recording
+    /// is closed; the samples take `sample_bytes`.
+    fn write_ios_wav(path: &Path, data_size: u32, sample_bytes: u64) {
+        let chunk = |name: &[u8; 4], size: u32| [&name[..], &size.to_le_bytes()].concat();
+        let format = [
+            &1u16.to_le_bytes()[..], // PCM
+            &1u16.to_le_bytes(),     // channels
+            &24_000u32.to_le_bytes(),
+            &48_000u32.to_le_bytes(), // bytes per second
+            &2u16.to_le_bytes(),      // block align
+            &16u16.to_le_bytes(),     // bits per sample
+        ]
+        .concat();
+        let header = [
+            chunk(b"RIFF", 4088 + data_size),
+            b"WAVE".to_vec(),
+            chunk(b"JUNK", 28),
+            vec![0; 28],
+            chunk(b"fmt ", 16),
+            format,
+            chunk(b"FLLR", 4008),
+            vec![0; 4008],
+            chunk(b"data", data_size),
+        ]
+        .concat();
+        assert_eq!(header.len(), 4096);
+        std::fs::write(path, header).unwrap();
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_len(4096 + sample_bytes).unwrap();
+    }
+
+    /// A memo recorded on the phone is the row the desktop's recorder makes
+    /// (so every device lists, plays and syncs it), also with the chunks iOS
+    /// puts before the samples. No document shows a memo, and still the lock,
+    /// which deletes the inline photo here, keeps its row and its file.
+    #[test]
+    fn an_audio_memo_row_has_the_desktops_shape() {
+        let (dir, engine) = unlocked_engine();
+        let entry = engine.create_entry("one".to_string(), None).unwrap();
+        let source = dir.path().join("recording");
+        write_ios_wav(&source, 96_000, 96_000);
+        let stamp = {
+            // A new entry is pending already.
+            let conn = engine.state.lock().unwrap();
+            db::mark_entry_synced(&conn, &entry, 1).unwrap();
+            assert_eq!(db::count_pending_entries(&conn).unwrap(), 0);
+            db::get_entry(&conn, &entry).unwrap().unwrap().updated_at
+        };
+
+        let memo = engine
+            .attach_audio_memo(entry.clone(), source.to_string_lossy().into_owned())
+            .unwrap();
+        assert_eq!(memo.file_type, "audio/wav");
+        assert_eq!(memo.insertion_mode, "attached");
+        assert!(memo.file_name.ends_with(".wav"), "{}", memo.file_name);
+        assert_eq!(memo.duration_seconds, Some(2.0));
+        {
+            let conn = engine.state.lock().unwrap();
+            assert_eq!(
+                db::list_pending_entry_ids(&conn).unwrap(),
+                std::slice::from_ref(&entry)
+            );
+            let marked = db::get_entry(&conn, &entry).unwrap().unwrap();
+            assert!(marked.updated_at > stamp, "the entry's stamp did not move");
+        }
+
+        attach_photo(&engine, dir.path(), &entry);
+        engine.lock().unwrap();
+        engine.unlock("password12".to_string()).unwrap();
+        assert_eq!(
+            engine.list_entry_media(entry).unwrap(),
+            std::slice::from_ref(&memo)
+        );
+        let stored = engine.media_preview(memo.id).unwrap().file_path.unwrap();
+        assert!(
+            std::fs::read(stored).unwrap() == std::fs::read(&source).unwrap(),
+            "the stored memo is not the recording"
+        );
+    }
+
+    /// An entry the list does not show readably refuses a memo with the entry
+    /// read's own error, whatever the file is, so the answer never reveals the
+    /// entry. A listed one refuses what is no finished memo. Nothing is left
+    /// of a refused memo, nor of one that fails after its row was written: the
+    /// phone tries again with the same file.
+    #[test]
+    fn attach_audio_memo_refuses_hidden_entries_and_what_is_no_memo() {
+        let (dir, engine) = unlocked_engine();
+        let add = |title: &str| engine.create_entry(title.to_string(), None).unwrap();
+        let (listed, locked) = (add("listed"), add("locked"));
+        let (invisible, trashed) = (add("invisible"), add("trashed"));
+        engine
+            .set_second_lock_password(SECOND_LOCK_PASSWORD.to_string())
+            .unwrap();
+        engine.set_entry_locked(locked.clone(), true).unwrap();
+        engine.lock_second_lock();
+        engine
+            .open_invisible_vault("vault-a-pw".to_string())
+            .unwrap();
+        engine.set_entry_invisible(invisible.clone(), true).unwrap();
+        engine.close_invisible_vault();
+        engine.trash_entry(trashed.clone()).unwrap();
+
+        let limit = super::MEMO_MAX_BYTES;
+        let source = |name: &str| dir.path().join(name);
+        write_ios_wav(&source("memo"), 96_000, 96_000);
+        write_ios_wav(&source("unclosed"), 0, 96_000);
+        write_ios_wav(&source("oversized"), 96_000, limit + 1 - 4096);
+        std::fs::write(source("photo"), png()).unwrap();
+        let attach = |entry: &str, name: &str| {
+            let path = source(name).to_string_lossy().into_owned();
+            engine.attach_audio_memo(entry.to_string(), path).map(drop)
+        };
+
+        for show_existence in ["false", "true"] {
+            db::set_setting(
+                &engine.state.lock().unwrap(),
+                crate::SHOW_EXISTENCE_SETTING,
+                show_existence,
+            )
+            .unwrap();
+            for (entry, what) in [
+                (&locked, "locked"),
+                (&invisible, "invisible"),
+                (&trashed, "trashed"),
+            ] {
+                let entry_read = engine.get_entry(entry.clone()).map(drop);
+                assert!(entry_read.is_err(), "{what}");
+                for name in ["memo", "oversized", "photo", "no such file"] {
+                    assert_eq!(
+                        format!("{:?}", attach(entry, name)),
+                        format!("{entry_read:?}"),
+                        "{what}, {name}, show existence {show_existence}"
+                    );
+                }
+            }
+        }
+        let oversized = attach(&listed, "oversized");
+        assert!(
+            matches!(
+                oversized,
+                Err(MemloreError::MediaTooLarge { limit_bytes }) if limit_bytes == limit as i64
+            ),
+            "{oversized:?}"
+        );
+        for name in ["unclosed", "photo"] {
+            let refused = attach(&listed, name);
+            assert!(
+                matches!(refused, Err(MemloreError::Format { .. })),
+                "{name}: {refused:?}"
+            );
+        }
+        // The entry cannot be marked pending, which comes after the row.
+        let trigger = "CREATE TRIGGER refuse BEFORE INSERT ON sync_state
+                       BEGIN SELECT RAISE(ABORT, 'refused'); END";
+        let conn = engine.state.lock().unwrap();
+        conn.execute_batch(trigger).unwrap();
+        drop(conn);
+        let failed = attach(&listed, "memo");
+        assert!(matches!(failed, Err(MemloreError::Io { .. })), "{failed:?}");
+
+        assert_eq!(db::count_media(&engine.state.lock().unwrap()).unwrap(), 0);
+        let files = std::fs::read_dir(dir.path().join("media")).map_or(0, Iterator::count);
+        assert_eq!(files, 0, "a refused memo left a file");
     }
 
     /// Video compression "off" must reach the phone, which still gets

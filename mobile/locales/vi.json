@@ -2,6 +2,8 @@
   "ios": {
     "NSFaceIDUsageDescription": "Memlore dùng Face ID để mở khóa nhật ký của bạn. Bạn vẫn luôn có thể dùng mật khẩu.",
     "NSPhotoLibraryAddUsageDescription": "Memlore chỉ lưu ảnh hoặc video vào thư viện khi bạn chọn Lưu trong bảng chia sẻ.",
-    "NSCameraUsageDescription": "Memlore dùng camera để thêm ảnh vào bài nhật ký của bạn."
+    "NSCameraUsageDescription": "Memlore dùng camera để thêm ảnh hoặc video vào bài nhật ký của bạn.",
+    "NSMicrophoneUsageDescription": "Memlore chỉ dùng micro khi bạn ghi âm, nhập bằng giọng nói hoặc quay video cho nhật ký.",
+    "NSSpeechRecognitionUsageDescription": "Memlore chuyển lời nói của bạn thành văn bản ngay trên điện thoại này. Không có gì bạn nói được gửi đi."
   }
 }
