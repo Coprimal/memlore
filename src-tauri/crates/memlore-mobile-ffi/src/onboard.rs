@@ -11,7 +11,7 @@ use memlore_engine::sync::force_re_pair::{
     apply_recheck_decision, complete_force_re_pair_inner, confirm_post_clear_verification,
     detect_force_re_pair, resolve_force_re_pair_outcome, ForceRePairDecision,
 };
-use memlore_engine::sync::gdrive_provider::GDriveProvider;
+use memlore_engine::sync::gdrive_provider::{GDriveProvider, GDriveSession};
 use memlore_engine::sync::guard::SyncInProgressGuard;
 use memlore_engine::sync::pending_session::{self, PendingCloudSession};
 use memlore_engine::sync::{CloudProvider, LocalSyncProvider};
@@ -211,22 +211,14 @@ impl MemloreEngine {
         }
         if let Some(pending) = session_id.and_then(pending_session::peek) {
             return match pending {
-                PendingCloudSession::GDrive { session, .. } => GDriveProvider::new_live(session)
-                    .map(CloudProvider::GDrive)
-                    .map_err(io),
+                PendingCloudSession::GDrive { session, .. } => self.session_provider(session),
                 PendingCloudSession::Folder { kind, root_path } => {
                     let root = if kind == ICLOUD {
                         self.prepare_pending_root()?
                     } else {
                         PathBuf::from(root_path)
                     };
-                    let generation = {
-                        let conn = self.state.lock().map_err(io)?;
-                        db::get_sync_recovery_generation(&conn).map_err(|e| io(e.to_string()))?
-                    };
-                    Ok(CloudProvider::Folder(
-                        LocalSyncProvider::new(root).with_recovery_fence(generation, None),
-                    ))
+                    self.at_vault_generation(CloudProvider::Folder(LocalSyncProvider::new(root)))
                 }
             };
         }
@@ -246,13 +238,32 @@ impl MemloreEngine {
 
     /// The Drive session of the last connect, if any.
     fn live_provider(&self) -> Result<Option<CloudProvider>, MemloreError> {
-        self.live_session
+        // Its own statement: the session lock is free again before the
+        // database lock is taken.
+        let session = self
+            .live_session
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .clone()
-            .map(|session| GDriveProvider::new_live(session).map(CloudProvider::GDrive))
-            .transpose()
-            .map_err(io)
+            .clone();
+        session.map(|s| self.session_provider(s)).transpose()
+    }
+
+    /// A provider for a Drive session in memory, as the desktop's
+    /// `session_provider` makes it.
+    fn session_provider(&self, session: GDriveSession) -> Result<CloudProvider, MemloreError> {
+        self.at_vault_generation(new_session_provider(session)?)
+    }
+
+    /// `provider` at the recovery generation of this vault, as
+    /// `configured_cloud_provider` makes one from the settings. A new one is
+    /// at generation 0: in a cloud that was rebuilt once that folder is
+    /// empty, and the fence refuses every write.
+    fn at_vault_generation(&self, provider: CloudProvider) -> Result<CloudProvider, MemloreError> {
+        let generation = {
+            let conn = self.state.lock().map_err(io)?;
+            db::get_sync_recovery_generation(&conn).map_err(|e| io(e.to_string()))?
+        };
+        Ok(provider.with_recovery_fence(generation, None))
     }
 
     /// The provider in the settings. Prepare an iCloud folder first.
@@ -267,17 +278,42 @@ impl MemloreEngine {
     }
 }
 
+fn new_session_provider(session: GDriveSession) -> Result<CloudProvider, MemloreError> {
+    #[cfg(test)]
+    if let Some(folder) = SESSION_STAND_IN.with_borrow(Clone::clone) {
+        return Ok(CloudProvider::Folder(
+            LocalSyncProvider::new(folder).with_recovery_fence(0, None),
+        ));
+    }
+    GDriveProvider::new_live(session)
+        .map(CloudProvider::GDrive)
+        .map_err(io)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A folder that stands in for Google Drive, for the providers this
+    /// thread makes from a session in memory (as on the desktop).
+    static SESSION_STAND_IN: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
     use memlore_engine::db;
+    use memlore_engine::sync::pending_session::PendingDriveSession;
+    use memlore_engine::sync::SyncProvider;
     use memlore_engine::utils::boot_file;
 
     use super::*;
     use crate::drive::ConnectOutcomeFfi;
-    use crate::sync::test_support::{cloud_tree, connect_folder, engine_at, serial};
+    use crate::sync::test_support::{
+        cloud_tree, connect_folder, device_id, engine_at, serial, DesktopRole,
+    };
     use crate::{MemloreError, StartupModeFfi};
 
     /// Everything a refused onboarding must leave as it was.
@@ -430,6 +466,77 @@ mod tests {
                 .as_deref(),
             Some("local"),
             "onboarding did not persist the pending session"
+        );
+    }
+
+    /// A Drive session in memory and a cloud that was rebuilt once: every way
+    /// to a provider of that session, live or pending, looks into the
+    /// vault's generation, where this phone's device folder is. A folder
+    /// stands in for Drive, whose provider only talks to Google.
+    #[test]
+    fn a_session_provider_reads_the_generation_of_a_rebuilt_cloud() {
+        let _serial = serial();
+        let cloud = tempfile::TempDir::new().unwrap();
+        let wiper = DesktopRole::first_launch();
+        wiper.create_vault("password90");
+        wiper.connect(cloud.path(), "rebuilt-wiper");
+        assert_eq!(wiper.wipe_cloud(), 1);
+
+        let phone_dir = tempfile::TempDir::new().unwrap();
+        let phone = engine_at(phone_dir.path(), Arc::default());
+        phone.create_vault("password12".to_string()).unwrap();
+        assert_eq!(
+            connect_folder(&phone, cloud.path(), "rebuilt-phone").unwrap(),
+            ConnectOutcomeFfi::Connected
+        );
+
+        // Without the settings only the session can lead to a provider.
+        phone.drive_disconnect().unwrap();
+        assert!(phone.configured_provider().is_err());
+
+        let session = GDriveSession {
+            access_token: "access-fixture".to_string(),
+            expires_at: Instant::now() + Duration::from_secs(3600),
+            refresh_token: Zeroizing::new("refresh-fixture".to_string()),
+            client_id: "client-fixture".to_string(),
+            client_secret: None,
+        };
+        SESSION_STAND_IN.set(Some(cloud.path().to_path_buf()));
+        let runtime = runtime().unwrap();
+        *phone.live_session.lock().unwrap() = Some(session.clone());
+        let live = phone.join_provider(None).unwrap();
+        let account = runtime.block_on(phone.account_provider()).unwrap();
+        *phone.live_session.lock().unwrap() = None;
+        let session_id = "rebuilt-pending";
+        pending_session::stash(
+            session_id.to_string(),
+            PendingDriveSession {
+                session: PendingCloudSession::GDrive {
+                    session,
+                    root_folder_id: String::new(),
+                },
+                created_at: Instant::now(),
+            },
+        );
+        let pending = phone.join_provider(Some(session_id)).unwrap();
+        drop(pending_session::consume(session_id));
+        SESSION_STAND_IN.set(None);
+
+        let this_phone = device_id(&phone.state);
+        let finds_this_phone =
+            [("live", live), ("account", account), ("pending", pending)].map(|(case, provider)| {
+                // The stand-in, so that nothing here asks Google.
+                let found = provider.kind() == "folder"
+                    && runtime
+                        .block_on(SyncProvider::list_devices(&provider))
+                        .unwrap()
+                        .contains(&this_phone);
+                (case, found)
+            });
+        assert_eq!(
+            finds_this_phone,
+            [("live", true), ("account", true), ("pending", true)],
+            "a provider looks into the folder of another generation"
         );
     }
 }

@@ -681,14 +681,6 @@ impl MemloreEngine {
                 return Err(io("This phone cannot be removed".to_string()));
             }
             let provider = engine.account_provider().await?;
-            // As the engine's slot upload does: a live Drive session's
-            // provider starts at generation 0, and the fence of a vault past
-            // it would refuse the delete.
-            let generation = {
-                let conn = engine.state.lock().map_err(io)?;
-                db::get_sync_recovery_generation(&conn).map_err(|e| io(e.to_string()))?
-            };
-            provider.configure_recovery_fence_authority(generation, None);
             remove_device_inner(&provider, &engine.state, &device_id)
                 .await
                 .map_err(account_err)
