@@ -240,6 +240,7 @@ pub fn restore_full_snapshot(conn: &Connection, snapshot: &FullBackupSnapshot) -
     }
 
     let providers_before = ai_providers(conn)?;
+    let endpoints_before = get_setting(conn, AI_PROVIDER_ENDPOINTS_KEY)?.unwrap_or_default();
     let indexing_consent = get_setting(conn, ai::BACKGROUND_INDEXING_HOSTED_CONSENT_AT)?;
     conn.execute_batch("PRAGMA defer_foreign_keys = ON;")?;
     for table_name in FULL_SNAPSHOT_TABLES.iter().rev() {
@@ -279,7 +280,7 @@ pub fn restore_full_snapshot(conn: &Connection, snapshot: &FullBackupSnapshot) -
         [],
     )?;
 
-    restore_provider_endpoints(conn, snapshot)?;
+    restore_provider_endpoints(conn, snapshot, &endpoints_before)?;
     if ai_providers(conn)? != providers_before {
         for key in AI_CONSENTS {
             forget_setting(conn, key)?;
@@ -346,16 +347,24 @@ fn ai_providers(conn: &Connection) -> Result<Vec<Option<String>>> {
 ///
 /// One more check for a file: the app asks before it sends a text to a server on
 /// the internet, and never asks for one in the local network. So an address in the
-/// local network is left out unless it is this computer.
-fn restore_provider_endpoints(conn: &Connection, snapshot: &FullBackupSnapshot) -> Result<()> {
+/// local network is left out unless it is this computer, or the address that this
+/// device had for the same preset (`before`).
+fn restore_provider_endpoints(
+    conn: &Connection,
+    snapshot: &FullBackupSnapshot,
+    before: &str,
+) -> Result<()> {
     let Some(raw) = snapshot_setting(snapshot, AI_PROVIDER_ENDPOINTS_KEY) else {
         return Ok(());
     };
+    let before = parse_provider_endpoints_map(before);
     let mut endpoints = parse_provider_endpoints_map(raw);
     endpoints.retain(|preset, record| {
         preset_endpoint_editable(preset)
             && record.endpoint.as_deref().is_some_and(|url| {
-                classify_endpoint(url) == EndpointClass::Remote || is_this_computer(url)
+                classify_endpoint(url) == EndpointClass::Remote
+                    || is_this_computer(url)
+                    || before.get(preset).and_then(|r| r.endpoint.as_deref()) == Some(url)
             })
     });
     if endpoints.is_empty() {
@@ -1050,6 +1059,30 @@ mod tests {
         set_setting(&conn, "ai_provider_endpoints", &other).unwrap();
         restore_full_snapshot(&conn, &backup).unwrap();
         assert_eq!(get_setting(&conn, consent).unwrap(), None);
+    }
+
+    /// An address in the local network comes back only where it is already.
+    #[test]
+    fn a_local_network_address_comes_back_only_to_the_device_that_has_it() {
+        let conn = setup();
+        let at = |ip: &str| {
+            format!(r#"{{"other-local":{{"endpoint":"http://{ip}:9000/v1","updated_at":5}}}}"#)
+        };
+        let (mine, other) = (at("192.168.1.20"), at("192.168.1.66"));
+        set_setting(&conn, "ai_provider_endpoints", &mine).unwrap();
+        set_setting(&conn, "ai_gen_provider", "other-local").unwrap();
+        set_setting(&conn, "ai_privacy_accepted_at", "1600000000").unwrap();
+        let backup = export_full_snapshot(&conn).unwrap();
+        let value = |key: &str| get_setting(&conn, key).unwrap();
+
+        restore_full_snapshot(&conn, &backup).unwrap();
+        assert_eq!(value("ai_provider_endpoints"), Some(mine));
+        assert!(value("ai_privacy_accepted_at").is_some());
+
+        set_setting(&conn, "ai_provider_endpoints", &other).unwrap();
+        restore_full_snapshot(&conn, &backup).unwrap();
+        assert_eq!(value("ai_provider_endpoints"), None);
+        assert_eq!(value("ai_privacy_accepted_at"), None);
     }
 
     /// `entries` got `trashed_at` in v0.2.3: the last column of a vault that was
