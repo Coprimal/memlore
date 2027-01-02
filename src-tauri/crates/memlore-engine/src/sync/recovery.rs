@@ -6800,7 +6800,9 @@ pub fn bring_back_journal_of_a_cut_swap(db_path: &std::path::Path) -> Result<(),
         .join(CLOUD_TO_LOCAL_OPERATION)
         .join("staging")
         .join(STAGING_DB_FILE);
-    if db_path.exists() || !rollback.is_file() || !staged.is_file() {
+    // Not `exists`, which says no to a link whose target is away.
+    let has_vault = db_path.symlink_metadata().is_ok();
+    if has_vault || !rollback.is_file() || !staged.is_file() {
         return Ok(());
     }
     log::warn!("startup: a restore stopped in its swap, bringing the journal back");
@@ -12375,6 +12377,24 @@ mod tests {
         // No restore was under way, or there is a vault: nothing is guessed.
         assert_eq!(begun(false, false), None);
         assert_eq!(begun(true, true).as_deref(), Some("in use"));
+    }
+
+    /// A link whose target is away, as on a disk that is not there, is a vault too.
+    #[cfg(unix)]
+    #[test]
+    fn start_up_never_replaces_a_link_to_a_vault() {
+        let dir = TempDir::new().unwrap();
+        let db_path = dir.path().join("memlore.db");
+        let staging = dir.path().join("sync_recovery/cloud_to_local/staging");
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(staging.join(STAGING_DB_FILE), "the staged one").unwrap();
+        std::fs::write(dir.path().join(ROLLBACK_DB_FILE), "the journal").unwrap();
+        std::os::unix::fs::symlink(dir.path().join("away/memlore.db"), &db_path).unwrap();
+
+        bring_back_journal_of_a_cut_swap(&db_path).unwrap();
+
+        assert!(db_path.symlink_metadata().unwrap().is_symlink());
+        assert!(dir.path().join(ROLLBACK_DB_FILE).is_file());
     }
 
     /// The memlore-core copy of `authorize_recovery_push` must agree with the
