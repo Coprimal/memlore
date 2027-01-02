@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -104,6 +105,42 @@ fn enqueue_import_video_compression<R: Runtime>(app: &AppHandle<R>, videos: Vec<
     }
 }
 
+/// The dialog has its own text for these two.
+const IMPORT_SYNC_BUSY: &str = "IMPORT_SYNC_BUSY";
+const IMPORT_CANCELLED: &str = "IMPORT_CANCELLED";
+
+/// Set by [`cancel_import_wait`].
+static WAIT_CANCELLED: AtomicBool = AtomicBool::new(false);
+
+/// The turn of an import that may not run beside a sync: waits for a running
+/// one, for 10 minutes at most, and reports that it waits. Nothing was read or
+/// deleted yet, so this is the one part of a "Replace all" that can be stopped.
+async fn wait_for_sync(
+    progress: &(dyn TransferProgress + Sync),
+) -> Result<SyncInProgressGuard, String> {
+    const STEP: Duration = Duration::from_millis(250);
+    WAIT_CANCELLED.store(false, Ordering::SeqCst);
+    for _ in 0..(600 * 4) {
+        if let Some(guard) = SyncInProgressGuard::try_acquire() {
+            return Ok(guard);
+        }
+        if WAIT_CANCELLED.load(Ordering::SeqCst) {
+            return Err(IMPORT_CANCELLED.to_string());
+        }
+        // Every time: the dialog may not listen yet at the first one.
+        progress.report(0, "waiting_for_sync");
+        tokio::time::sleep(STEP).await;
+    }
+    Err(IMPORT_SYNC_BUSY.to_string())
+}
+
+/// Stops an import that still waits for a sync, which then ends with
+/// [`IMPORT_CANCELLED`]. One that has begun goes on.
+#[tauri::command]
+pub fn cancel_import_wait() {
+    WAIT_CANCELLED.store(true, Ordering::SeqCst);
+}
+
 /// **Why `async fn` + `spawn_blocking`?** Tauri 2 runs non-async commands on
 /// the main thread. Folder/ZIP import (and Apple Journal staging) can take
 /// seconds and would freeze the WebView IPC loop — progress events never
@@ -124,11 +161,7 @@ pub async fn import_data<R: Runtime>(
 ) -> Result<ImportSummary, String> {
     let _sync_guard = match mode {
         ImportMode::MergeNewer => None,
-        ImportMode::ReplaceAll => Some(
-            SyncInProgressGuard::acquire_waiting(Duration::from_secs(600))
-                .await
-                .ok_or("Sync kept running for over 10 minutes, so nothing was imported.")?,
-        ),
+        ImportMode::ReplaceAll => Some(wait_for_sync(&ImportEvents(&app)).await?),
     };
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
@@ -260,6 +293,35 @@ mod tests {
 
     use super::*;
     use crate::test_support::mock_app::{guard_app_data_dir, mock_app};
+
+    /// Presses "Cancel" as soon as the dialog says that the import waits.
+    #[derive(Default)]
+    struct CancelsTheWait(std::sync::Mutex<Vec<&'static str>>);
+
+    impl TransferProgress for CancelsTheWait {
+        fn report(&self, _percent: u8, phase: &'static str) {
+            self.0.lock().unwrap().push(phase);
+            cancel_import_wait();
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn an_import_that_waits_for_a_sync_says_so_and_can_be_cancelled() {
+        let _lock = crate::commands::sync::SYNC_GUARD_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dialog = CancelsTheWait::default();
+        let sync = SyncInProgressGuard::try_acquire().unwrap();
+        let waited = wait_for_sync(&dialog).await;
+        assert_eq!(waited.err().as_deref(), Some(IMPORT_CANCELLED));
+        assert_eq!(*dialog.0.lock().unwrap(), ["waiting_for_sync"]);
+
+        drop(sync);
+        // That "Cancel" was for the import before.
+        assert!(wait_for_sync(&dialog).await.is_ok());
+        assert_eq!(dialog.0.lock().unwrap().len(), 1);
+    }
 
     fn write_minimal_apple_export(root: &Path) {
         fs::create_dir_all(root.join("Entries")).unwrap();

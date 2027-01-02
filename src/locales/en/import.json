@@ -18,6 +18,7 @@
     "imported_count": "{{count}} imported",
     "skipped_count": "{{count}} skipped (duplicates)",
     "errors_count": "{{count}} errors",
+    "sync_busy": "Sync kept running for over 10 minutes, so nothing was imported. Try again once it has finished.",
     "sync_off": "Sync is off on this device. To sync again, connect it in Settings → Sync."
   },
   "format": {
@@ -102,6 +103,7 @@
     "confirm": "Replace everything"
   },
   "progress": {
+    "waiting_for_sync": "Waiting for sync to finish…",
     "reading": "Reading…",
     "writing": "Writing entries…",
     "done": "Done"

@@ -12,6 +12,7 @@ import {
 } from '../../../hooks/useAppleJournalImport'
 import { refreshAfterImport } from '../../../hooks/useJournals'
 import {
+  cancelImportWait,
   importData,
   type AppleJournalImportPreview,
   type ImportFormat,
@@ -176,6 +177,7 @@ export function ImportModal() {
   const [phase, setPhase] = useState<ImportPhase>('idle')
   const [progress, setProgress] = useState(0)
   const [progressLabel, setProgressLabel] = useState('')
+  const [waitingForSync, setWaitingForSync] = useState(false)
   const [confirmText, setConfirmText] = useState('')
   const [summary, setSummary] = useState<ImportSummary | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -210,7 +212,8 @@ export function ImportModal() {
     if (phase !== 'running' || isApple) return
     const unlisten = listen<ProgressPayload>('import:progress', (event) => {
       setProgress(event.payload.percent)
-      const phaseKey = event.payload.phase as 'reading' | 'writing' | 'done'
+      const phaseKey = event.payload.phase as 'waiting_for_sync' | 'reading' | 'writing' | 'done'
+      setWaitingForSync(phaseKey === 'waiting_for_sync')
       setProgressLabel(t(`progress.${phaseKey}`))
     })
     return () => {
@@ -243,8 +246,15 @@ export function ImportModal() {
       setSummary(result)
       setPhase('success')
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      const message = err instanceof Error ? err.message : String(err)
+      if (message === 'IMPORT_CANCELLED') {
+        setPhase('idle')
+        return
+      }
+      setError(message === 'IMPORT_SYNC_BUSY' ? t('modal.sync_busy') : message)
       setPhase('error')
+    } finally {
+      setWaitingForSync(false)
     }
   }, [source, format, mode, journalId, needsJournal, t, isApple])
 
@@ -558,7 +568,14 @@ export function ImportModal() {
 
       {/* -- Progress (running) -------------------------------------------- */}
       {phase === 'running' && (
-        <ProgressBar percent={progress} label={progressLabel || t('modal.importing')} />
+        <div className="space-y-3">
+          <ProgressBar percent={progress} label={progressLabel || t('modal.importing')} />
+          {waitingForSync && (
+            <Button variant="secondary" size="sm" onClick={() => void cancelImportWait()}>
+              {t('confirm.cancel')}
+            </Button>
+          )}
+        </div>
       )}
       {isApple && appleBusy && !reviewOpen && (
         <ProgressBar percent={apple.progress} label={appleProgressLabel} />

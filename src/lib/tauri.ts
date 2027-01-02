@@ -2123,6 +2123,9 @@ export const importData = (
   return invoke('import_data', payload)
 }
 
+/** Stops a "Replace all" that still waits for a sync: it ends with `IMPORT_CANCELLED`. */
+export const cancelImportWait = (): Promise<void> => invoke('cancel_import_wait')
+
 export const previewAppleJournalImport = (
   src: string,
   options?: AppleJournalImportOptions,

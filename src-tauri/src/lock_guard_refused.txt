@@ -10,6 +10,7 @@ build_persona
 cancel_basemap_download
 cancel_download
 cancel_first_time_setup
+cancel_import_wait
 cancel_on_device_llm_download
 cancel_on_device_model_download
 cancel_speech_pack_download

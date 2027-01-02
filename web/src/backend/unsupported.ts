@@ -300,6 +300,7 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   'import_data',
   'list_markdown_export_entries',
   'pick_export_folder',
+  'cancel_import_wait',
   'preview_apple_journal_import',
   'reveal_last_export',
   'write_apple_journal_import_report',

@@ -18,6 +18,7 @@
     "imported_count": "Đã nhập {{count}} mục",
     "skipped_count": "Đã bỏ qua {{count}} mục trùng",
     "errors_count": "{{count}} lỗi",
+    "sync_busy": "Đồng bộ chạy quá 10 phút nên chưa nhập gì cả. Hãy thử lại khi đồng bộ đã xong.",
     "sync_off": "Đồng bộ đang tắt trên thiết bị này. Muốn đồng bộ lại, hãy kết nối trong Cài đặt → Đồng bộ."
   },
   "format": {
@@ -102,6 +103,7 @@
     "confirm": "Thay thế tất cả"
   },
   "progress": {
+    "waiting_for_sync": "Đang chờ đồng bộ xong…",
     "reading": "Đang đọc…",
     "writing": "Đang ghi mục…",
     "done": "Hoàn tất"
