@@ -3090,6 +3090,16 @@ async fn resume_or_synthesize_permit<P: KeyringV2Io + ?Sized>(
                     nonce: "released".to_string(),
                 });
             }
+            // A lower one is no other recovery: the control file was lost.
+            if control.recovery_generation < generation {
+                return Err(verify_err(
+                    LocalAuthoritativeVerifyErrorKind::FenceFailed,
+                    format!(
+                        "recovery generation mismatch for fence: job={generation}, cloud={}",
+                        control.recovery_generation
+                    ),
+                ));
+            }
             // Lease is gone (the `Some` arm above returned) and the generation
             // moved on: this recovery was superseded, not merely interrupted.
             Err(verify_err(
@@ -9184,6 +9194,22 @@ mod tests {
         );
     }
 
+    /// The cloud without a lease, at `generation`.
+    async fn move_cloud_generation(provider: &CountingProvider, generation: u64) {
+        let versioned = provider
+            .read_versioned_file(SYNC_CONTROL_DRIVE_PATH)
+            .await
+            .unwrap();
+        let mut control = parse_control(&versioned.bytes).unwrap();
+        control.recovery_lease = None;
+        control.recovery_generation = generation;
+        let bytes = serde_json::to_vec_pretty(&control).unwrap();
+        provider
+            .compare_and_swap_file(SYNC_CONTROL_DRIVE_PATH, &versioned.revision, &bytes)
+            .await
+            .unwrap();
+    }
+
     /// A recovery whose cloud lease is gone and whose generation has been
     /// overtaken is provably superseded: retrying can never succeed, and there
     /// is no lease of ours left to orphan. It must self-cancel rather than sit
@@ -9225,35 +9251,33 @@ mod tests {
         .expect("evidence");
         advance_verify_phases(&conn, rebuilt.job_id, "transfer", &evidence).unwrap();
 
-        // Another device released our lease and moved the generation past ours.
-        let versioned = provider
-            .read_versioned_file(SYNC_CONTROL_DRIVE_PATH)
-            .await
-            .unwrap();
-        let mut control = parse_control(&versioned.bytes).unwrap();
-        control.recovery_lease = None;
-        control.recovery_generation = rebuilt.recovery_generation + 1;
-        let bytes = serde_json::to_vec_pretty(&control).unwrap();
-        provider
-            .compare_and_swap_file(SYNC_CONTROL_DRIVE_PATH, &versioned.revision, &bytes)
-            .await
-            .unwrap();
-
+        move_cloud_generation(provider.as_ref(), rebuilt.recovery_generation - 1).await;
         let keys = test_keys();
-        let err = local_authoritative_verify_and_finalize(
-            &conn,
-            provider.clone(),
-            provider.as_ref(),
-            &device_id,
-            &keys.sync_key,
-            &keys.engine,
-            LocalAuthoritativeVerifyOpts {
-                job_id: rebuilt.job_id,
-                expect_keyring: false,
-            },
-        )
-        .await
-        .expect_err("a superseded recovery cannot finalize");
+        let finalize = || {
+            local_authoritative_verify_and_finalize(
+                &conn,
+                provider.clone(),
+                provider.as_ref(),
+                &device_id,
+                &keys.sync_key,
+                &keys.engine,
+                LocalAuthoritativeVerifyOpts {
+                    job_id: rebuilt.job_id,
+                    expect_keyring: false,
+                },
+            )
+        };
+        // The control file was lost and made again: no other recovery did that.
+        let err = finalize().await.expect_err("the cloud is not ours");
+        assert_eq!(err.kind, LocalAuthoritativeVerifyErrorKind::FenceFailed);
+        assert!(!err.message.contains("does not match job"), "{err}");
+        assert!(db::find_active_sync_recovery_job(&conn).unwrap().is_some());
+
+        // Another device released our lease and moved the generation past ours.
+        move_cloud_generation(provider.as_ref(), rebuilt.recovery_generation + 1).await;
+        let err = finalize()
+            .await
+            .expect_err("a superseded recovery cannot finalize");
         assert_eq!(
             err.kind,
             LocalAuthoritativeVerifyErrorKind::RecoverySuperseded
