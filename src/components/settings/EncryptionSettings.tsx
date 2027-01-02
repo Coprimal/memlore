@@ -9,6 +9,7 @@ import { Modal } from '../common/Modal'
 import { RestoredScroll } from '../common/RestoredScroll'
 import { cn } from '../../lib/cn'
 import { MIN_PASSWORD_LEN } from '../../lib/passwordStrength'
+import { needsResumeDialog, passwordChangeErrorKey } from '../../lib/rotationErrorKey'
 import { useSecondLockStore } from '../../stores/secondLockStore'
 import { useTabStore } from '../../stores/tabStore'
 import { useUiStore, type SecurityTab } from '../../stores/uiStore'
@@ -23,6 +24,7 @@ import { SettingsTabList } from './SettingsTabList'
 import { useTabSlideDirection } from './useTabSlideDirection'
 
 const ROW = 'px-4'
+import { closeUnfinishedRevoke } from './secureWizard/closeUnfinishedRevoke'
 import {
   ChangePasswordFields,
   type ChangePasswordValues,
@@ -96,6 +98,8 @@ export function EncryptionSettings() {
     isValid: false,
   })
   const [changeError, setChangeError] = useState('')
+  // An unfinished key rotation refused the change: only its dialog leads on.
+  const [changeNeedsResume, setChangeNeedsResume] = useState(false)
   const [changeSuccess, setChangeSuccess] = useState(false)
   const [isChangeBusy, setIsChangeBusy] = useState(false)
 
@@ -119,6 +123,7 @@ export function EncryptionSettings() {
       isValid: false,
     })
     setChangeError('')
+    setChangeNeedsResume(false)
   }
 
   const handleChangeSubmit = async (e: React.FormEvent) => {
@@ -144,7 +149,9 @@ export function EncryptionSettings() {
         setShowChangeForm(false)
         setChangeSuccess(true)
       } else {
-        setChangeError(result.error || t('security.password.failed'))
+        const errorKey = passwordChangeErrorKey(result.error, 'settings:security.password.failed')
+        setChangeError(t(errorKey))
+        setChangeNeedsResume(needsResumeDialog(errorKey))
       }
     } finally {
       setIsChangeBusy(false)
@@ -179,7 +186,11 @@ export function EncryptionSettings() {
   }
 
   const canSubmitChange =
-    changeCredentials.isValid && !isChangeBusy && !isBiometricBusy && !rotationBusy
+    changeCredentials.isValid &&
+    !isChangeBusy &&
+    !changeNeedsResume &&
+    !isBiometricBusy &&
+    !rotationBusy
 
   // ── Tabs ────────────────────────────────────────────────────────────────
   // Per-app-tab so two Settings tabs can show different security sub-tabs.
@@ -229,7 +240,10 @@ export function EncryptionSettings() {
 
           {showChangeForm && (
             <form onSubmit={handleChangeSubmit} className="flex max-w-105 flex-col gap-2 pb-3.5">
-              <ChangePasswordFields onChange={setChangeCredentials} disabled={isChangeBusy} />
+              <ChangePasswordFields
+                onChange={setChangeCredentials}
+                disabled={isChangeBusy || changeNeedsResume}
+              />
               {changeError && <p className="text-danger-text text-xs">{changeError}</p>}
               <div className="mt-2 flex gap-2">
                 <Button type="submit" size="sm" disabled={!canSubmitChange}>
@@ -243,9 +257,12 @@ export function EncryptionSettings() {
                     setShowChangeForm(false)
                     resetFormFields()
                     setChangeSuccess(false)
+                    if (changeNeedsResume) closeUnfinishedRevoke()
                   }}
                 >
-                  {t('security.password.cancel')}
+                  {t(
+                    changeNeedsResume ? 'security.secure_wizard.close' : 'security.password.cancel',
+                  )}
                 </Button>
               </div>
             </form>

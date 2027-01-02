@@ -1313,6 +1313,7 @@
       "mismatch": "New passwords do not match.",
       "min_length": "New password must be at least {{count}} characters.",
       "failed": "Failed to change password",
+      "rotation_active": "An earlier key change on this device is not finished, so your password was not changed. When you close this, Memlore asks for your current password and, for some changes, your 24 recovery words, and finishes it. Then change your password again.",
       "updating": "Updating…",
       "update": "Update Password",
       "cancel": "Cancel",

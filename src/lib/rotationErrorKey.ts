@@ -25,16 +25,31 @@ export function rotationErrorKey(error: string | undefined, fallback: string): s
  */
 const REVOKE_UNFINISHED_KEY = 'settings:security.secure_wizard.revoke.unfinished'
 
+/** The password was not changed because a rotation on this device is unfinished. */
+const PASSWORD_ROTATION_ACTIVE_KEY = 'settings:security.password.rotation_active'
+
 /**
- * Whether the wizard may leave this error only through the resume dialog, which
+ * Whether the page may leave this error only through the resume dialog, which
  * finishes an open rotation job (`closeUnfinishedRevoke`).
  */
 export function needsResumeDialog(errorKey: string | null): boolean {
-  return errorKey === REVOKE_UNFINISHED_KEY || errorKey === ROTATION_ACTIVE_KEY
+  return (
+    errorKey === REVOKE_UNFINISHED_KEY ||
+    errorKey === ROTATION_ACTIVE_KEY ||
+    errorKey === PASSWORD_ROTATION_ACTIVE_KEY
+  )
 }
 
 const GENERIC_KEY = 'settings:security.secure_wizard.errors.generic'
 export const INVALID_PASSWORD_KEY = 'settings:gdrive.errors.invalid_password'
+
+/** The message for a failed `change_password`. */
+export function passwordChangeErrorKey(error: string | undefined, fallback: string): string {
+  // `OLD_PASSWORD_INCORRECT_ERROR` in the engine's `vault/password.rs`.
+  if (error === 'Old password is incorrect') return INVALID_PASSWORD_KEY
+  const key = rotationErrorKey(error, fallback)
+  return key === ROTATION_ACTIVE_KEY ? PASSWORD_ROTATION_ACTIVE_KEY : key
+}
 
 // Starts of the errors that only come before the first write of a rotation.
 // Left out on purpose, because an earlier half-done rotation can cause them:

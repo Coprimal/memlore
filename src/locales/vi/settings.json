@@ -1310,6 +1310,7 @@
       "mismatch": "Mật khẩu mới không khớp.",
       "min_length": "Mật khẩu mới phải có ít nhất {{count}} ký tự.",
       "failed": "Thay đổi mật khẩu thất bại",
+      "rotation_active": "Một lần đổi khóa trước đó trên thiết bị này chưa hoàn tất, nên mật khẩu của bạn chưa được đổi. Khi bạn đóng phần này, Memlore sẽ hỏi mật khẩu hiện tại và, với một số thay đổi, cả 24 từ khôi phục của bạn, rồi hoàn tất lần đổi khóa đó. Sau đó hãy đổi mật khẩu lại.",
       "updating": "Đang cập nhật…",
       "update": "Cập nhật mật khẩu",
       "cancel": "Hủy",
