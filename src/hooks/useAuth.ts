@@ -3,6 +3,7 @@ import { listen } from '@tauri-apps/api/event'
 import * as tauri from '../lib/tauri'
 import { parseBiometricError } from '../lib/biometricErrors'
 import { errMsg } from '../lib/errMsg'
+import { REFUSED_WHILE_LOCKED_EVENT } from '../lib/invoke'
 import { lockApp } from '../lib/lock'
 import { isWeb } from '../lib/platform'
 import { useSettingsStore } from '../stores/settingsStore'
@@ -173,6 +174,24 @@ export function useAuth() {
       cancelled = true
       unlisten?.()
     }
+  }, [setLocked])
+
+  // The backend refused a call because the app is locked, and this page shows the
+  // journal: a lock it did not hear of. Ask before locking, because the refusal
+  // can be from just before an unlock.
+  useEffect(() => {
+    const askBackend = async () => {
+      const { isLocked, encryptionMode } = useSettingsStore.getState()
+      if (isLocked || encryptionMode !== 'password') return
+      try {
+        if ((await tauri.isEncryptionInitialized()) === false) setLocked(true)
+      } catch (error) {
+        console.warn('Failed to ask whether the app is locked:', error)
+      }
+    }
+    const onRefused = () => void askBackend()
+    window.addEventListener(REFUSED_WHILE_LOCKED_EVENT, onRefused)
+    return () => window.removeEventListener(REFUSED_WHILE_LOCKED_EVENT, onRefused)
   }, [setLocked])
 
   // Unlock with password. Also derives/unwraps the encryption key into backend state.

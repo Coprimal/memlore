@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from './invoke'
 import { emitMediaChanged } from './mediaEvents'
 import { toUint8Array } from './toUint8Array'
 import type {

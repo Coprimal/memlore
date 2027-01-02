@@ -693,7 +693,14 @@ pub struct TauriOutboxSink<'a> {
 impl<'a> OutboxEventSink for TauriOutboxSink<'a> {
     fn emit_bridge_event(&self, event: &OutboxBridgeEvent) {
         use tauri::Emitter;
-        match event.kind.as_str() {
+        // A cycle that was running at a lock goes on with its own keys. A locked
+        // page gets the ids only: "created" has it load its lists again.
+        let kind = if crate::lock_guard::is_unlocked(self.app) {
+            event.kind.as_str()
+        } else {
+            "created"
+        };
+        match kind {
             "created" => {
                 let payload = serde_json::json!({
                     "kind": "created",

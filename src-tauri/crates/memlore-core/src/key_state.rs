@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::Mutex;
 use zeroize::Zeroizing;
 
@@ -39,6 +40,12 @@ pub struct ContentKeyList {
 /// state holds a real `ContentKeyList` or nothing (app is locked).
 pub struct EncryptionKeyState {
     key: Mutex<Option<ContentKeyList>>,
+    /// Whether keys are loaded, readable without waiting for `key`, which a
+    /// `with_key` can hold for long. A lock counts from its first moment: this is
+    /// `false` while `clear_key` still waits.
+    loaded: AtomicBool,
+    /// Whether keys were ever loaded in this process. Nothing sets it back.
+    ever_loaded: AtomicBool,
 }
 
 impl Default for EncryptionKeyState {
@@ -51,6 +58,8 @@ impl EncryptionKeyState {
     pub fn new() -> Self {
         Self {
             key: Mutex::new(None),
+            loaded: AtomicBool::new(false),
+            ever_loaded: AtomicBool::new(false),
         }
     }
 
@@ -105,6 +114,7 @@ impl EncryptionKeyState {
             db_key: Zeroizing::new(*master),
             master,
         });
+        self.mark_loaded();
         Ok(())
     }
 
@@ -136,7 +146,14 @@ impl EncryptionKeyState {
             db_key,
             master,
         });
+        self.mark_loaded();
         Ok(())
+    }
+
+    /// Called with the mutex held, after the keys are in.
+    fn mark_loaded(&self) {
+        self.ever_loaded.store(true, SeqCst);
+        self.loaded.store(true, SeqCst);
     }
 
     /// [`Self::set_content_state`] for a flow that changes the keys of an
@@ -157,15 +174,23 @@ impl EncryptionKeyState {
             log::info!("the app was locked while its keys changed: they are not loaded");
             return Ok(false);
         }
+        // `loaded` stays as it is: `true` already, or a `clear_key` has just set
+        // it to `false` and waits for the mutex.
         *guard = new.lock_key().take();
         Ok(true)
     }
 
     /// Remove the encryption key from memory. `Zeroizing` wipes the underlying
     /// bytes when the previous `Some` is dropped.
+    ///
+    /// The app counts as locked at once, also while a running `with_key` still
+    /// holds the keys.
     pub fn clear_key(&self) -> Result<(), String> {
+        self.loaded.store(false, SeqCst);
         let mut guard = self.lock_key();
         *guard = None;
+        // Again: keys may have been loaded while this waited.
+        self.loaded.store(false, SeqCst);
         Ok(())
     }
 
@@ -194,10 +219,15 @@ impl EncryptionKeyState {
         }
     }
 
-    /// Returns whether a key is currently stored.
+    /// Returns whether a key is currently stored. Never waits for a running
+    /// `with_key`.
     pub fn is_initialized(&self) -> Result<bool, String> {
-        let guard = self.lock_key();
-        Ok(guard.is_some())
+        Ok(self.loaded.load(SeqCst))
+    }
+
+    /// Whether keys were ever loaded in this process, also when they are gone now.
+    pub fn was_ever_loaded(&self) -> bool {
+        self.ever_loaded.load(SeqCst)
     }
 
     /// Execute a closure with the raw per-device `db_key` bytes.
@@ -479,5 +509,67 @@ impl EncryptionKeyState {
             Some(list) => f(list),
             None => Err("Encryption key not initialized — app is locked".to_string()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{mpsc, Arc};
+    use std::time::Duration;
+
+    /// Guards the desktop's command guard, which asks for the lock state on the
+    /// window's thread: a long `with_key` must not make it wait, and a lock that
+    /// waits for that `with_key` must count already.
+    #[test]
+    fn the_lock_state_answers_while_the_keys_are_in_use() {
+        const SOON: Duration = Duration::from_secs(5);
+        let state = Arc::new(EncryptionKeyState::new());
+        state.set_key(Zeroizing::new([7u8; 32])).unwrap();
+
+        let (inside_tx, inside_rx) = mpsc::channel();
+        let (leave_tx, leave_rx) = mpsc::channel::<()>();
+        let user = std::thread::spawn({
+            let state = state.clone();
+            move || {
+                state.with_key(|_| {
+                    inside_tx.send(()).unwrap();
+                    let _ = leave_rx.recv_timeout(Duration::from_secs(60));
+                    Ok(())
+                })
+            }
+        });
+        inside_rx.recv().unwrap();
+
+        let (answer_tx, answer_rx) = mpsc::channel();
+        std::thread::spawn({
+            let state = state.clone();
+            move || answer_tx.send(state.is_initialized().unwrap())
+        });
+        assert_eq!(answer_rx.recv_timeout(SOON), Ok(true), "the question waits");
+
+        let (locked_tx, locked_rx) = mpsc::channel();
+        std::thread::spawn({
+            let state = state.clone();
+            move || {
+                state.clear_key().unwrap();
+                locked_tx.send(())
+            }
+        });
+        let deadline = std::time::Instant::now() + SOON;
+        while state.is_initialized().unwrap() {
+            assert!(std::time::Instant::now() < deadline, "the lock has to wait");
+            std::thread::yield_now();
+        }
+        assert!(
+            locked_rx.try_recv().is_err(),
+            "the keys are still in use: the lock cannot be done"
+        );
+
+        leave_tx.send(()).unwrap();
+        user.join().unwrap().unwrap();
+        locked_rx.recv_timeout(SOON).expect("the lock ends");
+        assert!(!state.is_initialized().unwrap());
+        assert!(state.with_key(|_| Ok(())).is_err());
     }
 }

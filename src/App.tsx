@@ -212,6 +212,7 @@ function App() {
     void useSyncStore.getState().refresh()
     void useSyncStore.getState().refreshSettings()
     void useSyncStore.getState().refreshDeviceId()
+    void useSyncStore.getState().refreshRecovery()
     emitDbReady()
   }, [dbReady])
 
