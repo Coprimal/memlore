@@ -96,7 +96,7 @@
   "confirm": {
     "replace_title": "Thay thế toàn bộ nhật ký?",
     "replace_body": "Thao tác này sẽ xoá vĩnh viễn mọi mục, thẻ và tệp đính kèm hiện có. Gõ DELETE để xác nhận.",
-    "replace_disconnects": "Bản sao lưu đầy đủ còn ngắt kết nối đồng bộ trên thiết bị này. Thư mục đồng bộ của bạn không thay đổi, và bạn có thể kết nối lại trong Cài đặt → Đồng bộ.",
+    "replace_disconnects": "Bản sao lưu đầy đủ còn ngắt kết nối đồng bộ trên thiết bị này. Thư mục đồng bộ của bạn vẫn giữ nguyên. Khi bạn kết nối lại trong Cài đặt → Đồng bộ, những gì mới hơn ở đó, kể cả các mục đã xóa, sẽ quay về thiết bị này.",
     "input_label": "Xác nhận",
     "input_placeholder": "Gõ DELETE",
     "cancel": "Hủy",
