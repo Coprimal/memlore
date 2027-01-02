@@ -6050,7 +6050,7 @@ where
         open_cloud_authoritative_staging_db(&opts.staging.staging_db_path, &db_key_owned)
             .map_err(|e| commit_err(CloudAuthoritativeCommitErrorKind::PrepareFailed, e))?;
 
-    let preserved = match read_preserved_device_local_state(
+    let mut preserved = match read_preserved_device_local_state(
         &opts.staging.preserved_settings_path,
         &db_key_owned,
     ) {
@@ -6063,6 +6063,9 @@ where
             ));
         }
     };
+
+    // That one belongs to the content: which rebuild of the cloud it has seen.
+    preserved.settings.remove(db::SYNC_RECOVERY_GENERATION_KEY);
 
     if let Err(e) = apply_preserved_device_local_state(&staging_conn, &preserved) {
         drop(staging_conn);

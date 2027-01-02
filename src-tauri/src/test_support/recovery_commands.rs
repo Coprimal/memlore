@@ -338,6 +338,24 @@ impl Vault {
         assert_eq!(db::get_sync_recovery_generation(&conn).unwrap(), 0);
     }
 
+    /// This device joined after an earlier rebuild of the cloud, and has not seen
+    /// the last one.
+    fn remember_generation(&self, generation: u64) {
+        let state = self.state();
+        let conn = state.lock().unwrap();
+        assert!(db::get_sync_recovery_generation(&conn).unwrap() > generation);
+        db::set_setting(
+            &conn,
+            db::SYNC_RECOVERY_GENERATION_KEY,
+            &generation.to_string(),
+        )
+        .unwrap();
+    }
+
+    fn generation(&self) -> u64 {
+        db::get_sync_recovery_generation(&self.state().lock().unwrap()).unwrap()
+    }
+
     fn titles(&self) -> Vec<String> {
         let state = self.state();
         let conn = state.lock().unwrap();
@@ -543,6 +561,24 @@ async fn replace_this_device_reads_a_cloud_that_is_one_rebuild_ahead() {
 
     vault.assert_restored(&photo);
     restored.unwrap();
+}
+
+/// The generation is a setting of this device, and those come along. Its old one
+/// must not: the restored vault is at the generation of the cloud.
+#[tokio::test(flavor = "multi_thread")]
+async fn replace_this_device_works_on_a_device_that_knows_an_older_rebuild() {
+    let vault = Vault::with_two_epochs().await;
+    vault.replace_the_cloud().await;
+    vault.replace_the_cloud().await;
+    let (_, photo) = vault.photo_of_a_peer().await;
+    vault.remember_generation(1);
+
+    vault.replace_this_device().await.unwrap();
+
+    vault.assert_restored(&photo);
+    assert_eq!(vault.generation(), 2);
+    assert!(vault.active_job().is_none());
+    vault.sync().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
