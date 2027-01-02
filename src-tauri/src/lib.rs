@@ -497,6 +497,13 @@ pub fn run() {
                 lock_app_handle
                     .state::<std::sync::Arc<commands::dictation::Dictations>>()
                     .cancel_all();
+                lock_app_handle
+                    .state::<std::sync::Arc<commands::ai::InFlightChatRegistry>>()
+                    .cancel_all();
+                // The page ends its voice memo too, but only when it still runs.
+                lock_app_handle
+                    .state::<commands::audio::Recorder>()
+                    .discard();
                 // Do not stop the MCP server here. The socket must stay up
                 // so a client gets "Memlore is locked" instead of ECONNREFUSED.
             });
