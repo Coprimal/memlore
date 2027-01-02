@@ -1155,6 +1155,21 @@ describe('syncStore', () => {
     },
   )
 
+  it('a sync folder that cannot be reached right now is no missing folder', async () => {
+    await useSyncStore.getState().init()
+    fireStatus({
+      state: 'error',
+      enabled: true,
+      provider: 'local',
+      lastSync: 1,
+      entriesPending: 0,
+      error: 'io: SYNC_FOLDER_UNREACHABLE: Stale NFS file handle (os error 70)',
+    })
+    const key = useSyncStore.getState().lastErrorKey
+    expect(key).toBe('nav:sync.folder_unreachable')
+    expect(isSyncFolderMissing(key)).toBe(false)
+  })
+
   it('non-transport backend error leaves lastErrorKey null (raw message shown)', async () => {
     await useSyncStore.getState().init()
     fireStatus({

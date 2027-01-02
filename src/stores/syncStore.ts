@@ -226,7 +226,7 @@ function networkErrorKey(errors: string[]): string | null {
 }
 
 /**
- * The folder of a connected local / iCloud vault is away (`SYNC_FOLDER_MISSING`
+ * The folder of a connected local / iCloud vault is not there (`SYNC_FOLDER_MISSING`
  * in the engine's `local_provider.rs`): nothing is synced until it is back.
  */
 const FOLDER_MISSING_KEYS = { local: 'nav:sync.folder_missing', icloud: 'nav:sync.icloud_missing' }
@@ -240,6 +240,7 @@ function translatedErrorKey(errors: string[], provider: string | null | undefine
   if (errors.join(' ').includes('SYNC_FOLDER_MISSING')) {
     return provider === 'icloud' ? FOLDER_MISSING_KEYS.icloud : FOLDER_MISSING_KEYS.local
   }
+  if (errors.join(' ').includes('SYNC_FOLDER_UNREACHABLE')) return 'nav:sync.folder_unreachable'
   return networkErrorKey(errors)
 }
 
