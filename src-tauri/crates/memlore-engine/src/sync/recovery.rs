@@ -3951,19 +3951,24 @@ where
         .join(format!("memlore-recovery-{stamp}.memlore.zip"));
 
     if let Err(error) = with_staging_conn(access, |conn| {
-        crate::ops::backup::write_complete_memlore_backup(
-            conn,
-            &backup_path,
-            &std::collections::HashMap::new(),
-            Some(&db_key_owned),
-            crate::ops::app_info::app_version(),
-        )
-        .map_err(|error| {
-            staging_err(
-                CloudAuthoritativeStagingErrorKind::BackupFailed,
-                format!("recovery backup failed: {error}"),
-            )
-        })
+        // "Clear cache" and the cache limit leave originals only in the cloud.
+        // The restore does not change the cloud, and it downloads them next.
+        originals_only_in_cloud(conn)
+            .and_then(|only_in_cloud| {
+                crate::ops::backup::write_memlore_backup_of_this_device(
+                    conn,
+                    &backup_path,
+                    &only_in_cloud,
+                    &db_key_owned,
+                    crate::ops::app_info::app_version(),
+                )
+            })
+            .map_err(|error| {
+                staging_err(
+                    CloudAuthoritativeStagingErrorKind::BackupFailed,
+                    format!("recovery backup failed: {error}"),
+                )
+            })
     }) {
         discard_cloud_authoritative_staging(&staging_path);
         let _ = std::fs::remove_file(&backup_path);
@@ -4454,6 +4459,22 @@ fn verify_recovery_manifest_coverage(
         }
     }
     missing
+}
+
+/// The ids of the media without an original on this device and with a path in
+/// the cloud.
+fn originals_only_in_cloud(conn: &Connection) -> Result<Vec<String>, String> {
+    let rows = db::list_media_for_recovery(conn).map_err(|e| format!("list media: {e}"))?;
+    Ok(rows
+        .into_iter()
+        .filter(|row| {
+            !local_media_file_readable(&row.storage_path)
+                && row.cloud_path.as_deref().is_some_and(|path| {
+                    crate::ops::media::validate_cloud_path(path, &row.id).is_ok()
+                })
+        })
+        .map(|row| row.id)
+        .collect())
 }
 
 fn ensure_free_disk_for_media_download(

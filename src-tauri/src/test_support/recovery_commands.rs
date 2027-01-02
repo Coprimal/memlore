@@ -193,6 +193,10 @@ impl Vault {
         while self.resume_recovery().await.unwrap().is_active {}
     }
 
+    fn media_dir(&self) -> PathBuf {
+        self._data_dir.0.join("media")
+    }
+
     /// This device never had the thumbnail of a photo from elsewhere.
     fn forget_thumbnail(&self, media_id: &str) {
         std::fs::remove_file(self.media(media_id).thumbnail_path.unwrap()).unwrap();
@@ -700,4 +704,33 @@ async fn an_unfinished_rebuild_fetches_evicted_photos_through_a_drive_session() 
     SecondDevice::of(&vault)
         .assert_opens(&vault, &entry, &photo, PHOTO)
         .await;
+}
+
+// ── The backup of a restore ──────────────────────────────────────────────────
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replace_this_device_works_with_a_photo_that_is_only_in_the_cloud() {
+    let vault = Vault::with_two_epochs().await;
+    let (_, photo) = vault.add_photo(PHOTO);
+    let (_, here) = vault.add_photo(b"still on this device");
+    vault.sync().await;
+    vault.evict(&[&photo]);
+    std::fs::write(vault.media_dir().join("here.jpg"), b"still on this device").unwrap();
+    db::update_media_storage_path(
+        &vault.state().lock().unwrap(),
+        &here,
+        vault.media_dir().join("here.jpg").to_str().unwrap(),
+    )
+    .unwrap();
+
+    vault.replace_this_device().await.unwrap();
+
+    assert!(vault.original(&photo).as_deref() == Some(PHOTO));
+    let job = db::find_latest_sync_recovery_job(&vault.state().lock().unwrap());
+    let backup = PathBuf::from(job.unwrap().unwrap().backup_path.unwrap());
+    zip_member(&backup, &format!("media/{here}.jpg"));
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&zip_member(&backup, "manifest.json")).unwrap();
+    assert_eq!(manifest["media_count"], 1);
+    assert_eq!(manifest["media_only_in_cloud"], serde_json::json!([photo]));
 }
