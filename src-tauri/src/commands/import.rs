@@ -112,7 +112,7 @@ fn enqueue_import_video_compression<R: Runtime>(app: &AppHandle<R>, videos: Vec<
 ///
 /// "Replace all" with a full backup disconnects sync. It waits for a running
 /// cycle, which would go on writing into the folder it began with, and then
-/// drops the Drive session that lives outside the database.
+/// drops what lives outside the database: the Drive session and the AI providers.
 #[tauri::command]
 pub async fn import_data<R: Runtime>(
     app: AppHandle<R>,
@@ -166,6 +166,7 @@ pub async fn import_data<R: Runtime>(
             if let Some(session) = app.try_state::<GDriveSessionState>() {
                 session.clear();
             }
+            super::crypto::reload_ai_slots(&app);
         }
         enqueue_import_video_compression(&app, videos);
         progress.finish();

@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Mutex, MutexGuard, PoisonError};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 
 use memlore_engine::import_markdown::append_markdown_to_doc;
 use memlore_engine::yjs_doc::{extract_entry_text, extract_structure_dump};
@@ -18,6 +18,8 @@ use yrs::{Doc, ReadTxn, StateVector, Transact, Xml, XmlElementPrelim, XmlFragmen
 use zeroize::Zeroizing;
 
 use super::mock_app::{guard_app_data_dir, mock_app, AppDataDirGuard};
+use crate::ai::provider_registry::ProviderRegistry;
+use crate::ai::providers::testing::MockAIProvider;
 use crate::commands::export::{
     export_data, export_data_to, write_markdown_zip, write_markdown_zip_to, ExportFolder,
     ExportScope, ExportSummary,
@@ -1061,7 +1063,7 @@ async fn golden_archive_without_its_snapshot_fills_an_empty_vault() {
 
 /// The snapshot an older build wrote, into a vault that syncs. The import waits
 /// for a running sync, and leaves no connection behind, also not the Drive
-/// session in memory.
+/// session in memory, and no AI provider that is not in the settings any more.
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
 async fn golden_archive_replaces_a_synced_vault_and_disconnects_it() {
@@ -1077,6 +1079,8 @@ async fn golden_archive_replaces_a_synced_vault_and_disconnects_it() {
         client_id: "client".to_string(),
         client_secret: None,
     });
+    let providers = vault.app.state::<ProviderRegistry>();
+    providers.swap_generation(Arc::new(MockAIProvider::new("openai", "m")));
     let state = vault.app.state::<AppState>();
     {
         let conn = state.lock().unwrap();
@@ -1110,6 +1114,7 @@ async fn golden_archive_replaces_a_synced_vault_and_disconnects_it() {
         assert!(ids.iter().any(|i| i == id), "{id}");
     }
     assert!(session.get_clone().is_none());
+    assert!(providers.generation().is_none());
     let conn = state.lock().unwrap();
     assert_eq!(db::get_sync_provider(&conn).unwrap(), None);
     assert!(!db::get_sync_enabled(&conn).unwrap());
