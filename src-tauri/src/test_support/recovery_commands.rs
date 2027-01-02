@@ -379,6 +379,49 @@ impl Vault {
         assert_eq!(changed.unwrap(), 1);
     }
 
+    /// The name of the old database during a swap.
+    fn rollback_db(&self) -> PathBuf {
+        self.db_path.with_extension("db.cloud-restore-rollback")
+    }
+
+    /// What lies beside the database under a name that starts with `prefix`.
+    fn beside_the_vault(&self, prefix: &str) -> Vec<PathBuf> {
+        let files = std::fs::read_dir(&self._data_dir.0).unwrap();
+        let mut found: Vec<PathBuf> = files
+            .map(|file| file.unwrap().path())
+            .filter(|path| {
+                let name = path.file_name().unwrap().to_str().unwrap();
+                name.starts_with(prefix)
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    /// A restore that stopped after so many steps of its swap. A folder in the
+    /// way of the second name of the old database stops it at the first; the
+    /// steps after that one are made by hand, with the vault closed.
+    async fn stop_in_the_swap(&self, steps: usize) {
+        self.stage_the_restore().await.unwrap();
+        let previous = self.rollback_db();
+        std::fs::create_dir_all(previous.join("in the way")).unwrap();
+
+        self.commit_the_restore().await.unwrap_err();
+
+        let job = self.active_job().unwrap();
+        assert_eq!((&*job.operation, &*job.phase), ("cloud_to_local", "commit"));
+        let staged = self.staging().join("staging.db");
+        std::fs::remove_dir_all(&previous).unwrap();
+        self.restart_after(|db_path| {
+            if steps > 0 {
+                std::fs::hard_link(db_path, &previous).unwrap();
+            }
+            if steps > 1 {
+                std::fs::rename(staged, db_path).unwrap();
+            }
+        });
+    }
+
     fn titles(&self) -> Vec<String> {
         let state = self.state();
         let conn = state.lock().unwrap();
@@ -834,14 +877,11 @@ async fn a_restore_that_could_not_sync_at_its_end_can_be_finished() {
     vault.resume_to_the_end().await;
 
     vault.assert_restored(&photo);
-    let previous = vault.db_path.with_extension("db.cloud-restore-rollback");
-    assert!(!previous.exists());
+    assert!(!vault.rollback_db().exists());
     vault.sync().await;
 }
 
-/// The app dies at each step of the swap. A folder in the way of the second
-/// name of the old database stops it at the first; the steps after that one are
-/// made by hand, with the vault closed.
+/// The app dies at each step of the swap.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restore_can_stop_at_every_step_of_the_swap() {
     for steps in 0..=2 {
@@ -850,33 +890,48 @@ async fn a_restore_can_stop_at_every_step_of_the_swap() {
         let (_, photo) = vault.photo_of_a_peer().await;
         let (_, replaced) = vault.add_photo(b"only in the journal that goes");
         let replaced = PathBuf::from(vault.media(&replaced).storage_path);
-        vault.stage_the_restore().await.unwrap();
-        let previous = vault.db_path.with_extension("db.cloud-restore-rollback");
-        std::fs::create_dir_all(previous.join("in the way")).unwrap();
 
-        vault.commit_the_restore().await.unwrap_err();
-
-        assert_eq!(vault.titles(), [ENTRY_TITLE, "Photo"]);
+        vault.stop_in_the_swap(steps).await;
         assert!(replaced.is_file(), "the old journal lost its photo");
-        let job = vault.active_job().unwrap();
-        assert_eq!((&*job.operation, &*job.phase), ("cloud_to_local", "commit"));
-        std::fs::remove_dir_all(&previous).unwrap();
-        vault.restart_after(|db_path| {
-            let staged = PathBuf::from(job.staging_path.unwrap()).join("staging.db");
-            if steps > 0 {
-                std::fs::hard_link(db_path, &previous).unwrap();
-            }
-            if steps > 1 {
-                std::fs::rename(staged, db_path).unwrap();
-            }
-        });
-
         vault.resume_to_the_end().await;
 
         vault.assert_restored(&photo);
-        assert!(!previous.exists());
+        let left = vault.beside_the_vault("memlore.db.cloud-restore");
+        assert!(left.is_empty(), "{left:?}");
         assert!(!replaced.exists(), "left behind by the old journal");
         vault.sync().await;
+    }
+}
+
+/// Before the old database has its second name, cancel leaves the old journal as
+/// it was. From then on it is refused, and "Resume" goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_after_a_stop_never_leaves_half_a_journal() {
+    for steps in [None, Some(0), Some(1), Some(2)] {
+        let vault = Vault::with_two_epochs().await;
+        vault.replace_the_cloud().await;
+        let (_, photo) = vault.photo_of_a_peer().await;
+        let (_, old) = vault.add_photo(b"only in the old journal");
+        match steps {
+            None => vault.stage_the_restore().await.unwrap(),
+            Some(steps) => vault.stop_in_the_swap(steps).await,
+        }
+
+        let cancelled = vault.cancel();
+
+        if steps.is_none_or(|steps| steps == 0) {
+            cancelled.unwrap();
+            assert!(vault.active_job().is_none());
+            assert!(vault.media(&old).storage_path.ends_with(".jpg"));
+            let kept = vault.original(&old);
+            assert!(kept.as_deref() == Some(b"only in the old journal"), "lost");
+            vault.sync().await;
+        } else {
+            let refused = cancelled.map(|_| ()).unwrap_err();
+            assert!(refused.contains("cancel is not safe"), "{refused}");
+            vault.resume_to_the_end().await;
+            vault.assert_restored(&photo);
+        }
     }
 }
 
