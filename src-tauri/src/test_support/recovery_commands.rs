@@ -193,6 +193,10 @@ impl Vault {
         while self.resume_recovery().await.unwrap().is_active {}
     }
 
+    fn active_job(&self) -> Option<db::SyncRecoveryJobRow> {
+        db::find_active_sync_recovery_job(&self.state().lock().unwrap()).unwrap()
+    }
+
     fn media_dir(&self) -> PathBuf {
         self._data_dir.0.join("media")
     }
@@ -704,6 +708,54 @@ async fn an_unfinished_rebuild_fetches_evicted_photos_through_a_drive_session() 
     SecondDevice::of(&vault)
         .assert_opens(&vault, &entry, &photo, PHOTO)
         .await;
+}
+
+// ── Cancel, and what is only in the staging folder ───────────────────────────
+
+/// A build up to v0.3.0 could wipe half of the cloud in the phase `backup`. Its
+/// error hides "Resume" there, so cancel is the only button.
+#[tokio::test]
+async fn cancel_keeps_the_last_copy_of_a_photo() {
+    let vault = Vault::with_two_epochs().await;
+    let (_, photo) = vault.add_photo(PHOTO);
+    vault.sync().await;
+    vault.evict(&[&photo]);
+    let backup = vault.preflight().await.unwrap().backup_path;
+    std::fs::remove_dir_all(vault.cloud_generations()).unwrap();
+    let job = vault.active_job().unwrap();
+    db::fail_sync_recovery_job(
+        &vault.state().lock().unwrap(),
+        job.id,
+        "recovery generation mismatch: cloud=1, local=0",
+    )
+    .unwrap();
+
+    let cancelled = vault.cancel().unwrap();
+
+    assert!(vault.original(&photo).as_deref() == Some(PHOTO), "lost");
+    assert_eq!(cancelled.backup_path.as_deref(), backup.to_str());
+}
+
+#[tokio::test]
+async fn cancel_deletes_nothing_when_a_photo_cannot_be_kept() {
+    let vault = Vault::with_two_epochs().await;
+    let (_, photo) = vault.add_photo(PHOTO);
+    vault.sync().await;
+    vault.evict(&[&photo]);
+    vault.preflight().await.unwrap();
+    std::fs::remove_dir_all(vault.cloud_generations()).unwrap();
+    // A file in the place of the media folder: nothing can be written there.
+    std::fs::remove_dir_all(vault.media_dir()).unwrap();
+    std::fs::write(vault.media_dir(), b"").unwrap();
+
+    let refused = vault.cancel();
+    std::fs::remove_file(vault.media_dir()).unwrap();
+    let cancelled = vault.cancel();
+
+    let refused = refused.unwrap_err();
+    assert!(refused.contains("nothing was deleted"), "{refused}");
+    cancelled.unwrap();
+    assert!(vault.original(&photo).as_deref() == Some(PHOTO), "lost");
 }
 
 // ── The backup of a restore ──────────────────────────────────────────────────

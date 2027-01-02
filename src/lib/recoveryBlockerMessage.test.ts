@@ -118,6 +118,14 @@ describe('recoveryBlockerMessage', () => {
     })
   })
 
+  it('says that a refused cancel deleted nothing, whatever the disk said', () => {
+    expect(
+      recoveryFailureMessage(
+        'recovery not cancelled, nothing was deleted: keep downloaded original a1: disk full',
+      ),
+    ).toEqual({ key: `${K}failed_cancel_keeps_media` })
+  })
+
   it('says that there is nothing in the cloud to restore from', () => {
     expect(
       recoveryBlockerMessage('the cloud holds no data of any device; nothing was replaced'),

@@ -1060,7 +1060,7 @@ fn copy_into_media_dir(
 ///
 /// An original that could not be copied is an error. The caller must stop
 /// before it deletes anything.
-fn adopt_staged_media(
+pub fn adopt_staged_media(
     conn: &Connection,
     staging_media_dir: &std::path::Path,
     media_dir: &std::path::Path,

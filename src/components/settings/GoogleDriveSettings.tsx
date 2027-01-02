@@ -169,6 +169,8 @@ export function GoogleDriveSettings() {
   )
   const resumeRecovery = useSyncStore((s) => s.resumeRecovery)
   const cancelRecovery = useSyncStore((s) => s.cancelRecovery)
+  const cancelledRecovery = useSyncStore((s) => s.cancelledRecovery)
+  const dismissCancelledRecovery = useSyncStore((s) => s.dismissCancelledRecovery)
   const refreshRecovery = useSyncStore((s) => s.refreshRecovery)
   const setSettingsCategory = (category: 'security' | 'media') =>
     useTabStore.getState().updateActiveTab({ settingsCategory: category })
@@ -775,6 +777,20 @@ export function GoogleDriveSettings() {
             )}
           </div>
         </div>
+      )}
+
+      {!recoveryActive && cancelledRecovery?.backupPath && (
+        <Callout
+          tone="info"
+          className="mb-4 break-all"
+          action={
+            <Button variant="ghost" size="sm" onClick={dismissCancelledRecovery}>
+              {t('gdrive.help.delete_and_disconnect.dismiss_success')}
+            </Button>
+          }
+        >
+          {t('gdrive.help.recovery.cancelled_backup', { path: cancelledRecovery.backupPath })}
+        </Callout>
       )}
 
       {!recoveryActive && recoveryBannerError && (

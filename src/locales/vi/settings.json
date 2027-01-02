@@ -960,6 +960,7 @@
         "status_failed": "Cần xử lý",
         "status_pending": "Đang chờ",
         "backup_path": "Sao lưu: {{path}}",
+        "cancelled_backup": "Đã hủy khôi phục. Bản sao lưu được tạo cho lần đó vẫn còn ở đây: {{path}}",
         "resume": "Tiếp tục",
         "cancel": "Hủy khôi phục",
         "resuming": "Đang tiếp tục…",
@@ -986,6 +987,7 @@
         "failed_key_unavailable": "Memlore không truy cập được khóa mã hóa của thiết bị này. Hãy đảm bảo ứng dụng đang mở khóa rồi tiếp tục.",
         "failed_cloud_media_incomplete": "Một số tệp media không tải được từ {{provider}} ({{missing}} thiếu, {{corrupt}} hỏng). Dữ liệu trên thiết bị này chưa bị thay thế.",
         "failed_upload_incomplete": "Một số mục không tải lên được {{provider}}. Hãy kiểm tra kết nối mạng rồi tiếp tục khôi phục.",
+        "failed_cancel_keeps_media": "Chưa hủy được khôi phục vì Memlore không chuyển được các tệp media đã tải về vào thư mục media. Chưa có gì bị xóa. Hãy giải phóng bớt dung lượng rồi hủy lại.",
         "failed_fence_release": "Việc chuyển dữ liệu đã xong, nhưng Memlore không gỡ được khóa khôi phục trên {{provider}}. Hãy đóng Memlore trên các thiết bị khác rồi tiếp tục.",
         "failed_lease_unconfirmed": "Memlore không xác nhận được trạng thái khóa khôi phục trên {{provider}}. Hãy thử tiếp tục lại.",
         "failed_recovery_superseded": "Thao tác khôi phục này đã kết thúc — một lượt khôi phục khác đã tiếp quản bản đám mây trong lúc nó đang hoàn tất. Bạn có thể bắt đầu lại nếu vẫn cần."

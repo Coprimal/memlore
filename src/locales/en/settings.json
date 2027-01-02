@@ -963,6 +963,7 @@
         "status_failed": "Needs attention",
         "status_pending": "Waiting",
         "backup_path": "Backup: {{path}}",
+        "cancelled_backup": "Recovery cancelled. The backup made for it is still here: {{path}}",
         "resume": "Resume",
         "cancel": "Cancel recovery",
         "resuming": "Resuming…",
@@ -989,6 +990,7 @@
         "failed_key_unavailable": "Memlore could not access this device's encryption key. Make sure the app is unlocked, then continue.",
         "failed_cloud_media_incomplete": "Some media files could not be downloaded from {{provider}} ({{missing}} missing, {{corrupt}} damaged). Nothing on this device was replaced.",
         "failed_upload_incomplete": "Some items could not be uploaded to {{provider}}. Check your internet connection, then continue the recovery.",
+        "failed_cancel_keeps_media": "The recovery was not cancelled, because Memlore could not move the downloaded media into its media folder. Nothing was deleted. Free up some disk space, then cancel again.",
         "failed_fence_release": "The transfer finished, but Memlore could not release the recovery lock on {{provider}}. Close Memlore on your other devices, then continue.",
         "failed_lease_unconfirmed": "Memlore could not confirm the state of the recovery lock on {{provider}}. Try continuing again.",
         "failed_recovery_superseded": "This recovery was ended — another recovery took over the cloud copy while this one was finishing. You can start again if you still need to."

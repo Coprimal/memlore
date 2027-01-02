@@ -39,6 +39,7 @@ const SUFFIXES = [
   'failed_lease_lost',
   'failed_cloud_media_incomplete',
   'failed_upload_incomplete',
+  'failed_cancel_keeps_media',
   'failed_fence_release',
   'failed_local_media_unreadable',
   'failed_key_unavailable',
@@ -207,6 +208,9 @@ function classify(lower: string, direction: RecoveryDirection | null): Match | n
     return { suffix: 'blocked_cloud_unreadable' }
   }
 
+  if (lower.includes('recovery not cancelled, nothing was deleted')) {
+    return { suffix: 'failed_cancel_keeps_media' }
+  }
   if (lower.includes('no data of any device')) return { suffix: 'blocked_cloud_empty' }
   if (lower.includes('recovery backup failed')) return { suffix: 'blocked_backup_failed' }
   // Covers `db_key unavailable for {backup,staging,materialize,commit}` and

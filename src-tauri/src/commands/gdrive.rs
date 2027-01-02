@@ -1845,6 +1845,12 @@ pub fn gdrive_cancel_sync_recovery<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, AppState>,
 ) -> Result<SyncRecoveryStatus, String> {
+    use tauri::Manager;
+
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to resolve app data dir: {e}"))?;
     let status = {
         let conn = state.lock()?;
         let job = db::find_active_sync_recovery_job(&conn)
@@ -1856,6 +1862,21 @@ pub fn gdrive_cancel_sync_recovery<R: Runtime>(
                 "recovery cancel is not safe at phase {} (operation {}); resume instead",
                 status.phase, status.operation
             ));
+        }
+        // A build up to v0.3.0 could wipe the cloud before it reached `fenced`,
+        // and a check can stop because a download could not be kept: an original
+        // in the staging folder may be the last copy. What cannot be kept stays,
+        // with the job, so that the user can try again.
+        if job.operation == crate::sync::recovery::LOCAL_TO_CLOUD_OPERATION {
+            if let Some(staging) = job.staging_path.as_deref() {
+                crate::sync::recovery::adopt_staged_media(
+                    &conn,
+                    &std::path::Path::new(staging).join("media"),
+                    &data_dir.join("media"),
+                    true,
+                )
+                .map_err(|e| format!("recovery not cancelled, nothing was deleted: {e}"))?;
+            }
         }
         // Best-effort discard of local staging / incomplete media downloads.
         if let Some(staging) = job.staging_path.as_deref() {
