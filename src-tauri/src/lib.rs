@@ -260,6 +260,7 @@ pub fn run() {
             #[cfg(windows)]
             os_key_store::init(&data_dir);
             let db_path = data_dir.join("memlore.db");
+            sync::recovery::bring_back_journal_of_a_cut_swap(&db_path)?;
 
             // ── Startup encryption detection ──────────────────────────────
             //

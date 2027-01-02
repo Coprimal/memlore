@@ -6561,6 +6561,27 @@ pub fn undo_empty_cloud_restore(
     Ok((vault, backup_path))
 }
 
+/// For the start of the app. A build up to v0.3.0 renamed the database away
+/// before the staged one took its place. If it died in between there is no
+/// `memlore.db`, and the next unlock would make an empty one.
+///
+/// Only that moment leaves no database, one under the rollback name, and the
+/// staged one, which goes as soon as a restore ends or is cancelled. Anything
+/// else is left as it is.
+pub fn bring_back_journal_of_a_cut_swap(db_path: &std::path::Path) -> Result<(), String> {
+    let rollback = db_path.with_file_name(ROLLBACK_DB_FILE);
+    let staged = db_path
+        .with_file_name("sync_recovery")
+        .join(CLOUD_TO_LOCAL_OPERATION)
+        .join("staging")
+        .join(STAGING_DB_FILE);
+    if db_path.exists() || !rollback.is_file() || !staged.is_file() {
+        return Ok(());
+    }
+    log::warn!("startup: a restore stopped in its swap, bringing the journal back");
+    std::fs::rename(&rollback, db_path).map_err(|e| format!("bring the journal back: {e}"))
+}
+
 /// Reconstruct staging result paths from an active recovery job + work tree.
 pub fn staging_result_from_job(
     job: &db::SyncRecoveryJobRow,
@@ -12077,6 +12098,30 @@ mod tests {
             let taken = adopt_staged_media(&conn, &staging, &media);
             assert_eq!(taken, Ok(adopted), "recorded size {size:?}");
         }
+    }
+
+    /// A build up to v0.3.0 died between the first two renames of its swap.
+    #[test]
+    fn start_up_brings_back_a_journal_that_a_cut_swap_left_aside() {
+        let begun = |staged: bool, blank: bool| {
+            let dir = TempDir::new().unwrap();
+            let db_path = dir.path().join("memlore.db");
+            let staging = dir.path().join("sync_recovery/cloud_to_local/staging");
+            std::fs::create_dir_all(&staging).unwrap();
+            std::fs::write(dir.path().join(ROLLBACK_DB_FILE), "the journal").unwrap();
+            if staged {
+                std::fs::write(staging.join(STAGING_DB_FILE), "the staged one").unwrap();
+            }
+            if blank {
+                std::fs::write(&db_path, "in use").unwrap();
+            }
+            bring_back_journal_of_a_cut_swap(&db_path).unwrap();
+            std::fs::read_to_string(&db_path).ok()
+        };
+        assert_eq!(begun(true, false).as_deref(), Some("the journal"));
+        // No restore was under way, or there is a vault: nothing is guessed.
+        assert_eq!(begun(false, false), None);
+        assert_eq!(begun(true, true).as_deref(), Some("in use"));
     }
 
     /// The memlore-core copy of `authorize_recovery_push` must agree with the
