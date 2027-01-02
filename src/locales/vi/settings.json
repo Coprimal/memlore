@@ -851,7 +851,16 @@
       "not_empty": "Nơi đó đã có file nhưng không có nhật ký Memlore nào. Chưa có gì thay đổi. Nếu dùng thư mục trên máy, hãy chọn một thư mục trống hoặc thư mục đang chứa nhật ký của bạn."
     },
     "connect_with": "Kết nối {{provider}}",
-    "badge_connected": "Đã kết nối"
+    "badge_connected": "Đã kết nối",
+    "folder_gone": {
+      "title": "Nếu thư mục đó đã mất hẳn",
+      "local_first": "Trên một thiết bị, ngắt kết nối ở bên dưới rồi kết nối với một thư mục mới, trống. Chờ đến khi đồng bộ xong.",
+      "local_others": "Trên từng thiết bị còn lại, ngắt kết nối rồi chọn đúng thư mục đó.",
+      "icloud_rename": "Trong iCloud Drive, đổi tên thư mục Memlore nếu có.",
+      "icloud_first": "Trên một thiết bị, ngắt kết nối ở bên dưới rồi kết nối lại với iCloud Drive. Memlore sẽ tạo thư mục mới. Chờ đến khi đồng bộ xong.",
+      "icloud_others": "Trên từng thiết bị còn lại, chờ thư mục mới xuất hiện trong iCloud Drive, rồi ngắt kết nối và kết nối lại.",
+      "nothing_lost": "Không có gì trên các thiết bị của bạn bị mất."
+    }
   },
   "gdrive": {
     "footer_icon_only": {
