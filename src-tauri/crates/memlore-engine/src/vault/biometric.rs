@@ -730,6 +730,8 @@ mod tests {
     use crate::db::schema::migrate;
     use crate::utils::encryption::{key_fingerprint, KdfParams};
     use rusqlite::Connection;
+    use std::sync::{mpsc, Arc};
+    use std::time::{Duration, Instant};
     use tempfile::TempDir;
     use zeroize::Zeroizing;
 
@@ -1421,6 +1423,82 @@ mod tests {
         .unwrap();
 
         assert!(hooks.stored_key().is_none(), "the keystore item was kept");
+    }
+
+    /// Runs a password change on its own thread and sends its result.
+    fn start_password_change(
+        db_path: &Path,
+        state: &Arc<AppState>,
+        key_state: &Arc<EncryptionKeyState>,
+        done: mpsc::Sender<Result<(), String>>,
+    ) {
+        let (db_path, state, key_state) = (db_path.to_owned(), state.clone(), key_state.clone());
+        std::thread::spawn(move || {
+            let _ = done.send(crate::vault::password::change_password(
+                &db_path,
+                &state,
+                &key_state,
+                &Zeroizing::new(PASSWORD.to_string()),
+                &Zeroizing::new("another horse battery".to_string()),
+                &FakeKeystoreHooks::default(),
+            ));
+        });
+    }
+
+    /// Long enough for a busy machine. Only a failing test waits this long.
+    const DEADLINE: Duration = Duration::from_secs(20);
+
+    /// An entry command takes the keys, then the connection, on the window's main
+    /// thread. A password change that held the connection and asked for the keys
+    /// froze the app for good.
+    #[test]
+    fn a_password_change_and_an_entry_command_do_not_block_each_other() {
+        let (_dir, db_path, state, key_state) = created_vault(&FakeKeystoreHooks::default());
+        let (state, key_state) = (Arc::new(state), Arc::new(key_state));
+        let (done, finished) = mpsc::channel();
+
+        start_password_change(&db_path, &state, &key_state, done.clone());
+        std::thread::spawn(move || {
+            // The change holds the connection while it checks the old password.
+            let db = state.db_handle();
+            let started = Instant::now();
+            while db.try_lock().is_ok() {
+                if started.elapsed() > DEADLINE {
+                    let _ = done.send(Err("the change never took the connection".to_string()));
+                    return;
+                }
+                std::thread::yield_now();
+            }
+            let _ = done.send(key_state.with_key(|_| state.lock().map(|_| ())));
+        });
+
+        for _ in 0..2 {
+            finished
+                .recv_timeout(DEADLINE)
+                .expect("the password change and the entry command wait for each other")
+                .unwrap();
+        }
+    }
+
+    /// A lock that comes while the change runs: the password stays the old one.
+    #[test]
+    fn a_lock_during_a_password_change_leaves_the_old_password() {
+        let (_dir, db_path, state, key_state) = created_vault(&FakeKeystoreHooks::default());
+        let (state, key_state) = (Arc::new(state), Arc::new(key_state));
+        let boot_bytes = || std::fs::read(boot_file::boot_path(&db_path)).unwrap();
+        let before = boot_bytes();
+        let (done, finished) = mpsc::channel();
+
+        let conn = state.lock().unwrap();
+        start_password_change(&db_path, &state, &key_state, done);
+        // Time to copy the keys and then wait for the connection.
+        std::thread::sleep(Duration::from_millis(200));
+        key_state.clear_key().unwrap();
+        drop(conn);
+
+        finished.recv_timeout(DEADLINE).unwrap().unwrap_err();
+        assert!(boot_bytes() == before, "the boot file changed");
+        assert!(db::verify_password_hash(&state.lock().unwrap(), PASSWORD).unwrap());
     }
 
     /// A recovery with the phrase, on a locked vault, wipes it too.
