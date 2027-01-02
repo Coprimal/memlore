@@ -39,7 +39,8 @@ use crate::sync::media_cache::clear_all_cache;
 use crate::sync::media_sync::{fetch_media, fetch_media_thumbnail};
 use crate::sync::provider::{SyncError, SyncProvider};
 use crate::sync::recovery::{
-    local_authoritative_rebuild, LocalAuthoritativePreflightResult, LocalAuthoritativeRebuildOpts,
+    local_authoritative_rebuild, open_cloud_authoritative_staging_db,
+    LocalAuthoritativePreflightResult, LocalAuthoritativeRebuildOpts,
 };
 use crate::sync::CloudProvider;
 use crate::utils::encryption::decrypt_data;
@@ -220,6 +221,19 @@ impl Vault {
         self.edit_control(|control| control["recovery_generation"] = 1.into());
         let job = self.active_job().unwrap();
         assert_eq!((&*job.phase, &*job.status), ("finalize", "failed"));
+    }
+
+    /// The app is closed, `change` happens to its files, and it opens the vault
+    /// again.
+    fn restart_after(&self, change: impl FnOnce(&Path)) {
+        let closed = Connection::open_in_memory().unwrap();
+        self.state().set_connection(closed).unwrap();
+        change(&self.db_path);
+        let conn = self
+            .key_state()
+            .with_db_key(|key| open_cloud_authoritative_staging_db(&self.db_path, key))
+            .unwrap();
+        self.state().set_connection(conn).unwrap();
     }
 
     /// The counts of the active job, as a build up to v0.3.0 wrote them after it
@@ -764,6 +778,60 @@ async fn a_restore_that_could_not_sync_at_its_end_can_be_finished() {
     let previous = vault.db_path.with_extension("db.cloud-restore-rollback");
     assert!(!previous.exists());
     vault.sync().await;
+}
+
+/// The app dies at each step of the swap. A folder in the way of the second
+/// name of the old database stops it at the first; the steps after that one are
+/// made by hand, with the vault closed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_can_stop_at_every_step_of_the_swap() {
+    for steps in 0..=2 {
+        let vault = Vault::with_two_epochs().await;
+        vault.replace_the_cloud().await;
+        let (_, photo) = vault.photo_of_a_peer().await;
+        let (_, replaced) = vault.add_photo(b"only in the journal that goes");
+        let replaced = PathBuf::from(vault.media(&replaced).storage_path);
+        vault.stage_the_restore().await.unwrap();
+        let previous = vault.db_path.with_extension("db.cloud-restore-rollback");
+        std::fs::create_dir_all(previous.join("in the way")).unwrap();
+
+        vault.commit_the_restore().await.unwrap_err();
+
+        assert_eq!(vault.titles(), [ENTRY_TITLE, "Photo"]);
+        assert!(replaced.is_file(), "the old journal lost its photo");
+        let job = vault.active_job().unwrap();
+        assert_eq!((&*job.operation, &*job.phase), ("cloud_to_local", "commit"));
+        std::fs::remove_dir_all(&previous).unwrap();
+        vault.restart_after(|db_path| {
+            let staged = PathBuf::from(job.staging_path.unwrap()).join("staging.db");
+            if steps > 0 {
+                std::fs::hard_link(db_path, &previous).unwrap();
+            }
+            if steps > 1 {
+                std::fs::rename(staged, db_path).unwrap();
+            }
+        });
+
+        vault.resume_to_the_end().await;
+
+        vault.assert_restored(&photo);
+        assert!(!previous.exists());
+        assert!(!replaced.exists(), "left behind by the old journal");
+        vault.sync().await;
+    }
+}
+
+/// Until the last sync is done, the new journal is in use already.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_keeps_a_photo_that_was_added_before_its_end() {
+    let vault = Vault::with_two_epochs().await;
+    vault.replace_the_cloud().await;
+    vault.restore_without_the_last_sync().await;
+    let (_, since) = vault.add_photo(PHOTO);
+
+    vault.resume_to_the_end().await;
+
+    assert!(vault.original(&since).as_deref() == Some(PHOTO), "lost");
 }
 
 /// Builds up to v0.3.0 could swap in an empty vault and stop there, with the

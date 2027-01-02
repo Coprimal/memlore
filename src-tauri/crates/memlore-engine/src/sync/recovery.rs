@@ -1131,12 +1131,13 @@ pub fn adopt_staged_media(
             adopted += 1;
         }
 
-        let thumbnail = staging_media_dir.join(format!("{}{THUMBNAIL_SUFFIX}", row.id));
-        let has_thumbnail = row
-            .thumbnail_path
-            .as_deref()
-            .is_some_and(local_media_file_readable);
-        if !has_thumbnail && local_media_file_readable(&thumbnail.to_string_lossy()) {
+        let thumbnail = match row.thumbnail_path.as_deref() {
+            Some(path) if local_media_file_readable(path) => std::path::PathBuf::from(path),
+            _ => staging_media_dir.join(format!("{}{THUMBNAIL_SUFFIX}", row.id)),
+        };
+        if thumbnail.starts_with(staging_media_dir)
+            && local_media_file_readable(&thumbnail.to_string_lossy())
+        {
             let kept = copy_into_media_dir(&thumbnail, media_dir, &row.id, THUMBNAIL_SUFFIX)
                 .map_err(|e| e.to_string())
                 .and_then(|path| {
@@ -5498,9 +5499,28 @@ fn ensure_parent_dir(path: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Atomically promote staging DB/media over the active pair, retaining the
-/// previous active pair as rollback paths. Fail-closed: any mid-swap error
-/// restores the previous pair when possible.
+/// A second name for the database at `path`: a hard link, which costs nothing and
+/// stays with the old bytes when another file takes over the first name. Where
+/// the file system has none, a copy that is on the disk before it gets the name.
+fn give_second_name(path: &std::path::Path, second: &std::path::Path) -> std::io::Result<()> {
+    if std::fs::hard_link(path, second).is_ok() {
+        return Ok(());
+    }
+    let part = append_suffix(second, ".part");
+    let copied = std::fs::copy(path, &part).and_then(|_| finish_file(&part, second));
+    if copied.is_err() {
+        remove_if_exists(&part);
+    }
+    copied
+}
+
+/// Put the staged database in the place of the one in use, in one rename, so
+/// that there is a database at every moment. The old one has its rollback name
+/// before that, and keeps it. An error leaves the old one in use.
+///
+/// The media are no part of it: [`cloud_authoritative_commit`] has put the
+/// restored ones beside those of the old database already, and the old ones stay
+/// until the restore is done ([`remove_replaced_media`]).
 pub fn perform_cloud_authoritative_swap(
     plan: &CloudAuthoritativeSwapPlan,
 ) -> Result<(), CloudAuthoritativeCommitError> {
@@ -5541,71 +5561,29 @@ pub fn perform_cloud_authoritative_swap(
     ensure_parent_dir(&plan.rollback_db_path)
         .map_err(|e| commit_err(CloudAuthoritativeCommitErrorKind::SwapFailed, e))?;
 
-    // ── DB swap ──────────────────────────────────────────────────────────
-    std::fs::rename(&plan.active_db_path, &plan.rollback_db_path).map_err(|e| {
+    give_second_name(&plan.active_db_path, &plan.rollback_db_path).map_err(|e| {
         commit_err(
             CloudAuthoritativeCommitErrorKind::SwapFailed,
             format!(
-                "rename active db to rollback failed: {} -> {}: {e}",
+                "keep active db as rollback failed: {} -> {}: {e}",
                 plan.active_db_path.display(),
                 plan.rollback_db_path.display()
             ),
         )
     })?;
 
-    if let Err(e) = std::fs::rename(&plan.staging_db_path, &plan.active_db_path) {
-        // Restore previous active DB immediately.
-        let restore = std::fs::rename(&plan.rollback_db_path, &plan.active_db_path);
-        return Err(commit_err_diag(
+    std::fs::rename(&plan.staging_db_path, &plan.active_db_path).map_err(|e| {
+        // Nothing was replaced: there is nothing to go back to either.
+        remove_if_exists(&plan.rollback_db_path);
+        commit_err(
             CloudAuthoritativeCommitErrorKind::SwapFailed,
             format!(
                 "rename staging db to active failed: {} -> {}: {e}",
                 plan.staging_db_path.display(),
                 plan.active_db_path.display()
             ),
-            vec![match restore {
-                Ok(()) => "active db restored from rollback".to_string(),
-                Err(re) => format!("CRITICAL: active db restore also failed: {re}"),
-            }],
-        ));
-    }
-
-    // ── Media swap ───────────────────────────────────────────────────────
-    let had_active_media = plan.active_media_path.exists();
-    if had_active_media {
-        if let Err(e) = std::fs::rename(&plan.active_media_path, &plan.rollback_media_path) {
-            // Roll back DB pair.
-            let _ = std::fs::rename(&plan.active_db_path, &plan.staging_db_path);
-            let _ = std::fs::rename(&plan.rollback_db_path, &plan.active_db_path);
-            return Err(commit_err(
-                CloudAuthoritativeCommitErrorKind::SwapFailed,
-                format!(
-                    "rename active media to rollback failed: {} -> {}: {e}",
-                    plan.active_media_path.display(),
-                    plan.rollback_media_path.display()
-                ),
-            ));
-        }
-    }
-
-    if let Err(e) = std::fs::rename(&plan.staging_media_path, &plan.active_media_path) {
-        // Reverse media then DB.
-        if had_active_media && plan.rollback_media_path.exists() {
-            let _ = std::fs::rename(&plan.rollback_media_path, &plan.active_media_path);
-        }
-        let _ = std::fs::rename(&plan.active_db_path, &plan.staging_db_path);
-        let _ = std::fs::rename(&plan.rollback_db_path, &plan.active_db_path);
-        return Err(commit_err(
-            CloudAuthoritativeCommitErrorKind::SwapFailed,
-            format!(
-                "rename staging media to active failed: {} -> {}: {e}",
-                plan.staging_media_path.display(),
-                plan.active_media_path.display()
-            ),
-        ));
-    }
-
-    Ok(())
+        )
+    })
 }
 
 /// Reverse a successful (or partial) swap using the retained rollback pair.
@@ -5790,9 +5768,13 @@ fn seed_cloud_to_local_job_on_staging(
     if source.operation != CLOUD_TO_LOCAL_OPERATION {
         return Err("source job is not cloud_to_local".to_string());
     }
-    // Staging is a fresh vault — no active recovery job should exist.
-    if db::has_active_sync_recovery_job(staging).map_err(|e| e.to_string())? {
-        return Err("staging already has an active recovery job".to_string());
+    // Staging is a fresh vault. Only an earlier try of this commit, which stopped
+    // before the swap, can have left a job here: the same one.
+    if let Some(job) = db::find_active_sync_recovery_job(staging).map_err(|e| e.to_string())? {
+        if job.operation != CLOUD_TO_LOCAL_OPERATION || job.phase != phase {
+            return Err("staging already has an active recovery job".to_string());
+        }
+        return Ok(job.id);
     }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -5881,6 +5863,71 @@ fn write_commit_marker(
     let path = work_dir.join(COMMIT_MARKER_FILE);
     let bytes = serde_json::to_vec_pretty(&marker).map_err(|e| e.to_string())?;
     std::fs::write(&path, bytes).map_err(|e| format!("write commit marker: {e}"))
+}
+
+/// In the staging folder: the names of the files in the media folder that belong
+/// to the vault a restore replaces.
+const REPLACED_MEDIA_FILE: &str = "replaced_media.json";
+
+/// The names of the files in use by `conn`.
+fn media_names_in_use(conn: &Connection) -> Result<std::collections::HashSet<String>, String> {
+    let rows = db::list_media_for_recovery(conn).map_err(|e| e.to_string())?;
+    Ok(rows
+        .into_iter()
+        .flat_map(|row| [Some(row.storage_path), row.thumbnail_path])
+        .flatten()
+        .filter_map(|path| {
+            let name = std::path::Path::new(&path).file_name()?;
+            Some(name.to_str()?.to_string())
+        })
+        .collect())
+}
+
+/// Write down which files of the media folder the restored vault in `staging`
+/// does not use. Before the swap, so that a file added after it is not on the
+/// list.
+fn list_replaced_media(
+    staging: &Connection,
+    media_dir: &std::path::Path,
+    staging_path: &std::path::Path,
+) -> Result<(), String> {
+    let in_use = media_names_in_use(staging)?;
+    let mut replaced = Vec::new();
+    if media_dir.is_dir() {
+        for file in std::fs::read_dir(media_dir).map_err(|e| format!("list media: {e}"))? {
+            let file = file.map_err(|e| format!("list media: {e}"))?;
+            if let Ok(name) = file.file_name().into_string() {
+                if !in_use.contains(&name) {
+                    replaced.push(name);
+                }
+            }
+        }
+    }
+    let list = serde_json::to_vec(&replaced).map_err(|e| e.to_string())?;
+    std::fs::write(staging_path.join(REPLACED_MEDIA_FILE), list)
+        .map_err(|e| format!("write the list of replaced media: {e}"))
+}
+
+/// Delete the files on that list, except what the vault in use names by now.
+fn remove_replaced_media(
+    conn: &Connection,
+    media_dir: &std::path::Path,
+    staging_path: &std::path::Path,
+) -> Result<(), String> {
+    let list = staging_path.join(REPLACED_MEDIA_FILE);
+    if !list.is_file() {
+        return Ok(());
+    }
+    let list = std::fs::read(list).map_err(|e| e.to_string())?;
+    let replaced: Vec<String> = serde_json::from_slice(&list).map_err(|e| e.to_string())?;
+    let in_use = media_names_in_use(conn)?;
+    for name in replaced {
+        let is_plain = std::path::Path::new(&name).file_name() == Some(std::ffi::OsStr::new(&name));
+        if is_plain && !in_use.contains(&name) {
+            remove_if_exists(&media_dir.join(&name));
+        }
+    }
+    Ok(())
 }
 
 fn delete_rollback_pair(plan: &CloudAuthoritativeSwapPlan) {
@@ -6023,11 +6070,28 @@ where
         ));
     }
 
-    if let Err(e) = remap_staging_media_paths(
+    // The restored media go beside the ones in use, under names of their own.
+    // What is left to remap is a thumbnail that could not be kept.
+    let media_ready = adopt_staged_media(
         &staging_conn,
         &opts.staging.staging_media_path,
         &opts.active_media_path,
-    ) {
+    )
+    .and_then(|_| {
+        remap_staging_media_paths(
+            &staging_conn,
+            &opts.staging.staging_media_path,
+            &opts.active_media_path,
+        )
+    })
+    .and_then(|_| {
+        list_replaced_media(
+            &staging_conn,
+            &opts.active_media_path,
+            &opts.staging.staging_path,
+        )
+    });
+    if let Err(e) = media_ready {
         drop(staging_conn);
         return Err(commit_err(
             CloudAuthoritativeCommitErrorKind::PrepareFailed,
@@ -6339,6 +6403,12 @@ where
         rollback_media_path: opts.rollback_media_path.clone(),
     };
     delete_rollback_pair(&plan);
+    if let Err(e) = access.with_conn(|conn| {
+        remove_replaced_media(conn, &opts.active_media_path, &opts.staging_path)
+            .map_err(SyncError::Io)
+    }) {
+        log::warn!("recovery: media of the replaced vault stay on disk: {e}");
+    }
     let work_dir = opts
         .staging_path
         .parent()
@@ -11319,10 +11389,9 @@ mod tests {
             cloud_authoritative_swap_plan(&active_db, &staging_db, &active_media, &staging_media);
         perform_cloud_authoritative_swap(&plan).expect("swap");
         assert_eq!(std::fs::read(&active_db).unwrap(), b"staging-v2");
-        assert!(active_media.join("new.bin").is_file());
         assert!(plan.rollback_db_path.is_file());
         assert_eq!(std::fs::read(&plan.rollback_db_path).unwrap(), b"active-v1");
-        assert!(plan.rollback_media_path.join("old.bin").is_file());
+        assert!(active_media.join("old.bin").is_file());
 
         rollback_cloud_authoritative_swap(&plan).expect("rollback");
         assert_eq!(std::fs::read(&active_db).unwrap(), b"active-v1");
@@ -11865,11 +11934,11 @@ mod tests {
                 checkpoint_sqlite_for_swap(conn).unwrap();
             }
             drop((before, empty));
+            std::fs::rename(&plan.active_db_path, &plan.rollback_db_path).unwrap();
+            std::fs::rename(&plan.staging_db_path, &plan.active_db_path).unwrap();
             if media_too {
-                perform_cloud_authoritative_swap(&plan).unwrap();
-            } else {
-                std::fs::rename(&plan.active_db_path, &plan.rollback_db_path).unwrap();
-                std::fs::rename(&plan.staging_db_path, &plan.active_db_path).unwrap();
+                std::fs::rename(&plan.active_media_path, &plan.rollback_media_path).unwrap();
+                std::fs::rename(&plan.staging_media_path, &plan.active_media_path).unwrap();
             }
             let empty = Self::open(&plan.active_db_path);
             let since = add_photo_file(&empty, &plan.active_media_path, "since.jpg");
