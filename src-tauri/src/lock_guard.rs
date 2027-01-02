@@ -34,7 +34,9 @@ const ALLOWED_WHILE_LOCKED: &[&str] = &[
     // The lock screen's line "re-pair waits", after a page reload.
     "get_force_re_pair_status",
     "recheck_force_re_pair",
-    // A fix must reach a user who cannot unlock; "Start again" needs the restart.
+    // No journal data. The check at the start and the menu's check run while
+    // locked, and the update is offered after the unlock. "Start again" needs the
+    // restart.
     "check_for_update",
     "install_update",
     "restart_app",
