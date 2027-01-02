@@ -69,7 +69,8 @@ const RESTORED_LOCAL_SETTINGS: &[&str] = &[
     "media_max_photo_upload_bytes",
     "media_max_video_upload_bytes",
     "speech_language",
-    "map_tile_source",
+    // But see [`restore_full_snapshot`] for the online map.
+    MAP_TILE_SOURCE,
     "ai_show_message_meta",
     // Names a journal of the backup.
     ai::MCP_DEFAULT_JOURNAL_ID,
@@ -131,6 +132,9 @@ const AI_PROVIDER_SETTINGS: &[&str] = &[
     ai::memory_embed::EMBEDDING_MODEL,
     PROVIDER_KEYRING,
 ];
+
+/// `offline`, `mapkit` or `maptiler`.
+const MAP_TILE_SOURCE: &str = "map_tile_source";
 
 /// A path on the disk of the device that made the backup. The font is picked again.
 const CUSTOM_FONT_PATH: &str = "theme_custom_google_font_local_path";
@@ -239,6 +243,7 @@ pub fn restore_full_snapshot(conn: &Connection, snapshot: &FullBackupSnapshot) -
         )));
     }
 
+    let map_source_before = get_setting(conn, MAP_TILE_SOURCE)?;
     let providers_before = ai_providers(conn)?;
     let endpoints_before = get_setting(conn, AI_PROVIDER_ENDPOINTS_KEY)?.unwrap_or_default();
     let indexing_consent = get_setting(conn, ai::BACKGROUND_INDEXING_HOSTED_CONSENT_AT)?;
@@ -271,6 +276,16 @@ pub fn restore_full_snapshot(conn: &Connection, snapshot: &FullBackupSnapshot) -
             )));
         }
         insert_table_rows(conn, table)?;
+    }
+
+    // The online map tells a company which places the journal shows. A file must
+    // not turn it on.
+    let map_source = get_setting(conn, MAP_TILE_SOURCE)?;
+    if map_source.as_deref() == Some("maptiler") && map_source != map_source_before {
+        match map_source_before {
+            Some(source) => set_setting(conn, MAP_TILE_SOURCE, &source)?,
+            None => forget_setting(conn, MAP_TILE_SOURCE)?,
+        }
     }
 
     // A photo of the backup is here again. The note that it was deleted would go
@@ -1083,6 +1098,26 @@ mod tests {
         restore_full_snapshot(&conn, &backup).unwrap();
         assert_eq!(value("ai_provider_endpoints"), None);
         assert_eq!(value("ai_privacy_accepted_at"), None);
+    }
+
+    /// The online map sends what the journal shows of it to MapTiler.
+    #[test]
+    fn a_backup_never_turns_the_online_map_on() {
+        for (here, in_file, expected) in [
+            (None, "maptiler", None),
+            (Some("offline"), "maptiler", Some("offline")),
+            (Some("maptiler"), "maptiler", Some("maptiler")),
+            (Some("maptiler"), "offline", Some("offline")),
+        ] {
+            let (theirs, ours) = (setup(), setup());
+            set_setting(&theirs, MAP_TILE_SOURCE, in_file).unwrap();
+            if let Some(here) = here {
+                set_setting(&ours, MAP_TILE_SOURCE, here).unwrap();
+            }
+            restore_full_snapshot(&ours, &export_full_snapshot(&theirs).unwrap()).unwrap();
+            let value = get_setting(&ours, MAP_TILE_SOURCE).unwrap();
+            assert_eq!(value.as_deref(), expected, "{here:?} <- {in_file}");
+        }
     }
 
     /// `entries` got `trashed_at` in v0.2.3: the last column of a vault that was
