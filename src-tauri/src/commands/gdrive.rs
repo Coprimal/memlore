@@ -1587,7 +1587,9 @@ pub async fn gdrive_commit_cloud_authoritative_restore<R: Runtime>(
         Err(e) => {
             // Attempt to reopen whatever is on disk (rolled back or not).
             let _ = reopen_active_vault_into_state(&state, &key_state, &active_db_path);
-            return Err(e.to_string());
+            emit_current_sync_recovery_status(&app, &state);
+            let details = e.diagnostics.iter().map(|detail| format!("; {detail}"));
+            return Err(e.to_string() + &details.collect::<String>());
         }
     };
 
@@ -1733,6 +1735,9 @@ pub struct SyncRecoveryStatus {
     /// True only when abandoning leaves cloud + local consistent (no live
     /// fence, no mid-swap).
     pub can_cancel_safely: bool,
+    /// Cancel brings back the vault that a restore had replaced, or has done so.
+    #[serde(default)]
+    pub undoes_restore: bool,
     pub next_step: Option<SyncRecoveryStep>,
     pub error_class: Option<SyncRecoveryErrorClass>,
     pub created_at: i64,
@@ -1811,7 +1816,8 @@ fn can_cancel_recovery_safely(operation: &str, phase: &str) -> bool {
         // The cloud is wiped from `fenced` on. Abandon only before that, or
         // half of it stays gone.
         crate::sync::recovery::LOCAL_TO_CLOUD_OPERATION => rank < recovery_phase_rank("fenced"),
-        // Staging discard is safe until atomic local swap (`commit`).
+        // Staging discard is safe until atomic local swap (`commit`). There the
+        // files have to tell: see `sync_recovery_status`.
         crate::sync::recovery::CLOUD_TO_LOCAL_OPERATION => rank < recovery_phase_rank("commit"),
         _ => false,
     }
@@ -1875,6 +1881,7 @@ pub(crate) fn sync_recovery_status_from_job(job: &db::SyncRecoveryJobRow) -> Syn
         blocks_normal_sync: is_active,
         can_resume,
         can_cancel_safely,
+        undoes_restore: found_nothing && past_swap,
         next_step,
         error_class,
         created_at: job.created_at,
@@ -1882,11 +1889,38 @@ pub(crate) fn sync_recovery_status_from_job(job: &db::SyncRecoveryJobRow) -> Syn
     }
 }
 
+/// The status of `job` of the vault at `conn`. At `commit` only its files say
+/// whether the restore replaced it. If it did not, the user may cancel, and
+/// without the staged database there is nothing to resume.
+fn sync_recovery_status(
+    conn: &rusqlite::Connection,
+    job: &db::SyncRecoveryJobRow,
+) -> SyncRecoveryStatus {
+    use crate::sync::recovery;
+
+    let mut status = sync_recovery_status_from_job(job);
+    let plan = conn
+        .path()
+        .filter(|path| !path.is_empty())
+        .and_then(|path| {
+            let active_db_path = std::path::Path::new(path);
+            let media = active_db_path.with_file_name("media");
+            recovery::swap_plan_from_job(job, active_db_path, &media).ok()
+        });
+    if let Some(plan) = plan {
+        if status.is_active && recovery::restore_never_swapped(job, &plan) {
+            status.can_cancel_safely = true;
+            status.can_resume &= plan.staging_db_path.is_file();
+        }
+    }
+    status
+}
+
 fn read_sync_recovery_status(
     conn: &rusqlite::Connection,
 ) -> Result<Option<SyncRecoveryStatus>, String> {
     let job = db::find_active_sync_recovery_job(conn).map_err(|e| e.to_string())?;
-    Ok(job.map(|j| sync_recovery_status_from_job(&j)))
+    Ok(job.map(|j| sync_recovery_status(conn, &j)))
 }
 
 fn emit_sync_recovery_status<R: Runtime>(app: &AppHandle<R>, status: Option<&SyncRecoveryStatus>) {
@@ -1921,7 +1955,9 @@ pub fn get_sync_recovery_status(
 ///
 /// Only succeeds when [`SyncRecoveryStatus::can_cancel_safely`] is true —
 /// before a live remote fence (local→cloud) or before local vault swap
-/// (cloud→local). Discards local staging when present; never mutates Drive.
+/// (cloud→local), also in the phase `commit` when the files show that the swap
+/// did not happen or was taken back. Discards local staging when present; never
+/// mutates Drive.
 ///
 /// After a swap it succeeds for one case only: an older build replaced the
 /// vault with an empty one ([`crate::sync::recovery::restore_found_nothing`]).
@@ -1951,7 +1987,7 @@ pub fn gdrive_cancel_sync_recovery<R: Runtime>(
         let job = db::find_active_sync_recovery_job(&conn)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "No active recovery job to cancel".to_string())?;
-        let status = sync_recovery_status_from_job(&job);
+        let status = sync_recovery_status(&conn, &job);
         if !status.can_cancel_safely {
             return Err(format!(
                 "recovery cancel is not safe at phase {} (operation {}); resume instead",
@@ -2117,7 +2153,7 @@ pub async fn gdrive_resume_sync_recovery<R: Runtime>(
         let job = db::find_active_sync_recovery_job(&conn)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "No active recovery job to resume".to_string())?;
-        let status = sync_recovery_status_from_job(&job);
+        let status = sync_recovery_status(&conn, &job);
         if !status.can_resume {
             return Err(format!(
                 "recovery job {} cannot be resumed (status={}, phase={})",
@@ -2133,7 +2169,7 @@ pub async fn gdrive_resume_sync_recovery<R: Runtime>(
         let running = db::get_sync_recovery_job(&conn, job.id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "recovery job missing after mark running".to_string())?;
-        let running_status = sync_recovery_status_from_job(&running);
+        let running_status = sync_recovery_status(&conn, &running);
         emit_sync_recovery_status(&app, Some(&running_status));
         (job.id, next)
     };
@@ -2210,7 +2246,7 @@ pub async fn gdrive_resume_sync_recovery<R: Runtime>(
         let conn = state.lock()?;
         // Prefer still-active job; fall back to latest row after completion.
         match db::find_active_sync_recovery_job(&conn).map_err(|e| e.to_string())? {
-            Some(job) => sync_recovery_status_from_job(&job),
+            Some(job) => sync_recovery_status(&conn, &job),
             None => {
                 let latest = db::find_latest_sync_recovery_job(&conn)
                     .map_err(|e| e.to_string())?

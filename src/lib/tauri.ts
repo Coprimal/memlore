@@ -1603,6 +1603,8 @@ export interface SyncRecoveryStatus {
   blocksNormalSync: boolean
   canResume: boolean
   canCancelSafely: boolean
+  /** Cancel brings back the vault that a restore had replaced, or has done so. */
+  undoesRestore?: boolean
   nextStep: SyncRecoveryStep | null
   errorClass: SyncRecoveryErrorClass | null
   createdAt: number

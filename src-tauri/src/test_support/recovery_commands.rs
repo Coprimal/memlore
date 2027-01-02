@@ -27,8 +27,8 @@ use crate::commands::gdrive::{
     gdrive_begin_cloud_authoritative_staging, gdrive_cancel_sync_recovery,
     gdrive_commit_cloud_authoritative_restore, gdrive_finalize_local_authoritative_recovery,
     gdrive_materialize_cloud_authoritative_staging, gdrive_preflight_local_authoritative_recovery,
-    gdrive_rebuild_cloud_from_local, gdrive_resume_sync_recovery, load_rebuild_keyring_material,
-    SyncRecoveryStatus, SESSION_STAND_IN,
+    gdrive_rebuild_cloud_from_local, gdrive_resume_sync_recovery, get_sync_recovery_status,
+    load_rebuild_keyring_material, SyncRecoveryStatus, SESSION_STAND_IN,
 };
 use crate::commands::keychain::DesktopVaultHooks;
 use crate::commands::sync::make_configured_provider;
@@ -354,6 +354,29 @@ impl Vault {
 
     fn generation(&self) -> u64 {
         db::get_sync_recovery_generation(&self.state().lock().unwrap()).unwrap()
+    }
+
+    /// The staging folder of the active job.
+    fn staging(&self) -> PathBuf {
+        PathBuf::from(self.active_job().unwrap().staging_path.unwrap())
+    }
+
+    /// Change the staged database by hand.
+    fn edit_staged(&self, sql: &str) {
+        let staged = self
+            .key_state()
+            .with_db_key(|key| {
+                open_cloud_authoritative_staging_db(&self.staging().join("staging.db"), key)
+            })
+            .unwrap();
+        staged.execute_batch(sql).unwrap();
+    }
+
+    /// The active job says `phase`, as after a stop there.
+    fn stop_at_phase(&self, phase: &str) {
+        let sql = "UPDATE sync_recovery_jobs SET phase = ?1 WHERE status != 'completed'";
+        let changed = self.state().lock().unwrap().execute(sql, [phase]);
+        assert_eq!(changed.unwrap(), 1);
     }
 
     fn titles(&self) -> Vec<String> {
@@ -855,6 +878,53 @@ async fn a_restore_can_stop_at_every_step_of_the_swap() {
         assert!(!replaced.exists(), "left behind by the old journal");
         vault.sync().await;
     }
+}
+
+/// Once without a database that opens, once without a setting of this device.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_journal_that_cannot_be_used_gives_the_old_one_back() {
+    for broken in [
+        "CREATE TRIGGER broken BEFORE INSERT ON user_persona
+         WHEN EXISTS (SELECT 1 FROM sync_recovery_jobs)
+         BEGIN SELECT RAISE(ABORT, 'it does not open'); END;",
+        "CREATE TRIGGER broken AFTER INSERT ON sync_recovery_jobs
+         BEGIN DELETE FROM settings WHERE key = 'device_id'; END;",
+    ] {
+        let vault = Vault::with_two_epochs().await;
+        vault.replace_the_cloud().await;
+        let (_, photo) = vault.photo_of_a_peer().await;
+        vault.stage_the_restore().await.unwrap();
+        vault.edit_staged(broken);
+
+        let failed = vault.commit_the_restore().await.unwrap_err();
+
+        assert!(failed.contains("rolled back"), "{failed}");
+        assert_eq!(vault.titles(), [ENTRY_TITLE]);
+        assert!(vault.active_job().is_none(), "no way out: {failed}");
+        vault.sync().await;
+        vault.replace_this_device().await.unwrap();
+        vault.assert_restored(&photo);
+    }
+}
+
+/// Builds up to v0.3.0 went back to the old journal and left the job open, with
+/// nothing that it could go on with.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_that_an_older_build_took_back_can_be_cancelled() {
+    let vault = Vault::with_two_epochs().await;
+    vault.replace_the_cloud().await;
+    vault.stage_the_restore().await.unwrap();
+    vault.stop_at_phase("commit");
+    std::fs::remove_file(vault.staging().join("staging.db")).unwrap();
+
+    let shown = get_sync_recovery_status(vault.state()).unwrap().unwrap();
+    let cancelled = vault.cancel();
+
+    assert!(shown.can_cancel_safely && !shown.can_resume);
+    assert!(!cancelled.unwrap().undoes_restore);
+    assert!(vault.active_job().is_none());
+    assert_eq!(vault.titles(), [ENTRY_TITLE]);
+    vault.sync().await;
 }
 
 /// Until the last sync is done, the new journal is in use already.

@@ -5937,6 +5937,38 @@ fn delete_rollback_pair(plan: &CloudAuthoritativeSwapPlan) {
     remove_sqlite_sidecars(&plan.rollback_db_path);
 }
 
+/// The restored vault cannot be used: bring back the one from before and end its
+/// job, so that the user is where the restore began and can start again.
+///
+/// Only an error that says "rolled back" means that. When the way back failed as
+/// well, the diagnostics say so, and the job and the files stay as they are.
+fn take_back_swap(
+    plan: &CloudAuthoritativeSwapPlan,
+    staging_path: &std::path::Path,
+    db_key: &[u8; 32],
+    kind: CloudAuthoritativeCommitErrorKind,
+    message: String,
+) -> CloudAuthoritativeCommitError {
+    if let Err(rb) = rollback_cloud_authoritative_swap(plan) {
+        return commit_err_diag(kind, message, vec![format!("rollback also failed: {rb}")]);
+    }
+    let ended = open_active_after_swap(&plan.active_db_path, db_key).and_then(|conn| {
+        match db::find_active_sync_recovery_job(&conn).map_err(|e| e.to_string())? {
+            Some(job) => db::cancel_sync_recovery_job(&conn, job.id).map_err(|e| e.to_string()),
+            None => Ok(()),
+        }
+    });
+    let message = format!("{message} (rolled back)");
+    if let Err(e) = ended {
+        return commit_err_diag(kind, message, vec![format!("the job is still open: {e}")]);
+    }
+    if let Some(work_dir) = staging_path.parent() {
+        remove_if_exists(&work_dir.join(COMMIT_MARKER_FILE));
+    }
+    discard_cloud_authoritative_staging(staging_path);
+    commit_err(kind, message)
+}
+
 fn open_active_after_swap(path: &std::path::Path, db_key: &[u8; 32]) -> Result<Connection, String> {
     open_cloud_authoritative_staging_db(path, db_key)
 }
@@ -6188,18 +6220,12 @@ where
     let new_conn = match open_active_after_swap(&plan.active_db_path, &db_key_owned) {
         Ok(c) => c,
         Err(e) => {
-            // Reopen failure: restore previous pair and reopen it.
-            if let Err(rb) = rollback_cloud_authoritative_swap(&plan) {
-                return Err(commit_err_diag(
-                    CloudAuthoritativeCommitErrorKind::ReopenFailed,
-                    format!("reopen after swap failed: {e}"),
-                    vec![format!("rollback also failed: {rb}")],
-                ));
-            }
-            let _ = open_active_after_swap(&plan.active_db_path, &db_key_owned);
-            return Err(commit_err(
+            return Err(take_back_swap(
+                &plan,
+                &opts.staging.staging_path,
+                &db_key_owned,
                 CloudAuthoritativeCommitErrorKind::ReopenFailed,
-                format!("reopen after swap failed (rolled back): {e}"),
+                format!("reopen after swap failed: {e}"),
             ));
         }
     };
@@ -6215,8 +6241,10 @@ where
             // healthy swap for a single missing key, but surface as error so
             // callers can decide. Fail-closed: roll back.
             drop(new_conn);
-            let _ = rollback_cloud_authoritative_swap(&plan);
-            return Err(commit_err(
+            return Err(take_back_swap(
+                &plan,
+                &opts.staging.staging_path,
+                &db_key_owned,
                 CloudAuthoritativeCommitErrorKind::PreserveFailed,
                 format!("preserved setting {key} missing after commit"),
             ));
@@ -6476,6 +6504,20 @@ pub fn restore_is_swapped_in(
             || (job.phase == "commit"
                 && !plan.staging_db_path.is_file()
                 && plan.rollback_db_path.is_file()))
+}
+
+/// Whether the restore `job` is at `commit` with the vault from before in use and
+/// without a file for a way back. Cancel is as safe then as before that phase. The
+/// app stopped before the swap, or a build up to v0.3.0 took the swap back and left
+/// its job open.
+pub fn restore_never_swapped(
+    job: &db::SyncRecoveryJobRow,
+    plan: &CloudAuthoritativeSwapPlan,
+) -> bool {
+    job.operation == CLOUD_TO_LOCAL_OPERATION
+        && job.phase == "commit"
+        && !restore_is_swapped_in(job, plan)
+        && !plan.rollback_db_path.is_file()
 }
 
 /// Where [`undo_empty_cloud_restore`] puts the media folder of the empty vault.
@@ -11907,6 +11949,34 @@ mod tests {
         rollback_cloud_authoritative_swap(&plan).unwrap();
         assert_eq!(std::fs::read(&active_db).unwrap(), b"active-plain");
         assert!(active_media.join("a.bin").is_file());
+    }
+
+    /// A way back that failed is never told as one that worked.
+    #[test]
+    fn a_failed_way_back_says_so_and_keeps_the_staging_folder() {
+        let dir = TempDir::new().unwrap();
+        let staging = dir.path().join("staging");
+        std::fs::create_dir_all(&staging).unwrap();
+        let active_db = dir.path().join("memlore.db");
+        std::fs::write(&active_db, b"the restored one").unwrap();
+        let plan = cloud_authoritative_swap_plan(
+            &active_db,
+            &staging.join(STAGING_DB_FILE),
+            &dir.path().join("media"),
+            &staging.join(STAGING_MEDIA_DIR),
+        );
+
+        let error = take_back_swap(
+            &plan,
+            &staging,
+            &[7; 32],
+            CloudAuthoritativeCommitErrorKind::ReopenFailed,
+            "it does not open".to_string(),
+        );
+
+        assert_eq!(error.message, "it does not open");
+        assert!(error.diagnostics[0].contains("rollback also failed"));
+        assert!(active_db.is_file() && staging.is_dir());
     }
 
     // ── The way back from a restore that replaced the vault with nothing ─────
