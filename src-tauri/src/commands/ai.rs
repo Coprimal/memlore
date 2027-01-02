@@ -993,6 +993,9 @@ async fn run_suggest_title_stream_inner(
     while let Some(delta) = rx.recv().await {
         accumulated.push_str(&delta);
         delta_count += 1;
+        if !is_unlocked(&app) {
+            continue;
+        }
         let _ = app.emit(
             "ai:suggest-title-token",
             serde_json::json!({
@@ -1128,6 +1131,10 @@ pub(crate) async fn stream_chat_to_events(
     let app_clone = app.clone();
     let key_clone = key.to_string();
     stream_chat_with_fallback(provider, messages, opts, cancel, move |delta| {
+        // Deltas that were waiting when the app was locked.
+        if !is_unlocked(&app_clone) {
+            return;
+        }
         let _ = app_clone.emit(
             &token_event,
             serde_json::json!({
@@ -1182,6 +1189,7 @@ where
     let feature_label = crate::ai::audit::current_feature();
     let feature_for_spawn = feature_label.clone();
     let capture_slot = crate::ai::audit::current_token_capture_slot();
+    let capture_slot_for_fallback = capture_slot.clone();
     let stream_handle = tauri::async_runtime::spawn(async move {
         let call = async {
             provider_for_call
@@ -1221,14 +1229,28 @@ where
             if cancel.is_cancelled() {
                 return Err(AiError::Cancelled);
             }
-            // The fallback `chat()` runs in the SAME task as the caller, so
-            // `current_feature()` already returns the right label. We still
-            // wrap explicitly for symmetry with the spawned stream path and
-            // to be defensive against future refactors that move this call
-            // into a separate task.
-            let fallback =
-                crate::ai::audit::with_feature(&feature_label, provider.chat(&messages, opts))
-                    .await?;
+            // `chat()` knows no cancel, and it can take long. So it runs in a task
+            // of its own, with the same hand-off as the stream: a cancel answers
+            // at once, and the request, which is sent already, still gets its row
+            // in the AI log when it ends.
+            let chat = tauri::async_runtime::spawn(async move {
+                let call = provider.chat(&messages, opts);
+                crate::ai::audit::with_feature(&feature_label, async {
+                    if let Some(slot) = capture_slot_for_fallback {
+                        crate::ai::audit::with_token_capture_slot(slot, call).await
+                    } else {
+                        call.await
+                    }
+                })
+                .await
+            });
+            let fallback = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(AiError::Cancelled),
+                chat = chat => chat.unwrap_or(Err(AiError::ProviderError(
+                    "chat join failed".into(),
+                )))?,
+            };
             if fallback.trim().is_empty() {
                 return Err(AiError::EmptyResponse);
             }
@@ -3884,6 +3906,10 @@ pub async fn daily_chat_generate_title(
         model: None,
     };
 
+    // Locked while this was prepared: ask the provider nothing.
+    if !is_unlocked(&app) {
+        return Ok(());
+    }
     let raw = crate::ai::audit::with_feature("daily_chat", async {
         provider.chat(&chat_messages, opts).await
     })
@@ -14076,6 +14102,75 @@ mod tests {
         );
         // Non-streaming chat() was the path actually used.
         assert_eq!(provider.snapshot_calls().chat_calls, 1);
+    }
+
+    /// Streams nothing, and answers `chat()` only when it is released.
+    struct SlowFallbackProvider {
+        started: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl AIProvider for SlowFallbackProvider {
+        fn id(&self) -> &str {
+            "slow-fallback"
+        }
+        fn display_name(&self) -> &str {
+            "Slow Fallback Provider"
+        }
+        fn embedding_model_id(&self) -> &str {
+            "none"
+        }
+        async fn embed(&self, _texts: &[&str]) -> Result<Vec<Vec<f32>>, AiError> {
+            unreachable!("no embedding here")
+        }
+        async fn chat(&self, _messages: &[Message], _opts: ChatOpts) -> Result<String, AiError> {
+            self.started.notify_one();
+            self.release.notified().await;
+            Ok("the whole answer".into())
+        }
+        async fn chat_stream(
+            &self,
+            _messages: &[Message],
+            _opts: ChatOpts,
+            _tx: tokio::sync::mpsc::Sender<String>,
+            _cancel: CancellationToken,
+        ) -> Result<(), AiError> {
+            Ok(())
+        }
+    }
+
+    /// A lock during the fallback: its answer must not reach the locked page.
+    #[tokio::test(flavor = "current_thread")]
+    async fn stream_chat_with_fallback_emits_nothing_after_a_cancel_during_the_fallback() {
+        let provider = Arc::new(SlowFallbackProvider {
+            started: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        });
+        let cancel = CancellationToken::new();
+        let messages = vec![Message {
+            role: MessageRole::User,
+            content: "hi".into(),
+        }];
+        let collected = Arc::new(Mutex::new(Vec::<String>::new()));
+        let collected_for_cb = Arc::clone(&collected);
+        let answer = stream_chat_with_fallback(
+            provider.clone(),
+            messages,
+            ChatOpts::default(),
+            cancel.clone(),
+            move |delta| collected_for_cb.lock().unwrap().push(delta.to_string()),
+        );
+        let lock = async {
+            provider.started.notified().await;
+            cancel.cancel();
+            provider.release.notify_one();
+        };
+
+        let (result, ()) = tokio::join!(answer, lock);
+
+        assert!(matches!(result, Err(AiError::Cancelled)), "{result:?}");
+        assert!(collected.lock().unwrap().is_empty());
     }
 
     #[tokio::test(flavor = "current_thread")]
