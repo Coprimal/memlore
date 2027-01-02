@@ -1,0 +1,87 @@
+# Dictation (M4b task 4.4): the microphone key of the toolbar opens the dictation bar, and the bar
+# closes again, with the entry's text as it was.
+#
+# Runs against the Release simulator build (see vault-create-unlock.yaml):
+#   pnpm mobile:ios:release
+#   pnpm mobile:e2e
+# clearState wipes the app's container, so the flow creates its own vault.
+#
+# The microphone is DENIED for the whole flow, so nothing is ever listened to or transcribed: the
+# simulator's microphone is the Mac's. What the bar says depends on the speech packs of the
+# simulator (not available, a download to offer, or the refused microphone), so only the bar and its
+# close button are matched, never a text. `dictation-download` is never tapped: it would fetch a
+# speech pack from Apple. Real recognition is checked on an iPhone (docs/LATER.md).
+appId: app.memlore.mobile
+onFlowComplete:
+  - stopApp
+---
+- launchApp:
+    clearState: true
+    permissions:
+      microphone: deny
+- extendedWaitUntil:
+    visible:
+      id: backup-notice
+    timeout: 15000
+- tapOn:
+    id: password-input
+- inputText: "12345678"
+- tapOn:
+    id: confirm-password-input
+- inputText: "12345678"
+- tapOn:
+    id: create-vault-button
+- extendedWaitUntil:
+    visible:
+      id: recovery-phrase
+    timeout: 30000
+- tapOn:
+    id: phrase-saved-button
+- extendedWaitUntil:
+    visible:
+      id: entry-count
+    timeout: 15000
+
+- tapOn:
+    id: new-entry-button
+- extendedWaitUntil:
+    notVisible:
+      id: entry-placeholder
+    timeout: 15000
+# The toolbar shows while the text has the focus.
+- tapOn:
+    point: "50%,40%"
+- inputText: "typed by hand"
+
+# The toolbar rides on the keyboard, which can come back a second after the typing: a tap aimed
+# before that lands on the keys. "Return" is the keyboard's own key.
+- extendedWaitUntil:
+    visible:
+      id: Return
+    timeout: 10000
+- waitForAnimationToEnd:
+    timeout: 3000
+- tapOn:
+    id: toolbar-dictate
+- extendedWaitUntil:
+    visible:
+      id: dictation-bar
+    timeout: 10000
+- assertVisible:
+    id: dictation-close
+# Nothing listens: no stop button, no live text.
+- assertNotVisible:
+    id: dictation-stop
+- assertNotVisible:
+    id: dictation-partial
+
+- tapOn:
+    id: dictation-close
+- extendedWaitUntil:
+    notVisible:
+      id: dictation-bar
+    timeout: 10000
+# The bar added nothing to the entry.
+- assertVisible: "typed by hand"
+- assertVisible:
+    id: toolbar-dictate

@@ -1,5 +1,6 @@
 import type { Editor, JSONContent } from '@tiptap/core'
-import { TextSelection } from '@tiptap/pm/state'
+import type { ResolvedPos } from '@tiptap/pm/model'
+import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import { yDocToProsemirrorJSON } from '@tiptap/y-tiptap'
 import * as Y from 'yjs'
 
@@ -7,8 +8,8 @@ import type { SetContentPayload } from './templateBody'
 
 /**
  * The editor commands that write what native sends: two replace the whole
- * document (with guards against wiping it), one inserts media. Used by
- * `EntryEditorDom.tsx`; plain so tests can bind them.
+ * document (with guards against wiping it), one inserts media, one dictated
+ * text. Used by `EntryEditorDom.tsx`; plain so tests can bind them.
  */
 
 /** The media kinds with a node of the same name; a `file` shows only in the strip. */
@@ -116,6 +117,69 @@ function mediaInsertPosition(editor: Editor): number {
   return emptyParagraph ? doc.content.size - 1 : doc.content.size
 }
 
+/**
+ * Dictated text, always as plain text, after the selection: a selected range or
+ * tile stays. The caret ends after it. Without `focus()`, which would raise the
+ * keyboard. True when something was inserted.
+ */
+export function insertTextCommand(editor: Editor, arg: string): boolean {
+  const piece = plainText(arg.replace(/\p{Cc}/gu, ' '))
+  if (piece === '') return false
+  const { doc, schema, selection, tr } = editor.state
+  let pos = selection.to
+  if (selection instanceof NodeSelection && isMediaNode(selection.node.type.name)) {
+    // The place of `leaveSelectedMedia` (behaviour.ts), which always scrolls: change both together.
+    const { paragraph } = schema.nodes
+    if (selection.$to.nodeAfter?.type !== paragraph) tr.insert(pos, paragraph.create())
+    pos += 1
+  } else if (!selection.$to.parent.isTextblock) {
+    tr.insert(doc.content.size, schema.nodes.paragraph.create())
+    pos = doc.content.size + 1
+  }
+  const text = withSpaces(piece, tr.doc.resolve(pos))
+  tr.insertText(text, pos)
+  tr.setSelection(TextSelection.create(tr.doc, pos + text.length))
+  if (editor.isFocused) tr.scrollIntoView()
+  editor.view.dispatch(tr)
+  return true
+}
+
+// --- Copied from src/lib/dictation.ts: change both sides together ---------
+
+/** Han, kana, Thai, Lao, Khmer, Myanmar, CJK punctuation and full-width forms. */
+const UNSPACED =
+  '[\\p{sc=Han}\\p{sc=Thai}\\p{sc=Lao}\\p{sc=Khmer}\\p{sc=Myanmar}\\u3000-\\u30ff\\uff00-\\uff9f]'
+const STARTS_UNSPACED = new RegExp(`^${UNSPACED}`, 'u')
+const ENDS_UNSPACED = new RegExp(`${UNSPACED}$`, 'u')
+
+/** The start of a block, whitespace, or an opening bracket or quote. A straight
+ *  quote opens when nothing but one of these is before it. */
+const NO_SPACE_AFTER = /(?:^|[\s\p{Ps}\p{Pi}\u00bf\u00a1])["']?$/u
+/** The end of a block, whitespace, or closing punctuation. */
+const NO_SPACE_BEFORE = /^(?:["']?(?:$|[\s\p{Pe}\p{Pf}.,;:!?\u2026]))/u
+
+function plainText(text: string): string {
+  // The recognizer adds the dots when the speaker stops within a sentence.
+  return text
+    .replace(/\s+/g, ' ')
+    .replace(/ ?(?:\.{3}|\u2026) ?$/, '')
+    .trim()
+}
+
+function withSpaces(text: string, { parent, parentOffset }: ResolvedPos): string {
+  const textOf = (from: number, to: number) =>
+    parent.textBetween(from, to, null, (leaf) => (leaf.type.name === 'hardBreak' ? '\n' : '\ufffc'))
+  const before = textOf(0, parentOffset)
+  const after = textOf(parentOffset, parent.content.size)
+  const joinsBefore =
+    NO_SPACE_AFTER.test(before) || ENDS_UNSPACED.test(before) || STARTS_UNSPACED.test(text)
+  const joinsAfter =
+    NO_SPACE_BEFORE.test(after) || STARTS_UNSPACED.test(after) || ENDS_UNSPACED.test(text)
+  return `${joinsBefore ? '' : ' '}${text}${joinsAfter ? '' : ' '}`
+}
+
+// ---------------------------------------------------------------------------
+
 /** The usable items of the `insertMedia` argument: it comes from native as any string. */
 function parseMediaItems(arg: string): InsertMediaItem[] {
   let value: unknown
@@ -125,6 +189,10 @@ function parseMediaItems(arg: string): InsertMediaItem[] {
     return []
   }
   return Array.isArray(value) ? value.filter(isMediaItem) : []
+}
+
+function isMediaNode(name: unknown): boolean {
+  return MEDIA_NODES.some((media) => media === name)
 }
 
 function isMediaItem(item: unknown): item is InsertMediaItem {

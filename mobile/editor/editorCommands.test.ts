@@ -5,7 +5,12 @@ import { afterEach, describe, expect, it } from 'vitest'
 import * as Y from 'yjs'
 
 import desktopSchema from './__fixtures__/desktop-schema.json'
-import { insertMediaCommand, restoreVersionCommand, setContentCommand } from './editorCommands'
+import {
+  insertMediaCommand,
+  insertTextCommand,
+  restoreVersionCommand,
+  setContentCommand,
+} from './editorCommands'
 import { buildMobileExtensions } from './extensions'
 import { schemaDifferences, snapshotSchema } from './schemaSnapshot'
 
@@ -252,5 +257,92 @@ describe('editor commands', () => {
         ? [heading, 'photo', 'clip', 'x', paragraph]
         : [heading, paragraph, 'photo', 'clip', 'x'],
     )
+  })
+
+  // Dictated text may only add text: what is selected stays, markup is not read.
+  // `|` is typed afterwards, so it stands where the caret was left.
+  const [HEADING, PARAGRAPH] = ENTRY.content ?? []
+  const PHOTO = { type: 'image', attrs: { src: '', 'data-media-id': 'photo' } }
+  const RULE = { type: 'horizontalRule' }
+  it.each([
+    {
+      name: 'a space after a word, markup as it is',
+      content: [HEADING, PARAGRAPH],
+      select: (e: Editor) => e.commands.setTextSelection(9),
+      text: '<b>one</b>\u0000 # two ',
+      expected: [
+        ['heading', 'My entry <b>one</b> # two|'],
+        ['paragraph', 'Written before the command.'],
+      ],
+    },
+    {
+      name: 'no space at the start of a line, one before the next word',
+      content: [HEADING, PARAGRAPH],
+      select: (e: Editor) => e.commands.setTextSelection(1),
+      text: 'spoken',
+      expected: [
+        ['heading', 'spoken |My entry'],
+        ['paragraph', 'Written before the command.'],
+      ],
+    },
+    {
+      name: 'after a selected range',
+      content: [HEADING, PARAGRAPH],
+      select: (e: Editor) => e.commands.setTextSelection({ from: 1, to: 3 }),
+      text: 'spoken',
+      expected: [
+        ['heading', 'My spoken| entry'],
+        ['paragraph', 'Written before the command.'],
+      ],
+    },
+    {
+      name: 'below a selected photo',
+      content: [HEADING, PHOTO, PARAGRAPH],
+      select: (e: Editor) => e.commands.setNodeSelection(10),
+      text: 'spoken',
+      expected: [
+        ['heading', 'My entry'],
+        ['image', ''],
+        ['paragraph', 'spoken |Written before the command.'],
+      ],
+    },
+    {
+      name: 'at the end when the place is in no text block',
+      content: [HEADING, RULE, PARAGRAPH],
+      select: (e: Editor) => e.commands.setNodeSelection(10),
+      text: 'spoken',
+      expected: [
+        ['heading', 'My entry'],
+        ['horizontalRule', ''],
+        ['paragraph', 'Written before the command.'],
+        ['paragraph', 'spoken|'],
+      ],
+    },
+  ])('insert_text_only_adds_text, $name', async ({ content, select, text, expected }) => {
+    const doc = prosemirrorJSONToYDoc(schema, { type: 'doc', content }, 'default')
+    const element = document.createElement('div')
+    document.body.appendChild(element)
+    const editor = new Editor({
+      element,
+      extensions: [
+        ...buildMobileExtensions(),
+        Collaboration.configure({ document: doc, field: 'default' }),
+      ],
+    })
+    editors.push(editor)
+    await settle()
+    expect(select(editor)).toBe(true)
+
+    expect(insertTextCommand(editor, ' \n ')).toBe(false)
+    expect(insertTextCommand(editor, text)).toBe(true)
+    // The focus would raise the keyboard.
+    expect(editor.isFocused).toBe(false)
+    editor.view.dispatch(editor.state.tr.insertText('|'))
+    await settle()
+
+    const written = schema.nodeFromJSON(yDocToProsemirrorJSON(doc, 'default'))
+    written.check()
+    expect(written.children.map((node) => [node.type.name, node.textContent])).toEqual(expected)
+    expect(schemaDifferences(desktopSchema.schema, snapshotSchema(editor.schema))).toEqual([])
   })
 })

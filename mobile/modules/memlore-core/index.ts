@@ -32,7 +32,8 @@ export type StartupMode = 'first_launch' | 'password_locked' | 'boot_file_corrup
  * ERR_MEDIA_UNAVAILABLE: the media cannot be fetched now (offline, not in the
  * cloud, or the app went to the background and the fetch or the attach was
  * aborted); try again later. Also a voice memo started, resumed or played while
- * the app is not active, and a start ended by a stop, a discard or a lock.
+ * the app is not active, and a start ended by a stop, a discard or a lock; the
+ * same for the start of a dictation.
  * ERR_MEDIA_NOT_PREVIEWABLE: `openMedia` refuses a file type the phone does
  * not preview; open it on a computer.
  * ERR_NO_RECOVERY_SLOT: this phone cannot check a recovery phrase now (an
@@ -52,7 +53,7 @@ export type StartupMode = 'first_launch' | 'password_locked' | 'boot_file_corrup
  * ERR_MIC_DENIED: the microphone permission is refused (the user allows it in
  * the Settings app).
  * ERR_MIC_UNAVAILABLE: the microphone could not be opened, or another memo is
- * being started or saved.
+ * being started or saved; for a dictation, while any memo is open.
  * ERR_SPEECH_DENIED: the app may not use speech recognition.
  * ERR_SPEECH_UNAVAILABLE: speech cannot be turned into text on this phone now.
  */
@@ -476,6 +477,31 @@ export interface VoiceMemoEvent {
   reason: 'interrupted' | 'away' | 'capped' | 'saved' | 'lost' | null;
 }
 
+/** The languages the phone dictates in. */
+export type DictationLanguage = 'en' | 'vi';
+
+/** `download`: it needs Apple's speech pack first; never below iOS 26. */
+export type DictationLanguageState = 'ready' | 'download' | 'unavailable';
+
+/** What a dictation says. `text` is what the user said: never log or keep it. */
+export interface DictationEvent {
+  /** The number `startDictation` resolved with. */
+  session: number;
+  /**
+   * `partial` replaces the one before, '' too. `final` replaces the partial: no
+   * empty one follows. After `ended` nothing of the session comes.
+   */
+  kind: 'listening' | 'partial' | 'final' | 'ended';
+  /** '' except for `partial` and `final`. */
+  text: string;
+  /**
+   * Only with `ended`. On `stopped`, `silence` (60 seconds without a word) and
+   * `no_sound` (5 seconds without any sound) a partial that is left comes as
+   * `final` first; on `interrupted`, `failed`, `privacy` and a cancel it is dropped.
+   */
+  reason: 'stopped' | 'silence' | 'no_sound' | 'interrupted' | 'failed' | 'privacy' | null;
+}
+
 export type MemloreCoreEvents = {
   /**
    * The vault was locked after the auto-lock interval in the background.
@@ -508,6 +534,11 @@ export type MemloreCoreEvents = {
   onTransferProgress: (event: TransferProgressEvent) => void;
   /** The voice memo changed; about ten a second while recording. */
   onVoiceMemo: (event: VoiceMemoEvent) => void;
+  /**
+   * The dictation heard something or ended. Events arrive in their order, but the
+   * answer of a call can overtake those sent before it.
+   */
+  onDictation: (event: DictationEvent) => void;
 };
 
 declare class MemloreCoreModule extends NativeModule<MemloreCoreEvents> {
@@ -772,6 +803,35 @@ declare class MemloreCoreModule extends NativeModule<MemloreCoreEvents> {
    * vault is locked; ask again after the unlock.
    */
   takeLostVoiceMemo(): Promise<boolean>;
+
+  // Dictation: speech to text on the phone only, one session at a time, reported
+  // by `onDictation`. Nothing is recorded. A lock, a re-lock, a closed invisible
+  // vault and an inactive app end it with `privacy`, `startVoiceMemo` with
+  // `interrupted`. Never log what it hears.
+  /** Never rejects. It can change while the app runs: ask before each start. */
+  dictationLanguages(): Promise<Record<DictationLanguage, DictationLanguageState>>;
+  /**
+   * Downloads Apple's speech pack; resolves once the language is `ready`. Only
+   * after the user asked for it. ERR_IO when the download failed,
+   * ERR_SPEECH_UNAVAILABLE when the pack does not work or there is none.
+   */
+  downloadDictationLanguage(language: DictationLanguage): Promise<void>;
+  /**
+   * Resolves with the session's number once it listens, after any permission
+   * alert. A session that runs ends first, without its last words: to keep them,
+   * `stopDictation` and wait for its `ended`. ERR_MEDIA_UNAVAILABLE: it was ended
+   * before it listened, or the app is not active: show nothing. ERR_MIC_DENIED,
+   * ERR_MIC_UNAVAILABLE, ERR_SPEECH_DENIED, ERR_SPEECH_UNAVAILABLE (also for a
+   * language that is not `ready`), ERR_LOCKED. A start that rejects sends no event.
+   */
+  startDictation(language: DictationLanguage): Promise<number>;
+  /**
+   * Waits for the last words, at most 2 seconds, and resolves once `ended` was
+   * sent; at once when idle. Ends a start too. Never rejects.
+   */
+  stopDictation(): Promise<void>;
+  /** Ends at once, without the last words; ends a start too. Never rejects. */
+  cancelDictation(): Promise<void>;
 
   /** Predefined templates first, then user templates. */
   listTemplates(): Promise<Template[]>;

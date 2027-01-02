@@ -20,6 +20,7 @@ import { installContentPolicy, safeExternalUrl, setLinkHandler } from './content
 import {
   fromBase64,
   insertMediaCommand,
+  insertTextCommand,
   restoreVersionCommand,
   setContentCommand,
 } from './editorCommands'
@@ -80,6 +81,7 @@ export type EditorCommand =
   | 'setContent'
   | 'restoreVersion'
   | 'insertMedia'
+  | 'insertText'
 
 /**
  * Native calls `flush()`; the DOM side answers with `onFlushed` once the save
@@ -88,7 +90,9 @@ export type EditorCommand =
  * `SetContentPayload` (templateBody.ts) for `setContent`, a version's Yjs
  * state (base64) for `restoreVersion`, which answers with `onRestored`, and a
  * JSON array of `InsertMediaItem` (editorCommands.ts) for `insertMedia`: a
- * `flush()` right after it saves the new nodes. Invalid arguments do nothing.
+ * `flush()` right after it saves the new nodes. For `insertText` it is dictated
+ * plain text, which waits for the end of an IME composition or the next
+ * `flush()`. Invalid arguments do nothing.
  */
 export type EntryEditorHandle = {
   flush: () => void
@@ -438,8 +442,20 @@ export default function EntryEditorDom({
           saving = false
         })
     }
+    /** Dictated texts that wait for the end of an IME composition. */
+    const held: string[] = []
+    const insertHeld = () => {
+      if (editor.isDestroyed) return
+      for (const text of held.splice(0)) insertTextCommand(editor, text)
+    }
+    const insertHeldUnlessComposing = () => {
+      if (!editor.isDestroyed && !editor.view.composing) insertHeld()
+    }
+    // ProseMirror still reads the composed text when the event arrives.
+    const onCompositionEnd = () => void setTimeout(insertHeldUnlessComposing)
     flushRef.current = async () => {
       await inFlight
+      insertHeld()
       save()
       await inFlight
     }
@@ -485,6 +501,7 @@ export default function EntryEditorDom({
     window.addEventListener('pagehide', save)
     window.addEventListener('resize', onResize)
     editor.on('selectionUpdate', onSelection)
+    editor.view.dom.addEventListener('compositionend', onCompositionEnd)
 
     // Trailing throttle; an unchanged state does not cross the bridge again.
     let formatTimer: ReturnType<typeof setTimeout> | null = null
@@ -513,6 +530,9 @@ export default function EntryEditorDom({
         // version.
         const unsaved = saving || !Y.equalSnapshots(lastSaved, Y.snapshot(doc))
         void onRestoredRef.current(!unsaved && restoreVersionCommand(editor, arg))
+      } else if (cmd === 'insertText') {
+        held.push(arg)
+        insertHeldUnlessComposing()
       } else COMMANDS[cmd](editor, arg)
     }
 
@@ -522,6 +542,7 @@ export default function EntryEditorDom({
       document.removeEventListener('visibilitychange', onHidden)
       window.removeEventListener('pagehide', save)
       window.removeEventListener('resize', onResize)
+      editor.view.dom.removeEventListener('compositionend', onCompositionEnd)
       top.stop()
       if (formatTimer) clearTimeout(formatTimer)
       execRef.current = () => {}
@@ -648,6 +669,7 @@ const COMMANDS: Record<EditorCommand, (editor: Editor, arg: string) => void> = {
   setContent: setContentCommand,
   restoreVersion: restoreVersionCommand,
   insertMedia: insertMediaCommand,
+  insertText: insertTextCommand,
 }
 
 /** Native may send anything across the bridge; unknown commands do nothing. */

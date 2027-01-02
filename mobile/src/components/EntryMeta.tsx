@@ -56,24 +56,33 @@ type Props = {
   /** null until the list's cached row or `getEntry` is known: every control is off. */
   meta: Meta | null;
   actions: EntryMetaActions;
+  /** Right before the date, mood, journal or tags sheet opens. */
+  onOpenSheet?: () => void;
 };
+
+type MetaSheet = 'date' | 'mood' | 'journal' | 'tags';
 
 /**
  * The entry's meta rows under its title: date, emotion and favorite, then the
  * journal and the tags, each opening its sheet or picker.
  * Changes do not touch the document, so they stay on for a read-only entry too.
  */
-export function EntryMeta({ meta, actions }: Props) {
+export function EntryMeta({ meta, actions, onOpenSheet }: Props) {
   const { theme } = useTheme();
   const large = useLargeText();
   const { journals } = useJournals();
-  const [sheet, setSheet] = useState<'date' | 'mood' | 'journal' | 'tags' | null>(null);
+  const [sheet, setSheet] = useState<MetaSheet | null>(null);
   const off = meta === null;
 
   const emotion = meta?.emotion ?? null;
   const journalName = journals.find((j) => j.id === meta?.journalId)?.name ?? null;
   const journalColor = meta ? journalColors(journals, theme.colors).get(meta.journalId) : undefined;
   const favorite = meta?.isFavorite ?? false;
+
+  function openSheet(next: MetaSheet) {
+    onOpenSheet?.();
+    setSheet(next);
+  }
 
   return (
     <View style={styles.root}>
@@ -87,7 +96,7 @@ export function EntryMeta({ meta, actions }: Props) {
           accessibilityState={{ disabled: off }}
           selected={false}
           disabled={off}
-          onPress={() => setSheet('date')}
+          onPress={() => openSheet('date')}
           // `fill`: a label too long for the line shrinks before it is cut.
           fill={large}
           style={large && styles.ownWidth}
@@ -111,7 +120,7 @@ export function EntryMeta({ meta, actions }: Props) {
             ) : undefined
           }
           disabled={off}
-          onPress={() => setSheet('mood')}
+          onPress={() => openSheet('mood')}
           fill={large}
           style={large && styles.ownWidth}
         />
@@ -146,7 +155,7 @@ export function EntryMeta({ meta, actions }: Props) {
             ) : undefined
           }
           disabled={off}
-          onPress={() => setSheet('journal')}
+          onPress={() => openSheet('journal')}
           // Not `fill`: a name has no largest length, and iOS shrinks without a floor. It ends in dots.
           style={styles.journal}
         />
@@ -171,7 +180,7 @@ export function EntryMeta({ meta, actions }: Props) {
           selected={false}
           outline
           disabled={off}
-          onPress={() => setSheet('tags')}
+          onPress={() => openSheet('tags')}
         />
       </View>
       {meta ? (

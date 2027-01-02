@@ -26,8 +26,14 @@ import EntryEditorDom, {
 } from '@/editor/EntryEditorDom';
 import type { InsertMediaItem } from '@/editor/editorCommands';
 import { type SetContentPayload, templateBody } from '@/editor/templateBody';
-import type { EntryMedia, MemloreErrorCode, Template } from '@/modules/memlore-core';
+import type {
+  DictationLanguage,
+  EntryMedia,
+  MemloreErrorCode,
+  Template,
+} from '@/modules/memlore-core';
 import { AttachmentStrip, useEditorMedia } from '@/src/components/AttachmentStrip';
+import { DictationBar } from '@/src/components/DictationBar';
 import { EditorToolbar } from '@/src/components/EditorToolbar';
 import { EntryMeta } from '@/src/components/EntryMeta';
 import { EntryPlaceholder, placeholderBody } from '@/src/components/EntryPlaceholder';
@@ -37,6 +43,7 @@ import { FadeAway } from '@/src/components/ui/FadeAway';
 import { IconButton } from '@/src/components/ui/IconButton';
 import { type Menu, MenuSheet } from '@/src/components/ui/MenuSheet';
 import { VoiceMemoSheet } from '@/src/components/VoiceMemoSheet';
+import { useDictation } from '@/src/hooks/useDictation';
 import {
   type EntryFlags,
   getCachedRow,
@@ -54,6 +61,7 @@ import { type PendingRestore, takePendingRestore } from '@/src/hooks/useVersions
 import { tellLostMemo, useVoiceMemo } from '@/src/hooks/useVoiceMemo';
 import { t } from '@/src/i18n';
 import { registerFlusher } from '@/src/lib/flushRegistry';
+import { tapLight } from '@/src/lib/haptics';
 import { OPEN_TIMING, type OpenMarks, startOpenTiming } from '@/src/lib/openTiming';
 import { clearPendingRestore } from '@/src/lib/pendingRestore';
 import { useEditorTheme } from '@/src/theme/editorTheme';
@@ -158,7 +166,12 @@ function insertItems(added: EntryMedia[]): InsertMediaItem[] {
  * (`attachMedia`): their nodes are saved at once, and what the saved entry does
  * not show in the end is deleted when the screen leaves. It also records a voice
  * memo (`startMemo`), which native attaches by itself: it is only in the strip,
- * never in the text.
+ * never in the text. Dictation (`toggleDictation`) writes into the text. It goes on
+ * without the keyboard. The date, mood, journal and tags sheets and the alert that opens a
+ * link stop it, and its last words still come. The menus (attach too), the password sheets,
+ * the link prompt, the media viewer, a voice memo, version history and its restore, Move to
+ * Trash, leaving and a lock cancel it, without them. None starts while an item is opening
+ * or attached.
  *
  * Second lock: Lock entry / Unlock entry (header menu, only while a second-lock
  * password is set). A read refused with ERR_SECOND_LOCK_REQUIRED (a covered
@@ -248,6 +261,12 @@ export default function EntryScreen() {
   const readRetried = useRef(false);
 
   const editorRef = useRef<EntryEditorHandle>(null);
+  const dictation = useDictation(editorRef);
+  const { cancel: cancelDictation, cancelForLock: cancelDictationForLock } = dictation;
+  const stopDictation = useRef(dictation.stop);
+  stopDictation.current = dictation.stop;
+  // For what neither saves nor moves the selection: the last words still go into the text.
+  const finishDictation = useCallback(() => stopDictation.current(), []);
   const [overlay, setOverlay] = useState(true);
   const overlayTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // From `onReady`: null until the editor is ready, false when it opened read-only.
@@ -357,6 +376,12 @@ export default function EntryScreen() {
     // The layout asks only at an unlock and on a return to the app.
     else if (memoReason === 'lost') void tellLostMemo();
   }, [memoPhase, memoReason, memoError]);
+
+  // Also where the screen shows no bar: never an open microphone without one.
+  const canDictate = editable === true && !hidden && !lockRequired && !notFound && !failed;
+  useEffect(() => {
+    if (!canDictate) cancelDictation('read_only');
+  }, [canDictate, cancelDictation]);
 
   /** Leaves at once, without saving: the entry is hidden by the second lock. */
   const leaveHidden = useCallback(() => {
@@ -500,9 +525,10 @@ export default function EntryScreen() {
   useEffect(
     () =>
       registerFlusher(async () => {
+        cancelDictationForLock();
         await flushEntry();
       }),
-    [flushEntry],
+    [flushEntry, cancelDictationForLock],
   );
 
   // Back and swipe back wait for the saves. Never while locked: the lock's
@@ -515,6 +541,7 @@ export default function EntryScreen() {
     }
     if (flushing.current) return;
     flushing.current = true;
+    cancelDictation();
     void flushEntry().then((flushed) => {
       // A lock during the flush already removed the screen.
       if (!mounted.current) return;
@@ -543,6 +570,7 @@ export default function EntryScreen() {
    */
   const runRestore = useCallback(
     async (restore: PendingRestore) => {
+      cancelDictation();
       const flushed = await flushEditor();
       if (!mounted.current) return;
       const saveError = doc.lastSaveError();
@@ -577,7 +605,14 @@ export default function EntryScreen() {
       }
       exec('restoreVersion', read.b64);
     },
-    [flushEditor, doc.lastSaveError, doc.snapshot, doc.markSnapshotTaken, doc.versionContent],
+    [
+      cancelDictation,
+      flushEditor,
+      doc.lastSaveError,
+      doc.snapshot,
+      doc.markSnapshotTaken,
+      doc.versionContent,
+    ],
   );
 
   // Back from version history: `take` empties the mailbox, so a restore runs
@@ -636,6 +671,7 @@ export default function EntryScreen() {
 
   const onLinkPress = useCallback(async (url: string) => {
     if (!EXTERNAL_URL.test(url)) return;
+    finishDictation();
     Alert.alert(t('mobile.link.open_title'), url, [
       { text: t('common:confirm_dialog.cancel'), style: 'cancel' },
       {
@@ -643,7 +679,7 @@ export default function EntryScreen() {
         onPress: () => void Linking.openURL(url).catch(() => {}),
       },
     ]);
-  }, []);
+  }, [finishDictation]);
 
   /**
    * Opens a media item tapped in the strip or the editor; true once its viewer
@@ -654,6 +690,8 @@ export default function EntryScreen() {
     async (mediaId: string, retried = false): Promise<boolean> => {
       if (openingItem.current) return false;
       openingItem.current = true;
+      // The viewer covers the bar, and plays no sound while the microphone is open.
+      cancelDictation();
       setMediaError(null);
       const code = await media.open(mediaId);
       openingItem.current = false;
@@ -666,13 +704,15 @@ export default function EntryScreen() {
       if (code === 'ERR_SECOND_LOCK_REQUIRED' && !retried) {
         refusedMedia.current = mediaId;
         revealed.current = false;
+        // Again: it can have started while the item was being opened.
+        cancelDictation();
         setRevealFor('media');
         return false;
       }
       setMediaError(mediaErrorText(code));
       return false;
     },
-    [media.open],
+    [media.open, cancelDictation],
   );
 
   // The editor's tap: it must reject when nothing opened, or the node loads again.
@@ -694,6 +734,7 @@ export default function EntryScreen() {
     async (add: () => Promise<AddMediaResult>) => {
       const closed = () => !mounted.current || flushing.current || trashed.current || gone.current;
       if (closed()) return;
+      cancelDictation();
       setMediaError(null);
       const result = await add();
       if ('error' in result) {
@@ -714,18 +755,39 @@ export default function EntryScreen() {
       await attachFlush.current;
       if (mounted.current) void reloadMedia.current();
     },
-    [media.removeUnreferenced, flushEditor],
+    [media.removeUnreferenced, flushEditor, cancelDictation],
   );
 
   /** Opens the recorder's sheet, already starting. */
   function startMemo() {
+    // First: native would end it too, and the bar would say that the microphone was taken.
+    cancelDictation();
     setMediaError(null);
     setMemoSheet(true);
     memo.start();
   }
 
+  function toggleDictation() {
+    tapLight();
+    if (dictation.running) {
+      dictation.stop();
+      return;
+    }
+    // Until the viewer is up: it would hide the open microphone. So would a picker, and an
+    // attach inserts at the caret.
+    if (openingItem.current || media.adding) return;
+    dictation.start();
+  }
+
+  /** The bar's language chip, which starts too: it can still be there with a notice. */
+  function switchDictation(language: DictationLanguage) {
+    if (openingItem.current || media.adding) return;
+    dictation.switchLanguage(language);
+  }
+
   /** The toolbar's attach button: where the photo or video comes from, or a recording. */
   function openAttach() {
+    cancelDictation();
     setMenu({
       title: t('mobile.media.attach'),
       items: [
@@ -752,6 +814,7 @@ export default function EntryScreen() {
 
   /** `actions.trash()` saves the open edits first; on success the screen goes back. */
   const moveToTrash = useCallback(async () => {
+    cancelDictation();
     if (!(await actions.trash())) return;
     // A lock during the trash's flush already removed the screen.
     if (!mounted.current) return;
@@ -759,13 +822,14 @@ export default function EntryScreen() {
     setLeaving(true);
     if (router.canGoBack()) router.back();
     else router.replace('/');
-  }, [actions.trash, router]);
+  }, [actions.trash, router, cancelDictation]);
 
   /**
    * Opens the list at once and saves the title and body meanwhile; the list
    * reads again once the save's session snapshot has likely landed.
    */
   const openHistory = useCallback(() => {
+    cancelDictation();
     void flushEntry();
     // Restore is offered only for an entry that opened editable.
     // Hidden only for an entry known to be read-only; before onReady the restore is
@@ -781,7 +845,7 @@ export default function EntryScreen() {
       pathname: '/history/[id]',
       params: { id, editable: canRestore, ...lockedParam, ...invisibleParam },
     });
-  }, [flushEntry, id, router, lockedNow, invisibleNow, entry.detail]);
+  }, [flushEntry, id, router, lockedNow, invisibleNow, entry.detail, cancelDictation]);
 
   /**
    * Locks or unlocks the entry. A refusal for want of the reveal shows the
@@ -800,13 +864,14 @@ export default function EntryScreen() {
         if (code === 'ERR_LOCKED' || code === 'ERR_NOT_FOUND') return;
         if (code === 'ERR_SECOND_LOCK_REQUIRED' && !retried) {
           revealed.current = false;
+          cancelDictation();
           setRevealFor(lock ? 'lock' : 'unlock');
           return;
         }
         Alert.alert(t('mobile.entry_lock.failed'), lockFailedMessage(e));
       }
     },
-    [actions.setLocked],
+    [actions.setLocked, cancelDictation],
   );
 
   /**
@@ -816,12 +881,15 @@ export default function EntryScreen() {
    */
   const applyFlags = useCallback(
     async (flags: EntryFlags | null) => {
-      if (flags === null) await flushEntry();
+      if (flags === null) {
+        cancelDictation();
+        await flushEntry();
+      }
       if (!mounted.current) return;
       setLockedNow(flags?.locked ?? true);
       setInvisibleNow(flags?.invisible ?? true);
     },
-    [flushEntry],
+    [flushEntry, cancelDictation],
   );
 
   /**
@@ -892,12 +960,13 @@ export default function EntryScreen() {
       if (invisible && !session.vaultOpen) {
         afterReveal.current = () => confirmInvisible(true, wasLocked);
         vaultOpened.current = false;
+        cancelDictation();
         setVaultSheet(true);
         return;
       }
       confirmInvisible(invisible, wasLocked);
     },
-    [session.vaultOpen, confirmInvisible],
+    [session.vaultOpen, confirmInvisible, cancelDictation],
   );
 
   function runAfterReveal() {
@@ -965,6 +1034,7 @@ export default function EntryScreen() {
    * is read; Move to Trash, then its confirmation (decision 7).
    */
   function openMenu() {
+    cancelDictation();
     // Decided now, as the menu shows it: a refresh before the tap never flips it.
     const wantInvisible = !invisible;
     const wantLock = !locked;
@@ -1081,8 +1151,10 @@ export default function EntryScreen() {
   const text = entry.detail ? (entry.detail.contentText ?? '') : null;
   const body = text === null ? (row?.previewText ?? null) : placeholderBody(text);
 
-  // Also during an attach: the picker can take the editor's focus.
-  const toolbar = editable === true && format !== null && (format.focused || media.adding);
+  // Also during an attach: the picker can take the editor's focus. And with the dictation's bar,
+  // which needs no focus and whose texts can ask for the microphone key.
+  const toolbar =
+    editable === true && format !== null && (format.focused || media.adding || dictation.shown);
   // With large text `writing` says so: between the title's blur and the editor's focus
   // neither has it, and the rows would come back for a moment.
   const typing = format?.focused === true || (large && writing);
@@ -1164,7 +1236,11 @@ export default function EntryScreen() {
               accessibilityElementsHidden={!loaded}
               style={cramped ? styles.folded : large && noRoom && styles.cutRows}
             >
-              <EntryMeta meta={actions.meta} actions={{ ...actions, move }} />
+              <EntryMeta
+                meta={actions.meta}
+                actions={{ ...actions, move }}
+                onOpenSheet={finishDictation}
+              />
             </View>
             <View style={[styles.editor, large && !cramped && styles.editorRoom]}>
               {doc.status === 'ready' && doc.stateB64 !== null ? (
@@ -1219,15 +1295,25 @@ export default function EntryScreen() {
               }
               loadPreview={media.loadPreview}
               onOpen={(mediaId) => void openItem(mediaId)}
-              atBottom={!toolbar && !keyboardUp}
+              atBottom={!toolbar && !dictation.shown && !keyboardUp}
               compact={keyboardUp}
             />
+            {dictation.shown ? (
+              <DictationBar
+                dictation={{ ...dictation, switchLanguage: switchDictation }}
+                atBottom={!toolbar && !keyboardUp}
+              />
+            ) : null}
             {toolbar ? (
               <EditorToolbar
                 state={format}
                 exec={exec}
                 adding={media.adding}
                 onAttach={openAttach}
+                dictating={dictation.running}
+                onDictate={toggleDictation}
+                onEditLink={cancelDictation}
+                keyboardUp={keyboardUp}
               />
             ) : null}
           </KeyboardAvoidingView>

@@ -18,7 +18,7 @@ type ToggleFormat = Exclude<Format, 'link'>;
 
 type FormatButton = { format: ToggleFormat; symbol: SFSymbol; label: TKey };
 
-/** The first row, before attach. */
+/** The first row, before attach and dictate. */
 const PRIMARY: FormatButton[] = [
   { format: 'bold', symbol: 'bold', label: 'editor:bubble.bold' },
   { format: 'italic', symbol: 'italic', label: 'editor:bubble.italic' },
@@ -45,12 +45,19 @@ type Props = {
   adding: boolean;
   /** The attach button: the screen shows the menu, which outlives this bar (it takes the editor's focus). */
   onAttach: () => void;
+  /** A dictation runs: its key stays down, and ends it. */
+  dictating: boolean;
+  onDictate: () => void;
+  /** Right before the prompt for a link's address opens. */
+  onEditLink: () => void;
+  /** Any field's: with another one's, the bar stands on the keyboard too. */
+  keyboardUp: boolean;
 };
 
 /**
  * The formatting bar, a panel that floats above the keyboard while the
- * editor is focused, and at the bottom of the screen while an attach runs
- * without the keyboard. The key of a format that is on stays down. Its
+ * editor is focused, and at the bottom of the screen while an attach runs or the
+ * dictation's bar shows without the keyboard. The key of a format that is on stays down. Its
  * keys are `Slab`s, which never become first responder, so a press
  * leaves the WebView focused (and its keyboard up) and only sends `exec`.
  * `toolbar-more` swaps the commands beside it for the remaining ones, so
@@ -67,6 +74,8 @@ export function EditorToolbar(props: Props) {
   };
 
   const editLink = () => {
+    // Ends a dictation: its text would move the selection that the link is meant for.
+    props.onEditLink();
     const href = state.linkHref;
     Alert.prompt(
       t('mobile.link.edit_title'),
@@ -94,7 +103,7 @@ export function EditorToolbar(props: Props) {
   return (
     // It fades in as the keyboard comes up under it.
     <Animated.View entering={FADE_IN}>
-      <View style={[styles.root, !state.focused && styles.atBottom]}>
+      <View style={[styles.root, !state.focused && !props.keyboardUp && styles.atBottom]}>
         <View style={styles.panel}>
           {formats.map((button) => (
             <ToolbarButton
@@ -115,7 +124,16 @@ export function EditorToolbar(props: Props) {
               onPress={editLink}
             />
           ) : (
-            <AttachButton adding={props.adding} onPress={props.onAttach} />
+            <>
+              <AttachButton adding={props.adding} onPress={props.onAttach} />
+              <ToolbarButton
+                testID="toolbar-dictate"
+                symbol="mic"
+                label={t('editor:dictation.start')}
+                selected={props.dictating}
+                onPress={props.onDictate}
+              />
+            </>
           )}
           <ToolbarButton
             testID="toolbar-more"

@@ -214,11 +214,14 @@ final class DeviceSecurity {
   /// alert resigns active too, and must not close what asked for it. Nor does
   /// `dismissalCount` change: nothing locked.
   /// A voice memo only pauses: in the background `endLockSession` attaches it.
+  /// A dictation ends, here and before the flush request: no text of it reaches JS
+  /// after that. Not while it asks for a permission.
   private func willResignActive() {
     SyncDriver.shared.setActive(false)
     showShield()
     MediaViewer.closeCurrent()
     VoiceRecorder.shared.pauseForInactive()
+    Dictation.shared.endForInactive()
     flushRequest = nil
     if Self.vaultUnlocked { requestFlush() }
   }

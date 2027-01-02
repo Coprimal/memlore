@@ -254,6 +254,15 @@ private func toException(_ error: Error) -> Exception {
     return Exception(
       name: "MemloreMicUnavailable", description: "The microphone is not available right now",
       code: "ERR_MIC_UNAVAILABLE")
+  case DictationError.speechDenied:
+    return Exception(
+      name: "MemloreSpeechDenied", description: "The app may not use speech recognition",
+      code: "ERR_SPEECH_DENIED")
+  case DictationError.speechUnavailable:
+    return Exception(
+      name: "MemloreSpeechUnavailable",
+      description: "Speech recognition is not available on this phone right now",
+      code: "ERR_SPEECH_UNAVAILABLE")
   default:
     return Exception(name: "MemloreIo", description: error.localizedDescription, code: "ERR_IO")
   }
@@ -1499,6 +1508,78 @@ private func settle(_ promise: Promise) -> VoiceRecorder.Done {
   }
 }
 
+/// `DictationEvent` in `index.ts`, for the `onDictation` event. Never log one.
+struct DictationRecord: Record {
+  @Field var session: Int = 0
+  @Field var kind: String = ""
+  @Field var text: String = ""
+  @Field var reason: String? = nil
+
+  init() {}
+
+  init(_ event: DictationEvent) {
+    session = event.session
+    kind = event.kind.rawValue
+    text = event.text
+    reason = event.reason?.rawValue
+  }
+}
+
+/// A language of JS. ERR_SPEECH_UNAVAILABLE for one that the phone does not have.
+private func dictationLanguage(_ code: String) throws -> DictationLanguage {
+  guard let language = DictationLanguage(rawValue: code) else {
+    throw DictationError.speechUnavailable
+  }
+  return language
+}
+
+/// Who has the microphone: the voice memo or the dictation. Process-wide, like both.
+@MainActor
+private enum MicrophoneUse {
+  /// Memo starts that are not settled: the recorder still counts as idle while it
+  /// asks the engine for the entry.
+  private static var memoStarts = 0
+  /// How often JS asked to stop or discard the memo: a start that still waits for
+  /// the dictation's microphone then is over.
+  private static var memoEnds = 0
+
+  /// Ends the dictation first. The recorder starts only once the dictation has closed
+  /// its audio session: that would end the recorder's own.
+  static func startMemo(entryId: String, _ done: @escaping VoiceRecorder.Done) {
+    memoStarts += 1
+    let ends = memoEnds
+    let settled: VoiceRecorder.Done = { error in
+      DispatchQueue.main.async { MainActor.assumeIsolated { memoStarts -= 1 } }
+      done(error)
+    }
+    Dictation.shared.giveUpMicrophone {
+      guard memoEnds == ends else {
+        settled(MemloreError.MediaUnavailable)
+        return
+      }
+      VoiceRecorder.shared.start(
+        entryId: entryId,
+        onEngine: { work in
+          engineQueue.async { work(Result { try EngineHolder.shared.get() }) }
+        },
+        settled)
+    }
+  }
+
+  /// Call before every stop or discard of the memo.
+  static func endMemoStarts() {
+    memoEnds += 1
+  }
+
+  /// For a dictation. A memo that starts after the answer ends the dictation.
+  static func isFree() async -> Bool {
+    let status = await withCheckedContinuation { continuation in
+      VoiceRecorder.shared.status { continuation.resume(returning: $0) }
+    }
+    return memoStarts == 0 && status.phase == .idle
+  }
+}
+
 /// What `shareStaged` resolves with.
 struct ShareResultRecord: Record {
   @Field var completed: Bool = false
@@ -1587,7 +1668,7 @@ public class MemloreCoreModule: Module {
     Events(
       "onAutoLock", "onScreenCaptureChange", "onFlushRequest", "onLockSessionEnded",
       "onSyncProgress", "onSyncStatus", "onEntriesChanged", "onTransferProgress",
-      "onVoiceMemo")
+      "onVoiceMemo", "onDictation")
 
     // Both hop to main in order, so a reload's destroy never runs before its
     // create. Destroy holds the module until the observers are gone.
@@ -1625,6 +1706,11 @@ public class MemloreCoreModule: Module {
             module.sendEvent(
               "onVoiceMemo", VoiceMemoRecord(status).toDictionary(appContext: module.appContext))
           }
+          Dictation.shared.listener = { [weak module = self] event in
+            guard let module else { return }
+            module.sendEvent(
+              "onDictation", DictationRecord(event).toDictionary(appContext: module.appContext))
+          }
           // Process-wide; a reload sees no didBecomeActive or unlock, so it
           // is seeded from the live state.
           SyncDriver.shared.configure(
@@ -1638,6 +1724,8 @@ public class MemloreCoreModule: Module {
     OnDestroy {
       DispatchQueue.main.async {
         MainActor.assumeIsolated {
+          // Nobody is left to hear it.
+          Dictation.shared.cancel()
           self.deviceSecurity?.stop()
           self.deviceSecurity = nil
         }
@@ -2015,12 +2103,7 @@ public class MemloreCoreModule: Module {
     // promise. A start asks the engine for its entry first. Never log the entry's id.
     AsyncFunction("startVoiceMemo") { (entryId: String, promise: Promise) in
       MainActor.assumeIsolated {
-        VoiceRecorder.shared.start(
-          entryId: entryId,
-          onEngine: { work in
-            engineQueue.async { work(Result { try EngineHolder.shared.get() }) }
-          },
-          settle(promise))
+        MicrophoneUse.startMemo(entryId: entryId, settle(promise))
       }
     }.runOnQueue(.main)
 
@@ -2033,6 +2116,7 @@ public class MemloreCoreModule: Module {
     }.runOnQueue(.main)
 
     AsyncFunction("stopVoiceMemo") { (promise: Promise) in
+      MainActor.assumeIsolated { MicrophoneUse.endMemoStarts() }
       VoiceRecorder.shared.stop(settle(promise))
     }.runOnQueue(.main)
 
@@ -2050,6 +2134,7 @@ public class MemloreCoreModule: Module {
     }.runOnQueue(engineQueue)
 
     AsyncFunction("discardVoiceMemo") { (promise: Promise) in
+      MainActor.assumeIsolated { MicrophoneUse.endMemoStarts() }
       VoiceRecorder.shared.discard(settle(promise))
     }.runOnQueue(.main)
 
@@ -2070,6 +2155,55 @@ public class MemloreCoreModule: Module {
 
     AsyncFunction("takeLostVoiceMemo") { (promise: Promise) in
       MainActor.assumeIsolated { VoiceRecorder.shared.takeLost { promise.resolve($0) } }
+    }.runOnQueue(.main)
+
+    // Dictation, on the phone only. Never log what an `onDictation` event holds.
+    AsyncFunction("dictationLanguages") { (promise: Promise) in
+      Task {
+        var states: [String: String] = [:]
+        for language in DictationLanguage.allCases {
+          states[language.rawValue] = await language.state().rawValue
+        }
+        promise.resolve(states)
+      }
+    }
+
+    // Only after the user asked for it. ERR_IO: the download failed.
+    AsyncFunction("downloadDictationLanguage") { (language: String, promise: Promise) in
+      Task {
+        do {
+          try await dictationLanguage(language).download()
+          promise.resolve()
+        } catch {
+          promise.reject(toException(error))
+        }
+      }
+    }
+
+    // Like the voice memo's calls, on main in the order JS makes them. Resolves the
+    // session once it listens.
+    AsyncFunction("startDictation") { (language: String, promise: Promise) in
+      do {
+        let language = try dictationLanguage(language)
+        MainActor.assumeIsolated {
+          Dictation.shared.start(language, isMicrophoneFree: { await MicrophoneUse.isFree() }) {
+            switch $0 {
+            case .success(let session): promise.resolve(session)
+            case .failure(let error): promise.reject(toException(error))
+            }
+          }
+        }
+      } catch {
+        promise.reject(toException(error))
+      }
+    }.runOnQueue(.main)
+
+    AsyncFunction("stopDictation") { (promise: Promise) in
+      MainActor.assumeIsolated { Dictation.shared.stop { promise.resolve() } }
+    }.runOnQueue(.main)
+
+    AsyncFunction("cancelDictation") {
+      MainActor.assumeIsolated { Dictation.shared.cancel() }
     }.runOnQueue(.main)
 
     AsyncFunction("searchEntries") {
