@@ -10,7 +10,7 @@
 //!    editor went quiet for DEBOUNCE_WINDOW, and the debounce has not
 //!    already fired for this edit burst.
 //! 3. **On-launch.** A one-shot fire the first time the scheduler ticks
-//!    after start, gated on the `sync_on_launch` setting.
+//!    after the first unlock, gated on the `sync_on_launch` setting.
 //!
 //! Rules 1 and 2 are independent — a user can disable on-save and still
 //! get interval syncs; a user can shrink the interval and still get
@@ -52,11 +52,13 @@
 //!
 //! ## Locked-app handling
 //!
-//! If the encryption key is not initialized (app is locked),
-//! `run_sync_now` returns an error containing the phrase "Encryption key
-//! not initialized". The scheduler swallows exactly this error class
-//! silently — every other error is logged at `warn`. Bursting log noise
-//! while the lock screen sits idle would bury real problems.
+//! No rule is evaluated while the keys are not loaded (`decide`). Before
+//! the first unlock the database is an empty placeholder without a
+//! provider, which would count as "sync is off" and use up the one launch
+//! sync. A lock between the decision and the cycle makes `run_sync_now`
+//! return an error containing the phrase "Encryption key not initialized".
+//! The scheduler swallows exactly this error class silently — every other
+//! error is logged at `warn`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -66,7 +68,7 @@ use tauri::{AppHandle, Emitter};
 
 use memlore_engine::sync::schedule::{
     evaluate_with_error_cursor, interval_hold_until_ms, record_failure, slept_between_ticks,
-    unix_now_s, RetryState, DEBOUNCE_WINDOW, SCHEDULER_SYNC_TRIGGER, TICK,
+    unix_now_s, FireReason, RetryState, DEBOUNCE_WINDOW, SCHEDULER_SYNC_TRIGGER, TICK,
 };
 
 use crate::commands::sync::run_sync_now;
@@ -167,6 +169,22 @@ impl Drop for SyncScheduler {
     }
 }
 
+/// Which rule fires at this tick. None while the keys are not loaded, and then
+/// the launch sync is kept for the first tick after the unlock.
+fn decide(
+    state: &AppState,
+    key_state: &EncryptionKeyState,
+    last_edit: &LastEditState,
+    on_launch_done: &mut bool,
+    debounce: Duration,
+    backoff_until_ms: Option<i64>,
+) -> Result<Option<FireReason>, String> {
+    if !key_state.is_initialized()? {
+        return Ok(None);
+    }
+    evaluate_with_error_cursor(state, last_edit, on_launch_done, debounce, backoff_until_ms)
+}
+
 async fn run_loop(app: AppHandle, signals: LoopSignals, tick: Duration, debounce: Duration) {
     let LoopSignals {
         cancel,
@@ -216,12 +234,14 @@ async fn run_loop(app: AppHandle, signals: LoopSignals, tick: Duration, debounce
         // this is cheap and avoids holding references across the await.
         use tauri::Manager;
         let state = app.state::<AppState>();
+        let key_state = app.state::<EncryptionKeyState>();
         let last_edit = app.state::<LastEditState>();
 
         // Decide whether any rule fires. Unlocked read — DB access is
         // one short synchronous block, no await inside.
-        let decision = match evaluate_with_error_cursor(
+        let decision = match decide(
             &state,
+            &key_state,
             &last_edit,
             &mut on_launch_done,
             debounce,
@@ -307,5 +327,63 @@ fn emit_retry_scheduled(app: &AppHandle, retry_at_ms: Option<i64>) {
     let payload = SyncRetryScheduledPayload { retry_at_ms };
     if let Err(e) = app.emit(SYNC_RETRY_SCHEDULED_EVENT, payload) {
         log::warn!("emit_retry_scheduled: failed to emit: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db;
+    use rusqlite::Connection;
+
+    fn connected_vault() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        db::schema::migrate(&conn).unwrap();
+        db::set_sync_provider(&conn, "local").unwrap();
+        db::set_sync_enabled(&conn, true).unwrap();
+        // Synced just now, so the interval alone fires nothing.
+        db::set_last_sync_at(&conn, unix_now_s()).unwrap();
+        conn
+    }
+
+    /// The seconds after the start at which a launch sync fires, in one minute of
+    /// ticks. Until `unlock_at` the database is the placeholder of a start.
+    fn launch_syncs(unlock_at: Option<u64>) -> Vec<u64> {
+        let placeholder =
+            memlore_engine::vault::busy_placeholder(db::EncryptionMode::Password).unwrap();
+        let state = AppState::new(placeholder);
+        let keys = EncryptionKeyState::new();
+        let mut on_launch_done = false;
+        let mut fired = Vec::new();
+        for at in (TICK.as_secs()..=60).step_by(TICK.as_secs() as usize) {
+            if unlock_at.is_some_and(|t| t <= at) && !keys.is_initialized().unwrap() {
+                state.set_connection(connected_vault()).unwrap();
+                keys.set_key(zeroize::Zeroizing::new([7u8; 32])).unwrap();
+            }
+            let reason = decide(
+                &state,
+                &keys,
+                &LastEditState::new(),
+                &mut on_launch_done,
+                DEBOUNCE_WINDOW,
+                None,
+            )
+            .unwrap();
+            match reason {
+                Some(FireReason::OnLaunch) => fired.push(at),
+                other => assert!(other.is_none(), "{at} s: {other:?}"),
+            }
+        }
+        fired
+    }
+
+    /// The launch sync waits for the first unlock, however late it comes, and
+    /// runs once.
+    #[test]
+    fn the_launch_sync_runs_once_after_the_first_unlock() {
+        assert_eq!(launch_syncs(Some(2)), [5]);
+        assert_eq!(launch_syncs(Some(20)), [20]);
+        assert_eq!(launch_syncs(Some(58)), [60]);
+        assert_eq!(launch_syncs(None), [0u64; 0]);
     }
 }
