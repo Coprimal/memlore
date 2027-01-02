@@ -7,7 +7,12 @@ import { useForceRePairStore } from '../../hooks/useForceRePair'
 import { useIcloudAvailability } from '../../hooks/useIcloudAvailability'
 import { usePickFolder } from '../../hooks/usePickFolder'
 import { useScopeUpgradeBanner } from '../../hooks/useScopeUpgradeBanner'
-import type { CloudProviderKind, GDriveStatus, GdriveConnectOutcome } from '../../lib/tauri'
+import type {
+  CloudProviderKind,
+  GDriveStatus,
+  GdriveConnectOutcome,
+  SyncRecoveryStatus,
+} from '../../lib/tauri'
 import {
   gdriveBeginConnect,
   gdriveCancelConnect,
@@ -116,6 +121,14 @@ function recoveryPhaseLabelKey(phase: string): string {
     default:
       return 'gdrive.help.recovery.phase_unknown'
   }
+}
+
+/** Cancel in these phases undoes a restore that had replaced the vault already. */
+function afterVaultSwap(recovery: SyncRecoveryStatus): boolean {
+  return (
+    recovery.operation === 'cloud_to_local' &&
+    (recovery.phase === 'commit' || recovery.phase === 'finalize')
+  )
 }
 
 function recoveryStatusLabelKey(status: string): string {
@@ -737,6 +750,9 @@ export function GoogleDriveSettings() {
               {t('gdrive.help.recovery.backup_path', { path: recovery.backupPath })}
             </p>
           )}
+          {recovery.canCancelSafely && afterVaultSwap(recovery) && (
+            <p className="text-fg text-xs">{t('gdrive.help.recovery.undo_hint', i18nProvider)}</p>
+          )}
           {(recovery.lastError || recoveryBannerError) && (
             <p className="text-danger-text text-xs" role="alert">
               {recoveryBannerError ??
@@ -789,7 +805,12 @@ export function GoogleDriveSettings() {
             </Button>
           }
         >
-          {t('gdrive.help.recovery.cancelled_backup', { path: cancelledRecovery.backupPath })}
+          {t(
+            afterVaultSwap(cancelledRecovery)
+              ? 'gdrive.help.recovery.undone_backup'
+              : 'gdrive.help.recovery.cancelled_backup',
+            { path: cancelledRecovery.backupPath },
+          )}
         </Callout>
       )}
 

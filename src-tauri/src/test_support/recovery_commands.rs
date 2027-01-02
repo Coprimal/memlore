@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use memlore_engine::ops::entries::{create_entry_impl, save_entry_content_impl};
 use memlore_engine::ops::media::validate_cloud_path;
+use memlore_engine::vault::password::change_password;
 use memlore_engine::yjs_doc::build_entry_yjs;
 use rusqlite::Connection;
 use tauri::Manager;
@@ -29,6 +30,7 @@ use crate::commands::gdrive::{
     gdrive_rebuild_cloud_from_local, gdrive_resume_sync_recovery, load_rebuild_keyring_material,
     SyncRecoveryStatus, SESSION_STAND_IN,
 };
+use crate::commands::keychain::DesktopVaultHooks;
 use crate::commands::sync::make_configured_provider;
 use crate::db;
 use crate::sync::engine::SyncEngine;
@@ -174,7 +176,11 @@ impl Vault {
 
     /// What the dialog does when it is closed.
     fn cancel(&self) -> Result<SyncRecoveryStatus, String> {
-        gdrive_cancel_sync_recovery(self.app.handle().clone(), self.app.state())
+        gdrive_cancel_sync_recovery(
+            self.app.handle().clone(),
+            self.app.state(),
+            self.app.state(),
+        )
     }
 
     /// One click on "Resume".
@@ -195,6 +201,44 @@ impl Vault {
 
     fn active_job(&self) -> Option<db::SyncRecoveryJobRow> {
         db::find_active_sync_recovery_job(&self.state().lock().unwrap()).unwrap()
+    }
+
+    /// What another device does to the control file of the cloud.
+    fn edit_control(&self, edit: impl FnOnce(&mut serde_json::Value)) {
+        let file = self.cloud_file(".meta/control.json");
+        let mut control = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        edit(&mut control);
+        std::fs::write(&file, serde_json::to_vec(&control).unwrap()).unwrap();
+    }
+
+    /// A restore that replaced this device and then could not sync: for that
+    /// moment the cloud is at a generation this device does not know.
+    async fn restore_without_the_last_sync(&self) {
+        self.stage_the_restore().await.unwrap();
+        self.edit_control(|control| control["recovery_generation"] = 2.into());
+        self.commit_the_restore().await.unwrap_err();
+        self.edit_control(|control| control["recovery_generation"] = 1.into());
+        let job = self.active_job().unwrap();
+        assert_eq!((&*job.phase, &*job.status), ("finalize", "failed"));
+    }
+
+    /// The counts of the active job, as a build up to v0.3.0 wrote them after it
+    /// had looked in the wrong folder of the cloud.
+    fn say_the_restore_found_nothing(&self) {
+        let job = self.active_job().unwrap();
+        let mut counts: serde_json::Value = serde_json::from_str(&job.verified_counts).unwrap();
+        counts.as_object_mut().unwrap().remove("cloud_devices");
+        for channel in counts["channels"].as_array_mut().unwrap() {
+            channel["records"] = 0.into();
+        }
+        self.state()
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE sync_recovery_jobs SET verified_counts = ?1 WHERE id = ?2",
+                rusqlite::params![counts.to_string(), job.id],
+            )
+            .unwrap();
     }
 
     fn media_dir(&self) -> PathBuf {
@@ -671,6 +715,81 @@ async fn clear_cache_during_an_unfinished_rebuild_keeps_everything() {
     other
         .assert_opens(&vault, &second.0, &second.1, b"another photo")
         .await;
+}
+
+// ── The ways out of a restore that stopped after it replaced the vault ───────
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_that_could_not_sync_at_its_end_can_be_finished() {
+    let vault = Vault::with_two_epochs().await;
+    vault.replace_the_cloud().await;
+    let (_, photo) = vault.photo_of_a_peer().await;
+    vault.restore_without_the_last_sync().await;
+
+    vault.resume_to_the_end().await;
+
+    vault.assert_restored(&photo);
+    let previous = vault.db_path.with_extension("db.cloud-restore-rollback");
+    assert!(!previous.exists());
+    vault.sync().await;
+}
+
+/// Builds up to v0.3.0 could swap in an empty vault and stop there, with the
+/// journal in the files for the way back and no button that used them.
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_brings_the_journal_back_that_was_replaced_with_nothing() {
+    let vault = Vault::with_two_epochs().await;
+    let (_, photo) = vault.add_photo(PHOTO);
+    vault.replace_the_cloud().await;
+    vault.restore_without_the_last_sync().await;
+    vault
+        .state()
+        .lock()
+        .unwrap()
+        .execute_batch("DELETE FROM media; DELETE FROM entries; DELETE FROM journals;")
+        .unwrap();
+    vault.say_the_restore_found_nothing();
+    let (_, since) = vault.add_photo(b"written in the empty vault");
+    let new_password = "new-password-34".to_string();
+    change_password(
+        &vault.db_path,
+        &vault.state(),
+        &vault.key_state(),
+        &PASSWORD.to_string().into(),
+        &new_password.clone().into(),
+        &DesktopVaultHooks,
+    )
+    .unwrap();
+
+    let resumed = vault.resume_recovery().await;
+    let cancelled = vault.cancel();
+
+    assert_eq!(vault.titles(), [ENTRY_TITLE, "Photo"]);
+    assert!(vault.original(&photo).as_deref() == Some(PHOTO), "lost");
+    assert!(resumed.is_err(), "the empty vault would go to the cloud");
+    let backup = cancelled.unwrap().backup_path.expect("a backup");
+    let kept = zip_member(Path::new(&backup), &format!("media/{since}.jpg"));
+    assert!(kept == b"written in the empty vault");
+    assert!(vault.active_job().is_none());
+    let password_fits = db::verify_password_hash(&vault.state().lock().unwrap(), &new_password);
+    assert!(password_fits.unwrap(), "the next unlock would fail");
+    vault.sync().await;
+}
+
+/// The same job one step earlier: the app was updated before the swap.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_that_found_nothing_is_never_swapped_in() {
+    let vault = Vault::with_two_epochs().await;
+    vault.sync().await;
+    vault.stage_the_restore().await.unwrap();
+    vault.say_the_restore_found_nothing();
+
+    let committed = vault.commit_the_restore().await;
+
+    committed.unwrap_err();
+    assert!(vault.resume_recovery().await.is_err());
+    vault.cancel().unwrap();
+    assert_eq!(vault.titles(), [ENTRY_TITLE]);
 }
 
 // ── A Drive session in memory, and a cloud that was rebuilt before ───────────

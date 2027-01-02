@@ -5170,6 +5170,8 @@ where
         "media_downloaded": media_downloaded,
         "media_thumbnails_downloaded": media_thumbnails_downloaded,
         "cloud_recovery_generation": opts.staging.cloud_recovery_generation,
+        // See `restore_found_nothing`.
+        "cloud_devices": recovery_manifests.len(),
         "channels": channels,
     })
     .to_string();
@@ -5240,6 +5242,8 @@ where
         "media_thumbnails_downloaded": media_thumbnails_downloaded,
         "media_total": media_rows.len() as u64,
         "cloud_recovery_generation": opts.staging.cloud_recovery_generation,
+        // See `restore_found_nothing`.
+        "cloud_devices": recovery_manifests.len(),
         "channels": channels,
     })
     .to_string();
@@ -6292,6 +6296,104 @@ where
         rollback_retained: false,
         post_commit_sync_ran: true,
     })
+}
+
+/// Whether the restore `job` read a cloud without entries and did not notice.
+/// A build up to v0.3.0 could look in the folder of another generation, find no
+/// device there and go on. This build stops then, and counts the devices.
+pub fn restore_found_nothing(job: &db::SyncRecoveryJobRow) -> bool {
+    let counts: serde_json::Value = serde_json::from_str(&job.verified_counts).unwrap_or_default();
+    let entries = counts["channels"]
+        .as_array()
+        .and_then(|channels| channels.iter().find(|c| c["name"] == "entries"))
+        .and_then(|channel| channel["records"].as_u64());
+    job.operation == CLOUD_TO_LOCAL_OPERATION
+        && entries == Some(0)
+        && counts.get("cloud_devices").is_none()
+}
+
+/// The rename pair of the restore `job`, from its row and the files in use.
+pub fn swap_plan_from_job(
+    job: &db::SyncRecoveryJobRow,
+    active_db_path: &std::path::Path,
+    active_media_path: &std::path::Path,
+) -> Result<CloudAuthoritativeSwapPlan, String> {
+    let staging = staging_result_from_job(job, 0)?;
+    Ok(cloud_authoritative_swap_plan(
+        active_db_path,
+        &staging.staging_db_path,
+        active_media_path,
+        &staging.staging_media_path,
+    ))
+}
+
+/// Whether the vault in use is the restored one. The app can stop between the
+/// renames and the phase `finalize`.
+pub fn restore_is_swapped_in(
+    job: &db::SyncRecoveryJobRow,
+    plan: &CloudAuthoritativeSwapPlan,
+) -> bool {
+    job.operation == CLOUD_TO_LOCAL_OPERATION
+        && (job.phase == "finalize"
+            || (job.phase == "commit"
+                && !plan.staging_db_path.is_file()
+                && plan.rollback_db_path.is_file()))
+}
+
+/// Bring back the vault that the restore `job` replaced with nothing (see
+/// [`restore_found_nothing`]). Nothing of `empty`, the vault in use, was ever
+/// synced, and a sync of it would take this device's entries out of the cloud.
+///
+/// What was written in it since goes into a backup, whose path is returned.
+/// The settings of this device (the password, the keys, the sign-in to the
+/// cloud) come along: the vault from before may have older ones.
+///
+/// After an error the caller opens what is at the path of the vault again.
+pub fn undo_empty_cloud_restore(
+    empty: Connection,
+    job: &db::SyncRecoveryJobRow,
+    plan: &CloudAuthoritativeSwapPlan,
+    db_key: &[u8; 32],
+) -> Result<(Connection, std::path::PathBuf), String> {
+    if !plan.rollback_db_path.is_file() {
+        return Err("the vault from before the restore is not on this device".to_string());
+    }
+    let staging = staging_result_from_job(job, 0)?;
+    let backup_path = staging.backup_path.with_file_name(format!(
+        "memlore-before-undo-{}.memlore.zip",
+        now_unix_secs()
+    ));
+    crate::ops::backup::write_memlore_backup_of_this_device(
+        &empty,
+        &backup_path,
+        &originals_only_in_cloud(&empty)?,
+        db_key,
+        crate::ops::app_info::app_version(),
+    )?;
+
+    let mut device = collect_preserved_device_local_state(&empty)?;
+    // That one belongs to the content: which rebuild of the cloud it has seen.
+    device.settings.remove(db::SYNC_RECOVERY_GENERATION_KEY);
+    let previous = open_cloud_authoritative_staging_db(&plan.rollback_db_path, db_key)?;
+    apply_preserved_device_local_state(&previous, &device)?;
+    if let Some(job) = db::find_active_sync_recovery_job(&previous).map_err(|e| e.to_string())? {
+        db::cancel_sync_recovery_job(&previous, job.id).map_err(|e| e.to_string())?;
+    }
+    checkpoint_sqlite_for_swap(&previous)?;
+    drop(previous);
+    checkpoint_sqlite_for_swap(&empty)?;
+    drop(empty);
+
+    // The rollback moves the empty vault in here.
+    std::fs::create_dir_all(&staging.staging_path).map_err(|e| format!("staging folder: {e}"))?;
+    rollback_cloud_authoritative_swap(plan).map_err(|e| e.to_string())?;
+    discard_cloud_authoritative_staging(&staging.staging_path);
+    remove_dir_if_exists(&plan.active_media_path.with_file_name("media.failed-commit"));
+    if let Some(work_dir) = staging.staging_path.parent() {
+        remove_if_exists(&work_dir.join(COMMIT_MARKER_FILE));
+    }
+    let vault = open_active_after_swap(&plan.active_db_path, db_key)?;
+    Ok((vault, backup_path))
 }
 
 /// Reconstruct staging result paths from an active recovery job + work tree.
