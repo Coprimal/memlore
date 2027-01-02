@@ -271,6 +271,13 @@ pub fn restore_full_snapshot(conn: &Connection, snapshot: &FullBackupSnapshot) -
         insert_table_rows(conn, table)?;
     }
 
+    // A photo of the backup is here again. The note that it was deleted would go
+    // out with the next push and take it away from every device.
+    conn.execute(
+        "DELETE FROM media_tombstones WHERE id IN (SELECT id FROM media)",
+        [],
+    )?;
+
     restore_provider_endpoints(conn, snapshot)?;
     if ai_providers(conn)? != providers_before {
         for key in AI_CONSENTS {

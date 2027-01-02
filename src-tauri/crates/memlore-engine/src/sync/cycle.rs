@@ -2604,6 +2604,34 @@ mod tests {
         }
     }
 
+    /// A photo that was deleted after the backup, and not told to anybody yet,
+    /// is back with the backup. The note about its deletion must not take it away
+    /// again, here or on another device.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_photo_that_a_backup_brings_back_is_not_deleted_again() {
+        let _lock = session_lock();
+        let w = WentOn::new().await;
+        let b = Device::connected(&w.root).await;
+        b.sync().await;
+        let photo: String = {
+            let conn = w.a.state.lock().unwrap();
+            let id = "SELECT id FROM media WHERE entry_id = ?1";
+            let id: String = conn.query_row(id, [&w.x], |r| r.get(0)).unwrap();
+            crate::ops::media::delete_media_inner(&conn, &id).unwrap();
+            id
+        };
+        w.restore();
+        w.a.connect_to(&w.root).await.unwrap();
+        for _ in 0..2 {
+            w.a.sync().await;
+            b.sync().await;
+        }
+        assert!(w.a.has(&photo, "").0);
+        assert!(b.has(&photo, "").0);
+        w.a.file(&w.root, &format!("media/{photo}"));
+    }
+
     /// Nothing of this device is in the folder: there is nothing to wait for.
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
