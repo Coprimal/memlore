@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { renderHook, waitFor, act } from '@testing-library/react'
 import { useSync } from './useSync'
 import { __resetSyncStoreForTests } from '../stores/syncStore'
+import { VAULT_LOCKED } from '../lib/invoke'
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
 
@@ -208,6 +209,20 @@ describe('useSync', () => {
     })
     expect(result.current.isSyncing).toBe(false)
     expect(result.current.lastError).toBe('boom')
+  })
+
+  // The menu's "Sync Now" works on the lock screen.
+  it('syncNow refused while locked leaves no error behind', async () => {
+    vi.mocked(tauri.syncNow).mockRejectedValueOnce(VAULT_LOCKED)
+    const { result } = renderHook(() => useSync())
+    await waitFor(() => expect(result.current.deviceId).toBe('test-device-uuid'))
+
+    await act(async () => {
+      await expect(result.current.syncNow()).rejects.toBe(VAULT_LOCKED)
+    })
+
+    expect(result.current.lastError).toBeNull()
+    expect(result.current.isSyncing).toBe(false)
   })
 
   it('pushEntry forwards the id to the backend', async () => {

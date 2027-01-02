@@ -393,6 +393,7 @@ export const ACTION_UNSUPPORTED: readonly string[] = [
   'set_icloud_root',
   'ensure_video_thumbnail',
   'gdrive_disconnect',
+  'gdrive_disconnect_abandoned_join',
   'gdrive_test_connection',
   'pick_images_from_library',
   'pick_videos_from_library',

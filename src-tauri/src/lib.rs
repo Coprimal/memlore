@@ -2,12 +2,13 @@ use std::fs;
 use std::sync::Mutex;
 #[cfg(target_os = "macos")]
 use tauri::menu::{MenuBuilder, MenuItem, PredefinedMenuItem, SubmenuBuilder};
-use tauri::{Emitter, Listener, Manager};
+use tauri::{Emitter, Manager};
 
 pub mod ai;
 mod app_identity;
 mod child_env;
 pub mod commands;
+mod lock_guard;
 #[cfg(target_os = "macos")]
 pub mod macos;
 mod mcp;
@@ -479,43 +480,20 @@ pub fn run() {
                 }
             }
 
-            // Cancel any in-flight backfill the moment the app locks. The
-            // grace-period embedder swap that previously fired here is
-            // gone — Phase 6 v2 has no on-device model session to release.
-            let lock_app_handle = app.handle().clone();
-            app.handle().listen("app:locked", move |_event| {
-                let manager = lock_app_handle.state::<commands::ai::BackfillManager>();
-                manager.cancel();
-                let indexer = lock_app_handle.state::<ai::indexer::EntryIndexer>();
-                indexer
-                    .swappable()
-                    .swap(ai::embedder::stub_embedder_for_indexer());
-                lock_app_handle
-                    .state::<commands::speech::SpeechJobs>()
-                    .cancel_all();
-                lock_app_handle
-                    .state::<std::sync::Arc<commands::dictation::Dictations>>()
-                    .cancel_all();
-                // Do not stop the MCP server here. The socket must stay up
-                // so a client gets "Memlore is locked" instead of ECONNREFUSED.
-            });
-
-            // Resume the background-indexing worker on unlock (mirrors the
-            // `app:locked` cancel above). `start_indexing_worker` is a
+            // Resume the background-indexing worker on unlock (a lock
+            // cancels it, `commands::crypto::lock_vault`). `start_indexing_worker` is a
             // double-spawn-safe no-op if a run is already in flight — the
             // gate re-check happens inside the worker's own tick, so this
             // listener doesn't need to read settings itself.
-            let unlock_app_handle = app.handle().clone();
-            app.handle().listen("app:unlocked", move |_event| {
-                commands::ai::start_indexing_worker(unlock_app_handle.clone());
+            lock_guard::after_unlock(app.handle(), |app| {
+                commands::ai::start_indexing_worker(app.clone());
             });
 
             // Clean up after an Apple Journal import that a crash cut off. Off
             // the unlock path: it lists the whole media folder.
-            let reaper_app_handle = app.handle().clone();
             let reaper_media_dir = data_dir.join("media");
-            app.handle().listen("app:unlocked", move |_event| {
-                let app = reaper_app_handle.clone();
+            lock_guard::after_unlock(app.handle(), move |app| {
+                let app = app.clone();
                 let media_dir = reaper_media_dir.clone();
                 tauri::async_runtime::spawn_blocking(move || {
                     ops::import::reap_stale_apple_import_manifests_on_unlock(
@@ -531,9 +509,8 @@ pub fn run() {
             if let Ok(cache_dir) = app.path().app_cache_dir() {
                 commands::heic_preview::set_preview_dir(&cache_dir);
             }
-            let previews_app_handle = app.handle().clone();
-            app.handle().listen("app:unlocked", move |_event| {
-                let app = previews_app_handle.clone();
+            lock_guard::after_unlock(app.handle(), |app| {
+                let app = app.clone();
                 tauri::async_runtime::spawn_blocking(move || {
                     commands::heic_preview::sweep_after_unlock(
                         &app.state::<AppState>(),
@@ -690,7 +667,7 @@ pub fn run() {
                 on_close_requested(window.app_handle());
             }
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(lock_guard::guard::<tauri::Wry>(tauri::generate_handler![
             // Journals
             commands::journals::create_journal,
             commands::journals::list_journals,
@@ -890,6 +867,7 @@ pub fn run() {
             commands::gdrive::gdrive_cancel_connect,
             commands::gdrive::gdrive_complete_connect,
             commands::gdrive::gdrive_disconnect,
+            commands::gdrive::gdrive_disconnect_abandoned_join,
             commands::gdrive::gdrive_wipe_cloud,
             commands::gdrive::gdrive_preflight_local_authoritative_recovery,
             commands::gdrive::gdrive_rebuild_cloud_from_local,
@@ -1139,7 +1117,7 @@ pub fn run() {
             #[cfg(windows)]
             windows::clipboard::copy_without_history,
             commands::quit::quit_app,
-        ])
+        ]))
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {

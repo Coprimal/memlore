@@ -700,7 +700,7 @@ export const scenarios: Scenario[] = [
       is_encryption_initialized: false,
       get_force_re_pair_status: null,
       gdrive_get_status: { connected: false },
-      gdrive_disconnect: null,
+      gdrive_disconnect_abandoned_join: null,
     },
     preview: { kind: 'welcome' },
     steps: {

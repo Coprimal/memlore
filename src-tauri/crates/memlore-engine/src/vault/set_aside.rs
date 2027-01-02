@@ -19,6 +19,31 @@ pub const SET_ASIDE_INCOMPLETE_ERROR: &str = "The journal was set aside only in 
 /// it. Nothing was moved. The frontend matches "may not read the boot file".
 pub const SET_ASIDE_UNREADABLE_ERROR: &str = "Memlore may not read the boot file";
 
+/// A note in the folder, for somebody who finds a backup of the boot file long
+/// after the dialog (`auth:boot_file_corrupt.start_again_undo*`, the same steps).
+/// Not a journal file by its name, so it does no harm in the data folder either.
+const PUT_BACK_FILE: &str = "HOW-TO-PUT-THIS-JOURNAL-BACK.txt";
+const PUT_BACK_STEPS: &str = "\
+This folder holds a Memlore journal that was set aside because its unlock file,
+memlore.db.boot, was damaged. Nothing in it was deleted.
+
+If you find a backup of memlore.db.boot, you can put this journal back. \"The data
+folder\" below is the folder that this folder is in.
+
+1. Quit Memlore.
+2. In the data folder, move everything whose name starts with \"media\" or
+   \"memlore.db\" (also memlore.db-wal and memlore.db-shm), and \"sync_recovery\"
+   if it is there, into another folder. Leave only names with \"quarantined\".
+   Nothing else of the new journal may stay: a left-over file can destroy the
+   old journal.
+3. Move everything from this folder into the data folder. This text file is not
+   needed there, but it does no harm.
+4. Replace memlore.db.boot with your backup, then open Memlore.
+
+The journal then needs its password or its 24 recovery words.
+Never delete memlore.db or memlore.db-wal: they hold the entries.
+";
+
 /// Move the journal at `db_path` into a new folder `set-aside-<UTC time>` in the
 /// same directory and return that folder. The next start-up is a first launch.
 ///
@@ -98,6 +123,10 @@ fn set_aside_with(
         ));
     }
     log::warn!("set aside: {items:?} in {}", folder.display());
+    // Last, and only a note: the journal is set aside with or without it.
+    if let Err(e) = fs::write(folder.join(PUT_BACK_FILE), PUT_BACK_STEPS) {
+        log::warn!("set aside: {PUT_BACK_FILE} was not written: {e}");
+    }
     Ok(folder)
 }
 
@@ -330,7 +359,9 @@ mod tests {
                     (now, bytes)
                 })
                 .collect();
-            let after = journal.files();
+            let mut after = journal.files();
+            let steps = after.remove(&folder_name.join(PUT_BACK_FILE));
+            assert_eq!(steps.as_deref(), Some(PUT_BACK_STEPS.as_bytes()));
             assert_eq!(
                 after.keys().collect::<Vec<_>>(),
                 expected.keys().collect::<Vec<_>>(),
@@ -356,6 +387,42 @@ mod tests {
             assert!(!has_entry(&without_wal));
             assert!(has_entry(&folder.join("memlore.db")));
         }
+    }
+
+    /// A journal put back together with the note is set aside again as before,
+    /// and a note that cannot be written changes nothing.
+    #[test]
+    fn the_put_back_note_is_never_part_of_the_journal() {
+        let journal = Journal::with_boot_file("");
+        let before = journal.files();
+        let key_state = EncryptionKeyState::new();
+        let folder = set_journal_aside(&journal.db_path, &key_state).unwrap();
+        for entry in fs::read_dir(&folder).unwrap() {
+            let entry = entry.unwrap();
+            fs::rename(entry.path(), journal.dir.path().join(entry.file_name())).unwrap();
+        }
+        fs::remove_dir(&folder).unwrap();
+        let note = journal.dir.path().join(PUT_BACK_FILE);
+        assert!(note.is_file());
+        assert_eq!(journal.start(), StartupMode::BootFileCorrupt);
+
+        let folder = set_aside_with(
+            &journal.db_path,
+            &key_state,
+            chrono::Utc::now(),
+            |from, to| {
+                // Takes the note's place, so that it cannot be written.
+                let _ = fs::create_dir(to.with_file_name(PUT_BACK_FILE));
+                fs::rename(from, to)
+            },
+        )
+        .unwrap();
+
+        assert!(note.is_file(), "the old note was moved with the journal");
+        assert!(folder.join(PUT_BACK_FILE).is_dir());
+        let count = |root: &Path| files_below(root).len();
+        assert_eq!(count(journal.dir.path()), before.len() + 1);
+        assert_eq!(count(&folder), before.len() - STAY.len());
     }
 
     #[test]

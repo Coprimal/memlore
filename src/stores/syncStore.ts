@@ -33,6 +33,7 @@ import {
 import { hydrateLayoutPreset } from '../hooks/useLayoutPreset'
 import { hydrateDashboardCards } from '../hooks/useDashboardCards'
 import { useAiSettingsStore } from './aiSettingsStore'
+import { VAULT_LOCKED } from '../lib/invoke'
 
 /**
  * Watchdog timeout in milliseconds. MUST be longer than the backend's own
@@ -133,6 +134,8 @@ interface SyncStoreState {
   init: () => Promise<void>
   refresh: () => Promise<void>
   refreshSettings: () => Promise<void>
+  /** Read the device id again: before the unlock there is no real one to read. */
+  refreshDeviceId: () => Promise<void>
   refreshRecovery: () => Promise<void>
   setEnabled: (enabled: boolean) => Promise<void>
   syncNow: () => Promise<SyncSummary>
@@ -145,6 +148,8 @@ interface SyncStoreState {
   /** Start cloud→local recovery staging (creates/resumes job + backup). */
   beginCloudRecoveryStaging: () => Promise<CloudAuthoritativeStagingResult>
   dismissNotices: () => void
+  /** Drop an error whose cause is gone, and read the status again. */
+  dismissError: () => Promise<void>
 }
 
 const emptySummary: SyncSummary = { pushed: 0, pulled: 0, merged: 0, errors: [] }
@@ -613,6 +618,15 @@ export const useSyncStore = create<SyncStoreState>()((set, get) => ({
     }
   },
 
+  refreshDeviceId: async () => {
+    try {
+      const next = await getDeviceId()
+      set({ deviceId: next })
+    } catch (err) {
+      console.warn('syncStore: refreshDeviceId failed', err)
+    }
+  },
+
   refreshRecovery: async () => {
     try {
       const next = await tauriGetSyncRecoveryStatus()
@@ -707,6 +721,8 @@ export const useSyncStore = create<SyncStoreState>()((set, get) => ({
         }
         return get().lastSummary ?? emptySummary
       }
+      // The menu's "Sync Now" on the lock screen: nothing to show after the unlock.
+      if (msg === VAULT_LOCKED) throw err
       set({
         lastError: msg,
         lastErrorKey: null,
@@ -722,6 +738,16 @@ export const useSyncStore = create<SyncStoreState>()((set, get) => ({
   },
 
   dismissNotices: () => set({ notices: [] }),
+
+  dismissError: async () => {
+    set({
+      lastError: null,
+      lastErrorKey: null,
+      lastErrorAction: null,
+      ...(get().phase === 'error' ? { phase: 'idle' as const } : {}),
+    })
+    await get().refresh()
+  },
 
   pushEntry: async (entryId) => {
     await tauriPushEntry(entryId)

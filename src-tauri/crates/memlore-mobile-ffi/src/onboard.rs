@@ -71,12 +71,8 @@ impl MemloreEngine {
         // connection while it rekeys; a migrated placeholder answers
         // meanwhile.
         let real_conn = {
-            let placeholder = rusqlite::Connection::open_in_memory()
-                .map_err(|e| io(format!("Failed to create placeholder connection: {e}")))?;
-            db::schema::migrate(&placeholder)
-                .map_err(|e| io(format!("Failed to migrate placeholder: {e}")))?;
-            db::set_encryption_mode(&placeholder, db::EncryptionMode::Unset)
-                .map_err(|e| io(format!("Failed to seed placeholder mode: {e}")))?;
+            let placeholder =
+                memlore_engine::vault::busy_placeholder(db::EncryptionMode::Unset).map_err(io)?;
             let mut guard = self.state.lock().map_err(io)?;
             // The guard again, on the connection about to be handed over:
             // an entry written since the first check refuses here.

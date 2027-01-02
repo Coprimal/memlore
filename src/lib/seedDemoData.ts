@@ -8,7 +8,7 @@
  * residual `seed_demo_data` symbols.
  */
 
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from './invoke'
 
 export interface SeedDemoResult {
   journalsCreated: number

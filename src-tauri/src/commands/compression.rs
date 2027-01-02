@@ -27,7 +27,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use tauri::{AppHandle, Emitter, Listener, Manager, Runtime};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tokio::sync::mpsc;
 
 /// Frontend event fired after a successful background compression swap.
@@ -147,11 +147,10 @@ impl CompressionQueue {
         });
         let queue = Arc::new(queue);
         let queue_for_unlock = Arc::clone(&queue);
-        let app_for_unlock = app.clone();
         let media_dir = data_dir.join("media");
-        app.listen("app:unlocked", move |_event| {
+        crate::lock_guard::after_unlock(&app, move |app| {
             let queue = Arc::clone(&queue_for_unlock);
-            let app = app_for_unlock.clone();
+            let app = app.clone();
             let media_dir = media_dir.clone();
             tauri::async_runtime::spawn_blocking(move || {
                 use crate::commands::import_media_rescue as rescue;

@@ -716,6 +716,193 @@ async fn a_rotation_publishes_a_new_keyring_and_drops_the_peers() {
     }
 }
 
+/// A lock while the keys change stays a lock, and an unlock waits until they have
+/// changed: in between it could load the old ones.
+#[tokio::test]
+async fn a_lock_during_a_rotation_holds_and_an_unlock_waits_for_its_end() {
+    use crate::commands::crypto::{lock_vault, vault_keys_turn};
+
+    for rotation in [
+        Some(Rotation::Rotate),
+        Some(Rotation::Reset),
+        Some(Rotation::Revoke),
+        None, // the resume of an interrupted rotation
+    ] {
+        let vault = Vault::create().await;
+        if rotation.is_none() {
+            vault.block_cloud_file(CONTENT_PATH);
+            let stopped = vault.run(Rotation::Rotate, PASSWORD, &vault.phrase).await;
+            vault.unblock_cloud_file(CONTENT_PATH);
+            assert!(stopped.is_err() && vault.latest_job().is_some());
+        }
+        let command = async {
+            match rotation {
+                Some(rotation) => vault
+                    .run(rotation, PASSWORD, &vault.phrase)
+                    .await
+                    .map(|_| ()),
+                None => vault.resume(None).await.map(|_| ()),
+            }
+        };
+        let lock_then_unlock = async {
+            // The command is past its checks once it holds the sync guard and has a job.
+            while vault.latest_job().is_none() || SyncInProgressGuard::try_acquire().is_some() {
+                tokio::task::yield_now().await;
+            }
+            lock_vault(vault.app.handle(), &vault.key_state()).unwrap();
+            let _turn = vault_keys_turn().await;
+            let job = vault.latest_job().unwrap().state;
+            (job, vault.key_state().is_initialized().unwrap())
+        };
+
+        let (result, (job, unlocked)) = tokio::join!(command, lock_then_unlock);
+
+        result.unwrap_or_else(|e| panic!("{rotation:?}: {e}"));
+        assert_eq!(
+            job,
+            job_state::DONE,
+            "{rotation:?}: the unlock did not wait"
+        );
+        assert!(!unlocked, "{rotation:?}: the lock was undone");
+        vault.lock();
+        vault.unlock(PASSWORD).unwrap();
+        vault.assert_entry_reads();
+    }
+}
+
+/// A join is for a device without a journal. It used to take the connection out
+/// before it found out.
+#[tokio::test]
+async fn a_join_on_a_device_with_a_journal_changes_nothing() {
+    let vault = Vault::create().await;
+    let rows = || {
+        let state = vault.state();
+        let conn = state.lock().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT key, value FROM settings ORDER BY key")
+            .unwrap();
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap();
+        rows.collect::<Result<Vec<(String, String)>, _>>().unwrap()
+    };
+    let devices = || format!("{:?}", vault.devices());
+    let before = (vault.boot_bytes(), rows(), devices());
+
+    let result = crate::commands::crypto::onboard_complete(
+        vault.app.handle().clone(),
+        vault.app.state(),
+        vault.app.state(),
+        vault.phrase.clone(),
+        NEW_PASSWORD.to_string(),
+        "Joined".to_string(),
+        None,
+        None,
+    )
+    .await;
+
+    assert_eq!(
+        result,
+        Err(memlore_engine::vault::setup::ALREADY_SET_UP_ERROR.to_string())
+    );
+    assert!((vault.boot_bytes(), rows(), devices()) == before);
+    vault.assert_entry_reads();
+}
+
+/// A join that fails in the cloud after it saved the keys here is tried again with
+/// the same button. Refused, it would leave an empty journal without a cloud.
+#[tokio::test]
+async fn a_join_that_failed_in_the_cloud_can_be_finished() {
+    use std::ffi::{c_char, c_int, c_void, CStr};
+    thread_local! {
+        static META: std::cell::RefCell<PathBuf> = Default::default();
+    }
+    // The device rows are written after the last read of the cloud and before the
+    // check that precedes its first write: from then on `_meta.json` is unreadable.
+    unsafe extern "C" fn block_meta(
+        _: *mut c_void,
+        _: c_int,
+        _: *const c_char,
+        table: *const c_char,
+        _: i64,
+    ) {
+        if CStr::from_ptr(table).to_bytes() == b"devices" {
+            META.with_borrow(|meta| {
+                if meta.is_file() {
+                    std::fs::rename(meta, meta.with_extension("saved")).unwrap();
+                    std::fs::create_dir(meta).unwrap();
+                }
+            });
+        }
+    }
+
+    let vault = Vault::create().await;
+    META.replace(vault.cloud_file(META_PATH));
+    let app = mock_app();
+    let data_dir = guard_app_data_dir(&app);
+    let db_path = data_dir.0.join("memlore.db");
+    let state = app.state::<AppState>();
+    let key_state = app.state::<EncryptionKeyState>();
+    let (conn, mode) = startup_init(&db_path, &key_state, &DesktopVaultHooks).unwrap();
+    assert_eq!(mode, StartupMode::FirstLaunch);
+    *app.state::<Mutex<StartupMode>>().lock().unwrap() = mode;
+    state.set_connection(conn).unwrap();
+    let outcome = cloud_folder_connect(
+        app.handle().clone(),
+        app.state(),
+        app.state(),
+        app.state(),
+        "join".to_string(),
+        "local".to_string(),
+        Some(vault._cloud.path().to_string_lossy().into_owned()),
+        String::new(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(outcome, GdriveConnectOutcome::NeedsOnboarding),
+        "{outcome:?}"
+    );
+    let finish = || {
+        crate::commands::crypto::onboard_complete(
+            app.handle().clone(),
+            app.state(),
+            app.state(),
+            vault.phrase.clone(),
+            NEW_PASSWORD.to_string(),
+            "Joined".to_string(),
+            Some("join".to_string()),
+            None,
+        )
+    };
+    let hook = |hook| {
+        let conn = state.lock().unwrap();
+        // SAFETY: a live connection, and a callback without captures.
+        unsafe { rusqlite::ffi::sqlite3_update_hook(conn.handle(), hook, std::ptr::null_mut()) };
+    };
+
+    hook(Some(block_meta));
+    let error = finish().await.unwrap_err();
+    assert!(
+        error.contains("Could not re-verify the cloud vault"),
+        "{error}"
+    );
+    hook(None);
+    vault.unblock_cloud_file(META_PATH);
+
+    finish().await.unwrap();
+
+    assert!(key_state.is_initialized().unwrap());
+    let conn = state.lock().unwrap();
+    let get = |key| db::get_setting(&conn, key).unwrap();
+    assert_eq!(get("sync_connected").as_deref(), Some("true"));
+    assert_eq!(get("sync_provider").as_deref(), Some("local"));
+    let own_id = db::get_or_create_device_id(&conn).unwrap();
+    drop(conn);
+    let slots = vault.cloud_slots().await;
+    assert!(slots.iter().any(|slot| slot.device_id == own_id));
+}
+
 #[tokio::test]
 async fn refused_rotations_leave_no_job_and_change_nothing() {
     let vault = Vault::create().await;

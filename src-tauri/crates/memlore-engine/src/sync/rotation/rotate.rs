@@ -339,13 +339,13 @@ where
         .map_err(|e| format!("rotate_keys: read db_key: {e}"))?;
 
     key_state
-        .set_content_state(
+        .replace_content_state(
             keys_map_new,
             new_content_epoch,
             db_key,
             ctx.master_key_new.clone(),
         )
-        .map_err(|e| format!("rotate_keys: set_content_state: {e}"))?;
+        .map_err(|e| format!("rotate_keys: replace_content_state: {e}"))?;
 
     log::info!("rotate_keys: key_state updated — latest epoch={new_content_epoch}");
 

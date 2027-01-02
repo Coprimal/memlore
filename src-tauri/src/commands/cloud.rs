@@ -845,24 +845,68 @@ mod tests {
 
     #[tokio::test]
     #[serial]
-    async fn already_connected_refuses() {
+    async fn already_connected_refuses_and_changes_nothing() {
         let _lock = SYNC_GUARD_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         pending_drive_session::reset();
-        let app = password_app();
+        let (app, _) = vault_app();
         let _guard = guard_app_data_dir(&app);
         let dir = TempDir::new().unwrap();
+        connect_local(&app, "sess-first", dir.path(), "12345678")
+            .await
+            .expect("first connect");
+        let settings = settings_of(&app);
+        let other = TempDir::new().unwrap();
+
+        // The welcome page asks without a password.
+        for password in ["12345678", ""] {
+            let err = connect_local(&app, "sess-already", other.path(), password)
+                .await
+                .expect_err("already connected must fail");
+            assert_eq!(err, ALREADY_CONNECTED);
+        }
+
+        assert_eq!(settings_of(&app), settings);
+        assert!(tree_of(other.path()).is_empty());
+    }
+
+    /// The welcome page came up over a journal once, and its clean-up cleared
+    /// that journal's sync settings.
+    #[tokio::test]
+    #[serial]
+    async fn the_clean_up_of_an_abandoned_join_spares_a_journal() {
+        use crate::commands::gdrive::gdrive_disconnect_abandoned_join;
+        let _lock = SYNC_GUARD_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        pending_drive_session::reset();
+        let (app, _) = vault_app();
+        let _guard = guard_app_data_dir(&app);
+        let dir = TempDir::new().unwrap();
+        connect_local(&app, "sess-journal", dir.path(), "12345678")
+            .await
+            .expect("connect");
+        let settings = settings_of(&app);
+
+        gdrive_disconnect_abandoned_join(app.state(), app.state())
+            .await
+            .unwrap();
+        assert_eq!(settings_of(&app), settings);
+
+        let empty = unset_app();
+        let _empty_guard = guard_app_data_dir(&empty);
         {
-            let state = app.state::<AppState>();
+            let state = empty.state::<AppState>();
             let conn = state.lock().unwrap();
             db::set_setting(&conn, "sync_connected", "true").unwrap();
         }
-
-        let err = connect_local(&app, "sess-already", dir.path(), "12345678")
+        gdrive_disconnect_abandoned_join(empty.state(), empty.state())
             .await
-            .expect_err("already connected must fail");
-        assert_eq!(err, ALREADY_CONNECTED);
+            .unwrap();
+        assert!(!settings_of(&empty)
+            .iter()
+            .any(|(key, _)| key == "sync_connected"));
     }
 
     /// The variable the iCloud Drive folder is looked up from.

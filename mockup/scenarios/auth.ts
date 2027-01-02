@@ -9,7 +9,7 @@ export const onboardNewDeviceInvoke: NonNullable<Scenario['invoke']> = {
   is_encryption_initialized: false,
   get_force_re_pair_status: null,
   gdrive_get_status: { connected: false },
-  gdrive_disconnect: null,
+  gdrive_disconnect_abandoned_join: null,
   onboard_validate_passphrase: null,
   onboard_complete: null,
   // The join flow's unlock-method step probes this; true so the preview shows

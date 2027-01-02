@@ -101,6 +101,7 @@ function CutoffRevokeStep({ deviceId, run, render }: CutoffRevokeStepProps) {
     description: t('settings:security.secure_wizard.cutoff.step1_body'),
     content: (
       <div className="flex flex-col gap-4">
+        <Callout tone="warning">{t('settings:security.revoke.warning_repair')}</Callout>
         <RevokeCredentialFields
           key={fieldsKey}
           onChange={setCredentials}
