@@ -693,6 +693,28 @@ impl SyncProvider for LocalSyncProvider {
             Err(e) => Err(map_io(e)),
         }
     }
+
+    /// macOS 13 leaves a stub (see [`icloud_stub`]) for a file iCloud evicted.
+    async fn evicted_file(&self, device_id: &str) -> Result<Option<String>, SyncError> {
+        if !is_safe_component(device_id) {
+            return Err(SyncError::Io(format!("invalid device_id: {device_id:?}")));
+        }
+        for folder in ["", "journals", "entries", "versions"] {
+            let dir = self.device_root().join(device_id).join(folder);
+            let mut rd = match fs::read_dir(&dir).await {
+                Ok(rd) => rd,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(map_io(e)),
+            };
+            while let Some(entry) = rd.next_entry().await.map_err(map_io)? {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') && name.ends_with(".icloud") {
+                    return Ok(Some(name));
+                }
+            }
+        }
+        Ok(None)
+    }
 }
 
 #[cfg(test)]

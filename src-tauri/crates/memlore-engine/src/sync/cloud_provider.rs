@@ -150,6 +150,13 @@ impl SyncProvider for CloudProvider {
             Self::Folder(p) => SyncProvider::delete_file(p, path).await,
         }
     }
+
+    async fn evicted_file(&self, device_id: &str) -> Result<Option<String>, SyncError> {
+        match self {
+            Self::GDrive(p) => SyncProvider::evicted_file(p, device_id).await,
+            Self::Folder(p) => SyncProvider::evicted_file(p, device_id).await,
+        }
+    }
 }
 
 #[async_trait]

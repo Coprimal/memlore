@@ -4768,6 +4768,15 @@ pub const LAST_SYNC_AT_KEY: &str = "last_sync_at";
 /// vault were compared with what was recorded as pushed. Not in
 /// `SYNCABLE_SETTING_KEYS`.
 pub const SYNC_FOLDER_CHECKED_KEY: &str = "sync_folder_checked";
+/// Device-local: set by a full restore, which can leave this database older than
+/// this device's own folder in the cloud. While it is set, a cycle reads that
+/// folder before it writes or deletes anything there. Not in
+/// `SYNCABLE_SETTING_KEYS`, and never in a backup.
+pub const OWN_FOLDER_FIRST_KEY: &str = "sync_own_folder_first";
+
+pub fn reads_own_folder_first(conn: &Connection) -> Result<bool> {
+    Ok(get_setting(conn, OWN_FOLDER_FIRST_KEY)?.is_some())
+}
 
 pub fn get_sync_provider(conn: &Connection) -> Result<Option<String>> {
     get_setting(conn, SYNC_PROVIDER_KEY)

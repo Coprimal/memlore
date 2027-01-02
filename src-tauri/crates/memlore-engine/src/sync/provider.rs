@@ -204,6 +204,13 @@ pub trait SyncProvider: Send + Sync {
     /// Remove a file. Returning `Ok(())` on a missing file is allowed (the
     /// engine treats deletion as idempotent).
     async fn delete_file(&self, path: &str) -> Result<(), SyncError>;
+
+    /// A data file of this device (media aside) that is in the cloud but not on
+    /// this computer, if there is one. [`read_file`](Self::read_file) says
+    /// "not found" for it, which is not what it is.
+    async fn evicted_file(&self, _device_id: &str) -> Result<Option<String>, SyncError> {
+        Ok(None)
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]

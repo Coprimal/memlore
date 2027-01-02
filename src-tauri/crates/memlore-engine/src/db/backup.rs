@@ -173,7 +173,7 @@ pub struct BackupTable {
     pub rows: Vec<Vec<BackupValue>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum BackupValue {
     Null,
@@ -197,7 +197,12 @@ pub fn export_full_snapshot(conn: &Connection) -> Result<FullBackupSnapshot> {
             continue;
         }
         let columns = table_columns(conn, table_name)?;
-        let rows = table_rows(conn, table_name, &columns)?;
+        let mut rows = table_rows(conn, table_name, &columns)?;
+        if *table_name == "settings" {
+            // It tells about the sync folder of this device.
+            let mark = BackupValue::Text(OWN_FOLDER_FIRST_KEY.to_string());
+            rows.retain(|row| !row.contains(&mark));
+        }
         tables.push(BackupTable {
             name: (*table_name).to_string(),
             columns,
@@ -220,6 +225,10 @@ pub fn export_full_snapshot(conn: &Connection) -> Result<FullBackupSnapshot> {
 /// made the backup. Everything counts as never pushed, as on a device that was
 /// never connected. The caller does the same for the media with
 /// [`requeue_restored_media`], once it has put the files in place.
+///
+/// The backup can be older than what this device has pushed. So the first cycle
+/// after a later connect takes back what is newer in the device's own folder,
+/// before it writes there ([`OWN_FOLDER_FIRST_KEY`]).
 ///
 /// The caller holds a transaction.
 pub fn restore_full_snapshot(conn: &Connection, snapshot: &FullBackupSnapshot) -> Result<()> {
@@ -279,6 +288,7 @@ pub fn restore_full_snapshot(conn: &Connection, snapshot: &FullBackupSnapshot) -
     adopt_all_local_entries(conn)?;
     adopt_all_local_journals(conn)?;
     reset_all_version_upload_status_to_pending(conn)?;
+    set_setting(conn, OWN_FOLDER_FIRST_KEY, "1")?;
 
     if table_exists(conn, "entries_fts")? {
         conn.execute("INSERT INTO entries_fts(entries_fts) VALUES('rebuild')", [])?;
@@ -839,6 +849,34 @@ mod tests {
                 .unwrap();
             assert_eq!(rows, "ours", "{table}");
         }
+    }
+
+    /// The mark is this device's own: every restore sets it, a file neither holds
+    /// it nor brings one.
+    #[test]
+    fn a_restore_reads_the_own_folder_first_whatever_the_file_says() {
+        let conn = setup();
+        assert!(!reads_own_folder_first(&conn).unwrap());
+        let mut backup = export_full_snapshot(&conn).unwrap();
+        restore_full_snapshot(&conn, &backup).unwrap();
+        assert!(reads_own_folder_first(&conn).unwrap());
+        let exported = export_full_snapshot(&conn).unwrap();
+        let json = serde_json::to_string(&exported).unwrap();
+        assert!(!json.contains(OWN_FOLDER_FIRST_KEY));
+
+        let settings = backup.tables.iter_mut().find(|t| t.name == "settings");
+        let settings = settings.unwrap();
+        settings.columns = ["key", "value", "deleted_at"].map(String::from).into();
+        let text = |text: &str| BackupValue::Text(text.to_string());
+        settings.rows = vec![vec![
+            text(OWN_FOLDER_FIRST_KEY),
+            text("theirs"),
+            BackupValue::Integer(1),
+        ]];
+        restore_full_snapshot(&conn, &backup).unwrap();
+        let mark = get_setting(&conn, OWN_FOLDER_FIRST_KEY).unwrap();
+        assert_eq!(mark.as_deref(), Some("1"));
+        assert!(!is_syncable_setting(OWN_FOLDER_FIRST_KEY));
     }
 
     /// The providers of a made-up backup: everything that would let the app send

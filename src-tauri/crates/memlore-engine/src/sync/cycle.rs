@@ -2357,6 +2357,270 @@ mod tests {
         }
     }
 
+    impl Device {
+        /// Adds a photo to `entry`, with its file under `media_root`.
+        fn add_photo(&self, entry: &str, media_root: &Path) -> String {
+            let conn = self.state.lock().unwrap();
+            crate::ops::media::save_media_to_media_dir(
+                &conn, media_root, entry, b"photo", "mov", "attached",
+            )
+            .unwrap();
+            let id = "SELECT id FROM media WHERE entry_id = ?1 ORDER BY rowid DESC LIMIT 1";
+            conn.query_row(id, [entry], |r| r.get(0)).unwrap()
+        }
+
+        fn add_version(&self, entry: &str) -> String {
+            let conn = self.state.lock().unwrap();
+            db::insert_entry_version(&conn, entry, b"doc", "version", &self.id).unwrap()
+        }
+
+        fn has(&self, photo: &str, version: &str) -> (bool, bool) {
+            let conn = self.state.lock().unwrap();
+            (
+                db::media_exists(&conn, photo).unwrap(),
+                db::version_exists(&conn, version).unwrap(),
+            )
+        }
+
+        fn reads_own_folder_first(&self) -> bool {
+            db::reads_own_folder_first(&self.state.lock().unwrap()).unwrap()
+        }
+    }
+
+    /// A synced device went on after it had made a backup (`zip`, with `x` and
+    /// its photo): it edited `x` and wrote `y` with a photo and a version, all of it in its folder.
+    struct WentOn {
+        _dir: tempfile::TempDir,
+        root: PathBuf,
+        media: PathBuf,
+        zip: PathBuf,
+        a: Device,
+        x: String,
+        y: String,
+        photo: String,
+        version: String,
+    }
+
+    impl WentOn {
+        async fn new() -> Self {
+            let dir = tempfile::TempDir::new().unwrap();
+            let [root, media] = ["FA", "media"].map(|n| dir.path().join(n));
+            for folder in [&root, &media] {
+                std::fs::create_dir(folder).unwrap();
+            }
+            let a = Device::connected(&root).await;
+            let x = a.write("old");
+            a.add_photo(&x, &media);
+            a.sync().await;
+            let zip = dir.path().join("a.memlore.zip");
+            a.export_all(&zip);
+            a.edit(&x, "new", 5);
+            let y = a.write("later");
+            let photo = a.add_photo(&y, &media);
+            let version = a.add_version(&y);
+            a.sync().await;
+            let went_on = Self {
+                _dir: dir,
+                root,
+                media,
+                zip,
+                a,
+                x,
+                y,
+                photo,
+                version,
+            };
+            went_on.assert_files_there();
+            went_on
+        }
+
+        /// "Replace all" with the older backup. Sync is off afterwards.
+        fn restore(&self) {
+            assert!(self.a.replace_all(&self.zip, &self.media).sync_off);
+            assert_eq!(self.a.title(&self.x).as_deref(), Some("old"));
+            assert_eq!(self.a.title(&self.y), None);
+        }
+
+        fn assert_files_there(&self) {
+            self.a.file(&self.root, &format!("media/{}", self.photo));
+            self.a
+                .file(&self.root, &format!("versions/{}.bin", self.version));
+        }
+
+        /// `device` holds the newer state.
+        fn assert_newer(&self, device: &Device, x: &str) {
+            assert_eq!(device.title(&self.x).as_deref(), Some(x));
+            assert_eq!(device.title(&self.y).as_deref(), Some("later"));
+            assert_eq!(device.has(&self.photo, &self.version), (true, true));
+        }
+    }
+
+    /// "Replace all" with an older backup of its own, then the same folder
+    /// again: what is newer there comes back, and nothing of it is lost.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_device_with_an_older_backup_takes_back_what_its_folder_holds() {
+        let _lock = session_lock();
+        let w = WentOn::new().await;
+        w.restore();
+        w.a.connect_to(&w.root).await.unwrap();
+        for _ in 0..3 {
+            w.a.sync().await;
+        }
+        w.assert_files_there();
+        w.assert_newer(&w.a, "new");
+        assert!(!w.a.reads_own_folder_first());
+        // The cloud, as a new device reads it.
+        let peer = Device::connected(&w.root).await;
+        peer.sync().await;
+        w.assert_newer(&peer, "new");
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn two_devices_agree_after_one_of_them_restored_an_older_backup() {
+        let _lock = session_lock();
+        let w = WentOn::new().await;
+        let b = Device::connected(&w.root).await;
+        b.sync().await;
+        w.assert_newer(&b, "new");
+        b.edit(&w.x, "newest", 10);
+        b.sync().await;
+        w.restore();
+        w.a.connect_to(&w.root).await.unwrap();
+        for _ in 0..3 {
+            w.a.sync().await;
+            b.sync().await;
+        }
+        w.assert_files_there();
+        let peer = Device::connected(&w.root).await;
+        peer.sync().await;
+        for device in [&w.a, &b, &peer] {
+            w.assert_newer(device, "newest");
+        }
+    }
+
+    /// A row of the backup that is newer than the one in the folder, or not
+    /// there, is pushed once the folder was read.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn what_a_backup_holds_newer_than_the_folder_is_pushed() {
+        let _lock = session_lock();
+        let w = WentOn::new().await;
+        w.a.edit(&w.x, "written offline", 10);
+        let only_here = w.a.write("only in the backup");
+        w.a.export_all(&w.zip);
+        let in_folder = w.a.file(&w.root, &format!("entries/{}.bin", w.x));
+        w.a.replace_all(&w.zip, &w.media);
+        w.a.connect_to(&w.root).await.unwrap();
+        for _ in 0..2 {
+            w.a.sync().await;
+        }
+        assert_ne!(
+            w.a.file(&w.root, &format!("entries/{}.bin", w.x)),
+            in_folder
+        );
+        let peer = Device::connected(&w.root).await;
+        peer.sync().await;
+        w.assert_newer(&peer, "written offline");
+        assert_eq!(
+            peer.title(&only_here).as_deref(),
+            Some("only in the backup")
+        );
+        w.assert_files_there();
+    }
+
+    /// The restored entry is edited before the device connects again, so it is
+    /// newer than the one in the folder. Its title wins, and the photo that was
+    /// added there in the meantime stays.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_photo_added_after_the_backup_stays_when_the_old_entry_was_edited() {
+        let _lock = session_lock();
+        let w = WentOn::new().await;
+        let photo = w.a.add_photo(&w.x, &w.media);
+        w.a.edit(&w.x, "new", 1);
+        w.a.sync().await;
+        w.restore();
+        w.a.edit(&w.x, "edited after the restore", 100);
+        w.a.connect_to(&w.root).await.unwrap();
+        for _ in 0..3 {
+            w.a.sync().await;
+        }
+        w.a.file(&w.root, &format!("media/{photo}"));
+        w.assert_newer(&w.a, "edited after the restore");
+        let peer = Device::connected(&w.root).await;
+        peer.sync().await;
+        assert!(peer.has(&photo, "").0);
+        w.assert_newer(&peer, "edited after the restore");
+    }
+
+    /// While its own folder cannot be read whole, the device writes nothing
+    /// there and deletes nothing. It tries again with the next cycle.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn an_own_folder_that_cannot_be_read_stays_as_it_is() {
+        let _lock = session_lock();
+        for case in [
+            "manifest broken",
+            "manifest evicted",
+            "entry broken",
+            "entry evicted",
+        ] {
+            let w = WentOn::new().await;
+            w.restore();
+            w.a.connect_to(&w.root).await.unwrap();
+            let name = match case.starts_with("manifest") {
+                true => "metadata.json".to_string(),
+                false => format!("entries/{}.bin", w.x),
+            };
+            let file = w.a.folder(&w.root).join(name);
+            let bytes = std::fs::read(&file).unwrap();
+            let stub = file.with_file_name(format!(
+                ".{}.icloud",
+                file.file_name().unwrap().to_string_lossy()
+            ));
+            if case.ends_with("evicted") {
+                std::fs::rename(&file, &stub).unwrap();
+            } else {
+                std::fs::write(&file, b"{").unwrap();
+            }
+            let before = tree(&w.a.folder(&w.root));
+            for _ in 0..2 {
+                let summary = w.a.cycle_after_start().await.unwrap();
+                assert!(!summary.errors.is_empty(), "{case}");
+                assert_eq!(summary.pushed, 0, "{case}");
+                assert!(before == tree(&w.a.folder(&w.root)), "{case}: changed");
+                assert!(w.a.reads_own_folder_first(), "{case}");
+            }
+            if case.ends_with("evicted") {
+                std::fs::remove_file(&stub).unwrap();
+            }
+            std::fs::write(&file, bytes).unwrap();
+            w.a.sync().await;
+            w.assert_newer(&w.a, "new");
+            w.assert_files_there();
+            assert!(!w.a.reads_own_folder_first(), "{case}");
+        }
+    }
+
+    /// Nothing of this device is in the folder: there is nothing to wait for.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_restored_device_starts_in_a_folder_without_its_files() {
+        let _lock = session_lock();
+        let w = WentOn::new().await;
+        w.restore();
+        assert!(w.a.reads_own_folder_first());
+        let empty = w.root.with_file_name("new");
+        w.a.connect_to(&empty).await.unwrap();
+        w.a.sync().await;
+        assert!(!w.a.reads_own_folder_first());
+        let peer = Device::connected(&empty).await;
+        peer.sync().await;
+        assert_eq!(peer.title(&w.x).as_deref(), Some("old"));
+    }
+
     // ─── A folder an older build made anew, still in use ─────────────────────
 
     use crate::vault::biometric::FakeKeystoreHooks;
