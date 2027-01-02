@@ -982,6 +982,36 @@ async fn a_restore_that_an_older_build_took_back_can_be_cancelled() {
     vault.sync().await;
 }
 
+/// A build up to v0.3.0 died in its swap and then made a blank vault: the journal
+/// is only in the file for the way back, and its photos may be in the media
+/// folder, where no row names them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_keeps_the_journal_that_an_earlier_one_left_aside() {
+    let vault = Vault::with_two_epochs().await;
+    vault.sync().await;
+    let (_, photo) = vault.photo_of_a_peer().await;
+    let media_of_the_old_one = vault._data_dir.0.join("media.cloud-restore-rollback");
+    std::fs::create_dir_all(&media_of_the_old_one).unwrap();
+    std::fs::create_dir_all(vault.media_dir()).unwrap();
+    std::fs::write(vault.rollback_db(), b"the journal").unwrap();
+    std::fs::write(media_of_the_old_one.join("old.jpg"), b"its photo").unwrap();
+    std::fs::write(vault.media_dir().join("old-2.jpg"), b"another one").unwrap();
+
+    vault.replace_this_device().await.unwrap();
+
+    vault.assert_restored(&photo);
+    let databases = vault.beside_the_vault("memlore.db.cloud-restore-rollback");
+    let media = vault.beside_the_vault("media.cloud-restore-rollback");
+    assert_eq!((databases.len(), media.len()), (1, 1), "{databases:?}");
+    for kept in databases.iter().chain(&media) {
+        let name = kept.to_str().unwrap();
+        assert!(name.contains("cloud-restore-rollback.kept-"), "{name}");
+    }
+    assert!(std::fs::read(&databases[0]).unwrap() == b"the journal");
+    assert!(std::fs::read(media[0].join("old.jpg")).unwrap() == b"its photo");
+    assert!(std::fs::read(vault.media_dir().join("old-2.jpg")).is_ok());
+}
+
 /// Until the last sync is done, the new journal is in use already.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restore_keeps_a_photo_that_was_added_before_its_end() {

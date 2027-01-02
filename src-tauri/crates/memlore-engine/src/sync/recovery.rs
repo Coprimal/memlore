@@ -5500,6 +5500,66 @@ fn ensure_parent_dir(path: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
+/// In the staging folder from the moment on when a rollback database can only be
+/// the one of this restore.
+const OWN_ROLLBACK_FILE: &str = "rollback_is_own";
+
+/// What follows a rollback name once another restore has needed it.
+const KEPT_SUFFIX: &str = ".kept-";
+
+/// A rollback database or media folder that another restore left may be the only
+/// copy of a journal: a build up to v0.3.0 could die in its swap and make a blank
+/// vault at its next start. Give both a name of their own, `….kept-<UTC time>`.
+/// Nothing in the app deletes a file with such a name, except an uninstall that
+/// erases the whole data folder.
+fn keep_rollback_of_another_restore(plan: &CloudAuthoritativeSwapPlan) -> std::io::Result<()> {
+    let database = &plan.rollback_db_path;
+    let moved = [
+        append_suffix(database, "-wal"),
+        append_suffix(database, "-shm"),
+        database.clone(),
+    ];
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    let mut suffix = format!("{KEPT_SUFFIX}{stamp}");
+    let mut number = 1;
+    let is_free = |path: &std::path::Path| path.symlink_metadata().is_err();
+    while !is_free(&append_suffix(database, &suffix))
+        || !is_free(&append_suffix(&plan.rollback_media_path, &suffix))
+    {
+        number += 1;
+        suffix = format!("{KEPT_SUFFIX}{stamp}-{number}");
+    }
+    let kept_database = append_suffix(database, &suffix);
+    for (from, end) in moved.iter().zip(["-wal", "-shm", ""]) {
+        if from.is_file() {
+            std::fs::rename(from, append_suffix(&kept_database, end))?;
+            log::warn!("recovery: {} of another restore is kept", from.display());
+        }
+    }
+    if plan.rollback_media_path.exists() {
+        let kept = append_suffix(&plan.rollback_media_path, &suffix);
+        std::fs::rename(&plan.rollback_media_path, kept)?;
+    }
+    Ok(())
+}
+
+/// Whether [`keep_rollback_of_another_restore`] has put a journal aside here.
+fn has_kept_journal(active_db_path: &std::path::Path) -> std::io::Result<bool> {
+    let Some(dir) = active_db_path.parent() else {
+        return Ok(false);
+    };
+    for file in std::fs::read_dir(dir)? {
+        let name = file?.file_name();
+        if name
+            .to_string_lossy()
+            .starts_with(&format!("{ROLLBACK_DB_FILE}{KEPT_SUFFIX}"))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// A second name for the database at `path`: a hard link, which costs nothing and
 /// stays with the old bytes when another file takes over the first name. Where
 /// the file system has none, a copy that is on the disk before it gets the name.
@@ -5553,14 +5613,24 @@ pub fn perform_cloud_authoritative_swap(
         ));
     }
 
-    // Clear stale rollback leftovers from a prior crashed attempt.
-    remove_if_exists(&plan.rollback_db_path);
-    remove_dir_if_exists(&plan.rollback_media_path);
-    remove_sqlite_sidecars(&plan.active_db_path);
-    remove_sqlite_sidecars(&plan.staging_db_path);
-
     ensure_parent_dir(&plan.rollback_db_path)
         .map_err(|e| commit_err(CloudAuthoritativeCommitErrorKind::SwapFailed, e))?;
+
+    let own_rollback = plan.staging_db_path.with_file_name(OWN_ROLLBACK_FILE);
+    if own_rollback.is_file() {
+        // An earlier try of this restore made it. That journal is still in use.
+        remove_if_exists(&plan.rollback_db_path);
+    }
+    keep_rollback_of_another_restore(plan)
+        .and_then(|_| std::fs::write(&own_rollback, b""))
+        .map_err(|e| {
+            commit_err(
+                CloudAuthoritativeCommitErrorKind::SwapFailed,
+                format!("keep what an earlier restore left: {e}"),
+            )
+        })?;
+    remove_sqlite_sidecars(&plan.active_db_path);
+    remove_sqlite_sidecars(&plan.staging_db_path);
 
     give_second_name(&plan.active_db_path, &plan.rollback_db_path).map_err(|e| {
         commit_err(
@@ -5931,6 +6001,8 @@ fn remove_replaced_media(
     Ok(())
 }
 
+/// Only once the restore is done. They are its own: its swap has given the ones of
+/// another restore another name, and a swap of a build up to v0.3.0 deleted them.
 fn delete_rollback_pair(plan: &CloudAuthoritativeSwapPlan) {
     remove_if_exists(&plan.rollback_db_path);
     remove_dir_if_exists(&plan.rollback_media_path);
@@ -6436,10 +6508,17 @@ where
         rollback_media_path: opts.rollback_media_path.clone(),
     };
     delete_rollback_pair(&plan);
-    if let Err(e) = access.with_conn(|conn| {
-        remove_replaced_media(conn, &opts.active_media_path, &opts.staging_path)
-            .map_err(SyncError::Io)
-    }) {
+    // The swap that left a journal aside may not have reached its photos: they are
+    // in this media folder, and no row of the vault in use has to name them.
+    let removed = match has_kept_journal(&opts.active_db_path) {
+        Ok(false) => access.with_conn(|conn| {
+            remove_replaced_media(conn, &opts.active_media_path, &opts.staging_path)
+                .map_err(SyncError::Io)
+        }),
+        Ok(true) => Err(SyncError::Io("a kept journal may name them".to_string())),
+        Err(e) => Err(SyncError::Io(e.to_string())),
+    };
+    if let Err(e) = removed {
         log::warn!("recovery: media of the replaced vault stay on disk: {e}");
     }
     let work_dir = opts

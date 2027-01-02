@@ -192,7 +192,7 @@ fn journal_items(dir: &Path, db_name: &str) -> io::Result<Vec<String>> {
 /// The media go too: on the new install the sweep of cut-off Apple imports would
 /// delete files that only the old database knows, and a deleted photo of the same
 /// journal, joined again, has the same path. So do the leftovers of a restore
-/// from the cloud (`sync::recovery`), which the next restore deletes. What an
+/// from the cloud (`sync::recovery`), also a journal that it kept. What an
 /// earlier start-up quarantined, database and media, is another journal and stays.
 fn is_journal_item(name: &str, db_name: &str) -> bool {
     let goes_with = |base: &str, also: &[char]| {
