@@ -1670,6 +1670,9 @@ pub struct LocalAuthoritativeRebuildResult {
     pub entries_adopted: usize,
     pub journals_adopted: usize,
     pub media_paths_bound: usize,
+    /// Media of which only a file of unknown size was left, which was used: it
+    /// may be cut off. See [`recovered_media_dir`].
+    pub media_of_unknown_size: Vec<String>,
     pub media_reset: usize,
     pub versions_reset: usize,
     pub pushed_entries: u64,
@@ -1947,29 +1950,83 @@ async fn stage_evicted_originals<C: crate::sync::engine::ConnAccess>(
     access: &C,
     provider: &dyn crate::sync::provider::SyncProvider,
     engine_keys: &memlore_core::key_state::EncryptionKeyState,
+    device_id: &str,
     staging_media_dir: &std::path::Path,
-) {
+) -> Vec<String> {
+    let mut not_found = Vec::new();
     let Ok(rows) = access.with_conn(|conn| {
         db::list_media_for_recovery(conn).map_err(|e| SyncError::Io(e.to_string()))
     }) else {
-        return;
+        return not_found;
     };
     for row in rows {
         if local_media_file_readable(&row.storage_path) || !is_safe_entity_id(&row.id) {
             continue;
         }
-        let Some(Ok(owner)) = row
-            .cloud_path
-            .as_deref()
-            .map(|path| crate::ops::media::validate_cloud_path(path, &row.id))
-        else {
+        let owner = match row.cloud_path.as_deref() {
+            Some(path) => crate::ops::media::validate_cloud_path(path, &row.id),
+            None => Ok(device_id),
+        };
+        let Ok(owner) = owner else {
             continue;
         };
         if let Err(e) = stage_original(provider, engine_keys, &row, owner, staging_media_dir).await
         {
             log::warn!("recovery: an original could not be fetched again: {e}");
+            if matches!(e, SyncError::NotFound(_)) {
+                not_found.push(row.id);
+            }
         }
     }
+    not_found
+}
+
+/// For the media `lost` of which no size is on record: use the largest file that
+/// [`recovered_media_dir`] has of each, and return which ones. Nobody can say
+/// whether it is whole, so this is for when there is no other copy. The folder
+/// keeps its files.
+fn use_recovered_media(
+    conn: &Connection,
+    lost: &[String],
+    media_dir: &std::path::Path,
+) -> Result<Vec<String>, String> {
+    let Ok(files) = std::fs::read_dir(recovered_media_dir(media_dir)) else {
+        return Ok(Vec::new());
+    };
+    let files: Vec<std::path::PathBuf> = files.flatten().map(|file| file.path()).collect();
+    let mut used = Vec::new();
+    for row in db::list_media_for_recovery(conn).map_err(|e| e.to_string())? {
+        if !lost.contains(&row.id)
+            || row.file_size.is_some_and(|size| size > 0)
+            || local_media_file_readable(&row.storage_path)
+        {
+            continue;
+        }
+        // The names of `copy_into_media_dir`: `<id>.jpg`, `<id>-1.jpg`, `<id>`.
+        let is_of_row = |path: &&std::path::PathBuf| {
+            path.file_name()
+                .and_then(|name| name.to_str()?.strip_prefix(row.id.as_str()))
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '-']))
+                && path.extension().is_none_or(|ext| ext != "part")
+        };
+        let size = |path: &&std::path::PathBuf| path.metadata().map_or(0, |m| m.len());
+        let Some(file) = files.iter().filter(is_of_row).max_by_key(size) else {
+            continue;
+        };
+        let suffix = file
+            .extension()
+            .map(|ext| format!(".{}", ext.to_string_lossy()))
+            .unwrap_or_default();
+        let path = copy_into_media_dir(file, media_dir, &row.id, &suffix)
+            .map_err(|e| format!("use recovered original {}: {e}", row.id))?;
+        let path = path
+            .to_str()
+            .ok_or_else(|| format!("use recovered original {}: non-UTF-8 path", row.id))?;
+        db::update_media_storage_path(conn, &row.id, path).map_err(|e| e.to_string())?;
+        log::warn!("recovery: {} is used, its size was never recorded", row.id);
+        used.push(row.id);
+    }
+    Ok(used)
 }
 
 /// Rebuild every cloud channel from the local vault after preflight/backup.
@@ -2072,6 +2129,7 @@ where
             entries_adopted: 0,
             journals_adopted: 0,
             media_paths_bound: 0,
+            media_of_unknown_size: Vec::new(),
             media_reset: 0,
             versions_reset: 0,
             pushed_entries: 0,
@@ -2102,18 +2160,28 @@ where
         .as_deref()
         .map(|staging| std::path::Path::new(staging).join("media"));
     let mut media_paths_bound = 0;
+    let mut media_of_unknown_size = Vec::new();
+    let adopt = |staging_media: &std::path::Path| {
+        with_rebuild_conn(access, |conn| {
+            adopt_staged_media(conn, staging_media, &opts.media_dir)
+                .map_err(|e| rebuild_err(LocalAuthoritativeRebuildErrorKind::PrepareFailed, e))
+        })
+        .inspect_err(|e| fail_job(access, job.id, e))
+    };
+    let fetch_missing = |staging_media| {
+        stage_evicted_originals(
+            access,
+            sync_provider.as_ref(),
+            key_state,
+            device_id,
+            staging_media,
+        )
+    };
     if let Some(staging_media) = staging_media.as_deref() {
-        let adopt = || {
-            with_rebuild_conn(access, |conn| {
-                adopt_staged_media(conn, staging_media, &opts.media_dir)
-                    .map_err(|e| rebuild_err(LocalAuthoritativeRebuildErrorKind::PrepareFailed, e))
-            })
-            .inspect_err(|e| fail_job(access, job.id, e))
-        };
         // First what is there: only what is still missing is downloaded.
-        media_paths_bound = adopt()?;
-        stage_evicted_originals(access, sync_provider.as_ref(), key_state, staging_media).await;
-        media_paths_bound += adopt()?;
+        media_paths_bound = adopt(staging_media)?;
+        fetch_missing(staging_media).await;
+        media_paths_bound += adopt(staging_media)?;
     }
 
     // ── Fence ────────────────────────────────────────────────────────────
@@ -2146,6 +2214,24 @@ where
             return Err(err);
         }
     };
+    // An earlier try may have wiped the cloud, and there is no cancel: an original
+    // that only `media.recovered` has is better than no way on. Not before the
+    // lease: a folder cloud whose disk is away says "not found" as well.
+    if let ("fenced", Some(staging_media)) = (job.phase.as_str(), staging_media.as_deref()) {
+        // What the wipe did not reach is still in the folder of the generation
+        // before.
+        keyring.configure_recovery_fence(generation - 1, None);
+        let mut lost = fetch_missing(staging_media).await;
+        keyring.configure_recovery_fence(generation, Some(permit.clone()));
+        let not_here = fetch_missing(staging_media).await;
+        lost.retain(|id| not_here.contains(id));
+        media_paths_bound += adopt(staging_media)?;
+        media_of_unknown_size = with_rebuild_conn(access, |conn| {
+            use_recovered_media(conn, &lost, &opts.media_dir)
+                .map_err(|e| rebuild_err(LocalAuthoritativeRebuildErrorKind::PrepareFailed, e))
+        })
+        .inspect_err(|e| fail_job(access, job.id, e))?;
+    }
     keyring.configure_recovery_fence(permit.recovery_generation, Some(permit.clone()));
 
     if let Err(e) = with_rebuild_conn(access, |conn| {
@@ -2185,6 +2271,7 @@ where
         "entries_adopted": prepared.entries,
         "journals_adopted": prepared.journals,
         "media_paths_bound": media_paths_bound,
+        "media_of_unknown_size": media_of_unknown_size,
         "media_reset": prepared.media_reset,
         "versions_reset": prepared.versions_reset,
     })
@@ -2280,6 +2367,7 @@ where
         "entries_adopted": prepared.entries,
         "journals_adopted": prepared.journals,
         "media_paths_bound": media_paths_bound,
+        "media_of_unknown_size": media_of_unknown_size,
         "media_reset": prepared.media_reset,
         "versions_reset": prepared.versions_reset,
         "pushed_entries": push_stats.pushed,
@@ -2312,6 +2400,7 @@ where
         entries_adopted: prepared.entries,
         journals_adopted: prepared.journals,
         media_paths_bound,
+        media_of_unknown_size,
         media_reset: prepared.media_reset,
         versions_reset: prepared.versions_reset,
         pushed_entries: push_stats.pushed,

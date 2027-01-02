@@ -1628,6 +1628,8 @@ export interface LocalAuthoritativeRebuildResult {
   entriesAdopted: number
   journalsAdopted: number
   mediaPathsBound: number
+  /** Ids of media for which a file of unknown size, maybe cut off, was used. */
+  mediaOfUnknownSize: string[]
   mediaReset: number
   versionsReset: number
   pushedEntries: number

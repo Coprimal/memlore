@@ -422,6 +422,18 @@ impl Vault {
         });
     }
 
+    /// Of the photo only `staged` is left, in the staging folder and under the
+    /// name that a build up to v0.3.0 gave also to half a download.
+    fn lose_the_original(&self, media_id: &str, staged: &[u8], cloud_path: Option<&str>) {
+        let folder = self.staging().join("media");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(media_id), staged).unwrap();
+        std::fs::remove_file(self.media(media_id).storage_path).unwrap();
+        let sql = "UPDATE media SET storage_path = '', file_size = NULL, cloud_path = ?1";
+        let changed = self.state().lock().unwrap().execute(sql, [cloud_path]);
+        assert_eq!(changed.unwrap(), 1);
+    }
+
     fn titles(&self) -> Vec<String> {
         let state = self.state();
         let conn = state.lock().unwrap();
@@ -1274,6 +1286,83 @@ async fn half_a_download_of_an_older_build_is_never_uploaded() {
     vault.rebuild().await.unwrap();
     vault.finalize().await.unwrap();
 
+    SecondDevice::of(&vault)
+        .assert_opens(&vault, &entry, &photo, PHOTO)
+        .await;
+}
+
+/// A rebuild that wiped the cloud has no cancel, and here the only copy of a photo
+/// is a file that may be half of one. It is taken only when the cloud says that it
+/// has none: after another error the good one may still be there.
+#[tokio::test]
+async fn a_rebuild_takes_a_photo_of_unknown_size_when_the_cloud_has_none() {
+    for (asks_the_cloud, lost) in [(true, true), (false, true), (true, false)] {
+        let vault = Vault::with_two_epochs().await;
+        let (entry, photo) = vault.add_photo(PHOTO);
+        vault.preflight().await.unwrap();
+        let engine_keys = vault.key_state().snapshot_for_engine().unwrap();
+        vault
+            .rebuild_with(&engine_keys, |cloud| async move {
+                cloud.clear_cloud_preserving_control().await?;
+                Err(SyncError::Io("the disk went away".to_string()))
+            })
+            .await
+            .unwrap_err();
+        let cloud_path = format!("{}/media/{photo}", vault.own_device_id());
+        if !lost {
+            // A folder in its place: the cloud gives an error, not "not found".
+            let generation = format!("g-{}", vault.generation());
+            let folder = vault.cloud_generations().join(generation).join(&cloud_path);
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        vault.lose_the_original(&photo, PHOTO, asks_the_cloud.then_some(&cloud_path));
+
+        let rebuilt = gdrive_rebuild_cloud_from_local(
+            vault.app.handle().clone(),
+            vault.app.state(),
+            vault.app.state(),
+            vault.app.state(),
+        )
+        .await;
+
+        let kept = vault._data_dir.0.join("media.recovered");
+        let kept = std::fs::read(kept.join(format!("{photo}.jpg")));
+        assert!(kept.unwrap() == PHOTO, "not in the folder any more");
+        if !lost {
+            let refused = rebuilt.map(|_| ()).unwrap_err();
+            assert!(refused.contains("media original unreadable"), "{refused}");
+            assert_eq!(vault.media(&photo).storage_path, "");
+            continue;
+        }
+        assert_eq!(rebuilt.unwrap().media_of_unknown_size, [photo.clone()]);
+        vault.finalize().await.unwrap();
+        assert!(vault.original(&photo).as_deref() == Some(PHOTO));
+        SecondDevice::of(&vault)
+            .assert_opens(&vault, &entry, &photo, PHOTO)
+            .await;
+    }
+}
+
+/// The wipe had not begun when the app stopped, so the whole photo is still in the
+/// cloud, in the folder of the generation before.
+#[tokio::test]
+async fn a_rebuild_finds_a_photo_that_its_wipe_did_not_reach() {
+    let vault = Vault::with_two_epochs().await;
+    let (entry, photo) = vault.add_photo(PHOTO);
+    vault.sync().await;
+    vault.preflight().await.unwrap();
+    let engine_keys = vault.key_state().snapshot_for_engine().unwrap();
+    vault
+        .rebuild_with(&engine_keys, |_| async {
+            Err(SyncError::Io("the disk went away".to_string()))
+        })
+        .await
+        .unwrap_err();
+    vault.lose_the_original(&photo, &PHOTO[..PHOTO.len() / 2], None);
+
+    vault.resume_to_the_end().await;
+
+    assert!(vault.original(&photo).as_deref() == Some(PHOTO), "half");
     SecondDevice::of(&vault)
         .assert_opens(&vault, &entry, &photo, PHOTO)
         .await;
