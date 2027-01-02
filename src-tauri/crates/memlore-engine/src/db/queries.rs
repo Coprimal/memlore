@@ -4443,6 +4443,28 @@ pub fn tombstone_journal_from_sync_lww(
     Ok(media_paths)
 }
 
+/// For a journal tombstone in this device's own folder, read after a full
+/// restore ([`OWN_FOLDER_FIRST_KEY`]): the user has the journal back since then
+/// and may have written in it, which does not move the journal's own
+/// `updated_at`. With a live entry newer than the tombstone the journal stays,
+/// and becomes newer than the tombstone, so that it also comes back at the peers.
+/// Returns whether it stays. A peer's tombstone never asks
+/// ([`cascade_journal_entries_delete`] says why).
+pub fn keep_journal_written_in_since(conn: &Connection, id: &str, deleted_at: i64) -> Result<bool> {
+    let deleted_at = deleted_at.min(now_unix() + crate::sync::engine::MAX_CLOCK_SKEW_SECS);
+    let kept = conn.execute(
+        "UPDATE journals SET updated_at = MAX(updated_at, ?2) + 1
+         WHERE id = ?1 AND is_deleted = 0 AND EXISTS (
+             SELECT 1 FROM entries
+             WHERE journal_id = ?1 AND is_deleted = 0 AND updated_at > ?2)",
+        rusqlite::params![id, deleted_at],
+    )? > 0;
+    if kept {
+        mark_journal_pending(conn, id)?;
+    }
+    Ok(kept)
+}
+
 /// LWW upsert of a synced journal payload. Returns `true` when the
 /// row was inserted or updated (remote payload won LWW), `false` when
 /// the local row was preserved.

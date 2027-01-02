@@ -2710,6 +2710,55 @@ mod tests {
         w.assert_files_there();
     }
 
+    /// The journal was deleted after the backup, and the folder says so. When
+    /// something was written in it since the restore, the journal stays, here and
+    /// on the other device. When not, the newer deletion applies.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_journal_written_in_after_a_restore_outlives_its_deletion() {
+        let _lock = session_lock();
+        for written in [true, false] {
+            let w = WentOn::new().await;
+            let b = Device::connected(&w.root).await;
+            b.sync().await;
+            db::delete_journal(&w.a.state.lock().unwrap(), &w.a.journal).unwrap();
+            w.a.sync().await;
+            b.sync().await;
+            w.restore();
+            let new = written.then(|| {
+                let entry = w.a.write("written");
+                w.a.edit(&entry, "after the restore", 10);
+                let photo = w.a.add_photo(&entry, &w.media);
+                (entry, photo)
+            });
+            w.a.connect_to(&w.root).await.unwrap();
+            for _ in 0..3 {
+                w.a.sync().await;
+                b.sync().await;
+            }
+            let peer = Device::connected(&w.root).await;
+            peer.sync().await;
+            for device in [&w.a, &b, &peer] {
+                let conn = device.state.lock().unwrap();
+                let alive = |table: &str, id: &str| {
+                    let sql = format!("SELECT is_deleted = 0 FROM {table} WHERE id = ?1");
+                    conn.query_row(&sql, [id], |r| r.get::<_, bool>(0))
+                        .unwrap_or(false)
+                };
+                assert_eq!(alive("journals", &w.a.journal), written);
+                assert!(!alive("entries", &w.x), "{written}");
+                if let Some((entry, photo)) = &new {
+                    assert!(alive("entries", entry));
+                    assert!(db::media_exists(&conn, photo).unwrap());
+                }
+            }
+            if let Some((entry, photo)) = &new {
+                w.a.file(&w.root, &format!("entries/{entry}.bin"));
+                w.a.file(&w.root, &format!("media/{photo}"));
+            }
+        }
+    }
+
     // ─── A folder an older build made anew, still in use ─────────────────────
 
     use crate::vault::biometric::FakeKeystoreHooks;

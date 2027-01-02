@@ -3390,6 +3390,8 @@ impl SyncEngine {
             let local_device = self.device_id.clone();
             let mut media_to_unlink: Vec<(String, Option<String>)> = Vec::new();
             let merge: Result<(), SyncError> = access.with_conn(|conn| {
+                let after_restore =
+                    *peer == self.device_id && db::reads_own_folder_first(conn).map_err(sync_io)?;
                 for (journal_id, payload) in &pulled {
                     if payload.journal_id != *journal_id {
                         errors.push(format!(
@@ -3467,6 +3469,12 @@ impl SyncEngine {
                     let Some(summary) = summary_by_id.get(journal_id.as_str()) else {
                         continue;
                     };
+                    if after_restore
+                        && db::keep_journal_written_in_since(conn, journal_id, summary.updated_at)
+                            .map_err(sync_io)?
+                    {
+                        continue;
+                    }
                     // The cascade returns the media rows it deleted so their
                     // files are unlinked below, outside the DB lock.
                     media_to_unlink.extend(
