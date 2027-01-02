@@ -106,8 +106,10 @@ pub fn restore_full_snapshot(conn: &Connection, snapshot: &FullBackupSnapshot) -
         if table.columns.is_empty() {
             continue;
         }
-        let columns = table_columns(conn, &table.name)?;
-        if columns != table.columns {
+        // An older backup lacks the columns added since: they take their default,
+        // as in `migrate`. In an upgraded vault they stand in another order.
+        let known = table_columns(conn, &table.name)?;
+        if table.columns.iter().any(|col| !known.contains(col)) {
             return Err(rusqlite::Error::InvalidParameterName(format!(
                 "snapshot table {} columns do not match current schema",
                 table.name
@@ -305,8 +307,8 @@ mod tests {
     use super::*;
     use crate::db::schema::migrate;
     use crate::db::{
-        create_entry, create_journal, get_entry_content, save_entry_content, search_entries,
-        set_setting, CreateEntryParams,
+        create_entry, create_journal, get_entry_content, list_all_entries, save_entry_content,
+        search_entries, set_setting, CreateEntryParams,
     };
 
     fn setup() -> Connection {
@@ -452,5 +454,47 @@ mod tests {
 
         let hits = search_entries(&conn, "unique-backup-fts-token", None).expect("search");
         assert_eq!(hits.len(), 1, "FTS index usable after snapshot restore");
+    }
+
+    /// `entries` got `trashed_at` in v0.2.3: the last column of a vault that was
+    /// older then, in the middle of a newer one, and not in older backups at all.
+    #[test]
+    fn restore_full_snapshot_takes_backups_from_before_a_new_column() {
+        let source = setup();
+        let journal = create_journal(&source, "J", None).unwrap().id;
+        create_entry(
+            &source,
+            CreateEntryParams {
+                journal_id: &journal,
+                title: Some("Old entry"),
+                content_text: Some("body"),
+                preview_text: Some("body"),
+                entry_date: 1_700_000_000,
+            },
+        )
+        .unwrap();
+        for case in ["made by v0.2.2", "made in a vault older than v0.2.3"] {
+            let mut snapshot = export_full_snapshot(&source).unwrap();
+            let entries = snapshot.tables.iter_mut().find(|t| t.name == "entries");
+            let entries = entries.unwrap();
+            let at = entries.columns.iter().position(|c| c == "trashed_at");
+            let at = at.unwrap();
+            let name = entries.columns.remove(at);
+            let values: Vec<_> = entries.rows.iter_mut().map(|row| row.remove(at)).collect();
+            if case == "made in a vault older than v0.2.3" {
+                entries.columns.push(name);
+                for (row, value) in entries.rows.iter_mut().zip(values) {
+                    row.push(value);
+                }
+            }
+
+            let conn = setup();
+            restore_full_snapshot(&conn, &snapshot).expect(case);
+
+            let restored = list_all_entries(&conn).unwrap();
+            assert_eq!(restored.len(), 1, "{case}");
+            assert_eq!(restored[0].title.as_deref(), Some("Old entry"), "{case}");
+            assert_eq!(restored[0].content_language, None, "{case}");
+        }
     }
 }
