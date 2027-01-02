@@ -64,6 +64,8 @@ appId: app.memlore.mobile
       id: recovery-sheet-row
     direction: DOWN
     centerElement: true
+    # The row is five swipes down, about 4 s each: the 20 s default is not enough.
+    timeout: 40000
 - tapOn:
     id: recovery-sheet-row
 - extendedWaitUntil:
