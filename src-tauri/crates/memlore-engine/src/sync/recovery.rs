@@ -3830,6 +3830,27 @@ where
                 "an active key rotation blocks cloud-authoritative restore",
             ));
         }
+        // Later phases go on with what is in the staging folder, and this function
+        // empties it.
+        let job = match opts.existing_job_id {
+            Some(id) => db::get_sync_recovery_job(conn, id),
+            None => db::find_active_sync_recovery_job(conn),
+        }
+        .map_err(|e| staging_err(CloudAuthoritativeStagingErrorKind::JobFailed, e.to_string()))?;
+        if let Some(job) = job {
+            if job.operation == CLOUD_TO_LOCAL_OPERATION
+                && job.status != "completed"
+                && !matches!(job.phase.as_str(), "created" | "preflight" | "backup")
+            {
+                return Err(staging_err(
+                    CloudAuthoritativeStagingErrorKind::JobFailed,
+                    format!(
+                        "cannot re-run cloud-authoritative staging from phase {}",
+                        job.phase
+                    ),
+                ));
+            }
+        }
         db::get_sync_recovery_generation(conn)
             .map_err(|e| staging_err(CloudAuthoritativeStagingErrorKind::JobFailed, e.to_string()))
     })?;
@@ -4109,19 +4130,10 @@ where
                 return Err(err);
             }
         }
-        if phase == "created" || phase == "preflight" || phase == "backup" {
-            if let Err(error) = db::advance_sync_recovery_job(conn, job_id, "backup", &counts) {
-                let err = staging_err(
-                    CloudAuthoritativeStagingErrorKind::JobFailed,
-                    error.to_string(),
-                );
-                let _ = db::fail_sync_recovery_job(conn, job_id, &err.message);
-                return Err(err);
-            }
-        } else {
+        if let Err(error) = db::advance_sync_recovery_job(conn, job_id, "backup", &counts) {
             let err = staging_err(
                 CloudAuthoritativeStagingErrorKind::JobFailed,
-                format!("cannot re-run cloud-authoritative staging from phase {phase}"),
+                error.to_string(),
             );
             let _ = db::fail_sync_recovery_job(conn, job_id, &err.message);
             return Err(err);

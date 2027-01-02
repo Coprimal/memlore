@@ -1012,6 +1012,38 @@ async fn a_restore_keeps_the_journal_that_an_earlier_one_left_aside() {
     assert!(std::fs::read(vault.media_dir().join("old-2.jpg")).is_ok());
 }
 
+/// The staged journal is the only thing such a job can go on with.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_that_is_ready_is_never_begun_again() {
+    for phase in ["verify", "commit"] {
+        let vault = Vault::with_two_epochs().await;
+        vault.sync().await;
+        let (_, photo) = vault.photo_of_a_peer().await;
+        vault.stage_the_restore().await.unwrap();
+        vault.stop_at_phase(phase);
+        let staged = vault.staging().join("staging.db");
+        let before = std::fs::read(&staged).unwrap();
+
+        let begun = gdrive_begin_cloud_authoritative_staging(
+            vault.app.handle().clone(),
+            vault.app.state(),
+            vault.app.state(),
+            vault.app.state(),
+        )
+        .await;
+
+        let refused = begun.map(|_| ()).unwrap_err();
+        assert!(
+            refused.contains(&format!("from phase {phase}")),
+            "{refused}"
+        );
+        let after = std::fs::read(&staged).unwrap();
+        assert!(after == before, "the staged journal changed at {phase}");
+        vault.resume_to_the_end().await;
+        vault.assert_restored(&photo);
+    }
+}
+
 /// Until the last sync is done, the new journal is in use already.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restore_keeps_a_photo_that_was_added_before_its_end() {
