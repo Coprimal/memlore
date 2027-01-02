@@ -315,6 +315,19 @@ fn zip_member(zip: &Path, name: &str) -> Vec<u8> {
     bytes
 }
 
+#[tokio::test]
+async fn replace_the_cloud_lets_another_device_open_the_photo() {
+    let vault = Vault::with_two_epochs().await;
+    let (entry, photo) = vault.add_photo(PHOTO);
+
+    vault.replace_the_cloud().await;
+
+    SecondDevice::of(&vault)
+        .assert_opens(&vault, &entry, &photo, PHOTO)
+        .await;
+    vault.assert_cloud_has_the_photo(&photo, PHOTO).await;
+}
+
 /// The materialize step blocks in place, which needs more than one thread.
 #[tokio::test(flavor = "multi_thread")]
 async fn replace_this_device_restores_entries_and_photos() {

@@ -1190,9 +1190,13 @@ pub async fn gdrive_rebuild_cloud_from_local<R: Runtime>(
 
     // The keys before the connection, as everywhere: the other order can wait
     // for an entry command for good.
-    let keys = key_state.content_key_list()?;
     let sync_key = key_state.with_sync_key(|k| Ok(*k))?;
+    // The upload seals media with this copy. The app's own keys would seal it
+    // one derivation short, and no reader of a sync could open it.
+    let engine_keys = key_state.snapshot_for_engine()?;
     let (job_id, device_id, keyring_material) = {
+        // With the raw master and database key: only for this block.
+        let keys = key_state.content_key_list()?;
         let conn = state.lock()?;
         let job = db::find_active_sync_recovery_job(&conn)
             .map_err(|e| e.to_string())?
@@ -1216,7 +1220,7 @@ pub async fn gdrive_rebuild_cloud_from_local<R: Runtime>(
         provider.as_ref(),
         &device_id,
         &sync_key,
-        &key_state,
+        &engine_keys,
         crate::sync::recovery::LocalAuthoritativeRebuildOpts {
             job_id,
             keyring: keyring_material,
