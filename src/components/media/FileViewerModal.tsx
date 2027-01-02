@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { downloadAttachment } from '../../lib/attachmentDownload'
+import {
+  DOWNLOAD_FAILURE_TOAST_MS,
+  DOWNLOAD_FAILURES,
+  downloadAttachment,
+} from '../../lib/attachmentDownload'
 import {
   getAttachmentKind,
   TEXT_PREVIEW_MAX_BYTES,
@@ -113,7 +117,8 @@ export function FileViewerModal({ media, onClose }: FileViewerModalProps) {
   const handleDownload = async () => {
     const result = await downloadAttachment(media)
     if (result === 'saved') onClose()
-    if (result === 'error') toast(t('file_viewer.download_error'))
+    const failure = DOWNLOAD_FAILURES[result]
+    if (failure) toast(t(failure), { duration: DOWNLOAD_FAILURE_TOAST_MS })
   }
 
   const renderBody = () => {

@@ -33,7 +33,11 @@ import { MediaZoomContext } from './MediaZoomContext'
 import { MediaGalleryCarousel, type CarouselMediaItem } from '../media/MediaGalleryCarousel'
 import { BODY_OVERLAY_HOST_ID } from '../../lib/overlayHost'
 import { FileViewerModal } from '../media/FileViewerModal'
-import { downloadAttachment } from '../../lib/attachmentDownload'
+import {
+  DOWNLOAD_FAILURE_TOAST_MS,
+  DOWNLOAD_FAILURES,
+  downloadAttachment,
+} from '../../lib/attachmentDownload'
 import { toast } from '../../lib/toast'
 import { isLinux, isMacOS, isWeb } from '../../lib/platform'
 import { dropsPicture, pictureSource } from '../../lib/pastedPicture'
@@ -1245,7 +1249,8 @@ export function Editor({
               const row = attachments.attachments.find((r) => r.id === mediaId)
               if (row) {
                 void downloadAttachment(row).then((result) => {
-                  if (result === 'error') toast(t('file_viewer.download_error'))
+                  const failure = DOWNLOAD_FAILURES[result]
+                  if (failure) toast(t(failure), { duration: DOWNLOAD_FAILURE_TOAST_MS })
                 })
               }
             }}
