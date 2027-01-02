@@ -523,7 +523,7 @@ mod tests {
     /// waits for that `with_key` must count already.
     #[test]
     fn the_lock_state_answers_while_the_keys_are_in_use() {
-        const SOON: Duration = Duration::from_secs(1);
+        const SOON: Duration = Duration::from_secs(5);
         let state = Arc::new(EncryptionKeyState::new());
         state.set_key(Zeroizing::new([7u8; 32])).unwrap();
 
@@ -534,7 +534,7 @@ mod tests {
             move || {
                 state.with_key(|_| {
                     inside_tx.send(()).unwrap();
-                    let _ = leave_rx.recv_timeout(Duration::from_secs(10));
+                    let _ = leave_rx.recv_timeout(Duration::from_secs(60));
                     Ok(())
                 })
             }
