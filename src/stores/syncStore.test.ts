@@ -309,6 +309,16 @@ describe('syncStore', () => {
     expect(useSyncStore.getState().status?.entriesPending).toBe(13)
   })
 
+  it('reads the device id again after an unlock, when it was refused before', async () => {
+    vi.mocked(tauri.getDeviceId).mockRejectedValueOnce('attempt to write a readonly database')
+    await useSyncStore.getState().init()
+    expect(useSyncStore.getState().deviceId).toBeNull()
+
+    vi.mocked(tauri.getDeviceId).mockResolvedValue('the-device')
+    await useSyncStore.getState().refreshDeviceId()
+    expect(useSyncStore.getState().deviceId).toBe('the-device')
+  })
+
   it('dismissError drops an error whose cause is gone, but not a running sync', async () => {
     await useSyncStore.getState().init()
     const event = { enabled: true, provider: 'local', lastSync: null, entriesPending: 1 }

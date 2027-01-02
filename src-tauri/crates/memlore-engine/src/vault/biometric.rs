@@ -249,7 +249,8 @@ pub fn disable_biometric_unlock(
 /// so the UI falls back to password unlock gracefully (password is unaffected
 /// by rotation's master change, so this is never a lockout). An unreachable
 /// keystore keeps its item: it cannot be removed, and it wraps nothing in the
-/// boot file any more.
+/// boot file any more. So does an app that was locked meanwhile: removing the item
+/// could show a prompt on the lock screen. The next enable replaces it.
 ///
 /// No-op when biometric is not enabled.
 /// The Tauri-free body of the desktop `restore_biometric_keychain_after_rotation`.
@@ -327,14 +328,16 @@ pub fn restore_biometric_after_rotation(
             // re-enable it.
             log::warn!(
                 "restore_biometric_keychain_after_rotation: re-wrap failed ({e}); \
-                 wiping stale entry and disabling biometric"
+                 disabling biometric"
             );
             // Also clear the boot file's os_kek wrap, or the dead biometric
             // button comes back on every launch (see `drop_boot_os_kek_wrap`).
             // Best-effort: this whole branch is already a degraded path.
             drop_boot_os_kek_wrap(&boot_path);
             // TODO(later): see docs/LATER.md ("Mobile M1 notes", Phase 1 review suggestions).
-            let _ = hooks.wipe_biometric_keychain();
+            if key_state.is_initialized().unwrap_or(false) {
+                let _ = hooks.wipe_biometric_keychain();
+            }
             if let Ok(conn) = state.lock() {
                 let _ = clear_biometric_setting(&conn);
             }
@@ -961,6 +964,37 @@ mod tests {
         let saved = boot_file::load(&boot_file::boot_path(&db_path)).unwrap();
         assert_eq!(saved.mode, db::EncryptionMode::Unset);
         assert_eq!(setting(&state), None);
+    }
+
+    /// The lock screen must not show a prompt of the key store: not to read the
+    /// key, and not to remove it. The unlock is off, and can be turned on again.
+    #[test]
+    fn restore_after_rotation_leaves_the_keystore_alone_when_the_app_was_locked() {
+        let (_dir, db_path, state, key_state) = unlocked_vault(&password_boot(Some("aa")));
+        write_biometric_enabled(&state.lock().unwrap(), true).unwrap();
+        let hooks = FakeKeystoreHooks::default();
+        *hooks.key.lock().unwrap() = Some([5; 32]);
+        *hooks.during_prompt.lock().unwrap() = Some(Box::new(|| panic!("a prompt")));
+        *hooks.on_remove.lock().unwrap() = Some(Box::new(|| panic!("the key was removed")));
+        key_state.clear_key().unwrap();
+
+        restore_biometric_after_rotation(&db_path, &state, &key_state, &hooks);
+
+        let boot = boot_file::load(&boot_file::boot_path(&db_path)).unwrap();
+        assert_eq!(boot.os_kek_wrapped_master, None);
+        assert_eq!(boot.unlock_method, UnlockMethod::Password);
+        assert!(!biometric_unlock_enabled(&db_path, &state.lock().unwrap()));
+        assert_eq!(
+            hooks.stored_key(),
+            Some([5; 32]),
+            "a key that opens nothing"
+        );
+
+        *hooks.during_prompt.lock().unwrap() = None;
+        key_state.set_key(Zeroizing::new(MASTER)).unwrap();
+        enable_biometric_unlock(&db_path, &state, &key_state, &hooks).unwrap();
+        assert!(biometric_unlock_enabled(&db_path, &state.lock().unwrap()));
+        assert_ne!(hooks.stored_key(), Some([5; 32]));
     }
 
     #[test]
