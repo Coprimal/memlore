@@ -92,4 +92,10 @@ pub trait SyncPlatformHooks: CloudConnectHooks {
 
     /// The directory that holds the vault's media files.
     fn media_dir(&self) -> PathBuf;
+
+    /// Ask the system to download `files` from iCloud Drive. The cycle does not
+    /// wait for them: it ends with an error, and a later one finds them. Only a
+    /// full restore makes a cycle read its own files again, so a platform without
+    /// one has nothing to do here.
+    fn download_from_icloud(&self, _files: &[PathBuf]) {}
 }

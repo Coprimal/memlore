@@ -95,7 +95,15 @@ pub enum SyncError {
     /// user-facing action hint. (Name kept for wire compatibility.)
     #[error("cross-mode reject: {0}")]
     CrossModeReject(String),
+    /// Files that are in iCloud Drive and not on this computer. They come by
+    /// themselves, or when somebody asks for them.
+    #[error("{SYNC_FILES_NOT_DOWNLOADED}: {} files", .0.len())]
+    NotDownloaded(Vec<std::path::PathBuf>),
 }
+
+/// Starts the text of [`SyncError::NotDownloaded`]. Stable: the frontend matches
+/// it (`syncStore.ts`).
+pub const SYNC_FILES_NOT_DOWNLOADED: &str = "SYNC_FILES_NOT_DOWNLOADED";
 
 impl From<memlore_core::CodecError> for SyncError {
     fn from(e: memlore_core::CodecError) -> Self {
@@ -204,6 +212,13 @@ pub trait SyncProvider: Send + Sync {
     /// Remove a file. Returning `Ok(())` on a missing file is allowed (the
     /// engine treats deletion as idempotent).
     async fn delete_file(&self, path: &str) -> Result<(), SyncError>;
+
+    /// The data files of this device (media aside) that are in the cloud but not
+    /// on this computer. [`read_file`](Self::read_file) says "not found" for
+    /// them, which is not what they are.
+    async fn evicted_files(&self, _device_id: &str) -> Result<Vec<std::path::PathBuf>, SyncError> {
+        Ok(Vec::new())
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]

@@ -153,6 +153,7 @@
     "network_error": "Couldn't reach the cloud",
     "folder_missing": "Memlore can't find your sync folder: it was moved or renamed, its drive is not connected, or another folder is in its place. Put it back (first rename a folder of the same name that is in its place), or disconnect and choose it again in Settings > Sync. What you write meanwhile is kept on this device.",
     "icloud_missing": "Memlore can't find its journal folder in iCloud Drive. Check that you are signed in to iCloud, that iCloud Drive is on and that it has finished downloading. If a folder with this name is there but is not your journal's, rename it in iCloud Drive, or disconnect and connect again in Settings > Sync. Sync continues once the journal's folder is there. What you write meanwhile is kept on this device.",
+    "icloud_waiting": "Sync is waiting for iCloud to download this device's files. It needs them once after a backup was restored, and goes on by itself when they are there. If it never does, open Memlore's folder in iCloud Drive in Finder and download it. Or use \"Replace iCloud Drive with this device\" in Settings > Sync: what is only in iCloud Drive is then lost.",
     "folder_unreachable": "The sync folder can't be reached right now. Memlore will try again.",
     "busy": "Another sync task is still running. Try again in a moment.",
     "retry_in": "Retrying in {{count}} min",

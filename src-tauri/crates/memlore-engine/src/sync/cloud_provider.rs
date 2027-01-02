@@ -150,6 +150,13 @@ impl SyncProvider for CloudProvider {
             Self::Folder(p) => SyncProvider::delete_file(p, path).await,
         }
     }
+
+    async fn evicted_files(&self, device_id: &str) -> Result<Vec<std::path::PathBuf>, SyncError> {
+        match self {
+            Self::GDrive(p) => SyncProvider::evicted_files(p, device_id).await,
+            Self::Folder(p) => SyncProvider::evicted_files(p, device_id).await,
+        }
+    }
 }
 
 #[async_trait]

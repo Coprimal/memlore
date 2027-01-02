@@ -190,6 +190,25 @@ fn hydrate_ai_slots<R: tauri::Runtime>(app: &AppHandle<R>) {
     // Legacy single-slot fallback removed (R11+ installs use gen + embed slots only).
 }
 
+/// The AI providers after an import replaced the settings. The ones from before go
+/// first: whether the app may send a text is read from the settings, so a provider
+/// that is no longer in them must not be the one that answers.
+pub(crate) fn reload_ai_slots<R: tauri::Runtime>(app: &AppHandle<R>) {
+    use crate::ai::{embedder::stub_embedder_for_indexer, indexer::EntryIndexer};
+    use tauri::Manager;
+
+    let registry = app.state::<crate::ai::provider_registry::ProviderRegistry>();
+    registry.clear_generation();
+    registry.clear_image();
+    registry.clear_embedding();
+    registry.clear_memory_generation();
+    registry.clear_memory_embedding();
+    app.state::<EntryIndexer>()
+        .swappable()
+        .swap(stub_embedder_for_indexer());
+    hydrate_ai_slots(app);
+}
+
 /// The desktop tail of every unlock path: the password, the OS key store
 /// (keyring / Touch ID / Windows Hello) and the phrase recovery. The real DB
 /// and the keys must already be in place. Best-effort: nothing here can fail

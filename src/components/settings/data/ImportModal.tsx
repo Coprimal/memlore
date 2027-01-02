@@ -12,6 +12,7 @@ import {
 } from '../../../hooks/useAppleJournalImport'
 import { refreshAfterImport } from '../../../hooks/useJournals'
 import {
+  cancelImportWait,
   importData,
   type AppleJournalImportPreview,
   type ImportFormat,
@@ -19,6 +20,7 @@ import {
   type ImportSummary,
 } from '../../../lib/tauri'
 import { useJournalStore } from '../../../stores/journalStore'
+import { useSyncStore } from '../../../stores/syncStore'
 import { Button } from '../../common/Button'
 import { Modal } from '../../common/Modal'
 import { SegmentedControl } from '../../common/SegmentedControl'
@@ -165,6 +167,7 @@ export function ImportModal() {
   const { t } = useTranslation('import')
   const journals = useJournalStore((s) => s.journals)
   const activeJournalId = useJournalStore((s) => s.activeJournalId)
+  const isSyncConnected = useSyncStore((s) => s.status?.configured ?? false)
   const apple = useAppleJournalImport()
 
   const [format, setFormat] = useState<ImportFormat>('memlore_zip')
@@ -174,6 +177,7 @@ export function ImportModal() {
   const [phase, setPhase] = useState<ImportPhase>('idle')
   const [progress, setProgress] = useState(0)
   const [progressLabel, setProgressLabel] = useState('')
+  const [waitingForSync, setWaitingForSync] = useState(false)
   const [confirmText, setConfirmText] = useState('')
   const [summary, setSummary] = useState<ImportSummary | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -208,7 +212,8 @@ export function ImportModal() {
     if (phase !== 'running' || isApple) return
     const unlisten = listen<ProgressPayload>('import:progress', (event) => {
       setProgress(event.payload.percent)
-      const phaseKey = event.payload.phase as 'reading' | 'writing' | 'done'
+      const phaseKey = event.payload.phase as 'waiting_for_sync' | 'reading' | 'writing' | 'done'
+      setWaitingForSync(phaseKey === 'waiting_for_sync')
       setProgressLabel(t(`progress.${phaseKey}`))
     })
     return () => {
@@ -233,11 +238,25 @@ export function ImportModal() {
         needsJournal ? journalId : undefined,
       )
       await refreshAfterImport()
+      if (result.syncOff) {
+        // The import took the connection away, and with it the cause of any error.
+        const sync = useSyncStore.getState()
+        await Promise.all([sync.dismissError(), sync.refreshSettings()])
+      }
       setSummary(result)
       setPhase('success')
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      const message = err instanceof Error ? err.message : String(err)
+      if (message === 'IMPORT_CANCELLED') {
+        setPhase('idle')
+        return
+      }
+      if (message === 'IMPORT_SYNC_BUSY') setError(t('modal.sync_busy'))
+      else if (message === 'IMPORT_RECOVERY_OPEN') setError(t('modal.recovery_open'))
+      else setError(message)
       setPhase('error')
+    } finally {
+      setWaitingForSync(false)
     }
   }, [source, format, mode, journalId, needsJournal, t, isApple])
 
@@ -516,6 +535,9 @@ export function ImportModal() {
             {t('confirm.replace_title')}
           </p>
           <p className="text-danger-fg mt-1 text-xs">{t('confirm.replace_body')}</p>
+          {isSyncConnected && format === 'memlore_zip' && (
+            <p className="text-danger-fg mt-1 text-xs">{t('confirm.replace_disconnects')}</p>
+          )}
           <label
             htmlFor="replace-confirm-input"
             className="text-danger-fg mt-3 mb-1 block text-xs font-medium"
@@ -548,7 +570,14 @@ export function ImportModal() {
 
       {/* -- Progress (running) -------------------------------------------- */}
       {phase === 'running' && (
-        <ProgressBar percent={progress} label={progressLabel || t('modal.importing')} />
+        <div className="space-y-3">
+          <ProgressBar percent={progress} label={progressLabel || t('modal.importing')} />
+          {waitingForSync && (
+            <Button variant="secondary" size="sm" onClick={() => void cancelImportWait()}>
+              {t('confirm.cancel')}
+            </Button>
+          )}
+        </div>
       )}
       {isApple && appleBusy && !reviewOpen && (
         <ProgressBar percent={apple.progress} label={appleProgressLabel} />
@@ -565,6 +594,9 @@ export function ImportModal() {
               <li>{t('modal.errors_count', { count: summary.errors.length })}</li>
             )}
           </ul>
+          {summary.syncOff && (
+            <p className="text-fg-secondary mt-2 text-xs">{t('modal.sync_off')}</p>
+          )}
           <button
             type="button"
             onClick={handleReset}

@@ -187,6 +187,11 @@ pub struct SyncSummary {
     pub unchanged_peers: Vec<String>,
     #[serde(skip)]
     pub pull_clean: bool,
+    /// Files of this device's own folder that the cycle waits for, because
+    /// iCloud has them and this computer does not
+    /// ([`SyncError::NotDownloaded`]).
+    #[serde(skip)]
+    pub not_downloaded: Vec<std::path::PathBuf>,
 }
 
 /// Why a sync cycle was started.
@@ -3385,6 +3390,8 @@ impl SyncEngine {
             let local_device = self.device_id.clone();
             let mut media_to_unlink: Vec<(String, Option<String>)> = Vec::new();
             let merge: Result<(), SyncError> = access.with_conn(|conn| {
+                let after_restore =
+                    *peer == self.device_id && db::reads_own_folder_first(conn).map_err(sync_io)?;
                 for (journal_id, payload) in &pulled {
                     if payload.journal_id != *journal_id {
                         errors.push(format!(
@@ -3462,6 +3469,12 @@ impl SyncEngine {
                     let Some(summary) = summary_by_id.get(journal_id.as_str()) else {
                         continue;
                     };
+                    if after_restore
+                        && db::keep_journal_written_in_since(conn, journal_id, summary.updated_at)
+                            .map_err(sync_io)?
+                    {
+                        continue;
+                    }
                     // The cascade returns the media rows it deleted so their
                     // files are unlinked below, outside the DB lock.
                     media_to_unlink.extend(
@@ -4707,9 +4720,117 @@ impl SyncEngine {
             // Share the process-level session flag (do not fork a copy).
             session_own_cloud_reconciled: Arc::clone(&self.session_own_cloud_reconciled),
         };
-        recovery_engine
+        let stats = recovery_engine
             .pull_remote_with_manifest_scope(access, key, key_state_full, true)
-            .await
+            .await?;
+        if !stats.errors.is_empty() || !stats.warnings.is_empty() {
+            let mut failures = stats.errors;
+            failures.extend(stats.warnings);
+            return Err(SyncError::Io(format!(
+                "authoritative recovery incomplete: {}",
+                failures.join("; ")
+            )));
+        }
+        Ok(stats)
+    }
+
+    /// The first step of a cycle after a full restore
+    /// ([`db::OWN_FOLDER_FIRST_KEY`]). The database can be older than what this
+    /// device had pushed before, and a push would then put old text over newer
+    /// files and prune the photos and versions it does not know. So this device's
+    /// own folder is read first, like a peer's: newer rows win, and what it holds
+    /// becomes this device's own again. Only then the mark goes away.
+    ///
+    /// An error means that the folder was not read whole. The caller must write
+    /// and delete nothing then; the next cycle tries again.
+    async fn read_own_folder_first<C: ConnAccess>(
+        &self,
+        access: &C,
+        key: &[u8; 32],
+        key_state_full: &memlore_core::key_state::EncryptionKeyState,
+    ) -> Result<PullStats, SyncError> {
+        let evicted = self.provider.evicted_files(&self.device_id).await?;
+        if !evicted.is_empty() {
+            return Err(SyncError::NotDownloaded(evicted));
+        }
+        let path = format!("{}/metadata.json", self.device_id);
+        let manifest: Option<DeviceMetadata> = match self.provider.read_file(&path).await {
+            Ok(bytes) => Some(
+                serde_json::from_slice(&bytes)
+                    .map_err(|e| SyncError::Serialization(format!("{path}: {e}")))?,
+            ),
+            Err(SyncError::NotFound(_)) => None,
+            Err(e) => return Err(e),
+        };
+        let generation =
+            access.with_conn(|conn| db::get_sync_recovery_generation(conn).map_err(sync_io))?;
+        // Nothing of this device is in this folder, or only what a rebuild of the
+        // cloud has replaced since: there is nothing to read.
+        let manifest = manifest.filter(|m| m.recovery_generation >= generation);
+
+        let mut stats = PullStats::default();
+        if manifest.is_some() {
+            let own_folder = Self {
+                provider: self.provider.clone(),
+                device_id: self.device_id.clone(),
+                reporter: self.reporter.clone(),
+                include_self_in_pull: true,
+                recovery_peer_scope: Some(Arc::new([self.device_id.clone()].into())),
+                device_cache: std::sync::Mutex::new(None),
+                device_cache_batch_depth: std::sync::atomic::AtomicU32::new(0),
+                session_own_cloud_reconciled: Arc::clone(&self.session_own_cloud_reconciled),
+            };
+            stats = own_folder
+                .pull_remote_with_manifest_scope(access, key, key_state_full, true)
+                .await?;
+            // A file that is gone cannot be overwritten, and waiting for it would
+            // stop the sync for ever.
+            stats.errors.retain(|e| {
+                let gone = e.ends_with(": manifest references missing blob")
+                    || e.ends_with(".bin: missing");
+                if gone {
+                    log::warn!("own folder: {e}");
+                }
+                !gone
+            });
+            if !stats.errors.is_empty() {
+                return Err(SyncError::Io(stats.errors.join("; ")));
+            }
+        }
+
+        // "Not there" counted as "nothing to read" above. That is only true while
+        // the sync folder itself is there, which this call checks.
+        self.provider.list_devices().await?;
+
+        access.with_conn(|conn| {
+            let tx = conn.unchecked_transaction().map_err(sync_io)?;
+            // A pulled row has no ledger row, as if it were a peer's, and would
+            // drop out of this device's manifest.
+            if let Some(manifest) = &manifest {
+                for id in manifest.entries.iter().map(|e| &e.entry_id) {
+                    if db::entry_exists(&tx, id).map_err(sync_io)?
+                        && db::get_entry_local_version(&tx, id)
+                            .map_err(sync_io)?
+                            .is_none()
+                    {
+                        db::mark_entry_pending(&tx, id).map_err(sync_io)?;
+                    }
+                }
+                for id in manifest.journals.iter().map(|j| &j.journal_id) {
+                    if db::get_journal(&tx, id).map_err(sync_io)?.is_some()
+                        && db::get_journal_local_version(&tx, id)
+                            .map_err(sync_io)?
+                            .is_none()
+                    {
+                        db::mark_journal_pending(&tx, id).map_err(sync_io)?;
+                    }
+                }
+                db::reset_all_version_upload_status_to_pending(&tx).map_err(sync_io)?;
+            }
+            db::delete_setting(&tx, db::OWN_FOLDER_FIRST_KEY).map_err(sync_io)?;
+            tx.commit().map_err(sync_io)
+        })?;
+        Ok(stats)
     }
 
     async fn pull_remote_with_manifest_scope<C: ConnAccess>(
@@ -4882,7 +5003,7 @@ impl SyncEngine {
         let pull_total: usize = manifests
             .iter()
             .map(|(_, remote)| {
-                recovery_entry_diff(&local_view, remote, include_self)
+                self.entry_pull_diff(&local_view, remote, include_self)
                     .to_pull
                     .len()
             })
@@ -4896,7 +5017,7 @@ impl SyncEngine {
 
         for (peer, remote) in &manifests {
             let peer = peer.clone();
-            let diff = recovery_entry_diff(&local_view, remote, include_self);
+            let diff = self.entry_pull_diff(&local_view, remote, include_self);
 
             // Process this peer's entries in chunks of `PULL_CHUNK_SIZE`
             // rather than "download everything, then one giant commit" — see
@@ -5476,17 +5597,43 @@ impl SyncEngine {
             }
         }
 
-        if include_self && (!stats.errors.is_empty() || !stats.warnings.is_empty()) {
-            let mut failures = stats.errors.clone();
-            failures.extend(stats.warnings.iter().cloned());
-            return Err(SyncError::Io(format!(
-                "authoritative recovery incomplete: {}",
-                failures.join("; ")
-            )));
-        }
-
         stats.pull_clean = stats.errors.is_empty();
         Ok(stats)
+    }
+
+    /// [`recovery_entry_diff`], and for [`Self::read_own_folder_first`] also the
+    /// live entries of the folder that are not newer than the ones here: an old
+    /// entry that was edited after the restore wins, and the push that follows
+    /// would drop the text and the photos that only the folder has.
+    fn entry_pull_diff(
+        &self,
+        local: &DeviceMetadata,
+        remote: &DeviceMetadata,
+        include_self: bool,
+    ) -> SyncDiff {
+        let mut diff = recovery_entry_diff(local, remote, include_self);
+        if include_self && self.recovery_peer_scope.is_some() {
+            let live_here: HashSet<&String> = local
+                .entries
+                .iter()
+                .filter(|e| !e.is_deleted)
+                .map(|e| &e.entry_id)
+                .collect();
+            let pulled: HashSet<String> = diff.to_pull.iter().cloned().collect();
+            diff.to_pull.extend(
+                remote
+                    .entries
+                    .iter()
+                    .filter(|e| {
+                        !e.is_deleted
+                            && live_here.contains(&e.entry_id)
+                            && !pulled.contains(&e.entry_id)
+                    })
+                    .map(|e| e.entry_id.clone()),
+            );
+            sort_to_pull_newest_first(&mut diff.to_pull, remote);
+        }
+        diff
     }
 
     /// Runs the cloud-authoritative recovery leg without invoking any push
@@ -5732,6 +5879,30 @@ impl SyncEngine {
 
         let mut out = SyncSummary::default();
 
+        let own_folder_first =
+            access.with_conn(|conn| db::reads_own_folder_first(conn).map_err(sync_io))?;
+        if own_folder_first {
+            match self
+                .read_own_folder_first(access, key, key_state_full)
+                .await
+            {
+                Ok(s) => {
+                    out.pulled = s.pulled;
+                    out.merged = s.merged;
+                    out.changed_endpoint_presets = s.changed_endpoint_presets;
+                }
+                Err(e) => {
+                    let error = format!("pull: own folder: {e}");
+                    out.scope_mismatch = error.contains("scope mismatch:");
+                    out.errors.push(error);
+                    if let SyncError::NotDownloaded(files) = e {
+                        out.not_downloaded = files;
+                    }
+                    return Ok(out);
+                }
+            }
+        }
+
         match self.push_local(access, key, key_state_full, trigger).await {
             Ok(s) => {
                 out.pushed = s.pushed;
@@ -5747,9 +5918,10 @@ impl SyncEngine {
         }
         match self.pull_remote(access, key, key_state_full).await {
             Ok(s) => {
-                out.pulled = s.pulled;
-                out.merged = s.merged;
-                out.changed_endpoint_presets = s.changed_endpoint_presets;
+                out.pulled += s.pulled;
+                out.merged += s.merged;
+                out.changed_endpoint_presets
+                    .extend(s.changed_endpoint_presets);
                 out.fetched_manifests = s.fetched_manifests;
                 out.unchanged_peers = s.unchanged_peers;
                 out.pull_clean = s.pull_clean && s.errors.is_empty();

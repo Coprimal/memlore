@@ -153,6 +153,7 @@
     "network_error": "Không kết nối được với cloud",
     "folder_missing": "Memlore không tìm thấy thư mục đồng bộ: thư mục đã bị di chuyển hoặc đổi tên, ổ đĩa chưa được kết nối, hoặc một thư mục khác đang nằm ở chỗ của nó. Hãy đặt thư mục về chỗ cũ (đổi tên thư mục trùng tên đang nằm ở đó trước), hoặc ngắt kết nối rồi chọn lại trong Cài đặt > Đồng bộ. Những gì bạn viết trong lúc này vẫn được giữ trên thiết bị này.",
     "icloud_missing": "Memlore không tìm thấy thư mục nhật ký của mình trong iCloud Drive. Hãy kiểm tra bạn đã đăng nhập iCloud, iCloud Drive đang bật và đã tải xong. Nếu ở đó có một thư mục trùng tên nhưng không phải của nhật ký này, hãy đổi tên nó trong iCloud Drive, hoặc ngắt kết nối rồi kết nối lại trong Cài đặt > Đồng bộ. Đồng bộ sẽ tiếp tục khi có lại thư mục của nhật ký. Những gì bạn viết trong lúc này vẫn được giữ trên thiết bị này.",
+    "icloud_waiting": "Đồng bộ đang chờ iCloud tải các tệp của thiết bị này về. Sau khi khôi phục bản sao lưu, Memlore cần chúng một lần và sẽ tự đồng bộ tiếp khi tải xong. Nếu chờ mãi không được, hãy mở thư mục của Memlore trong iCloud Drive bằng Finder rồi tải về. Hoặc dùng \"Thay thế iCloud Drive bằng thiết bị này\" trong Cài đặt > Đồng bộ: những gì chỉ có trên iCloud Drive khi đó sẽ mất.",
     "folder_unreachable": "Hiện không truy cập được thư mục đồng bộ. Memlore sẽ thử lại.",
     "busy": "Một tác vụ đồng bộ khác vẫn đang chạy. Thử lại sau giây lát.",
     "retry_in": "Thử lại sau {{count}} phút",

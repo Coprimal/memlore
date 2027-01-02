@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Mutex, MutexGuard, PoisonError};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 
 use memlore_engine::import_markdown::append_markdown_to_doc;
 use memlore_engine::yjs_doc::{extract_entry_text, extract_structure_dump};
@@ -18,6 +18,8 @@ use yrs::{Doc, ReadTxn, StateVector, Transact, Xml, XmlElementPrelim, XmlFragmen
 use zeroize::Zeroizing;
 
 use super::mock_app::{guard_app_data_dir, mock_app, AppDataDirGuard};
+use crate::ai::provider_registry::ProviderRegistry;
+use crate::ai::providers::testing::MockAIProvider;
 use crate::commands::export::{
     export_data, export_data_to, write_markdown_zip, write_markdown_zip_to, ExportFolder,
     ExportScope, ExportSummary,
@@ -1057,6 +1059,66 @@ async fn golden_archive_without_its_snapshot_fills_an_empty_vault() {
     zip.finish().unwrap();
 
     assert_fills_an_empty_vault(&archive).await;
+}
+
+/// The snapshot an older build wrote, into a vault that syncs. The import waits
+/// for a running sync, and leaves no connection behind, also not the Drive
+/// session in memory, and no AI provider that is not in the settings any more.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn golden_archive_replaces_a_synced_vault_and_disconnects_it() {
+    let _lock = crate::commands::sync::SYNC_GUARD_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let vault = Vault::empty();
+    let session = vault.app.state::<crate::GDriveSessionState>();
+    session.set(memlore_engine::sync::gdrive_provider::GDriveSession {
+        access_token: String::new(),
+        expires_at: std::time::Instant::now(),
+        refresh_token: Zeroizing::new("refresh".to_string()),
+        client_id: "client".to_string(),
+        client_secret: None,
+    });
+    let providers = vault.app.state::<ProviderRegistry>();
+    providers.swap_generation(Arc::new(MockAIProvider::new("openai", "m")));
+    let state = vault.app.state::<AppState>();
+    {
+        let conn = state.lock().unwrap();
+        db::set_setting(&conn, db::DEVICE_ID_KEY, "this-device").unwrap();
+        db::set_sync_provider(&conn, "gdrive").unwrap();
+        db::set_sync_enabled(&conn, true).unwrap();
+    }
+    let replace = || {
+        import_data(
+            vault.app.handle().clone(),
+            path_text(&transfer_fixture(GOLDEN_ARCHIVE)),
+            ImportFormat::MemloreZip,
+            ImportMode::ReplaceAll,
+            None,
+            None,
+        )
+    };
+
+    let sync = crate::commands::sync::SyncInProgressGuard::try_acquire().unwrap();
+    let while_syncing =
+        tokio::time::timeout(std::time::Duration::from_millis(600), replace()).await;
+    assert!(while_syncing.is_err(), "it did not wait for the sync");
+    assert!(vault.entries().is_empty());
+    drop(sync);
+    let summary = replace().await.unwrap();
+
+    assert!(summary.sync_off);
+    assert!(summary.errors.is_empty(), "{summary:?}");
+    let ids: Vec<String> = vault.entries().into_iter().map(|e| e.id).collect();
+    for id in EXPORTED_ENTRIES {
+        assert!(ids.iter().any(|i| i == id), "{id}");
+    }
+    assert!(session.get_clone().is_none());
+    assert!(providers.generation().is_none());
+    let conn = state.lock().unwrap();
+    assert_eq!(db::get_sync_provider(&conn).unwrap(), None);
+    assert!(!db::get_sync_enabled(&conn).unwrap());
+    assert_eq!(db::get_or_create_device_id(&conn).unwrap(), "this-device");
 }
 
 /// A phone's export, made in steps, with the media compressed or stored.

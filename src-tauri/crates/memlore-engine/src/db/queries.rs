@@ -4443,6 +4443,28 @@ pub fn tombstone_journal_from_sync_lww(
     Ok(media_paths)
 }
 
+/// For a journal tombstone in this device's own folder, read after a full
+/// restore ([`OWN_FOLDER_FIRST_KEY`]): the user has the journal back since then
+/// and may have written in it, which does not move the journal's own
+/// `updated_at`. With a live entry newer than the tombstone the journal stays,
+/// and becomes newer than the tombstone, so that it also comes back at the peers.
+/// Returns whether it stays. A peer's tombstone never asks
+/// ([`cascade_journal_entries_delete`] says why).
+pub fn keep_journal_written_in_since(conn: &Connection, id: &str, deleted_at: i64) -> Result<bool> {
+    let deleted_at = deleted_at.min(now_unix() + crate::sync::engine::MAX_CLOCK_SKEW_SECS);
+    let kept = conn.execute(
+        "UPDATE journals SET updated_at = MAX(updated_at, ?2) + 1
+         WHERE id = ?1 AND is_deleted = 0 AND EXISTS (
+             SELECT 1 FROM entries
+             WHERE journal_id = ?1 AND is_deleted = 0 AND updated_at > ?2)",
+        rusqlite::params![id, deleted_at],
+    )? > 0;
+    if kept {
+        mark_journal_pending(conn, id)?;
+    }
+    Ok(kept)
+}
+
 /// LWW upsert of a synced journal payload. Returns `true` when the
 /// row was inserted or updated (remote payload won LWW), `false` when
 /// the local row was preserved.
@@ -4768,6 +4790,15 @@ pub const LAST_SYNC_AT_KEY: &str = "last_sync_at";
 /// vault were compared with what was recorded as pushed. Not in
 /// `SYNCABLE_SETTING_KEYS`.
 pub const SYNC_FOLDER_CHECKED_KEY: &str = "sync_folder_checked";
+/// Device-local: set by a full restore, which can leave this database older than
+/// this device's own folder in the cloud. While it is set, a cycle reads that
+/// folder before it writes or deletes anything there. Not in
+/// `SYNCABLE_SETTING_KEYS`, and never in a backup.
+pub const OWN_FOLDER_FIRST_KEY: &str = "sync_own_folder_first";
+
+pub fn reads_own_folder_first(conn: &Connection) -> Result<bool> {
+    Ok(get_setting(conn, OWN_FOLDER_FIRST_KEY)?.is_some())
+}
 
 pub fn get_sync_provider(conn: &Connection) -> Result<Option<String>> {
     get_setting(conn, SYNC_PROVIDER_KEY)
@@ -27345,6 +27376,10 @@ pub fn complete_sync_recovery_job(conn: &Connection, id: i64) -> Result<()> {
     if changed == 0 {
         return Err(rusqlite::Error::QueryReturnedNoRows);
     }
+    if operation == crate::sync::recovery::LOCAL_TO_CLOUD_OPERATION {
+        // The user chose this device's state over what its folder had.
+        delete_setting(conn, OWN_FOLDER_FIRST_KEY)?;
+    }
     Ok(())
 }
 
@@ -27529,6 +27564,25 @@ mod sync_recovery_job_tests {
                 && latest.id != first,
             "completed jobs must be excluded from active lookup and must not block a new job"
         );
+    }
+
+    #[test]
+    fn a_cloud_replaced_from_this_device_is_not_read_first() {
+        let conn = setup();
+        for (operation, generation, reads_first) in
+            [("cloud_to_local", 1, true), ("local_to_cloud", 2, false)]
+        {
+            set_setting(&conn, OWN_FOLDER_FIRST_KEY, "1").unwrap();
+            let id = create_sync_recovery_job(&conn, operation, generation, None, None).unwrap();
+            advance_to_release_pending(&conn, id);
+            assert!(reads_own_folder_first(&conn).unwrap(), "{operation}");
+            complete_sync_recovery_job(&conn, id).unwrap();
+            assert_eq!(
+                reads_own_folder_first(&conn).unwrap(),
+                reads_first,
+                "{operation}"
+            );
+        }
     }
 
     #[test]
