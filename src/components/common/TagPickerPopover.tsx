@@ -6,6 +6,7 @@ import { useTags, emitTagsChanged } from '../../hooks/useTags'
 import { useCapabilities } from '../../hooks/useCapabilities'
 import { canCreateTagName, filterTagSuggestions } from '../../lib/tagPicker'
 import { randomTagColor } from '../../lib/tagColors'
+import { proseAutoCorrect } from '../../lib/platform'
 import { useInvisibleLockStore } from '../../stores/invisibleLockStore'
 import type { Tag } from '../../types/journal'
 
@@ -162,6 +163,7 @@ export function TagPickerPopover({ entryId, onClose }: TagPickerPopoverProps) {
           ref={inputRef}
           type="text"
           value={query}
+          autoCorrect={proseAutoCorrect()}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={handleKeyDown}
           aria-label={t('tags_popover.search_aria')}

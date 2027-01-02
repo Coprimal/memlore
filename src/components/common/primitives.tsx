@@ -1,6 +1,7 @@
 import React, { forwardRef } from 'react'
 import type { Tag } from '../../types/journal'
 import { cn } from '../../lib/cn'
+import { proseAutoCorrect } from '../../lib/platform'
 
 // ─── SVG star color constant ───────────────────────────────────────────────────
 // SVG fill cannot consume CSS custom properties (var(--*)) reliably in WKWebView.
@@ -131,6 +132,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
         ref={ref}
         className="xj-input-bare text-fg placeholder:text-fg-muted h-full flex-1 border-none bg-transparent outline-none"
         style={{ fontSize: s.fs }}
+        autoCorrect={proseAutoCorrect()}
         {...rest}
       />
     </div>

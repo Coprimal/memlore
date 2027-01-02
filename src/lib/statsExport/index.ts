@@ -4,6 +4,7 @@ import { buildJsonFile } from './json'
 import { buildPdfFile } from './pdf'
 import { snapshotChartsAsPng, snapshotsToFiles } from './png'
 import { buildZip } from './zip'
+import { localDateKey } from '../dashboardDates'
 import type { BuildResult, ExportBundle, ExportFormat, ExportSections } from './types'
 
 export type { ExportBundle, ExportFormat, ExportSections, BuildResult } from './types'
@@ -25,7 +26,7 @@ export async function buildExport(
   sections: ExportSections,
   format: ExportFormat,
 ): Promise<BuildResult> {
-  const base = `memlore-stats-${bundle.generatedAt.slice(0, 10)}`
+  const base = `memlore-stats-${localDateKey(new Date(bundle.generatedAt))}`
 
   switch (format) {
     case 'csv': {

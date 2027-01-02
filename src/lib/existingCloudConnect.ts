@@ -27,6 +27,34 @@ export function isJournalExistsError(raw: string): boolean {
   )
 }
 
+/**
+ * i18n key (namespace `auth`) for a join that the cloud stopped, else `null`.
+ * The texts are those of the engine's `vault/onboard.rs`, which has no codes
+ * for them (the test reads them from that file).
+ */
+export function joinCloudErrorKey(raw: string): string | null {
+  // Another try cannot help with these two.
+  if (raw.includes('was rotated by another device while re-pairing')) {
+    return 'onboard.error_phrase_changed'
+  }
+  if (raw.startsWith('Cloud vault is missing the recovery slot')) {
+    return 'onboard.error_no_recovery_data'
+  }
+  return CLOUD_RETRY.some((text) => text.test(raw)) ? 'onboard.error_cloud' : null
+}
+
+/** The same button finishes the join once the cloud answers. */
+const CLOUD_RETRY = [
+  /while re-pairing/,
+  /^Could not re-verify the cloud vault/,
+  /^onboard_complete: failed to read _content\.json from cloud/,
+  /^Cloud recovery control: /,
+  /^Cloud vault _meta\.json is missing/,
+  /^An authoritative recovery is active/,
+  // A `SyncError` as it is.
+  /^(not found|io|network): /,
+]
+
 /** How WelcomeScreen should start an "I already have a journal" connect. */
 export type ExistingCloudConnectPlan =
   | { kind: 'gdrive' }

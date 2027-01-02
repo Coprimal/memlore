@@ -39,7 +39,7 @@ import {
   useGdriveConnectStore,
 } from '../../stores/gdriveConnectStore'
 import { useSyncRecoveryWizardStore } from '../../stores/syncRecoveryWizardStore'
-import { useSyncStore } from '../../stores/syncStore'
+import { isSyncFolderMissing, useSyncStore } from '../../stores/syncStore'
 import { useTabStore } from '../../stores/tabStore'
 import { useUiStore } from '../../stores/uiStore'
 import { OnboardNewDeviceScreen } from '../auth/OnboardNewDeviceScreen'
@@ -144,6 +144,7 @@ export function GoogleDriveSettings() {
   const pickFolder = usePickFolder()
   const lastErrorAction = useSyncStore((s) => s.lastErrorAction)
   const lastError = useSyncStore((s) => s.lastError)
+  const folderMissing = useSyncStore((s) => isSyncFolderMissing(s.lastErrorKey))
   const isSyncing = useSyncStore((s) => s.isSyncing)
   const syncFooterIconOnly = useUiStore((s) => s.syncFooterIconOnly)
   const setSyncFooterIconOnly = useUiStore((s) => s.setSyncFooterIconOnly)
@@ -544,6 +545,7 @@ export function GoogleDriveSettings() {
     caps.syncAdmin &&
     isConnected &&
     !!lastError &&
+    !folderMissing &&
     lastErrorAction?.kind !== 'gdrive_token_revoked' &&
     lastErrorAction?.kind !== 'cross_mode_needs_password' &&
     lastErrorAction?.kind !== 'cross_mode_needs_no_password' &&
@@ -585,7 +587,7 @@ export function GoogleDriveSettings() {
       title={isConnected && provider ? providerLabel(provider, t) : t('cloud.title')}
       hint={t('cloud.hint')}
       titleAccessory={
-        isConnected ? (
+        isConnected && !folderMissing ? (
           <span className="bg-success/15 text-success-text text-2xs inline-flex items-center rounded-full px-1.5 py-0.5 font-medium">
             {t('cloud.badge_connected')}
           </span>

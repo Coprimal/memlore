@@ -889,7 +889,7 @@
       "keyring_mismatch": "Khóa mã hóa trên {{provider}} được tạo bằng mật khẩu khác. Nhập mật khẩu bạn đã dùng khi thiết lập Memlore trên thiết bị khác.",
       "keyring_corrupted": "File khóa mã hóa trên {{provider}} bị hỏng. Hãy ngắt kết nối, xóa thủ công .meta/keyring.json trong thư mục Memlore, sau đó kết nối lại.",
       "invalid_password": "Mật khẩu không đúng. Vui lòng thử lại.",
-      "v1_wiped_reconnect": "Đã xóa định dạng khóa cũ. Vui lòng kết nối lại Google Drive để hoàn tất nâng cấp.",
+      "v1_wiped_reconnect": "Đã xóa định dạng khóa cũ. Vui lòng kết nối lại để hoàn tất nâng cấp.",
       "connect_failed": "Không thể kết nối {{provider}}: {{message}}"
     },
     "help": {

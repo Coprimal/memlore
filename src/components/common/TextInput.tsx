@@ -124,7 +124,7 @@ export const TextInput = forwardRef<HTMLInputElement | HTMLTextAreaElement, Text
         disabled={disabled}
         autoFocus={autoFocus}
         autoComplete={autoComplete}
-        autoCorrect={autoCorrect}
+        autoCorrect={autoCorrect ?? (props.type === 'password' ? undefined : proseAutoCorrect())}
         autoCapitalize={autoCapitalize}
         maxLength={maxLength}
         spellCheck={spellCheck}

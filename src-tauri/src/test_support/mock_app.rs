@@ -51,6 +51,16 @@ pub fn mock_app_with_state(
     key_state: EncryptionKeyState,
     startup: StartupMode,
 ) -> tauri::App<tauri::test::MockRuntime> {
+    mock_app_with_handler(state, key_state, startup, |_| false)
+}
+
+/// The same for a test that sends commands through a window, as the page does.
+pub fn mock_app_with_handler(
+    state: AppState,
+    key_state: EncryptionKeyState,
+    startup: StartupMode,
+    handler: impl Fn(tauri::ipc::Invoke<tauri::test::MockRuntime>) -> bool + Send + Sync + 'static,
+) -> tauri::App<tauri::test::MockRuntime> {
     // Whole commands run on this app (a password change or a recovery wipes the
     // os_kek): refuse to build it if a test build could reach the real Keychain.
     assert!(
@@ -70,6 +80,7 @@ pub fn mock_app_with_state(
         .manage(ProviderRegistry::default())
         .manage(EntryIndexer::with_stub())
         .manage(Arc::new(LlamaServerManager::new()))
+        .invoke_handler(handler)
         .build(ctx)
         .expect("mock app");
     // Both only keep the path; nothing is created or downloaded.
@@ -238,7 +249,7 @@ mod tests {
         rx
     }
 
-    /// What the `app:locked` listener in `lib.rs` does to the indexer.
+    /// What a lock does to the indexer.
     fn swap_indexer_to_stub(app: &tauri::App<tauri::test::MockRuntime>) {
         app.state::<EntryIndexer>()
             .swappable()

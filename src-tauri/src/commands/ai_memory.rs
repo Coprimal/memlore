@@ -64,7 +64,7 @@ use crate::ai::persona_builder::{
 use crate::ai::provider::{provider_namespaced_model_id, ChatOpts, Message, MessageRole};
 use crate::ai::provider_registry::ProviderRegistry;
 use crate::db::{self, memory, persona};
-use crate::AppState;
+use crate::{AppState, EncryptionKeyState};
 
 /// Number of existing related memories fed to the extraction model for
 /// consolidation context (decision 6). Small enough to keep the prompt well
@@ -1749,6 +1749,10 @@ fn fail_job(
 /// that prevents the tick from making progress; per-source extraction errors
 /// are swallowed (logged) so one bad source cannot abort the whole tick.
 ///
+/// Does nothing while the app is locked, and a lock stops a running tick before
+/// its next request: the database stays open at a lock, and a tick sends text of
+/// the journal to the provider. Strand recovery frees the jobs it leaves.
+///
 /// Sequence (strictly ordered — plan T3.4):
 /// 1. **Gate.** [`ProviderRegistry::is_memory_enabled`] false → return `Ok(())`
 ///    immediately. ZERO provider calls, ZERO DB writes — the whole feature is
@@ -1779,8 +1783,13 @@ fn fail_job(
 pub async fn run_memory_tick(
     state: &AppState,
     registry: &ProviderRegistry,
+    key_state: &EncryptionKeyState,
     now: i64,
 ) -> Result<(), String> {
+    let locked = || !key_state.is_initialized().unwrap_or(false);
+    if locked() {
+        return Ok(());
+    }
     // 1. GATE — preference ON ∧ both memory slots. Inert otherwise: ZERO
     //    provider calls, ZERO DB writes.
     let active = state.with_conn(|conn| {
@@ -1811,6 +1820,9 @@ pub async fn run_memory_tick(
             break;
         }
         for job in claimed {
+            if locked() {
+                return Ok(());
+            }
             let source_type = job.source_type.clone();
             let source_id = job.source_id.clone();
             if let Err(e) =
@@ -1847,12 +1859,15 @@ pub async fn run_memory_tick(
 
     // 5. Slow persona refresh shares this worker; it intentionally never
     //    forces through a user edit and failures do not stop extraction.
+    if locked() {
+        return Ok(());
+    }
     if let Err(e) = maybe_auto_refresh_persona(state, registry, now).await {
         log::warn!("[memory] persona auto-refresh failed: {e}");
     }
 
     // 6. Model-swap / missing-vector backfill (plan decision 10 — load-bearing).
-    backfill_missing_embeddings(state, registry, now).await;
+    backfill_missing_embeddings(state, registry, key_state, now).await;
 
     Ok(())
 }
@@ -1868,7 +1883,12 @@ pub async fn run_memory_tick(
 /// `pending`/`pause`/`switch`, this pass is a no-op so we never spend
 /// vector calls while the user still owes a choice. Text extraction/scan
 /// on the same tick is intentionally **not** gated here (gen slot OK).
-async fn backfill_missing_embeddings(state: &AppState, registry: &ProviderRegistry, now: i64) {
+async fn backfill_missing_embeddings(
+    state: &AppState,
+    registry: &ProviderRegistry,
+    key_state: &EncryptionKeyState,
+    now: i64,
+) {
     let Some(embed_provider) = registry.memory_embedder() else {
         return; // is_memory_enabled() gate already checked upstream.
     };
@@ -1934,6 +1954,9 @@ async fn backfill_missing_embeddings(state: &AppState, registry: &ProviderRegist
         };
 
     for (id, text) in to_embed {
+        if !key_state.is_initialized().unwrap_or(false) {
+            return;
+        }
         // Reuse the T3.2 inline-embed helper (attribution + upsert). On error,
         // log and continue — a single bad item must not abort the backfill.
         if let Err(e) = embed_memory_item(
@@ -1967,13 +1990,14 @@ async fn backfill_missing_embeddings(state: &AppState, registry: &ProviderRegist
 /// scan-driven re-queue when their source's content changes.
 ///
 /// Spawned once via [`start_memory_worker`] alongside the embedding backfill
-/// loop in `commands::ai::start_indexing_worker`. Runs for the app's lifetime;
-/// when the app is locked the real DB is swapped for a startup placeholder, so
-/// the scan finds no candidates and the tick is naturally inert.
+/// loop in `commands::ai::start_indexing_worker`. Runs for the app's lifetime.
+/// A lock leaves the real database open, so every tick asks the keys first and
+/// does nothing while the app is locked.
 pub async fn run_memory_scan_loop(app: tauri::AppHandle) {
     use tauri::Manager;
     let app_state = app.state::<AppState>();
     let registry = app.state::<ProviderRegistry>();
+    let key_state = app.state::<EncryptionKeyState>();
 
     // One-time recovery: give jobs paused in a prior session a fresh start.
     let recover_now = chrono::Utc::now().timestamp();
@@ -1986,17 +2010,19 @@ pub async fn run_memory_scan_loop(app: tauri::AppHandle) {
 
     loop {
         let now = chrono::Utc::now().timestamp();
-        if let Err(e) = run_memory_tick(&app_state, &registry, now).await {
+        if let Err(e) = run_memory_tick(&app_state, &registry, &key_state, now).await {
             log::warn!("[memory] scan tick failed: {e}");
         }
         // After maybe_stamp_memory_missing_key inside backfill: emit if the
         // memory decision entered/refreshed pending (fingerprint-debounced).
-        let _ = app_state.with_conn(|conn| {
-            crate::commands::ai_embedding_decision::emit_embedding_decision_needed_if_changed(
-                &app, conn,
-            );
-            Ok(())
-        });
+        if crate::lock_guard::is_unlocked(&app) {
+            let _ = app_state.with_conn(|conn| {
+                crate::commands::ai_embedding_decision::emit_embedding_decision_needed_if_changed(
+                    &app, conn,
+                );
+                Ok(())
+            });
+        }
         tokio::select! {
             _ = tokio::time::sleep(std::time::Duration::from_secs(MEMORY_TICK_INTERVAL_SECS)) => {}
             _ = memory_worker_nudge().notified() => {}
@@ -4159,6 +4185,34 @@ mod tests {
         registry
     }
 
+    fn unlocked() -> EncryptionKeyState {
+        let keys = EncryptionKeyState::new();
+        keys.set_key(zeroize::Zeroizing::new([7u8; 32])).unwrap();
+        keys
+    }
+
+    /// The database stays open at a lock, so a due entry would go out.
+    #[tokio::test]
+    async fn tick_does_nothing_while_locked() {
+        let state = make_state();
+        seed_entry(&state, "j1", "e1", false);
+        let counts = Arc::new(CallCounts::default());
+        let registry = registry_with_memory(counts.clone(), r#"{"ops":[]}"#);
+        let keys = unlocked();
+        keys.clear_key().unwrap();
+
+        run_memory_tick(&state, &registry, &keys, 1000)
+            .await
+            .unwrap();
+        assert_eq!(counts.chat.load(Ordering::SeqCst), 0);
+
+        // The same entry is due for an unlocked app.
+        run_memory_tick(&state, &registry, &unlocked(), 1000)
+            .await
+            .unwrap();
+        assert_eq!(counts.chat.load(Ordering::SeqCst), 1);
+    }
+
     // (a) scan → claim → complete: a changed source reaches indexed, with the
     // extracted memory item + its embedding materialized.
     #[tokio::test]
@@ -4169,7 +4223,7 @@ mod tests {
         let counts = Arc::new(CallCounts::default());
         let registry = registry_with_memory(counts.clone(), chat);
 
-        run_memory_tick(&state, &registry, 1000)
+        run_memory_tick(&state, &registry, &unlocked(), 1000)
             .await
             .expect("tick completes");
 
@@ -4201,7 +4255,7 @@ mod tests {
         let registry = registry_with_failing_chat(counts.clone());
 
         let base = chrono::Utc::now().timestamp();
-        run_memory_tick(&state, &registry, base)
+        run_memory_tick(&state, &registry, &unlocked(), base)
             .await
             .expect("tick does not propagate extraction err");
 
@@ -4224,7 +4278,7 @@ mod tests {
         assert_eq!(scheduled, base + BACKOFF_SECONDS[0]);
 
         // Before next_attempt_at → not re-claimed, attempt_count unchanged.
-        run_memory_tick(&state, &registry, scheduled - 1)
+        run_memory_tick(&state, &registry, &unlocked(), scheduled - 1)
             .await
             .expect("tick");
         assert_eq!(
@@ -4234,7 +4288,7 @@ mod tests {
         );
 
         // At next_attempt_at → re-claimed and fails again → attempt_count 2.
-        run_memory_tick(&state, &registry, scheduled)
+        run_memory_tick(&state, &registry, &unlocked(), scheduled)
             .await
             .expect("tick");
         assert_eq!(
@@ -4259,7 +4313,9 @@ mod tests {
         // next_attempt_at between ticks to make each retry eligible.
         let mut now = chrono::Utc::now().timestamp();
         for attempt in 1..=PAUSE_AT_ATTEMPT_COUNT {
-            run_memory_tick(&state, &registry, now).await.expect("tick");
+            run_memory_tick(&state, &registry, &unlocked(), now)
+                .await
+                .expect("tick");
             let job = get_job_row(&state, "journal_entry", "e1");
             if attempt < PAUSE_AT_ATTEMPT_COUNT {
                 assert_eq!(
@@ -4278,7 +4334,7 @@ mod tests {
 
         // A paused job is excluded from claim_due_memory_jobs and stays paused
         // even far in the future.
-        run_memory_tick(&state, &registry, now + 100_000)
+        run_memory_tick(&state, &registry, &unlocked(), now + 100_000)
             .await
             .expect("tick");
         assert_eq!(
@@ -4310,7 +4366,7 @@ mod tests {
             })
             .unwrap();
 
-        run_memory_tick(&state, &registry, 1000)
+        run_memory_tick(&state, &registry, &unlocked(), 1000)
             .await
             .expect("tick");
 
@@ -4349,7 +4405,7 @@ mod tests {
             })
             .unwrap();
 
-        run_memory_tick(&state, &registry, 1000)
+        run_memory_tick(&state, &registry, &unlocked(), 1000)
             .await
             .expect("tick");
 
@@ -4393,7 +4449,7 @@ mod tests {
             })
             .unwrap();
 
-        run_memory_tick(&state, &registry, 1000)
+        run_memory_tick(&state, &registry, &unlocked(), 1000)
             .await
             .expect("tick");
 
@@ -4430,7 +4486,7 @@ mod tests {
             })
             .unwrap();
 
-        run_memory_tick(&state, &registry, 1000)
+        run_memory_tick(&state, &registry, &unlocked(), 1000)
             .await
             .expect("tick");
 
@@ -4459,7 +4515,7 @@ mod tests {
         let registry = ProviderRegistry::default(); // neither slot configured
 
         let jobs_before = count_memory_jobs(&state);
-        run_memory_tick(&state, &registry, 1000)
+        run_memory_tick(&state, &registry, &unlocked(), 1000)
             .await
             .expect("inert tick is Ok");
 
@@ -4499,7 +4555,7 @@ mod tests {
         // OFF — both slots configured, preference off: the tick is inert.
         set_user_memory_toggle(&state, false);
         let job_before = get_job_row(&state, "journal_entry", "e1");
-        run_memory_tick(&state, &registry, 1000)
+        run_memory_tick(&state, &registry, &unlocked(), 1000)
             .await
             .expect("inert tick is Ok");
         assert_eq!(
@@ -4524,7 +4580,7 @@ mod tests {
 
         // ON — the next tick claims and fully processes the source.
         set_user_memory_toggle(&state, true);
-        run_memory_tick(&state, &registry, 2000)
+        run_memory_tick(&state, &registry, &unlocked(), 2000)
             .await
             .expect("tick completes");
         assert_eq!(get_job_status(&state, "journal_entry", "e1"), "indexed");
@@ -4555,7 +4611,7 @@ mod tests {
         let counts = Arc::new(CallCounts::default());
         let registry = registry_with_embed_fail_on_nth(counts.clone(), chat, 2);
 
-        run_memory_tick(&state, &registry, 1000)
+        run_memory_tick(&state, &registry, &unlocked(), 1000)
             .await
             .expect("tick completes (best-effort apply_ops)");
 
@@ -4586,7 +4642,7 @@ mod tests {
 
         // Second tick: content unchanged → indexed job is NOT re-claimed → no
         // duplicate items appear.
-        run_memory_tick(&state, &registry, 2000)
+        run_memory_tick(&state, &registry, &unlocked(), 2000)
             .await
             .expect("tick");
         assert_eq!(
@@ -4625,7 +4681,7 @@ mod tests {
         let counts = Arc::new(CallCounts::default());
         let registry = registry_with_memory(counts.clone(), r#"{"ops":[]}"#);
 
-        run_memory_tick(&state, &registry, 1000)
+        run_memory_tick(&state, &registry, &unlocked(), 1000)
             .await
             .expect("tick");
 
@@ -4740,7 +4796,7 @@ mod tests {
         let counts = Arc::new(CallCounts::default());
         let registry = registry_with_memory(counts.clone(), chat);
 
-        run_memory_tick(&state, &registry, 1000)
+        run_memory_tick(&state, &registry, &unlocked(), 1000)
             .await
             .expect("first tick");
         assert_eq!(get_job_status(&state, "journal_entry", "e1"), "indexed");
@@ -4766,7 +4822,7 @@ mod tests {
 
         // Next tick: strand recovery flips in_progress → pending, the claim
         // step re-claims it, extraction runs, and the memory item appears.
-        run_memory_tick(&state, &registry, 2000)
+        run_memory_tick(&state, &registry, &unlocked(), 2000)
             .await
             .expect("recovery tick");
 
@@ -4888,7 +4944,7 @@ mod tests {
         let counts = Arc::new(CallCounts::default());
         let registry = registry_with_memory(counts.clone(), "TRAITS:\nX.\nSTYLE:\nY.");
 
-        run_memory_tick(&state, &registry, 100_000)
+        run_memory_tick(&state, &registry, &unlocked(), 100_000)
             .await
             .expect("inert tick is Ok");
 

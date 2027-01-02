@@ -12,6 +12,7 @@ import {
   useGdriveConnectStore,
   type GdriveConnectTarget,
 } from '../../../../stores/gdriveConnectStore'
+import { scrollToAlert } from '../../../../lib/scrollToAlert'
 import { useSecureWizardStore } from '../../../../stores/secureWizardStore'
 import { useSyncStore } from '../../../../stores/syncStore'
 import { useTabStore } from '../../../../stores/tabStore'
@@ -110,7 +111,7 @@ function CutoffRevokeStep({ deviceId, run, render }: CutoffRevokeStepProps) {
           disabled={running}
         />
         {errorKey && (
-          <p role="alert" className="text-danger-text text-sm leading-relaxed">
+          <p ref={scrollToAlert} role="alert" className="text-danger-text text-sm leading-relaxed">
             {t(errorKey)}
           </p>
         )}

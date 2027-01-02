@@ -1,4 +1,4 @@
-//! Set a journal aside whose boot file is damaged, so that this install can be
+//! Set a journal aside whose boot file is damaged or missing, so that this install can be
 //! used again. Everything is renamed into one new folder beside it; nothing is
 //! deleted, copied or overwritten.
 
@@ -6,6 +6,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::db::EncryptionMode;
 use crate::utils::boot_file;
 use crate::EncryptionKeyState;
 
@@ -25,7 +26,7 @@ pub const SET_ASIDE_UNREADABLE_ERROR: &str = "Memlore may not read the boot file
 const PUT_BACK_FILE: &str = "HOW-TO-PUT-THIS-JOURNAL-BACK.txt";
 const PUT_BACK_STEPS: &str = "\
 This folder holds a Memlore journal that was set aside because its unlock file,
-memlore.db.boot, was damaged. Nothing in it was deleted.
+memlore.db.boot, was damaged or missing. Nothing in it was deleted.
 
 If you find a backup of memlore.db.boot, you can put this journal back. \"The data
 folder\" below is the folder that this folder is in.
@@ -53,8 +54,8 @@ Never delete memlore.db or memlore.db-wal: they hold the entries.
 /// either; one that the disk cannot give back is, or that user has no way on.
 /// When a move fails, what was moved goes back.
 ///
-/// Not `quarantine_db_files`: that one leaves the boot file where it is, may leave
-/// the media too, and does not undo every move when one fails.
+/// Not `quarantine_db_files`: that one runs without being asked and leaves the
+/// boot file and the leftovers of a restore where they are.
 pub fn set_journal_aside(
     db_path: &Path,
     key_state: &EncryptionKeyState,
@@ -81,6 +82,11 @@ fn set_aside_with(
     }
     // The same question as step 2 of `startup_init`.
     match boot_file::load(&boot_path) {
+        // Missing (or never set up) beside a journal that the start-up could not
+        // set aside: nothing opens that journal either.
+        Ok(boot) if boot.mode == EncryptionMode::Unset && !holds_no_journal(db_path) => {
+            log::warn!("set aside: asked for, the boot file is missing");
+        }
         Ok(_) => return Err("The boot file is not damaged: nothing is set aside".to_string()),
         Err(e) if e == boot_file::NO_MODE_LINE_ERROR && holds_no_journal(db_path) => {
             return Err("There is no journal to set aside".to_string());
@@ -468,6 +474,23 @@ mod tests {
 
         assert!(error.contains(SET_ASIDE_UNREADABLE_ERROR), "{error}");
         assert!(journal.files() == before, "something was moved");
+    }
+
+    /// `startup_init` shows the same page for it when it could not set the journal
+    /// aside itself.
+    #[test]
+    fn a_journal_without_a_boot_file_is_set_aside() {
+        let journal = Journal::with_boot_file("");
+        fs::remove_file(boot_file::boot_path(&journal.db_path)).unwrap();
+        let database = fs::read(&journal.db_path).unwrap();
+        let folder = set_journal_aside(&journal.db_path, &EncryptionKeyState::new()).unwrap();
+        assert_eq!(fs::read(folder.join("memlore.db")).unwrap(), database);
+        assert!(folder.join("media/photo.jpg").is_file());
+        assert!(!journal.db_path.exists());
+
+        // A new install has nothing to set aside.
+        assert_eq!(journal.start(), StartupMode::FirstLaunch);
+        set_journal_aside(&journal.db_path, &EncryptionKeyState::new()).unwrap_err();
     }
 
     #[test]

@@ -23,7 +23,8 @@ pub enum StartupMode {
     FirstLaunch,
     /// Password mode is active — key_state stays empty, LockScreen handles unlock.
     PasswordLocked,
-    /// Boot file exists but is invalid/unreadable. Start-up leaves the vault on disk
+    /// Boot file exists but is invalid/unreadable, or it is missing beside a
+    /// journal that cannot be set aside now. Start-up leaves the vault on disk
     /// untouched; the frontend shows recovery instructions (24-word phrase). It is
     /// set aside only when the user asks for it (`vault::set_aside`).
     BootFileCorrupt,
@@ -92,7 +93,10 @@ pub fn password_locked_placeholder(
 ///
 /// 4. **Boot file absent or `mode == Unset`** — fresh install or legacy DB.
 ///    Open with the bootstrap SQLCipher key and run the existing self-heal
-///    detection. Return `FirstLaunch`.
+///    detection. Return `FirstLaunch`. A journal found there is set aside
+///    whole first; while that fails (on Windows: another program has one of
+///    its files open), nothing is changed and the mode is `BootFileCorrupt`,
+///    so that no new install starts on top of the old one's files.
 ///
 /// The app is always encrypted — there is no plaintext DB branch. `key_state`
 /// is left empty for `FirstLaunch`, `PasswordLocked`, and `BootFileCorrupt`.
@@ -100,6 +104,20 @@ pub fn startup_init(
     db_path: &Path,
     _key_state: &EncryptionKeyState,
     hooks: &dyn VaultPlatformHooks,
+) -> Result<(rusqlite::Connection, StartupMode), String> {
+    startup_init_with(db_path, _key_state, hooks, &mut |from, to| {
+        fs::rename(from, to)
+    })
+}
+
+/// How [`quarantine_db_files`] renames; the tests pass one that fails.
+type Rename<'a> = &'a mut dyn FnMut(&Path, &Path) -> std::io::Result<()>;
+
+fn startup_init_with(
+    db_path: &Path,
+    _key_state: &EncryptionKeyState,
+    hooks: &dyn VaultPlatformHooks,
+    rename: Rename<'_>,
 ) -> Result<(rusqlite::Connection, StartupMode), String> {
     // _key_state is not touched here — always-encrypted startup never seeds a
     // key before the user unlocks (or completes first-time setup). Kept as a
@@ -185,7 +203,27 @@ pub fn startup_init(
     // it to the real HKDF-derived user key. A plain-SQLite DB from before this
     // patch (or a keyed DB whose boot file is gone) is set aside, never
     // deleted, and a fresh one is created.
-    let conn = open_bootstrap_or_set_aside(db_path, &db_path_str)?;
+    let not_set_aside = |e: String| {
+        log::error!("startup: {e} — entering BootFileCorrupt recovery (vault left intact)");
+        Ok((startup_placeholder_conn()?, StartupMode::BootFileCorrupt))
+    };
+    let conn = match db::open_with_key(&db_path_str, &db::BOOTSTRAP_SQLCIPHER_KEY) {
+        Ok(conn) => conn,
+        Err(e) => {
+            if db_path.exists() {
+                log::warn!(
+                    "Failed to open DB with bootstrap key (legacy plain-SQLite?): {e}. \
+                     Setting it aside and recreating."
+                );
+                if let Err(e) = quarantine_db_files(db_path, rename) {
+                    return not_set_aside(e);
+                }
+            }
+            db::open_with_key(&db_path_str, &db::BOOTSTRAP_SQLCIPHER_KEY).map_err(|e| {
+                format!("Failed to recreate database after setting the old one aside: {e}")
+            })?
+        }
+    };
 
     // Check for a failed encryption setup: encryption_mode=password without a
     // boot file means setup_first_time crashed after writing settings but before
@@ -200,7 +238,9 @@ pub fn startup_init(
              crashed mid-flight. Setting the DB aside and returning FirstLaunch."
         );
         drop(conn);
-        quarantine_db_files(db_path)?;
+        if let Err(e) = quarantine_db_files(db_path, rename) {
+            return not_set_aside(e);
+        }
         let conn = db::open_with_key(&db_path_str, &db::BOOTSTRAP_SQLCIPHER_KEY).map_err(|e| {
             format!("Failed to recreate database after setting aside a failed setup: {e}")
         })?;
@@ -229,7 +269,9 @@ pub fn startup_init(
              setup_first_time likely crashed. Setting the DB aside and returning FirstLaunch."
         );
         drop(conn);
-        quarantine_db_files(db_path)?;
+        if let Err(e) = quarantine_db_files(db_path, rename) {
+            return not_set_aside(e);
+        }
         let conn = db::open_with_key(&db_path_str, &db::BOOTSTRAP_SQLCIPHER_KEY).map_err(|e| {
             format!("Failed to recreate database after setting aside orphaned setup: {e}")
         })?;
@@ -247,31 +289,29 @@ pub fn startup_init(
     Ok((conn, StartupMode::FirstLaunch))
 }
 
-/// Set the DB file and its WAL/SHM siblings aside: rename them to
-/// `<db file name>.quarantined-<unix seconds>` (the siblings get `-wal` /
-/// `-shm` appended to that base). Never deletes and never overwrites: the
-/// timestamp is bumped until every target name is free. Siblings are
-/// renamed first and the main file last, so a crash part-way leaves the main
-/// file in place (it is set aside again on the next launch). A rename error
-/// is returned to the caller.
+/// Set the journal at `db_path` aside, all of it or nothing: rename its media
+/// folder to `media.quarantined-<unix seconds>`, then the WAL/SHM siblings and
+/// the DB file to `<db file name>.quarantined-<the same number>` (the siblings
+/// get `-wal` / `-shm` appended). Never deletes and never overwrites: the number
+/// is bumped until every target name is free. The main file goes last, so a
+/// crash part-way leaves it in place (it is set aside again on the next launch).
 ///
-/// A media folder with something in it goes first, to
-/// `media.quarantined-<the same number>`: left in place, the next install could
-/// delete files that only this database knows (a restore from the cloud drops
-/// the whole folder). Its failure is only logged, because an error here stops
-/// the app from starting; it comes back when the database cannot be renamed.
+/// The media must not stay behind: a new install beside them could delete files
+/// that only this database knows (a restore from the cloud drops the whole
+/// folder). An empty folder is nobody's and stays. When a rename fails, what was
+/// renamed goes back and the error is returned.
 ///
 /// TODO(later): see `docs/LATER.md` "Wave 2.1": recovery screen for a
 /// set-aside database and user-driven cleanup of set-aside files.
-fn quarantine_db_files(db_path: &Path) -> Result<(), String> {
+fn quarantine_db_files(db_path: &Path, rename: Rename<'_>) -> Result<(), String> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    quarantine_db_files_at(db_path, now)
+    quarantine_db_files_at(db_path, now, rename)
 }
 
-fn quarantine_db_files_at(db_path: &Path, mut ts: u64) -> Result<(), String> {
+fn quarantine_db_files_at(db_path: &Path, mut ts: u64, rename: Rename<'_>) -> Result<(), String> {
     let name = db_path
         .file_name()
         .unwrap_or_default()
@@ -303,28 +343,31 @@ fn quarantine_db_files_at(db_path: &Path, mut ts: u64) -> Result<(), String> {
         ts += 1;
     };
 
-    let has_media = fs::read_dir(&media).is_ok_and(|mut files| files.next().is_some());
-    let mut media_moved = false;
+    let mut moves = Vec::new();
+    let has_media = match fs::read_dir(&media) {
+        Ok(mut files) => files.next().is_some(),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    };
     if has_media {
-        match fs::rename(&media, &media_to) {
-            Ok(()) => {
-                media_moved = true;
-                log::warn!("startup: set aside the media as {}", media_to.display());
-            }
-            Err(e) => log::error!("startup: the media stay where they are: {e}"),
-        }
+        moves.push((media, media_to));
     }
-
     for suffix in ["-wal", "-shm", ""] {
         let from = sibling(format!("{name}{suffix}"));
-        if !is_taken(&from)? {
-            continue;
+        if is_taken(&from)? {
+            moves.push((from, sibling(format!("{base}{suffix}"))));
         }
-        let to = sibling(format!("{base}{suffix}"));
-        if let Err(e) = fs::rename(&from, &to) {
-            if media_moved {
-                if let Err(e) = fs::rename(&media_to, &media) {
-                    log::error!("startup: {} stays there: {e}", media_to.display());
+    }
+    for (done, (from, to)) in moves.iter().enumerate() {
+        if let Err(e) = rename(from, to) {
+            for (from, to) in moves[..done].iter().rev() {
+                // Never over something that has taken the name by now.
+                let back = match is_taken(from) {
+                    Ok(false) => rename(to, from).map_err(|e| e.to_string()),
+                    Ok(true) => Err("the name is taken".to_string()),
+                    Err(e) => Err(e),
+                };
+                if let Err(e) = back {
+                    log::error!("startup: {} stays there: {e}", to.display());
                 }
             }
             return Err(format!(
@@ -369,31 +412,6 @@ pub(super) fn holds_no_journal(db_path: &Path) -> bool {
         probe.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
     };
     opens().is_ok()
-}
-
-/// Open the file DB with the bootstrap SQLCipher key. If the key is rejected
-/// (legacy plain-SQLite DB created before the bootstrap-key patch, or a DB
-/// keyed with a real key whose boot file is gone), set the file aside and
-/// create a fresh bootstrap-encrypted DB.
-fn open_bootstrap_or_set_aside(
-    db_path: &Path,
-    db_path_str: &str,
-) -> Result<rusqlite::Connection, String> {
-    match db::open_with_key(db_path_str, &db::BOOTSTRAP_SQLCIPHER_KEY) {
-        Ok(conn) => Ok(conn),
-        Err(e) => {
-            if db_path.exists() {
-                log::warn!(
-                    "Failed to open DB with bootstrap key (legacy plain-SQLite?): {e}. \
-                     Setting it aside and recreating."
-                );
-                quarantine_db_files(db_path)?;
-            }
-            db::open_with_key(db_path_str, &db::BOOTSTRAP_SQLCIPHER_KEY).map_err(|e| {
-                format!("Failed to recreate database after setting the old one aside: {e}")
-            })
-        }
-    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -959,14 +977,70 @@ pub(super) mod startup_tests {
         fs::remove_file(&db_path).unwrap();
         write_journal("second");
         fs::create_dir(dir.path().join(format!("media.quarantined-{}", ts + 1))).unwrap();
-        quarantine_db_files_at(&db_path, ts).unwrap();
+        quarantine_db_files_at(&db_path, ts, &mut |from, to| fs::rename(from, to)).unwrap();
         assert_eq!(quarantined(ts), "first");
         assert_eq!(quarantined(ts + 2), "second");
 
         // An empty folder is nobody's: it stays.
         fs::create_dir(&media).unwrap();
         fs::write(&db_path, "").unwrap();
-        quarantine_db_files_at(&db_path, ts + 9).unwrap();
+        quarantine_db_files_at(&db_path, ts + 9, &mut |from, to| fs::rename(from, to)).unwrap();
         assert!(media.is_dir());
+    }
+
+    /// Windows refuses to rename a folder while another program has a file in it
+    /// open. Then the database must stay too: a new install beside the old
+    /// media would share, and could delete, them.
+    #[test]
+    fn a_journal_that_cannot_be_set_aside_whole_stays_whole() {
+        let (dir, db_path) = temp_db();
+        let media = dir.path().join("media");
+        db::open_with_key(&db_path.to_string_lossy(), &[0x5a; 32]).unwrap();
+        fs::write(dir.path().join("test.db-wal"), "wal").unwrap();
+        fs::create_dir_all(&media).unwrap();
+        fs::write(media.join("photo.jpg"), "photo").unwrap();
+        let files = || {
+            let mut names: Vec<String> = fs::read_dir(dir.path())
+                .unwrap()
+                .map(|f| f.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        let database = fs::read(&db_path).unwrap();
+
+        for held in ["media", "test.db"] {
+            let (_, mode) = startup_init_with(
+                &db_path,
+                &EncryptionKeyState::new(),
+                &NoopHooks,
+                &mut |from, to| {
+                    if from.file_name().unwrap() == held {
+                        return Err(std::io::ErrorKind::PermissionDenied.into());
+                    }
+                    fs::rename(from, to)
+                },
+            )
+            .unwrap();
+            assert_eq!(mode, StartupMode::BootFileCorrupt, "{held} held");
+            assert!(
+                !files().iter().any(|name| name.contains("quarantined")),
+                "{held} held: {:?}",
+                files()
+            );
+            assert_eq!(fs::read(&db_path).unwrap(), database);
+            assert_eq!(fs::read(media.join("photo.jpg")).unwrap(), b"photo");
+        }
+
+        // The other program is closed: both go, under one number.
+        let (_, mode) = startup_init(&db_path, &EncryptionKeyState::new(), &NoopHooks).unwrap();
+        assert_eq!(mode, StartupMode::FirstLaunch);
+        let names = files();
+        let number = names
+            .iter()
+            .find_map(|name| name.strip_prefix("media.quarantined-"))
+            .expect("the media were set aside");
+        assert!(names.contains(&format!("test.db.quarantined-{number}")));
+        assert!(!media.exists());
     }
 }

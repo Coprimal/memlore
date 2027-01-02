@@ -35,7 +35,8 @@ use crate::commands::ai_provider::{
     slot_provider_privacy_accepted,
 };
 use crate::db;
-use crate::AppState;
+use crate::lock_guard::is_unlocked;
+use crate::{AppState, EncryptionKeyState};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tauri::State;
@@ -74,8 +75,8 @@ impl BackfillManager {
         }
     }
 
-    /// Cancel any in-flight backfill. Called by the `app:locked` listener
-    /// in `lib.rs` so a locked DB doesn't get re-encrypted by an
+    /// Cancel any in-flight backfill. Called by a lock
+    /// (`commands::crypto::lock_vault`) so a locked DB doesn't get re-encrypted by an
     /// in-progress indexing pass, and by `pause_backfill` from the UI.
     /// Fires the token only — the slot stays occupied until the cancelled
     /// loop's OWN task notices and its `BackfillRunGuard` drops. That's
@@ -150,6 +151,22 @@ impl BackfillManager {
             total,
             generation,
         });
+        Some((cancel, generation))
+    }
+
+    /// [`Self::start`], refused while the app is locked. A lock cancels the run it
+    /// finds, so this takes the slot first and asks afterwards.
+    pub fn start_unless_locked(
+        &self,
+        model_id: String,
+        total: u64,
+        key_state: &EncryptionKeyState,
+    ) -> Option<(CancellationToken, u64)> {
+        let (cancel, generation) = self.start(model_id, total)?;
+        if !key_state.is_initialized().unwrap_or(false) {
+            self.finish_if_current(generation);
+            return None;
+        }
         Some((cancel, generation))
     }
 
@@ -680,6 +697,28 @@ impl InFlightChatRegistry {
         (cancel, gen)
     }
 
+    /// [`Self::start`] for an answer about the journal: its token is fired already
+    /// when the app is locked. A lock fires the tokens it finds (`cancel_all`), so
+    /// this registers first and asks afterwards.
+    pub fn start_unless_locked(
+        &self,
+        key: &str,
+        key_state: &EncryptionKeyState,
+    ) -> (CancellationToken, u64) {
+        let (cancel, generation) = self.start(key);
+        if !key_state.is_initialized().unwrap_or(false) {
+            cancel.cancel();
+        }
+        (cancel, generation)
+    }
+
+    /// Ends every answer, because the app is locked.
+    pub fn cancel_all(&self) {
+        for (_, slot) in self.lock().drain() {
+            slot.token.cancel();
+        }
+    }
+
     /// Fire the cancellation token for `key` (if any). The streaming
     /// task observes the cancel via its own clone of the token; this
     /// method removes the registry entry immediately so a follow-up
@@ -799,6 +838,7 @@ pub async fn suggest_title(
     state: State<'_, AppState>,
     registry: State<'_, ProviderRegistry>,
     in_flight: State<'_, std::sync::Arc<InFlightChatRegistry>>,
+    key_state: State<'_, EncryptionKeyState>,
 ) -> Result<(), String> {
     // 1. Toggle. Defaults to ON when unset.
     let toggle_on = state.with_conn(|conn| {
@@ -845,7 +885,7 @@ pub async fn suggest_title(
     // 4. Register cancel slot. Cloning the State<Arc<...>> into the
     //    spawned task is safe because the inner Arc is `Send + Sync`.
     let registry_arc: std::sync::Arc<InFlightChatRegistry> = std::sync::Arc::clone(&in_flight);
-    let (cancel, generation) = registry_arc.start(&entry_id);
+    let (cancel, generation) = registry_arc.start_unless_locked(&entry_id, &key_state);
 
     let system_prompt = state.with_conn(|conn| {
         let base = crate::ai::feature_prompts::resolve_system_prompt(
@@ -908,6 +948,13 @@ async fn run_suggest_title_stream_inner(
     cancel: CancellationToken,
 ) {
     use tauri::Emitter;
+    if cancel.is_cancelled() {
+        let _ = app.emit(
+            "ai:suggest-title-cancelled",
+            serde_json::json!({ "entry_id": entry_id }),
+        );
+        return;
+    }
     let messages = vec![
         Message {
             role: MessageRole::System,
@@ -954,6 +1001,9 @@ async fn run_suggest_title_stream_inner(
     while let Some(delta) = rx.recv().await {
         accumulated.push_str(&delta);
         delta_count += 1;
+        if !is_unlocked(&app) {
+            continue;
+        }
         let _ = app.emit(
             "ai:suggest-title-token",
             serde_json::json!({
@@ -970,6 +1020,13 @@ async fn run_suggest_title_stream_inner(
         "chat_stream join failed".into(),
     )));
     match outcome {
+        // Complete just when the app was locked.
+        Ok(()) if !is_unlocked(&app) => {
+            let _ = app.emit(
+                "ai:suggest-title-cancelled",
+                serde_json::json!({ "entry_id": entry_id }),
+            );
+        }
         Ok(()) => {
             // Trim quotes / whitespace the model occasionally adds
             // despite the system prompt. Greedy `trim_matches` strips
@@ -1082,6 +1139,10 @@ pub(crate) async fn stream_chat_to_events(
     let app_clone = app.clone();
     let key_clone = key.to_string();
     stream_chat_with_fallback(provider, messages, opts, cancel, move |delta| {
+        // Deltas that were waiting when the app was locked.
+        if !is_unlocked(&app_clone) {
+            return;
+        }
         let _ = app_clone.emit(
             &token_event,
             serde_json::json!({
@@ -1114,6 +1175,10 @@ pub(crate) async fn stream_chat_with_fallback<F>(
 where
     F: FnMut(&str) + Send + 'static,
 {
+    // Stopped or locked while it was prepared: ask the provider nothing.
+    if cancel.is_cancelled() {
+        return Err(AiError::Cancelled);
+    }
     let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(64);
     let provider_for_call = std::sync::Arc::clone(&provider);
     let messages_for_stream = messages.clone();
@@ -1132,6 +1197,7 @@ where
     let feature_label = crate::ai::audit::current_feature();
     let feature_for_spawn = feature_label.clone();
     let capture_slot = crate::ai::audit::current_token_capture_slot();
+    let capture_slot_for_fallback = capture_slot.clone();
     let stream_handle = tauri::async_runtime::spawn(async move {
         let call = async {
             provider_for_call
@@ -1171,14 +1237,28 @@ where
             if cancel.is_cancelled() {
                 return Err(AiError::Cancelled);
             }
-            // The fallback `chat()` runs in the SAME task as the caller, so
-            // `current_feature()` already returns the right label. We still
-            // wrap explicitly for symmetry with the spawned stream path and
-            // to be defensive against future refactors that move this call
-            // into a separate task.
-            let fallback =
-                crate::ai::audit::with_feature(&feature_label, provider.chat(&messages, opts))
-                    .await?;
+            // `chat()` knows no cancel, and it can take long. So it runs in a task
+            // of its own, with the same hand-off as the stream: a cancel answers
+            // at once, and the request, which is sent already, still gets its row
+            // in the AI log when it ends.
+            let chat = tauri::async_runtime::spawn(async move {
+                let call = provider.chat(&messages, opts);
+                crate::ai::audit::with_feature(&feature_label, async {
+                    if let Some(slot) = capture_slot_for_fallback {
+                        crate::ai::audit::with_token_capture_slot(slot, call).await
+                    } else {
+                        call.await
+                    }
+                })
+                .await
+            });
+            let fallback = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(AiError::Cancelled),
+                chat = chat => chat.unwrap_or(Err(AiError::ProviderError(
+                    "chat join failed".into(),
+                )))?,
+            };
             if fallback.trim().is_empty() {
                 return Err(AiError::EmptyResponse);
             }
@@ -1268,6 +1348,7 @@ pub async fn generate_entry_highlights(
     state: State<'_, AppState>,
     registry: State<'_, ProviderRegistry>,
     in_flight: State<'_, std::sync::Arc<InFlightChatRegistry>>,
+    key_state: State<'_, EncryptionKeyState>,
 ) -> Result<(), String> {
     let force = force.unwrap_or(false);
 
@@ -1309,14 +1390,15 @@ pub async fn generate_entry_highlights(
     // title suggestion doesn't accidentally cancel an in-flight
     // highlights stream for the same entry id, and vice versa.
     let stream_key = format!("highlights:{entry_id}");
-    let (cancel, generation) = registry_arc.start(&stream_key);
+    let (cancel, generation) = registry_arc.start_unless_locked(&stream_key, &key_state);
 
     // 4. Cache short-circuit (force=false path). Runs AFTER `start()` so
     //    a re-click while a prior stream is still in flight cleanly
     //    aborts that prior stream before we report the cached value —
     //    otherwise the prior stream's late-arriving persist would race
     //    against the synthetic complete the user just saw.
-    if !force {
+    //    With a fired token the stream below only reports the cancel.
+    if !force && !cancel.is_cancelled() {
         if let Some(cached) = state.with_conn(|conn| {
             db::queries::get_entry_highlights(conn, &entry_id).map_err(|e| e.to_string())
         })? {
@@ -1480,6 +1562,14 @@ async fn run_highlights_stream_inner(
                         "code": "AI_IO_ERROR",
                         "message": format!("persist highlights: {e}"),
                     }),
+                );
+                return;
+            }
+            // Complete just when the app was locked: stored, but not sent.
+            if !is_unlocked(&app) {
+                let _ = app.emit(
+                    "ai:highlights-cancelled",
+                    serde_json::json!({ "key": entry_id }),
                 );
                 return;
             }
@@ -2807,6 +2897,7 @@ pub async fn daily_chat_send_turn(
     state: State<'_, AppState>,
     registry: State<'_, ProviderRegistry>,
     in_flight: State<'_, std::sync::Arc<InFlightChatRegistry>>,
+    key_state: State<'_, EncryptionKeyState>,
 ) -> Result<(), String> {
     // Load session + persist user message synchronously, BEFORE
     // starting the stream so the frontend's optimistic UI lines up
@@ -2822,7 +2913,11 @@ pub async fn daily_chat_send_turn(
     .await
     .map_err(String::from)?;
 
-    if let Some(ref title) = prepared.first_user_title {
+    if let Some(title) = prepared
+        .first_user_title
+        .as_ref()
+        .filter(|_| is_unlocked(&app))
+    {
         use tauri::Emitter;
         let _ = app.emit(
             "ai:daily-chat-title-updated",
@@ -2844,7 +2939,7 @@ pub async fn daily_chat_send_turn(
 
     let registry_arc: std::sync::Arc<InFlightChatRegistry> = std::sync::Arc::clone(&in_flight);
     let stream_key = format!("daily-chat:{turn_id}");
-    let (cancel, generation) = registry_arc.start(&stream_key);
+    let (cancel, generation) = registry_arc.start_unless_locked(&stream_key, &key_state);
 
     let app_clone = app.clone();
     let turn_id_clone = turn_id.clone();
@@ -2997,6 +3092,14 @@ async fn run_daily_chat_stream_inner(
                         "code": "AI_IO_ERROR",
                         "message": format!("persist assistant message: {e}"),
                     }),
+                );
+                return;
+            }
+            // Complete just when the app was locked: stored, but not sent.
+            if !is_unlocked(&app) {
+                let _ = app.emit(
+                    "ai:daily-chat-cancelled",
+                    serde_json::json!({ "key": turn_id }),
                 );
                 return;
             }
@@ -3811,6 +3914,10 @@ pub async fn daily_chat_generate_title(
         model: None,
     };
 
+    // Locked while this was prepared: ask the provider nothing.
+    if !is_unlocked(&app) {
+        return Ok(());
+    }
     let raw = crate::ai::audit::with_feature("daily_chat", async {
         provider.chat(&chat_messages, opts).await
     })
@@ -3842,11 +3949,13 @@ pub async fn daily_chat_generate_title(
         return Ok(());
     }
 
-    use tauri::Emitter;
-    let _ = app.emit(
-        "ai:daily-chat-title-updated",
-        serde_json::json!({ "sessionId": session_id, "title": title }),
-    );
+    if is_unlocked(&app) {
+        use tauri::Emitter;
+        let _ = app.emit(
+            "ai:daily-chat-title-updated",
+            serde_json::json!({ "sessionId": session_id, "title": title }),
+        );
+    }
     Ok(())
 }
 
@@ -6700,6 +6809,7 @@ pub async fn start_backfill(
     state: State<'_, AppState>,
     registry: State<'_, ProviderRegistry>,
     manager: State<'_, BackfillManager>,
+    key_state: State<'_, EncryptionKeyState>,
 ) -> Result<BackfillStatus, String> {
     // 1. Gate: at least one cache-consuming feature must be on. C8 fix:
     //    this used to be an ad-hoc `semantic || emotion` check that omitted
@@ -6763,7 +6873,7 @@ pub async fn start_backfill(
     //    already running. `manager.start()` returning `None` means the
     //    worker is already in flight (the normal steady state once
     //    auto-started) — not an error.
-    match manager.start(model_id.clone(), 0) {
+    match manager.start_unless_locked(model_id.clone(), 0, &key_state) {
         Some((cancel, generation)) => {
             if force {
                 if let Err(e) =
@@ -7310,7 +7420,7 @@ fn emit_worker_tick_outcomes(
 ///
 /// Ticks forever at `ai_backfill_interval_ms` (the SAME per-request
 /// throttle Task 4's spec reuses — no second interval key) until `cancel`
-/// fires (`pause_backfill` or the `app:locked` listener), re-resolving the
+/// fires (`pause_backfill` or a lock), re-resolving the
 /// embedding provider and re-reading both gates every tick via
 /// [`run_worker_tick_inner`] so a later provider config / feature toggle /
 /// consent grant resumes indexing with no separate wake needed.
@@ -7444,8 +7554,13 @@ async fn run_backfill_loop(
 /// listener (resume-on-unlock), and reused by [`start_backfill`] (manual
 /// "Start indexing"). `BackfillManager`'s single-slot reservation is the
 /// double-spawn guard: if a run is already in flight, this is a no-op.
+/// Also a no-op while the app is locked: a sync that was running at the lock can
+/// ask for it. The next unlock starts it.
 pub fn start_indexing_worker(app: tauri::AppHandle) {
     use tauri::Manager;
+    if !is_unlocked(&app) {
+        return;
+    }
     // Also ensure the background memory worker (Phase 3 T3.4) is running.
     // Idempotent via OnceLock — placed before the embedding backfill's
     // single-slot guard so a memory spawn is attempted on every call, not only
@@ -7454,7 +7569,9 @@ pub fn start_indexing_worker(app: tauri::AppHandle) {
     crate::commands::ai_memory::start_memory_worker(app.clone());
     let manager = app.state::<BackfillManager>();
     let indexer = app.state::<EntryIndexer>();
-    let Some((cancel, generation)) = manager.start(indexer.model_id(), 0) else {
+    let Some((cancel, generation)) =
+        manager.start_unless_locked(indexer.model_id(), 0, &app.state::<EncryptionKeyState>())
+    else {
         return; // already running
     };
     tauri::async_runtime::spawn(run_backfill_loop(app.clone(), cancel, generation));
@@ -7687,6 +7804,21 @@ mod tests {
         assert!(third.is_some(), "post-clear start succeeds again");
     }
 
+    #[test]
+    fn backfill_manager_starts_no_run_while_locked() {
+        let m = BackfillManager::new();
+        let keys = EncryptionKeyState::new();
+        assert!(m
+            .start_unless_locked("openai:v1".into(), 0, &keys)
+            .is_none());
+
+        // The refused start left the slot free for the unlock.
+        keys.set_key(zeroize::Zeroizing::new([7u8; 32])).unwrap();
+        assert!(m
+            .start_unless_locked("openai:v1".into(), 0, &keys)
+            .is_some());
+    }
+
     // ─── R6 — InFlightChatRegistry ──────────────────────────────────────────
 
     #[test]
@@ -7732,6 +7864,18 @@ mod tests {
         let (_t, g) = r.start("e1");
         r.remove_if_generation("e1", g);
         assert!(!r.lock().contains_key("e1"));
+    }
+
+    /// A lock can come while an answer is being prepared: it finds no token yet.
+    #[test]
+    fn in_flight_registry_start_after_a_lock_returns_a_fired_token() {
+        let r = InFlightChatRegistry::new();
+        let keys = EncryptionKeyState::new();
+        keys.set_key(zeroize::Zeroizing::new([7u8; 32])).unwrap();
+        assert!(!r.start_unless_locked("e1", &keys).0.is_cancelled());
+
+        keys.clear_key().unwrap();
+        assert!(r.start_unless_locked("e1", &keys).0.is_cancelled());
     }
 
     /// C4 regression guard: this is the BUG plain `cancel()` has — it
@@ -13989,6 +14133,75 @@ mod tests {
         );
         // Non-streaming chat() was the path actually used.
         assert_eq!(provider.snapshot_calls().chat_calls, 1);
+    }
+
+    /// Streams nothing, and answers `chat()` only when it is released.
+    struct SlowFallbackProvider {
+        started: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl AIProvider for SlowFallbackProvider {
+        fn id(&self) -> &str {
+            "slow-fallback"
+        }
+        fn display_name(&self) -> &str {
+            "Slow Fallback Provider"
+        }
+        fn embedding_model_id(&self) -> &str {
+            "none"
+        }
+        async fn embed(&self, _texts: &[&str]) -> Result<Vec<Vec<f32>>, AiError> {
+            unreachable!("no embedding here")
+        }
+        async fn chat(&self, _messages: &[Message], _opts: ChatOpts) -> Result<String, AiError> {
+            self.started.notify_one();
+            self.release.notified().await;
+            Ok("the whole answer".into())
+        }
+        async fn chat_stream(
+            &self,
+            _messages: &[Message],
+            _opts: ChatOpts,
+            _tx: tokio::sync::mpsc::Sender<String>,
+            _cancel: CancellationToken,
+        ) -> Result<(), AiError> {
+            Ok(())
+        }
+    }
+
+    /// A lock during the fallback: its answer must not reach the locked page.
+    #[tokio::test(flavor = "current_thread")]
+    async fn stream_chat_with_fallback_emits_nothing_after_a_cancel_during_the_fallback() {
+        let provider = Arc::new(SlowFallbackProvider {
+            started: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        });
+        let cancel = CancellationToken::new();
+        let messages = vec![Message {
+            role: MessageRole::User,
+            content: "hi".into(),
+        }];
+        let collected = Arc::new(Mutex::new(Vec::<String>::new()));
+        let collected_for_cb = Arc::clone(&collected);
+        let answer = stream_chat_with_fallback(
+            provider.clone(),
+            messages,
+            ChatOpts::default(),
+            cancel.clone(),
+            move |delta| collected_for_cb.lock().unwrap().push(delta.to_string()),
+        );
+        let lock = async {
+            provider.started.notified().await;
+            cancel.cancel();
+            provider.release.notify_one();
+        };
+
+        let (result, ()) = tokio::join!(answer, lock);
+
+        assert!(matches!(result, Err(AiError::Cancelled)), "{result:?}");
+        assert!(collected.lock().unwrap().is_empty());
     }
 
     #[tokio::test(flavor = "current_thread")]
