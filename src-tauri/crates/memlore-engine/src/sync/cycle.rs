@@ -1930,8 +1930,13 @@ mod tests {
         }
 
         async fn older_cycle(&self, root: &Path) -> SyncSummary {
+            self.engine_cycle(LocalSyncProvider::new(root)).await
+        }
+
+        /// The engine alone, without the looks at the folder before it.
+        async fn engine_cycle(&self, folder: LocalSyncProvider) -> SyncSummary {
             reset_session_own_cloud_reconciled();
-            let provider = Arc::new(LocalSyncProvider::new(root).with_recovery_fence(0, None));
+            let provider = Arc::new(folder.with_recovery_fence(0, None));
             let key = self.keys.with_sync_key(|k| Ok(Zeroizing::new(*k))).unwrap();
             SyncEngine::new_for_session(provider, self.id.clone())
                 .sync_now(
@@ -2821,6 +2826,31 @@ mod tests {
             .await;
             assert_eq!(LOOKED_FOR_DRIVE.get() > 0, looks, "mark: {mark}");
         }
+    }
+
+    /// The folder goes away (a drive is unplugged) after the cycle looked for it:
+    /// that is no folder without files of this device.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_folder_that_goes_away_during_the_cycle_is_still_read_first() {
+        let _lock = session_lock();
+        let w = WentOn::new().await;
+        w.restore();
+        w.a.connect_to(&w.root).await.unwrap();
+        let away = w.root.with_file_name("away");
+        std::fs::rename(&w.root, &away).unwrap();
+        let folder = LocalSyncProvider::new(&w.root).of_connected_vault();
+        let summary = w.a.engine_cycle(folder).await;
+        assert!(w.a.reads_own_folder_first());
+        assert!(
+            summary.errors[0].contains(SYNC_FOLDER_MISSING),
+            "{:?}",
+            summary.errors
+        );
+        std::fs::rename(&away, &w.root).unwrap();
+        w.a.sync().await;
+        w.assert_newer(&w.a, "new");
+        w.assert_files_there();
     }
 
     // ─── A folder an older build made anew, still in use ─────────────────────

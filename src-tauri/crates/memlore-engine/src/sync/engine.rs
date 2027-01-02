@@ -4798,6 +4798,10 @@ impl SyncEngine {
             }
         }
 
+        // "Not there" counted as "nothing to read" above. That is only true while
+        // the sync folder itself is there, which this call checks.
+        self.provider.list_devices().await?;
+
         access.with_conn(|conn| {
             let tx = conn.unchecked_transaction().map_err(sync_io)?;
             // A pulled row has no ledger row, as if it were a peer's, and would
