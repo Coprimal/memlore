@@ -8,6 +8,7 @@ pub mod ai;
 mod app_identity;
 mod child_env;
 pub mod commands;
+mod lock_guard;
 #[cfg(target_os = "macos")]
 pub mod macos;
 mod mcp;
@@ -690,7 +691,7 @@ pub fn run() {
                 on_close_requested(window.app_handle());
             }
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(lock_guard::guard::<tauri::Wry>(tauri::generate_handler![
             // Journals
             commands::journals::create_journal,
             commands::journals::list_journals,
@@ -1140,7 +1141,7 @@ pub fn run() {
             #[cfg(windows)]
             windows::clipboard::copy_without_history,
             commands::quit::quit_app,
-        ])
+        ]))
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
