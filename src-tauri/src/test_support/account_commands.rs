@@ -810,6 +810,37 @@ async fn a_lock_during_a_rotation_holds_and_an_unlock_waits_for_its_end() {
     }
 }
 
+/// A rotation that waited for a password change must not put the old one back.
+#[tokio::test]
+async fn a_rotation_refuses_a_password_that_changed_while_it_waited() {
+    for rotation in [Rotation::Rotate, Rotation::Reset, Rotation::Revoke] {
+        let vault = Vault::create().await;
+        let turn = crate::commands::crypto::vault_keys_turn().await;
+        let change = async {
+            // The command has checked the password and waits once it holds this guard.
+            while SyncInProgressGuard::try_acquire().is_some() {
+                tokio::task::yield_now().await;
+            }
+            memlore_engine::vault::password::change_password(
+                &vault.db_path,
+                &vault.state(),
+                &vault.key_state(),
+                &Zeroizing::new(PASSWORD.to_string()),
+                &Zeroizing::new(NEW_PASSWORD.to_string()),
+                &DesktopVaultHooks,
+            )
+            .unwrap();
+            drop(turn);
+        };
+
+        let (result, ()) = tokio::join!(vault.run(rotation, PASSWORD, &vault.phrase), change);
+
+        assert_eq!(result.unwrap_err(), "Invalid password", "{rotation:?}");
+        assert!(vault.latest_job().is_none(), "{rotation:?}");
+        vault.assert_only_the_new_password_unlocks();
+    }
+}
+
 /// A join is for a device without a journal. It used to take the connection out
 /// before it found out.
 #[tokio::test]
