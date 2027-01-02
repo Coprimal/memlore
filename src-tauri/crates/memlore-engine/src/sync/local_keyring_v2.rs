@@ -282,6 +282,8 @@ impl KeyringV2Io for LocalSyncProvider {
         &self,
         data: &[u8],
     ) -> Result<ConditionalMutationResult, SyncError> {
+        // Only connect makes a vault where there is none.
+        self.ensure_vault_present().await?;
         let dest = resolve_shared(self.root(), SYNC_CONTROL_DRIVE_PATH)?;
         create_exclusive(&dest, data).await
     }
