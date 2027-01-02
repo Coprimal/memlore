@@ -6418,6 +6418,10 @@ pub fn undo_empty_cloud_restore(
     if !plan.rollback_db_path.is_file() {
         return Err("the vault from before the restore is not on this device".to_string());
     }
+    // The settings that come along would hold keys of a change half done.
+    if db::has_active_rotation_job(&empty).map_err(|e| e.to_string())? {
+        return Err("an active key rotation blocks undoing the restore".to_string());
+    }
     let parked_media = plan.active_media_path.with_file_name(UNDO_MEDIA_DIR);
     take_back_parked_media(&parked_media, &plan.active_media_path)
         .map_err(|e| format!("media of the vault in use: {e}"))?;
@@ -11929,6 +11933,22 @@ mod tests {
         std::fs::create_dir(media).unwrap();
 
         vault.assert_undone(vault.undo(&vault.plan));
+    }
+
+    /// The settings that come along hold keys which a rotation is changing.
+    #[test]
+    fn undo_waits_for_a_key_rotation() {
+        let vault = EmptiedVault::new(true);
+        let empty = EmptiedVault::open(&vault.plan.active_db_path);
+        db::insert_rotation_job(&empty, "old", "new", 1, 2, None).unwrap();
+        drop(empty);
+
+        let refused = vault.undo(&vault.plan).map(|_| ()).unwrap_err();
+
+        assert!(refused.contains("active key rotation"), "{refused}");
+        let empty = EmptiedVault::open(&vault.plan.active_db_path);
+        assert_eq!(EmptiedVault::photos(&empty), ["since.jpg"]);
+        assert!(vault.plan.rollback_db_path.is_file());
     }
 
     /// The memlore-core copy of `authorize_recovery_push` must agree with the
