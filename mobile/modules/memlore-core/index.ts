@@ -743,11 +743,17 @@ declare class MemloreCoreModule extends NativeModule<MemloreCoreEvents> {
    */
   startVoiceMemo(entryId: string): Promise<void>;
   pauseVoiceMemo(): Promise<void>;
-  /** ERR_MEDIA_UNAVAILABLE while the app is not active. */
+  /**
+   * ERR_MEDIA_UNAVAILABLE while the app is not active, ERR_MIC_UNAVAILABLE (the
+   * memo stays paused), ERR_LOCKED.
+   */
   resumeVoiceMemo(): Promise<void>;
   /** Ends the recording; the memo can then be played, saved or discarded. */
   stopVoiceMemo(): Promise<void>;
-  /** ERR_MEDIA_UNAVAILABLE while the app is not active, or when it does not play. */
+  /**
+   * ERR_MEDIA_UNAVAILABLE while the app is not active, or when it does not play;
+   * ERR_LOCKED.
+   */
   playVoiceMemo(): Promise<void>;
   pauseVoicePlayback(): Promise<void>;
   /**

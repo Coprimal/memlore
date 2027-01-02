@@ -36,6 +36,7 @@ import { PasswordSheet } from '@/src/components/PasswordSheet';
 import { FadeAway } from '@/src/components/ui/FadeAway';
 import { IconButton } from '@/src/components/ui/IconButton';
 import { type Menu, MenuSheet } from '@/src/components/ui/MenuSheet';
+import { VoiceMemoSheet } from '@/src/components/VoiceMemoSheet';
 import {
   type EntryFlags,
   getCachedRow,
@@ -50,6 +51,7 @@ import { useTemplateLookup } from '@/src/hooks/useTemplates';
 import { useTheme } from '@/src/hooks/useTheme';
 import { errorCode, useVault } from '@/src/hooks/useVault';
 import { type PendingRestore, takePendingRestore } from '@/src/hooks/useVersions';
+import { tellLostMemo, useVoiceMemo } from '@/src/hooks/useVoiceMemo';
 import { t } from '@/src/i18n';
 import { registerFlusher } from '@/src/lib/flushRegistry';
 import { OPEN_TIMING, type OpenMarks, startOpenTiming } from '@/src/lib/openTiming';
@@ -154,7 +156,9 @@ function insertItems(added: EntryMedia[]): InsertMediaItem[] {
  * all; a tap on either opens the item in the native viewer (`openItem`), and
  * a failure shows above the strip. The toolbar attaches photos and videos
  * (`attachMedia`): their nodes are saved at once, and what the saved entry does
- * not show in the end is deleted when the screen leaves.
+ * not show in the end is deleted when the screen leaves. It also records a voice
+ * memo (`startMemo`), which native attaches by itself: it is only in the strip,
+ * never in the text.
  *
  * Second lock: Lock entry / Unlock entry (header menu, only while a second-lock
  * password is set). A read refused with ERR_SECOND_LOCK_REQUIRED (a covered
@@ -234,6 +238,10 @@ export default function EntryScreen() {
   const refusedMedia = useRef<string | null>(null);
   // An item is opening: another tap is ignored.
   const openingItem = useRef(false);
+  // The voice memo being recorded, and its sheet.
+  const memo = useVoiceMemo(id);
+  const { phase: memoPhase, reason: memoReason, error: memoError } = memo.view;
+  const [memoSheet, setMemoSheet] = useState(false);
   // Why the last tapped media item did not open.
   const [mediaError, setMediaError] = useState<string | null>(null);
   // The reads already ran once more after a reveal.
@@ -338,6 +346,17 @@ export default function EntryScreen() {
       hide.remove();
     };
   }, []);
+
+  // The memo is over, by a tap, a lock or a trip to the background, or its start was given up:
+  // nothing is left to show. Only an error keeps its sheet.
+  useEffect(() => {
+    if (memoPhase !== 'idle' || memoError !== null) return;
+    setMemoSheet(false);
+    // By the Save button, a lock or the background.
+    if (memoReason === 'saved') void reloadMedia.current();
+    // The layout asks only at an unlock and on a return to the app.
+    else if (memoReason === 'lost') void tellLostMemo();
+  }, [memoPhase, memoReason, memoError]);
 
   /** Leaves at once, without saving: the entry is hidden by the second lock. */
   const leaveHidden = useCallback(() => {
@@ -698,7 +717,14 @@ export default function EntryScreen() {
     [media.removeUnreferenced, flushEditor],
   );
 
-  /** The toolbar's attach button: where the photo or video comes from. */
+  /** Opens the recorder's sheet, already starting. */
+  function startMemo() {
+    setMediaError(null);
+    setMemoSheet(true);
+    memo.start();
+  }
+
+  /** The toolbar's attach button: where the photo or video comes from, or a recording. */
   function openAttach() {
     setMenu({
       title: t('mobile.media.attach'),
@@ -718,6 +744,8 @@ export default function EntryScreen() {
               },
             ]
           : []),
+        // After the menu has gone, as above; the sheet is the app's own.
+        { symbol: 'mic', label: t('mobile.voice.record'), onPress: startMemo },
       ],
     });
   }
@@ -1209,6 +1237,7 @@ export default function EntryScreen() {
       {/* No ScrollView above them here, so their first tap is never taken. */}
       {revealSheet}
       {vaultPasswordSheet}
+      <VoiceMemoSheet visible={memoSheet} memo={memo} onClose={() => setMemoSheet(false)} />
       {timing ? (
         <View
           testID="open-timing"

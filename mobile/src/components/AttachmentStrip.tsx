@@ -22,6 +22,7 @@ import type { useEntryMedia } from '@/src/hooks/useEntryMedia';
 import { CONTROL_TEXT_CAP, useLargeText } from '@/src/hooks/useLargeText';
 import { useTheme } from '@/src/hooks/useTheme';
 import { activeLocale, t } from '@/src/i18n';
+import { clockParts, formatClock, isVoiceMemoName } from '@/src/lib/voiceMemo';
 import { FADE_IN, OPACITY_TRANSITION } from '@/src/theme/motion';
 
 /** How long a node without a picture waits for the entry's list, for its shape. */
@@ -47,7 +48,7 @@ type Props = {
 /**
  * The entry's media under its editor, a tray with one row of tiles; nothing when there is
  * no media. It fades in, as does each picture once it is decoded. A photo or a video shows its picture, anything else its name and
- * size. A tap dims its tile at once; the spinner comes only when the file
+ * size, a voice memo what it is and its length. A tap dims its tile at once; the spinner comes only when the file
  * takes longer. A fade over what lies above it (the editor) ends its last line
  * softly.
  */
@@ -112,14 +113,21 @@ function Tile(props: {
   const url = usePicture(item, pictured, props.loadPreview);
   const [decoded, setDecoded] = useState(false);
   const spinner = useDelayed(opening);
-  const size = formatSize(item.fileSize);
-  const detail = pictured ? t(`nav:media_gallery.badge.${kind}`) : size;
+  // Its file name is an id, which says nothing.
+  const memo = isVoiceMemoName(item.fileName);
+  const name = memo ? t('editor:voice_memo.title') : item.fileName;
+  // As in `formatSize`: it may be missing, and it comes from another device.
+  const known = item.durationSeconds != null && item.durationSeconds >= 0;
+  const length = memo && known ? item.durationSeconds : null;
+  const size = length === null ? formatSize(item.fileSize) : formatClock(length);
+  const spoken = length === null ? size : t('mobile.voice.time_spoken', clockParts(length));
+  const detail = pictured ? t(`nav:media_gallery.badge.${kind}`) : spoken;
 
   return (
     <Pressable
       testID={props.testID}
       accessibilityRole="button"
-      accessibilityLabel={detail ? `${item.fileName}, ${detail}` : item.fileName}
+      accessibilityLabel={detail ? `${name}, ${detail}` : name}
       accessibilityState={{ busy: opening }}
       onPress={props.onPress}
       style={({ pressed }) => [
@@ -172,7 +180,7 @@ function Tile(props: {
               numberOfLines={large && !compact ? 3 : 1}
               ellipsizeMode="middle"
             >
-              {item.fileName}
+              {name}
             </Text>
             {size && !compact ? (
               <Text

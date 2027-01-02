@@ -1,5 +1,6 @@
 import { router, Stack } from 'expo-router';
 import { useEffect } from 'react';
+import { AppState } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -9,6 +10,7 @@ import { LockSessionProvider, noteActivity } from '@/src/hooks/useLockSession';
 import { RotationResumeProvider } from '@/src/hooks/useRotationResume';
 import { useTheme } from '@/src/hooks/useTheme';
 import { useVault } from '@/src/hooks/useVault';
+import { tellLostMemo } from '@/src/hooks/useVoiceMemo';
 import { t } from '@/src/i18n';
 import { offerBiometricAgain } from '@/src/lib/biometricOffer';
 import { UNLOCK_IN } from '@/src/theme/motion';
@@ -34,6 +36,16 @@ export default function AppLayout() {
   // After a recovery, which mounts this tree with its sheet already gone. Only then: an offer
   // that comes later is a password change's, and its sheet is still up (`SecurityPanel`).
   useEffect(() => offerBiometricAgain(vault), []);
+
+  // A voice memo that a lock or the app's end came before. This tree is there only while the vault
+  // is unlocked; a return that finds it locked keeps the notice for the mount after the unlock.
+  useEffect(() => {
+    void tellLostMemo();
+    const appState = AppState.addEventListener('change', (next) => {
+      if (next === 'active') void tellLostMemo();
+    });
+    return () => appState.remove();
+  }, []);
 
   // UIKit draws the title: it takes these three, not a line height.
   const { fontFamily, fontSize, fontWeight } = theme.type.section;

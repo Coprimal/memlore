@@ -23,6 +23,8 @@ import {
 
 /** A slab going down under the finger. */
 export const PRESS_MS = 120;
+/** One step of the sound level, which a recording shows all the time. */
+export const METER_MS = 120;
 /** A fade: also the most for what is seen a hundred times a day. */
 export const FADE_MS = 150;
 /** A small change of state: a thumb, a knob, a check mark. */
@@ -48,6 +50,7 @@ export const FADE: WithTimingConfig = {
 export const SKIN_COVER: WithTimingConfig = { ...FADE, duration: SKIN_COVER_MS };
 export const SKIN_UNCOVER: WithTimingConfig = { ...FADE, duration: SKIN_UNCOVER_MS };
 export const PRESS: WithTimingConfig = { duration: PRESS_MS, easing: EASE_OUT };
+export const METER: WithTimingConfig = { duration: METER_MS, easing: EASE_OUT };
 export const STATE: WithTimingConfig = { duration: STATE_MS, easing: EASE_OUT };
 export const SLIDE: WithTimingConfig = { duration: STATE_MS, easing: EASE_IN_OUT };
 

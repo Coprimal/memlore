@@ -1,0 +1,187 @@
+# Voice memo (M4b task 3.4): record, stop and save, then record again and leave the app: the memo
+# is saved on the way to the background. Both are still there after leaving and reopening the
+# entry.
+#
+# Runs against the Release simulator build (see vault-create-unlock.yaml):
+#   pnpm mobile:ios:release
+#   pnpm mobile:e2e
+# clearState wipes the app's container, so the flow creates its own vault. Face ID stays off, and
+# auto-lock at its 1-minute default: the return from the background is not locked.
+#
+# The simulator records the Mac's real microphone, so a take is short, and never played. What holds:
+# - A take that passes is seen at 2 to 4 s on its clock, and the next step ends it (a memo under 1 s
+#   is dropped).
+# - A take whose clock is not seen there runs on for the length of that wait, 4 s, and for about a
+#   second on each side of it: the tap that started it, and `onFlowComplete` stopping the app. It is
+#   the only wait while a take runs; a stop button that is not found (it is in the sheet of the
+#   clock) would be looked for about 17 s, Maestro's own limit.
+# - The orchestrator's run script also ends the app after the flow, whatever became of it.
+#
+# The clock's element has the label "Recording time" and its time as the value VoiceOver says
+# ("0 min 2 sec"); the drawn text "0:02" is not in the accessibility tree by itself, so both forms
+# are matched. Up to 4 s and not only 2 s: each text is up for one second, which a slow look at the
+# screen can miss.
+appId: app.memlore.mobile
+onFlowComplete:
+  - stopApp
+---
+- launchApp:
+    clearState: true
+    permissions:
+      microphone: allow
+- extendedWaitUntil:
+    visible:
+      id: backup-notice
+    timeout: 15000
+- tapOn:
+    id: password-input
+- inputText: "12345678"
+- tapOn:
+    id: confirm-password-input
+- inputText: "12345678"
+- tapOn:
+    id: create-vault-button
+- extendedWaitUntil:
+    visible:
+      id: recovery-phrase
+    timeout: 30000
+- tapOn:
+    id: phrase-saved-button
+- extendedWaitUntil:
+    visible:
+      id: entry-count
+    timeout: 15000
+
+- tapOn:
+    id: new-entry-button
+- extendedWaitUntil:
+    notVisible:
+      id: entry-placeholder
+    timeout: 15000
+# The toolbar shows while the text has the focus.
+- tapOn:
+    point: "50%,40%"
+- inputText: "entry with two memos"
+
+# 1. Record, stop, save.
+- extendedWaitUntil:
+    visible:
+      id: toolbar-attach
+    timeout: 10000
+# The toolbar rides on the keyboard, which can come back a second after the typing: a tap
+# aimed before that lands on the keys. "Return" is the keyboard's own key.
+- extendedWaitUntil:
+    visible:
+      id: Return
+    timeout: 10000
+- waitForAnimationToEnd:
+    timeout: 3000
+- tapOn:
+    id: toolbar-attach
+- extendedWaitUntil:
+    visible: "Record audio"
+    timeout: 5000
+- waitForAnimationToEnd:
+    timeout: 3000
+# The level meter moves all the time: without a limit, the tap would wait for a still screen.
+- tapOn:
+    text: "Record audio"
+    waitToSettleTimeoutMs: 500
+- extendedWaitUntil:
+    visible:
+      id: voice-memo-time
+      text: "0:0[2-4]|0 min [2-4] sec"
+    timeout: 4000
+- tapOn:
+    id: voice-memo-stop
+    waitToSettleTimeoutMs: 500
+- extendedWaitUntil:
+    visible:
+      id: voice-memo-save
+    timeout: 10000
+- tapOn:
+    id: voice-memo-save
+- extendedWaitUntil:
+    notVisible:
+      id: voice-memo-sheet
+    timeout: 15000
+- extendedWaitUntil:
+    visible:
+      id: attachment-0
+    timeout: 15000
+
+# 2. Record again and go to the home screen: saved without a tap, and the sheet has gone.
+- waitForAnimationToEnd:
+    timeout: 3000
+# The sheet took the focus from the text, and the toolbar with it.
+- tapOn:
+    point: "50%,40%"
+- extendedWaitUntil:
+    visible:
+      id: toolbar-attach
+    timeout: 10000
+# The toolbar rides on the keyboard, which can come back a second after the typing: a tap
+# aimed before that lands on the keys. "Return" is the keyboard's own key.
+- extendedWaitUntil:
+    visible:
+      id: Return
+    timeout: 10000
+- waitForAnimationToEnd:
+    timeout: 3000
+- tapOn:
+    id: toolbar-attach
+- extendedWaitUntil:
+    visible: "Record audio"
+    timeout: 5000
+- waitForAnimationToEnd:
+    timeout: 3000
+- tapOn:
+    text: "Record audio"
+    waitToSettleTimeoutMs: 500
+- extendedWaitUntil:
+    visible:
+      id: voice-memo-time
+      text: "0:0[2-4]|0 min [2-4] sec"
+    timeout: 4000
+- pressKey: Home
+# The same permissions: without them the grant could be set anew, and iOS then ends the app.
+- launchApp:
+    stopApp: false
+    permissions:
+      microphone: allow
+- extendedWaitUntil:
+    visible:
+      id: attachment-1
+    timeout: 20000
+- extendedWaitUntil:
+    notVisible:
+      id: voice-memo-sheet
+    timeout: 10000
+# Resumed, not started again: a cold start would be locked.
+- assertNotVisible:
+    id: unlock-button
+
+# Leave and reopen: both were saved with the entry.
+- waitForAnimationToEnd:
+    timeout: 3000
+- tapOn:
+    point: "10%,7%"
+- extendedWaitUntil:
+    visible:
+      id: entry-count
+    timeout: 10000
+- tapOn:
+    id: entry-row-0
+- extendedWaitUntil:
+    notVisible:
+      id: entry-placeholder
+    timeout: 15000
+# Each is named as a memo with the length of a short take, not as a file with its size.
+- extendedWaitUntil:
+    visible:
+      id: attachment-0
+      text: "Voice memo, 0 min [1-5] sec"
+    timeout: 15000
+- assertVisible:
+    id: attachment-1
+    text: "Voice memo, 0 min [1-5] sec"
