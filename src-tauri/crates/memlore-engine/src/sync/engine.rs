@@ -187,6 +187,11 @@ pub struct SyncSummary {
     pub unchanged_peers: Vec<String>,
     #[serde(skip)]
     pub pull_clean: bool,
+    /// Files of this device's own folder that the cycle waits for, because
+    /// iCloud has them and this computer does not
+    /// ([`SyncError::NotDownloaded`]).
+    #[serde(skip)]
+    pub not_downloaded: Vec<std::path::PathBuf>,
 }
 
 /// Why a sync cycle was started.
@@ -4736,10 +4741,9 @@ impl SyncEngine {
         key: &[u8; 32],
         key_state_full: &memlore_core::key_state::EncryptionKeyState,
     ) -> Result<PullStats, SyncError> {
-        if let Some(file) = self.provider.evicted_file(&self.device_id).await? {
-            return Err(SyncError::Io(format!(
-                "{file}: iCloud has not downloaded this file yet"
-            )));
+        let evicted = self.provider.evicted_files(&self.device_id).await?;
+        if !evicted.is_empty() {
+            return Err(SyncError::NotDownloaded(evicted));
         }
         let path = format!("{}/metadata.json", self.device_id);
         let manifest: Option<DeviceMetadata> = match self.provider.read_file(&path).await {
@@ -5879,6 +5883,9 @@ impl SyncEngine {
                     let error = format!("pull: own folder: {e}");
                     out.scope_mismatch = error.contains("scope mismatch:");
                     out.errors.push(error);
+                    if let SyncError::NotDownloaded(files) = e {
+                        out.not_downloaded = files;
+                    }
                     return Ok(out);
                 }
             }

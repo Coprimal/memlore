@@ -695,10 +695,11 @@ impl SyncProvider for LocalSyncProvider {
     }
 
     /// macOS 13 leaves a stub (see [`icloud_stub`]) for a file iCloud evicted.
-    async fn evicted_file(&self, device_id: &str) -> Result<Option<String>, SyncError> {
+    async fn evicted_files(&self, device_id: &str) -> Result<Vec<PathBuf>, SyncError> {
         if !is_safe_component(device_id) {
             return Err(SyncError::Io(format!("invalid device_id: {device_id:?}")));
         }
+        let mut files = Vec::new();
         for folder in ["", "journals", "entries", "versions"] {
             let dir = self.device_root().join(device_id).join(folder);
             let mut rd = match fs::read_dir(&dir).await {
@@ -707,13 +708,17 @@ impl SyncProvider for LocalSyncProvider {
                 Err(e) => return Err(map_io(e)),
             };
             while let Some(entry) = rd.next_entry().await.map_err(map_io)? {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if name.starts_with('.') && name.ends_with(".icloud") {
-                    return Ok(Some(name));
+                let stub = entry.file_name().to_string_lossy().into_owned();
+                let name = stub
+                    .strip_prefix('.')
+                    .and_then(|s| s.strip_suffix(".icloud"));
+                if let Some(name) = name {
+                    files.push(dir.join(name));
                 }
             }
         }
-        Ok(None)
+        files.sort();
+        Ok(files)
     }
 }
 

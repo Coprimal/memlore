@@ -1170,6 +1170,19 @@ describe('syncStore', () => {
     expect(isSyncFolderMissing(key)).toBe(false)
   })
 
+  it('own files that iCloud still has to download are no raw error', async () => {
+    await useSyncStore.getState().init()
+    fireStatus({
+      state: 'error',
+      enabled: true,
+      provider: 'icloud',
+      lastSync: 1,
+      entriesPending: 0,
+      error: 'pull: own folder: SYNC_FILES_NOT_DOWNLOADED: 3 files',
+    })
+    expect(useSyncStore.getState().lastErrorKey).toBe('nav:sync.icloud_waiting')
+  })
+
   it('non-transport backend error leaves lastErrorKey null (raw message shown)', async () => {
     await useSyncStore.getState().init()
     fireStatus({

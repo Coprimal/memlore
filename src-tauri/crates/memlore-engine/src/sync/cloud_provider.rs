@@ -151,10 +151,10 @@ impl SyncProvider for CloudProvider {
         }
     }
 
-    async fn evicted_file(&self, device_id: &str) -> Result<Option<String>, SyncError> {
+    async fn evicted_files(&self, device_id: &str) -> Result<Vec<std::path::PathBuf>, SyncError> {
         match self {
-            Self::GDrive(p) => SyncProvider::evicted_file(p, device_id).await,
-            Self::Folder(p) => SyncProvider::evicted_file(p, device_id).await,
+            Self::GDrive(p) => SyncProvider::evicted_files(p, device_id).await,
+            Self::Folder(p) => SyncProvider::evicted_files(p, device_id).await,
         }
     }
 }

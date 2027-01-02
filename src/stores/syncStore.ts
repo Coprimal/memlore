@@ -242,6 +242,7 @@ function translatedErrorKey(errors: string[], provider: string | null | undefine
     return provider === 'icloud' ? FOLDER_MISSING_KEYS.icloud : FOLDER_MISSING_KEYS.local
   }
   if (errors.join(' ').includes('SYNC_FOLDER_UNREACHABLE')) return 'nav:sync.folder_unreachable'
+  if (errors.join(' ').includes('SYNC_FILES_NOT_DOWNLOADED')) return 'nav:sync.icloud_waiting'
   return networkErrorKey(errors)
 }
 

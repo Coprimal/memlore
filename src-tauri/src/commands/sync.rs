@@ -663,6 +663,23 @@ impl SyncPlatformHooks for DesktopSyncHooks<'_> {
             .unwrap_or_else(|_| std::path::PathBuf::from("."))
             .join("media")
     }
+
+    /// Only macOS 13 has such stubs: later versions, and iCloud for Windows,
+    /// download a file when it is read.
+    #[cfg(target_os = "macos")]
+    fn download_from_icloud(&self, files: &[std::path::PathBuf]) {
+        log::info!("icloud: asking for {} files of this device", files.len());
+        let refused = files
+            .iter()
+            .filter_map(|file| crate::macos::icloud::start_download(file).err());
+        let refused: Vec<String> = refused.collect();
+        if let Some(first) = refused.first() {
+            log::warn!(
+                "icloud: {} downloads refused, first: {first}",
+                refused.len()
+            );
+        }
+    }
 }
 
 impl CloudConnectHooks for DesktopSyncHooks<'_> {

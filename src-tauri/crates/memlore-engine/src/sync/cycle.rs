@@ -545,6 +545,10 @@ pub async fn run_sync_cycle(
 
     match result {
         Ok(mut summary) => {
+            if !summary.not_downloaded.is_empty() {
+                hooks.download_from_icloud(&summary.not_downloaded);
+            }
+
             // Detect the appdata-scope-mismatch case BEFORE stamping or
             // emitting status — if the user is on a legacy drive.file token,
             // every push/pull leg surfaced ScopeMismatch and we must
@@ -1727,6 +1731,11 @@ mod tests {
         }
     }
 
+    thread_local! {
+        /// What a cycle on this thread asked iCloud for.
+        static ASKED_ICLOUD_FOR: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
     struct NoopHooks;
 
     impl SyncPlatformHooks for NoopHooks {
@@ -1745,6 +1754,9 @@ mod tests {
         }
         fn media_dir(&self) -> std::path::PathBuf {
             std::path::PathBuf::from("media")
+        }
+        fn download_from_icloud(&self, files: &[PathBuf]) {
+            ASKED_ICLOUD_FOR.with_borrow_mut(|asked| asked.extend_from_slice(files));
         }
     }
 
@@ -2647,6 +2659,55 @@ mod tests {
         let peer = Device::connected(&empty).await;
         peer.sync().await;
         assert_eq!(peer.title(&w.x).as_deref(), Some("old"));
+    }
+
+    /// macOS 13 puts a stub in the place of a file that it removed from the disk.
+    /// After a restore the cycle waits for all of them, asks iCloud for each, and
+    /// goes on once they are there.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn own_files_that_icloud_removed_are_asked_for_and_waited_for() {
+        let _lock = session_lock();
+        let w = WentOn::new().await;
+        w.restore();
+        w.a.connect_to(&w.root).await.unwrap();
+        let own = w.a.folder(&w.root);
+        let mut files: Vec<PathBuf> = [
+            "metadata.json".to_string(),
+            format!("entries/{}.bin", w.x),
+            format!("entries/{}.bin", w.y),
+            format!("versions/{}.bin", w.version),
+        ]
+        .iter()
+        .map(|name| own.join(name))
+        .collect();
+        files.sort();
+        let stub = |file: &Path| {
+            let name = file.file_name().unwrap().to_string_lossy();
+            file.with_file_name(format!(".{name}.icloud"))
+        };
+        for file in &files {
+            std::fs::rename(file, stub(file)).unwrap();
+        }
+        let before = tree(&own);
+        ASKED_ICLOUD_FOR.take();
+
+        let summary = w.a.cycle_after_start().await.unwrap();
+        assert_eq!(summary.not_downloaded, files);
+        assert_eq!(ASKED_ICLOUD_FOR.take(), files);
+        let code = crate::sync::provider::SYNC_FILES_NOT_DOWNLOADED;
+        assert!(summary.errors[0].contains(code), "{:?}", summary.errors);
+        assert!(before == tree(&own), "the folder changed");
+        assert!(w.a.reads_own_folder_first());
+
+        for file in &files {
+            std::fs::rename(stub(file), file).unwrap();
+        }
+        w.a.sync().await;
+        assert!(ASKED_ICLOUD_FOR.take().is_empty());
+        assert!(!w.a.reads_own_folder_first());
+        w.assert_newer(&w.a, "new");
+        w.assert_files_there();
     }
 
     // ─── A folder an older build made anew, still in use ─────────────────────
