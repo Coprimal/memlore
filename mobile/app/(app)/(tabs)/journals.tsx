@@ -30,8 +30,8 @@ const NO_COUNTS: Counts = {};
 
 /**
  * The listed journals. A tap shows the Entries tab filtered by that journal;
- * a long press renames or deletes it, and locks or unlocks it while a
- * second-lock password is set; the header button creates one.
+ * a long press renames it (and changes its colour) or deletes it, and locks or
+ * unlocks it while a second-lock password is set; the header button creates one.
  *
  * Second lock: a locked journal shows its name with a lock (Covered or
  * revealed; under Hidden the engine omits it). While not revealed, a tap or
@@ -59,10 +59,12 @@ export default function JournalsScreen() {
   const [vaultSheet, setVaultSheet] = useState(false);
   const [menu, setMenu] = useState<Menu | null>(null);
   // What the name sheet is for; its text stays while the sheet fades away.
-  const [naming, setNaming] = useState<{ journal: Journal | null; open: boolean }>({
-    journal: null,
-    open: false,
-  });
+  // `color` is the one tapped in it, null until then.
+  const [naming, setNaming] = useState<{
+    journal: Journal | null;
+    color: string | null;
+    open: boolean;
+  }>({ journal: null, color: null, open: false });
   // Under Hidden (show existence off) the next read omits a locked journal;
   // until then it is left out. So is an invisible one once its vault closed.
   const listed = list.journals.filter((journal) => !journal.isInvisible || session.vaultOpen);
@@ -207,15 +209,26 @@ export default function JournalsScreen() {
   }
 
   function rename(journal: Journal) {
-    setNaming({ journal, open: true });
+    setNaming({ journal, color: null, open: true });
   }
 
-  /** Creates or renames; null once stored, else why not. */
+  /**
+   * Creates the journal or renames it, then sets its colour, only what changed;
+   * null once stored, else why not.
+   */
   async function saveName(name: string): Promise<string | null> {
-    const saved = naming.journal
-      ? await list.renameJournal(naming.journal.id, name)
-      : await list.createJournal(name);
-    return saved ? null : t('settings:journals_section.save_failed');
+    const { color } = naming;
+    let journal = naming.journal;
+    if (!journal) journal = await list.createJournal(name);
+    else if (name !== journal.name) journal = await list.renameJournal(journal.id, name);
+    if (!journal) return t('settings:journals_section.save_failed');
+    if (color === null || color.toLowerCase() === journal.color?.toLowerCase()) return null;
+    if (await list.setJournalColor(journal.id, color)) return null;
+    // The name is stored: the sheet goes on with that journal, or a second try would create
+    // another one.
+    const named = journal;
+    setNaming((current) => (current === naming ? { ...current, journal: named } : current));
+    return t('settings:journals_section.save_failed');
   }
 
   /**
@@ -329,7 +342,7 @@ export default function JournalsScreen() {
             testID="new-journal-button"
             symbol="plus"
             accessibilityLabel={t('settings:journals_section.form.title_new')}
-            onPress={() => setNaming({ journal: null, open: true })}
+            onPress={() => setNaming({ journal: null, color: null, open: true })}
           />
         }
       />
@@ -426,11 +439,15 @@ export default function JournalsScreen() {
             : t('settings:journals_section.form.title_new')
         }
         symbol="book.closed.fill"
-        color={naming.journal ? colors.get(naming.journal.id) : undefined}
+        color={naming.color ?? (naming.journal ? colors.get(naming.journal.id) : undefined)}
         initialName={naming.journal?.name ?? ''}
         placeholder={t('settings:journals_section.form.name_placeholder')}
         accessibilityLabel={t('settings:journals_section.form.name_label')}
         requiredMessage={t('settings:journals_section.form.name_required')}
+        colorChoice={{
+          selected: naming.color ?? naming.journal?.color ?? null,
+          onSelect: (color) => setNaming((current) => ({ ...current, color })),
+        }}
         submitLabel={
           naming.journal
             ? t('settings:journals_section.form.save')
@@ -439,7 +456,9 @@ export default function JournalsScreen() {
         onSubmit={saveName}
         onClose={() => setNaming((current) => ({ ...current, open: false }))}
         onDismissed={() =>
-          setNaming((current) => (current.open ? current : { ...current, journal: null }))
+          setNaming((current) =>
+            current.open ? current : { ...current, journal: null, color: null },
+          )
         }
       />
       {/* Outside the list: a list ancestor would take the sheet's first tap. */}

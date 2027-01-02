@@ -95,7 +95,7 @@ fn runtime() -> Result<&'static Runtime, MemloreError> {
 /// Device name written at first-time setup (the desktop derives one from the
 /// platform the same way).
 const DEVICE_NAME: &str = if cfg!(target_os = "ios") {
-    "iOS device"
+    "iPhone"
 } else if cfg!(target_os = "android") {
     "Android device"
 } else {
@@ -1365,8 +1365,8 @@ mod tests {
 
     /// `require_listed_journal`: a locked or invisible journal is "not found"
     /// as a target. Moving an entry into it would hide the entry, creating
-    /// one would write an entry nobody can list, listing, counting or
-    /// renaming it would read or touch a hidden journal, and deleting it
+    /// one would write an entry nobody can list, listing, counting, renaming
+    /// or colouring it would read or touch a hidden journal, and deleting it
     /// would delete what mobile cannot see. A spare listed journal keeps the
     /// last-journal rule out of the way, so only the gate can refuse.
     #[test]
@@ -1443,6 +1443,16 @@ mod tests {
             assert_eq!(name, "Hidden", "{case}: rename_journal renamed it");
 
             expect_not_found(
+                engine.set_journal_color(hidden.clone(), "#10B981".to_string()),
+                &format!("{case}: set_journal_color"),
+            );
+            let color = db::get_journal(&engine.state.lock().unwrap(), &hidden)
+                .unwrap()
+                .unwrap()
+                .color;
+            assert_eq!(color, None, "{case}: set_journal_color coloured it");
+
+            expect_not_found(
                 engine.journal_entry_count(hidden.clone()),
                 &format!("{case}: journal_entry_count"),
             );
@@ -1462,6 +1472,42 @@ mod tests {
                     .is_deleted,
                 "{case}: delete_journal deleted its entry"
             );
+        }
+    }
+
+    /// The Swift side relies on it: a `#RRGGBB` colour is stored as given and
+    /// the name stays; any other text is a format error that leaves the whole
+    /// row, its change time included, as it was.
+    #[test]
+    fn set_journal_color_takes_only_rrggbb_and_keeps_the_name() {
+        let (_dir, engine) = unlocked_engine();
+        let id = engine.create_journal("Travel".to_string()).unwrap().id;
+        let stored = || {
+            db::get_journal(&engine.state.lock().unwrap(), &id)
+                .unwrap()
+                .unwrap()
+        };
+
+        for color in ["#10B981", "#0ea5e9"] {
+            let returned = engine
+                .set_journal_color(id.clone(), color.to_string())
+                .unwrap();
+            assert_eq!(returned.color.as_deref(), Some(color));
+            let row = stored();
+            assert_eq!(row.color.as_deref(), Some(color));
+            assert_eq!(row.name, "Travel", "{color}: the name changed");
+        }
+
+        let before = format!("{:?}", stored());
+        for color in ["red", "#FFF", "#GGGGGG", ""] {
+            assert!(
+                matches!(
+                    engine.set_journal_color(id.clone(), color.to_string()),
+                    Err(MemloreError::Format { .. })
+                ),
+                "{color:?} was not refused"
+            );
+            assert_eq!(format!("{:?}", stored()), before, "{color:?} changed it");
         }
     }
 

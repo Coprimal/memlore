@@ -279,6 +279,22 @@ export function useJournals() {
     [refresh],
   );
 
+  const setJournalColor = useCallback(
+    async (id: string, color: string): Promise<Journal | null> => {
+      const trimmed = color.trim();
+      if (!trimmed) return null;
+      try {
+        const journal = await MemloreCore.setJournalColor(id, trimmed);
+        setItems((prev) => prev.map((j) => (j.id === journal.id ? journal : j)));
+        return journal;
+      } catch (e) {
+        onFail(e);
+        return null;
+      }
+    },
+    [refresh],
+  );
+
   const failed = useCodedFailure(refresh);
 
   /**
@@ -371,6 +387,7 @@ export function useJournals() {
     refresh,
     createJournal,
     renameJournal,
+    setJournalColor,
     visibleEntryCount,
     entryCount,
     deleteJournal,

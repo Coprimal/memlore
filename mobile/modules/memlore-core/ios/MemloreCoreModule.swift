@@ -1789,6 +1789,10 @@ public class MemloreCoreModule: Module {
       try withEngine { engine in try JournalRecord(engine.renameJournal(id: id, name: name)) }
     }.runOnQueue(engineQueue)
 
+    AsyncFunction("setJournalColor") { (id: String, color: String) throws -> JournalRecord in
+      try withEngine { engine in try JournalRecord(engine.setJournalColor(id: id, color: color)) }
+    }.runOnQueue(engineQueue)
+
     AsyncFunction("journalEntryCount") { (id: String) throws -> Int in
       try withEngine { engine in try Int(clamping: engine.journalEntryCount(id: id)) }
     }.runOnQueue(engineQueue)

@@ -580,6 +580,8 @@ declare class MemloreCoreModule extends NativeModule<MemloreCoreEvents> {
   createJournal(name: string): Promise<Journal>;
   /** ERR_SECOND_LOCK_REQUIRED for a locked journal listed redacted. */
   renameJournal(id: string, name: string): Promise<Journal>;
+  /** `color` is `#RRGGBB`, else ERR_FORMAT. Refused as `renameJournal` is. */
+  setJournalColor(id: string, color: string): Promise<Journal>;
   /**
    * The delete confirmation's count (desktop's): live entries, locked ones
    * included. Trashed and invisible entries also go but are not counted.

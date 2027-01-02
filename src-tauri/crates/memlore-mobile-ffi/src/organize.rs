@@ -99,6 +99,19 @@ impl MemloreEngine {
         })
     }
 
+    /// Set a listed journal's colour to `color`, `#RRGGBB` in either case and
+    /// stored as given; anything else is a `Format` error. Its name and
+    /// auto-tags are kept.
+    pub fn set_journal_color(&self, id: String, color: String) -> Result<JournalFfi, MemloreError> {
+        self.with_scope(|conn, scope| {
+            require_hex_color(&color)?;
+            let journal = require_listed_journal(conn, scope, &id)?;
+            update_journal_impl(conn, &id, &journal.name, Some(&color), None)
+                .map(JournalFfi::from)
+                .map_err(|e| io(e.to_string()))
+        })
+    }
+
     /// A listed journal's count of live entries, locked ones included. Trashed
     /// and invisible entries also go with the journal but are not counted. The
     /// phone app no longer calls it: the number includes hidden locked entries
@@ -241,6 +254,15 @@ fn journal_name(name: &str) -> Result<&str, MemloreError> {
         Err(format_err("journal name must not be empty"))
     } else {
         Ok(name)
+    }
+}
+
+/// Exactly `#RRGGBB`, the one shape every screen can paint. Checked here
+/// because the engine stores a journal's colour unchecked.
+fn require_hex_color(color: &str) -> Result<(), MemloreError> {
+    match color.as_bytes() {
+        [b'#', hex @ ..] if hex.len() == 6 && hex.iter().all(u8::is_ascii_hexdigit) => Ok(()),
+        _ => Err(format_err("journal color must be #RRGGBB")),
     }
 }
 

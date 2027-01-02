@@ -53,7 +53,7 @@ function typeAfterSelectedMedia(view: EditorView, text: string): boolean {
  * code block there, the content would become part of that, and pasted cells would
  * overwrite the table: a new line after the clip takes it instead.
  */
-function leaveSelectedMedia(view: EditorView): void {
+export function leaveSelectedMedia(view: EditorView): void {
   if (!isMediaSelected(view.state)) return
   const { schema, selection, tr } = view.state
   const { paragraph } = schema.nodes

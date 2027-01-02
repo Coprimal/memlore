@@ -4,6 +4,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { ActionButton } from '@/src/components/ActionButton';
+import { ColorRow } from '@/src/components/ColorRow';
 import { FormError } from '@/src/components/FormScreen';
 import { Disc } from '@/src/components/ui/Disc';
 import { FormCard } from '@/src/components/ui/FormCard';
@@ -15,7 +16,8 @@ import { t } from '@/src/i18n';
 /**
  * A sheet that asks for one name: a new journal, or another name for a journal
  * or a tag. `onSubmit` stores the trimmed name and resolves null, which closes
- * the sheet, or why it was refused, which shows under the button.
+ * the sheet, or why it was refused, which shows under the button. For a journal
+ * it also has the colours (`colorChoice`), whose choice the caller holds and stores.
  */
 export function NameSheet(props: {
   visible: boolean;
@@ -29,13 +31,15 @@ export function NameSheet(props: {
   accessibilityLabel: string;
   /** Shown for an empty name. */
   requiredMessage: string;
+  /** The colours under the field: the one that is chosen, or null, and a tap on one. */
+  colorChoice?: { selected: string | null; onSelect: (hex: string) => void };
   submitLabel: string;
   onSubmit: (name: string) => Promise<string | null>;
   onClose: () => void;
   /** iOS: the sheet is gone. The caller lets go of the name, as the sheet does. */
   onDismissed?: () => void;
 }) {
-  const { visible } = props;
+  const { visible, colorChoice } = props;
   const [name, setName] = useState(props.initialName);
   const [error, setError] = useState<string | null>(null);
   // Of submits: an error that stays the same is spoken again.
@@ -109,6 +113,16 @@ export function NameSheet(props: {
           returnKeyType="done"
           onSubmitEditing={() => void submit()}
         />
+        {colorChoice ? (
+          <ColorRow
+            selected={colorChoice.selected}
+            disabled={busy}
+            onSelect={(hex) => {
+              colorChoice.onSelect(hex);
+              setError(null);
+            }}
+          />
+        ) : null}
         <ActionButton
           testID="name-sheet-submit"
           size="lg"

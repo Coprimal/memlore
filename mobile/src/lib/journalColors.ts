@@ -1,22 +1,48 @@
 import type { Journal } from '@/modules/memlore-core';
 
-type VizColors = Record<'viz1' | 'viz2' | 'viz3' | 'viz4' | 'viz5' | 'viz6', string>;
+type JournalThemeColors = Record<
+  'accent' | 'viz1' | 'viz2' | 'viz3' | 'viz4' | 'viz5' | 'viz6',
+  string
+>;
+
+/**
+ * The colours a journal can be given, in the desktop's order: a copy of `PRESET_COLORS` in the
+ * desktop's `src/lib/journalColors.ts` (Metro does not watch that folder), change both together.
+ * `name` is the key of its translated name.
+ */
+export const PRESET_COLORS = [
+  { hex: '#7C3AED', name: 'purple' },
+  { hex: '#DB2777', name: 'pink' },
+  { hex: '#0EA5E9', name: 'blue' },
+  { hex: '#10B981', name: 'green' },
+  { hex: '#F59E0B', name: 'amber' },
+  { hex: '#EF4444', name: 'red' },
+  { hex: '#8B5CF6', name: 'violet' },
+  { hex: '#06B6D4', name: 'cyan' },
+] as const;
+
+/** What the engine gives the first journal: nobody chose it, so it is only painted over, never rewritten. */
+const STARTER_COLOR = '#4f46e5';
 
 /**
  * Each listed journal's colour by its id: its own when it has one in the
- * engine's hex form, else one of the theme's by its place in the list.
+ * engine's hex form (the accent for the starter journal's), else one of the
+ * theme's by its place in the list.
  */
 export function journalColors(
   journals: readonly Journal[],
-  colors: VizColors,
+  colors: JournalThemeColors,
 ): Map<string, string> {
-  const { viz1, viz2, viz3, viz4, viz5, viz6 } = colors;
+  const { accent, viz1, viz2, viz3, viz4, viz5, viz6 } = colors;
   const fallback = [viz1, viz2, viz3, viz4, viz5, viz6];
   return new Map(
-    journals.map(({ id, color }, index) => [
-      id,
-      color && /^#[0-9a-fA-F]{6}$/.test(color) ? color : fallback[index % fallback.length],
-    ]),
+    journals.map(({ id, color }, index) => {
+      if (color?.toLowerCase() === STARTER_COLOR) return [id, accent];
+      return [
+        id,
+        color && /^#[0-9a-fA-F]{6}$/.test(color) ? color : fallback[index % fallback.length],
+      ];
+    }),
   );
 }
 
