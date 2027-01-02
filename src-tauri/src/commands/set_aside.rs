@@ -32,6 +32,27 @@ pub fn set_journal_aside<R: Runtime>(
         .map(|_| ())
 }
 
+/// Whether that page shows because the unlock file is missing, not damaged: then
+/// the 24 words have nothing to open.
+#[tauri::command]
+pub fn is_boot_file_missing<R: Runtime>(
+    app: AppHandle<R>,
+    startup_mode: State<'_, Mutex<StartupMode>>,
+) -> Result<bool, String> {
+    if *startup_mode.lock().map_err(|e| e.to_string())? != StartupMode::BootFileCorrupt {
+        return Ok(false);
+    }
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to resolve app data dir: {e}"))?;
+    let boot_path = memlore_engine::utils::boot_file::boot_path(&data_dir.join("memlore.db"));
+    Ok(matches!(
+        std::fs::symlink_metadata(boot_path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -50,8 +71,11 @@ mod tests {
         assert!(set_aside().is_err());
         assert!(boot_path.exists() && data_dir.0.join("memlore.db").exists());
 
+        let is_missing = || is_boot_file_missing(app.handle().clone(), app.state()).unwrap();
         *app.state::<Mutex<StartupMode>>().lock().unwrap() = StartupMode::BootFileCorrupt;
+        assert!(!is_missing());
         set_aside().unwrap();
+        assert!(is_missing());
         assert!(!boot_path.exists() && !data_dir.0.join("memlore.db").exists());
     }
 }
